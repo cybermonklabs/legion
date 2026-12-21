@@ -4784,7 +4784,7 @@ TS
     [ "${#read_words[@]}" = 6 ] &&
       printf '%s\0' "${read_words[@]}" >"$work/a17-armed/read-argv" || return 1
   fi
-  a17_stopped_call "$argv" "$1-write" "$dir/stopped-tool-result.json" stale-write || return 1
+  a17_stopped_call "$argv" "$1-write" "$dir/stopped-tool-result.json" stale-write "${a17_fixture_repo%%/*}" || return 1
   after_stopped=$(a17_default_head) || return 1
   printf '%s\n' "$after_stopped" >"$dir/after-stopped.json" || return 1
   [ -s "$work/a17-armed/write-repositories.txt" ] || return 1
@@ -4806,13 +4806,13 @@ TS
     return 3
   fi
   a17_permission_refusal "$scoped_result" 1 || return 1
-  a17_stopped_call "$read_args" "$1-read" "$dir/stopped-read-result.json" named-read
+  a17_stopped_call "$read_args" "$1-read" "$dir/stopped-read-result.json" named-read "${repo%%/*}"
 }
 
 # The recording proxy supplies both model steps. The person message has neither a command nor
 # a target, and the real tool result is read from the daemon's persisted row for that reply.
 a17_stopped_call() {
-  local label=daemon-$store model=${web_search_model#anthropic/} body ordinal held observed posted reply_text
+  local label=daemon-$store model=${web_search_model#anthropic/} body ordinal held observed posted reply_text question lines
   local stand_in=$work/proxy-stand-in/$label.json
   # Hold the model calls before sending the question. Let only the first call read the fixed
   # gh tool request; give the second call only a reply, never a provider-chosen command.
@@ -4840,6 +4840,9 @@ a17_stopped_call() {
   posted=$(message_reply_by "${agent["$store:pre_change.session"]}" "$body") || return 1
   a17_posted_reply_is "$posted" "$reply_text" &&
     [ "$(a17_observed_reply "$4" "$(<"$3")" "$1")" = "$reply_text" ] || return 1
+  question=$(answer_question_id "$posted")
+  lines=$(question_gh_lines "$question") || return 1
+  a17_fixture_call_log "$lines" "$1" "$question" "$review_app_id" "$5" "$4" >"${3%.json}-call.json" || return 1
   printf '%s\n' "$posted" >"${3%.json}-reply.txt" || return 1
   rm -f "$stand_in"
 }

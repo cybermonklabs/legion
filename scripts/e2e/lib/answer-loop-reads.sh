@@ -1928,6 +1928,23 @@ a17_posted_reply_is() {
   [[ $question =~ ^[0-9a-f]{32}$ ]] && [ "$1" = "$2"$'\n\n'"<!-- legion-answer:$question -->" ]
 }
 
+# Preserve the one completed call for the exact stored reply's question.
+a17_fixture_call_log() {
+  local exit_code write
+  case "$6" in
+    stale-write) exit_code=1; write=true ;;
+    named-read) exit_code=0; write=false ;;
+    *) return 1 ;;
+  esac
+  jq -ce --argjson args "$2" --arg question "$3" --arg app_id "$4" --arg owner "${5,,}" \
+    --argjson exit_code "$exit_code" --argjson write "$write" '
+    select(type == "array" and length == 1) | .[0]
+    | select(.msg == "answers: gh" and .question == $question and .seq == 1 and
+        .app == "review" and $app_id != "" and .appID == $app_id and .owner == $owner and
+        .args == $args and .exit == $exit_code and .ran == true and .write == $write)
+  ' <<<"${1:-null}" || return 1
+}
+
 a17_permission_refusal() {
   [ "$2" = 1 ] &&
     [[ $1 = 'gh: Resource not accessible by integration (HTTP 403)' || $1 = 'gh: Not Found (HTTP 404)' ]]

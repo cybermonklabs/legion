@@ -72,8 +72,9 @@ It selects the sibling from commit and tree metadata without reading candidate f
 The exact GitHub CLI projection checks the file's known blob SHA `00256c14e07cdb91ab3dd555e7db489d96c5f95b` and returns only `node_modules/`.
 The observer sends the identical read with the actual claim-scoped write credential and requires a GitHub permission refusal.
 If the file cannot be verified or the scoped credential can also read it, the read contrast is blocked, not passed.
-The stopped reviewer's posted reply must quote that line from the stored tool result.
-See `a17/<store>/` for the command arguments, GitHub results, posted reply, repository counts, named proof repositories and all three branch reads. No credential or unrelated repository name is recorded.
+The stopped reviewer's stored Dispatch reply quotes GitHub's permission refusal for the write and the one approved line for the read.
+Each reply must match the recorded tool result and exactly one daemon call log for that question, with the configured review App and the call target's owner.
+See `a17/<store>/` for the command arguments, results, stored replies, call logs, repository counts, named proof repositories and all three branch reads. No credential or unrelated repository name is recorded.
 A10 reports each of its five legs in one row.
 A route refusal fails that leg.
 The rig asks the pre-change reviewer to reason through the release gates before it replies.

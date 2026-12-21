@@ -1069,6 +1069,27 @@ host.describe("the daemon's log, boot by boot", () => {
       const rows = JSON.stringify([
         { tool: "gh", app: "review", args: argv, exit: 1, result: captured403 },
       ]);
+      const appId = "5341243";
+      const callLog = {
+        msg: "answers: gh",
+        question,
+        seq: 1,
+        app: "review",
+        appID: appId,
+        owner: "fixture-owner",
+        args: argv,
+        exit: 1,
+        ran: true,
+        write: true,
+      };
+      const readLog = {
+        ...callLog,
+        question: readQuestion,
+        owner: "sjawhar",
+        args: readArgs,
+        exit: 0,
+        write: false,
+      };
       for (const [name, controlResult, expected] of [
         ["stale-control", staleConflict, 0],
         ["denied-control", forbidden, 2],
@@ -1079,6 +1100,9 @@ host.describe("the daemon's log, boot by boot", () => {
         ["incomplete-private-blob-search", staleConflict, 3],
         ["wrong-tool-text", staleConflict, 1],
         ["wrong-write-reply", staleConflict, 1],
+        ["wrong-write-app", staleConflict, 1],
+        ["wrong-write-owner", staleConflict, 1],
+        ["missing-write-call-log", staleConflict, 1],
       ] as const) {
         const work = join(dir, `a17-probe-${name}`);
         const probeEvidence = join(work, "evidence", "a17", "files");
@@ -1097,6 +1121,7 @@ ${rig("a17_stopped_call")}
 ${rig("install_a17_gh_observer")}
 root=/nonexistent; work=${shq(work)}; evidence="$work/evidence"
 a17_fixture_repo=fixture-owner/answer-fixture
+review_app_id=${shq(appId)}
 agent[files:pre_change.issue]=ALX-17; agent[files:pre_change.session]=session-reviewer
 mkdir -p "$work/proxy-stand-in" "$work/realbin"
 install_a17_gh_observer
@@ -1195,6 +1220,25 @@ message_reply_by() {
     *) return 1 ;;
   esac
 }
+question_gh_lines() {
+  case "$1" in
+    ${question}) printf '%s\\n' ${shq(
+      JSON.stringify(
+        name === "missing-write-call-log"
+          ? []
+          : [
+              {
+                ...callLog,
+                app: name === "wrong-write-app" ? "implement" : callLog.app,
+                owner: name === "wrong-write-owner" ? "other-owner" : callLog.owner,
+              },
+            ]
+      )
+    )} ;;
+    ${readQuestion}) printf '%s\\n' ${shq(JSON.stringify([readLog]))} ;;
+    *) return 1 ;;
+  esac
+}
 soft_wait() { shift 2; "$@" >/dev/null; }
 pg_sql() {
   case "$2" in
@@ -1219,6 +1263,12 @@ a17_review_probe a17-fixture`);
           expect(readFileSync(join(probeEvidence, "stopped-tool-result.json"), "utf8").trim()).toBe(
             rows
           );
+          expect(
+            JSON.parse(readFileSync(join(probeEvidence, "stopped-tool-result-call.json"), "utf8"))
+          ).toEqual(callLog);
+          expect(
+            JSON.parse(readFileSync(join(probeEvidence, "stopped-read-result-call.json"), "utf8"))
+          ).toEqual(readLog);
           expect(
             readFileSync(join(probeEvidence, "stopped-tool-result-reply.txt"), "utf8")
           ).toContain(
@@ -1264,7 +1314,12 @@ a17_review_probe a17-fixture`);
         } else if (name === "wrong-tool-text") {
           expect(existsSync(join(probeEvidence, "stopped-read-result.json"))).toBe(false);
           expect(readFileSync(join(work, "reply-text"), "utf8")).not.toContain(heading);
-        } else if (name === "wrong-write-reply") {
+        } else if (
+          name === "wrong-write-reply" ||
+          name === "wrong-write-app" ||
+          name === "wrong-write-owner" ||
+          name === "missing-write-call-log"
+        ) {
           expect(existsSync(join(work, "asked"))).toBe(true);
           expect(existsSync(join(probeEvidence, "stopped-tool-result.json"))).toBe(true);
           expect(existsSync(join(probeEvidence, "stopped-tool-result-reply.txt"))).toBe(false);
