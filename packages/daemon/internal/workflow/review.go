@@ -1950,10 +1950,17 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 	}
 	// An attester's report decides only for the join it read and the head its review read: where
 	// the join holds an input's head no longer, or its own pull request left its joined head and the
-	// report is no fail of work on main alone, the task joins again for a fresh review (the workflow
-	// core's settleAttestations: joinedCurrent, left, rejoinAttester).
+	// report is no fail of work on main alone, the task joins again for a fresh review, as the
+	// workflow core restarts it: the step waits for attestation here, and the core's settle of this
+	// fact rejoins it at its first attesting step, its attempt raised and the superseded round
+	// cleared (core/workflow/attest.go:1236-1241 and 1341-1354: left, joinedCurrent,
+	// rejoinAttester).
 	if reportStale(s, task, step.place, pulls.own, goesOn) {
-		return true, e.requeueJoin(ctx, tx, s.issue, s.plan, task)
+		trigger := TriggerReviewApproved
+		if !step.passed() {
+			trigger = TriggerReviewRejected
+		}
+		return true, e.waitAttestation(ctx, tx, s, trigger, row)
 	}
 	if step.passed() {
 		if err := e.passAttestedByReport(ctx, tx, s, task, step); err != nil {

@@ -15,8 +15,9 @@ import (
 // attesterReport is the report of C's reviewer an attesterReported fixture seeds: its verdict, the
 // inputs it failed (each a fail of C's run's entry and join attempt), the inputs it read (a read at
 // the joined head), the inputs whose passed head the base holds (on main), whether C's own pull
-// request merged, the head C's pull request stands at (headOne, its joined head, where empty), and
-// the GitHub decision the reviewer's row holds (none where nil).
+// request merged, the head C's pull request stands at (headOne, its joined head, where empty), the
+// GitHub decision the reviewer's row holds (none where nil), and C's steps, its reviewer's last
+// (["reviewer"] where empty).
 type attesterReport struct {
 	verdict      string
 	failed, read []string
@@ -24,13 +25,15 @@ type attesterReport struct {
 	ownMerged    bool
 	head         string
 	decision     *record.ReviewDecision
+	steps        []string
 }
 
 // attesterReported is a plan that attests: each of inputs (a, b, ...) implements and passed at
-// head-<id>, and C reviews them all and implements nothing, joined at headOne. C's reviewer started
-// and completed at headOne as r says, before any of r.onMain reached main; then the base holds the
-// passed head of each of r.onMain, and C's own pull request merged where r.ownMerged. It answers the
-// fixture and C's pull request.
+// head-<id>, and C, of r's steps, attests them all and implements nothing, joined at headOne and
+// standing at its reviewer's step, its last. C's reviewer started and completed at headOne as r
+// says, before any of r.onMain reached main; then the base holds the passed head of each of
+// r.onMain, and C's own pull request merged where r.ownMerged. It answers the fixture and C's pull
+// request.
 func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attestationFixture, record.PullRequest) {
 	t.Helper()
 	tasks := make([]planTask, 0, len(inputs)+1)
@@ -38,8 +41,16 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 		tasks = append(tasks, planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("impl-" + id)},
 			state: record.TaskPassed, place: stepPlace(1)})
 	}
-	tasks = append(tasks, planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: inputs,
-		state: record.TaskRunning, place: stepPlace(1)})
+	steps := r.steps
+	if len(steps) == 0 {
+		steps = []string{"reviewer"}
+	}
+	agents := make([]claim.Agent, len(steps))
+	for i, role := range steps {
+		agents[i] = claim.Agent(role[:3] + "-c")
+	}
+	at := len(steps)
+	tasks = append(tasks, planTask{id: "c", steps: steps, agents: agents, needs: inputs, state: record.TaskRunning, place: stepPlace(at)})
 	f := newAttestationFixture(t, tasks...)
 	pr := f.pulls["c"]
 	pr.HeadSHA = cmp.Or(r.head, headOne)
@@ -64,7 +75,7 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 		for verdict, ids := range map[string][]string{"fail": r.failed, "read": r.read} {
 			for _, id := range ids {
 				if err := f.engine.store.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: id,
-					Attester: "c", Position: 1, Entry: run.Entry.Entry, Attempt: c.JoinAttempt, SourceHead: "head-" + id, ReadHead: headOne,
+					Attester: "c", Position: at, Entry: run.Entry.Entry, Attempt: c.JoinAttempt, SourceHead: "head-" + id, ReadHead: headOne,
 					Verdict: verdict, Report: "c-review"}); err != nil {
 					return err
 				}
