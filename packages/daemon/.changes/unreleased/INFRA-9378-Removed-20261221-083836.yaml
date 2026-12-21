@@ -4,6 +4,8 @@ body: |-
   New issue pods fetch through the operator's Git route and bring only the blobs needed for checkout.
   Review preparation fetches only the missing blobs when its pinned snapshots already have their commits and trees.
   The shared pre-push check batches just the missing outgoing blobs it will read, after it selects what the push exposes.
+  The worker pins leak-check-v61. If the first promisor remote cannot supply missing objects, the check names a sample of them, lists other promisors, and tells the user how to fetch the objects before pushing again.
+  Deployments that require the shared check's manifest must use the v61 digest: a96c86cbd63f9ab93971f605a89f05efa521dbb0908762a9505464b618162900.
   Remove the retired Kubernetes settings when pinning this daemon; the loader refuses them.
   Daemon API entry `20261221082246_remove-repository-cache` removes the cache fields from state.
 time: 2026-12-21T08:38:36Z
