@@ -615,16 +615,15 @@ test("an event's arrival reads the cache once for all its targets, and records a
   expect(
     cache
       .getAll()
-      .filter((query) => owesRefresh(queryClient, query, true))
+      .filter((query) => owesRefresh(queryClient, query))
       .map((query) => query.queryKey)
   ).toEqual([
     ["issue", "CORE-1"],
     ["comments", "CORE-1"],
     ["asks", "CORE-1"],
   ]);
-  expect(cache.getAll().filter((query) => owesRefresh(queryClient, query))).toEqual([]);
   settleHeardRefreshes(queryClient);
-  expect(cache.getAll().filter((query) => owesRefresh(queryClient, query, true))).toEqual([]);
+  expect(cache.getAll().filter((query) => owesRefresh(queryClient, query))).toEqual([]);
 });
 
 // The debts an arrival records mark nothing on the reads, so the cache tells no reader of them:
@@ -668,7 +667,7 @@ test("a read begun before an event the feed heard lands owed that event's refres
     hearRefresh(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
     await advance(50);
     expect(queryOf(queryClient, key).state.fetchStatus).toBe("idle");
-    expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(true);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(true);
     refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }], { heard: true });
     settleHeardRefreshes(queryClient);
     expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(true);
@@ -689,10 +688,10 @@ test("a read begun after an event the feed heard settles that event's debt as it
   try {
     await advance(60);
     hearRefresh(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }]);
-    expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(true);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(true);
     void queryOf(queryClient, key).fetch(undefined, { cancelRefetch: false });
     await advance(60);
-    expect(owesRefresh(queryClient, queryOf(queryClient, key), true)).toBe(false);
+    expect(owesRefresh(queryClient, queryOf(queryClient, key))).toBe(false);
     refreshQueries(queryClient, [{ queryKey: ["block-readiness", "artifact-1"] }], { heard: true });
     settleHeardRefreshes(queryClient);
     expect(queryOf(queryClient, key).state.isInvalidated).toBe(false);
@@ -1265,9 +1264,9 @@ test("an answer written in place over one a read begun after an event brought le
     await advance(10);
     void queryOf(queryClient, INBOX).fetch(undefined, { cancelRefetch: false });
     await advance(60);
-    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX), true)).toBe(false);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(false);
     queryClient.setQueryData(INBOX, "written in place");
-    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX), true)).toBe(true);
+    expect(owesRefresh(queryClient, queryOf(queryClient, INBOX))).toBe(true);
     await advance(30);
     refreshQueries(queryClient, [{ queryKey: INBOX }], { heard: true });
     settleHeardRefreshes(queryClient);
