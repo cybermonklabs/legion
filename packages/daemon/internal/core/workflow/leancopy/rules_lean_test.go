@@ -2824,6 +2824,28 @@ func TestLean_Faults_CommentAppDecides_control_here(t *testing.T) {
 	faultsCommentAppDecides.Check(t, "Workflow.Faults.CommentAppDecides.control_here")
 }
 
+var faultsWaitingRerunUnlisted = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.WaitingRerunUnlisted",
+	"Workflow.Faults.WaitingRerunUnlisted.fires",
+	"Workflow.Faults.WaitingRerunUnlisted.refutes",
+	"Workflow.Faults.WaitingRerunUnlisted.control",
+	"Workflow.Faults.WaitingRerunUnlisted.control_here")
+
+func TestLean_Faults_WaitingRerunUnlisted_fires(t *testing.T) {
+	faultsWaitingRerunUnlisted.Check(t, "Workflow.Faults.WaitingRerunUnlisted.fires")
+}
+
+func TestLean_Faults_WaitingRerunUnlisted_refutes(t *testing.T) {
+	faultsWaitingRerunUnlisted.Check(t, "Workflow.Faults.WaitingRerunUnlisted.refutes")
+}
+
+func TestLean_Faults_WaitingRerunUnlisted_control(t *testing.T) {
+	faultsWaitingRerunUnlisted.Check(t, "Workflow.Faults.WaitingRerunUnlisted.control")
+}
+
+func TestLean_Faults_WaitingRerunUnlisted_control_here(t *testing.T) {
+	faultsWaitingRerunUnlisted.Check(t, "Workflow.Faults.WaitingRerunUnlisted.control_here")
+}
+
 var faultsNoPullRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.NoPullRefused",
 	"Workflow.Faults.NoPullRefused.facts",
 	"Workflow.Faults.NoPullRefused.controls",

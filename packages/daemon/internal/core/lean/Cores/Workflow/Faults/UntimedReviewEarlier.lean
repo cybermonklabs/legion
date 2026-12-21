@@ -53,6 +53,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   if !rv.byApp && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
   if !reviewFresh pr rv then return st
   if rv.byApp then
+    if pr.commentReviews then return st
     let reviewer := Workflow.reviewerClaim st.s t
     if reviewer == "" || rv.claim != reviewer then return st
     if rv.head != pr.head then
@@ -99,8 +100,9 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  let answered := p.cause == CauseReview && p.review.byApp && p.review.claim == Workflow.reviewerClaim s t &&
-    p.review.claim != "" && row.completed != 0 && p.review.submitted > row.completed + answerSkew
+  let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
+    p.review.claim == Workflow.reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
+    p.review.submitted > row.completed + answerSkew
   let st : Stepping := { s, effects := [], «at» }
   let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
   let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause

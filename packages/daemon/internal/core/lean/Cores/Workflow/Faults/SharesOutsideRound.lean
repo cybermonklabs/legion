@@ -85,6 +85,7 @@ def reviewOnShared (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run
   if !reviewFresh pr rv then return st
   let st := consume st
   if rv.byApp then
+    if pr.commentReviews then return st
     let reviewer := Workflow.reviewerClaim st.s t
     if reviewer == "" || rv.claim != reviewer then return st
     if rv.head != pr.head then

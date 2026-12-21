@@ -201,6 +201,7 @@
       "Cores.Workflow.Faults.ReturnKeepsState",
       "Cores.Workflow.Faults.HoldReasonDropped",
       "Cores.Workflow.Faults.CommentAppDecides",
+      "Cores.Workflow.Faults.WaitingRerunUnlisted",
       "Cores.Workflow.RoundMembers",
       "Cores.Workflow.Witnesses.RoundMembers",
       "Cores.Workflow.Faults.SharesOutsideRound",
@@ -8489,6 +8490,26 @@
       "test": "TestLean_Faults_CommentAppDecides_control_here"
     },
     {
+      "name": "Workflow.Faults.WaitingRerunUnlisted.fires",
+      "module": "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "test": "TestLean_Faults_WaitingRerunUnlisted_fires"
+    },
+    {
+      "name": "Workflow.Faults.WaitingRerunUnlisted.refutes",
+      "module": "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "test": "TestLean_Faults_WaitingRerunUnlisted_refutes"
+    },
+    {
+      "name": "Workflow.Faults.WaitingRerunUnlisted.control",
+      "module": "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "test": "TestLean_Faults_WaitingRerunUnlisted_control"
+    },
+    {
+      "name": "Workflow.Faults.WaitingRerunUnlisted.control_here",
+      "module": "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "test": "TestLean_Faults_WaitingRerunUnlisted_control_here"
+    },
+    {
       "name": "Workflow.UnmergedHeads.unmergedHeads_lists_held",
       "module": "Cores.Workflow.UnmergedHeads",
       "test": "TestLean_UnmergedHeads_unmergedHeads_lists_held"
@@ -12638,6 +12659,16 @@
       "test": "TestLean_Faults_CommentAppDecides_refutes",
       "valid": "Workflow.Faults.CommentAppDecides.control",
       "valid_test": "TestLean_Faults_CommentAppDecides_control"
+    },
+    {
+      "id": "waiting-rerun-unlisted",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.WaitingRerunUnlisted",
+      "refutes": "Workflow.Faults.WaitingRerunUnlisted.ListsWaitingRerun",
+      "witness": "Workflow.Faults.WaitingRerunUnlisted.refutes",
+      "test": "TestLean_Faults_WaitingRerunUnlisted_refutes",
+      "valid": "Workflow.Faults.WaitingRerunUnlisted.control",
+      "valid_test": "TestLean_Faults_WaitingRerunUnlisted_control"
     },
     {
       "id": "last-rerun-idles",

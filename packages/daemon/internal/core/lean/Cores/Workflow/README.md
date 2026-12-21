@@ -251,7 +251,12 @@ an agent and does not wait for it, or that the core owes a start at its place, h
 A task whose start the core owes but has not yet been delivered is listed, because its `step_wait` is empty. The
 per-agent statement `handoff_decides_one_live_start` holds over such states, and
 `SnapshotFault.snapshot_without_y_breaks` is the state it excludes: a snapshot that leaves an owed task out, on which
-the copy owes a second start of the same agent.
+the copy owes a second start of the same agent. Since S3 a task at its merge whose first stale step runs again in
+place has that step's occupant, at that step's place under the agent it runs as, where the task waits for nothing or
+for its join (CHECK's S3OnMain finding A2; `corerun/workflowcore/load.go:111-165` at c0164aad; the attestation wait at
+the merge is a row the merge contract refuses). [Faults/WaitingRerunUnlisted.lean](Faults/WaitingRerunUnlisted.lean)
+plants the loader before c0164aad, which listed the rerun only of a task that waits for nothing: on it the copy's
+hand-off of another start under that agent starts it beside the rerun.
 
 The hand-on reads a loaded state (`LoadContract`, [HeldRelease.lean](HeldRelease.lean)). No occupant is of a task whose
 step waits for its agent (`WaitersRunNothing`): the snapshot holds the running steps that wait for nothing
