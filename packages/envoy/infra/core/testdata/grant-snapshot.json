@@ -41,14 +41,10 @@
           "nkey": "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF",
           "permissions": {
             "publish": {
-              "allow": [
-                "$SYS._INBOX.>"
-              ]
+              "allow": ["$SYS._INBOX.>"]
             },
             "subscribe": {
-              "allow": [
-                "$SYS.REQ.USER.AUTH"
-              ]
+              "allow": ["$SYS.REQ.USER.AUTH"]
             }
           }
         },
@@ -57,15 +53,10 @@
           "nkey": "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT",
           "permissions": {
             "publish": {
-              "allow": [
-                "$JS.API.INFO",
-                "$JS.API.STREAM.NAMES"
-              ]
+              "allow": ["$JS.API.INFO", "$JS.API.STREAM.NAMES"]
             },
             "subscribe": {
-              "allow": [
-                "_INBOX_example_diagnostics.>"
-              ]
+              "allow": ["_INBOX_example_diagnostics.>"]
             }
           }
         },
@@ -74,18 +65,11 @@
           "nkey": "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5",
           "permissions": {
             "publish": {
-              "allow": [
-                "$JS.FC.KV_envoy_context_records.ctx-epoch-1.>"
-              ],
-              "deny": [
-                "$JS.FC.KV_envoy_context_records.>",
-                "$JS.FC._.*.KV_envoy_context_records.>"
-              ]
+              "allow": ["$JS.FC.KV_envoy_context_records.ctx-epoch-1.>"],
+              "deny": ["$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"]
             },
             "subscribe": {
-              "allow": [
-                "_INBOX_example_epoch.>"
-              ]
+              "allow": ["_INBOX_example_epoch.>"]
             }
           }
         }

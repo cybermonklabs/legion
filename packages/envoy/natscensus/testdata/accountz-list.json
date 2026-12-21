@@ -19,11 +19,6 @@
     "server_id": "NBFSQOKJUU43LIE3MATDWX4JL4TTXWP6UOC7AZMXWIZIURJLIZGYHHNM",
     "now": "2026-12-20T18:34:02.46936044Z",
     "system_account": "SYS",
-    "accounts": [
-      "SYS",
-      "BETA",
-      "ALPHA",
-      "$G"
-    ]
+    "accounts": ["SYS", "BETA", "ALPHA", "$G"]
   }
 }

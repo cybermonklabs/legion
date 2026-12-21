@@ -37,10 +37,7 @@
   },
   {
     "identity": "catchup-store",
-    "publish": [
-      "notifications.envoy.deadletter.*.*",
-      "notifications.envoy.catchup.visibility"
-    ],
+    "publish": ["notifications.envoy.deadletter.*.*", "notifications.envoy.catchup.visibility"],
     "subscribe": ["_INBOX_envoy._catchup_store_fixture.>"],
     "publish_deny": [],
     "subscribe_deny": []

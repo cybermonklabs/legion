@@ -1,178 +1,930 @@
 [
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.agent.p1.s1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.team.t1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.kept.role.r1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.kept.for.5.r1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.kept.cursor.r1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.kept.expired.r1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.resume.s1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.takeover.r1.s0.a1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.exceptions.notifications.agent.p1.s1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.exceptions.notifications.team.t1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.legion.wake", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.legion.p1.wake", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.legion.p1.agents.s1", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.legion.p1.state", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.legion.p1.controller", "crosses": true},
-  {"kind": "listener", "operation": "core-publish", "subject": "notifications.role.p1.r1", "crosses": false},
-  {"kind": "listener", "operation": "core-publish", "subject": "notifications.envoy.deliver.s1", "crosses": false},
-  {"kind": "listener", "operation": "kv-put", "subject": "$KV.envoy_interests.k1", "crosses": true},
-  {"kind": "listener", "operation": "kv-put", "subject": "$KV.envoy_roles.k1", "crosses": true},
-  {"kind": "listener", "operation": "kv-put", "subject": "$KV.envoy_sessions.k1", "crosses": true},
-  {"kind": "listener", "operation": "kv-put", "subject": "$KV.envoy_known_sessions.k1", "crosses": true},
-  {"kind": "listener", "operation": "kv-put", "subject": "$KV.legion_agents.k1", "crosses": true},
-  {"kind": "listener", "operation": "kv-put", "subject": "$KV.envoy_ci_state.k1", "crosses": true},
-  {"kind": "listener", "operation": "kv-put", "subject": "$KV.envoy_merge_state.k1", "crosses": true},
-  {"kind": "listener", "operation": "kv-put", "subject": "$KV.envoy_dpop_proofs.k1", "crosses": true},
-  {"kind": "listener", "operation": "kv-put", "subject": "$KV.envoy_session_consumers.k1", "crosses": true},
-  {"kind": "listener", "operation": "kv-put", "subject": "$KV.envoy_consumer_repairs.k1", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.INFO", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.STREAM.NAMES", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-s1", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.s-s1", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.s-s1", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.s-s1", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.STREAM.INFO.KV_envoy_roles", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.DIRECT.GET.KV_envoy_roles.$KV.envoy_roles.k1", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.STREAM.PURGE.KV_envoy_merge_state", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs", "crosses": true},
-  {"kind": "listener", "operation": "request", "subject": "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs", "crosses": true, "steps": ["first-hold"]},
-  {"kind": "listener", "operation": "ack", "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.s-s1.1.1.1.1.0", "crosses": true},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.kept.session.p1.s1", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.kept.daemon.p1.r1", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.mailbox.session.s1", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.mailbox.fence.p0", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.mailbox.role.p1.r1", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.mailbox.hold.barrier", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.fanout.p0", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.authority.pass", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.retire.s1", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.deadletter.s1.c1", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.deadletter.r.p1.r1", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.catchup.visibility", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.agentinput.cut", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.hold.barrier", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.envoy.context.p1", "crosses": false},
-  {"kind": "listener", "operation": "stored-publish", "subject": "notifications.legion.p1.input.v1.x", "crosses": false},
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.agent.p1.s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.team.t1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.role.r1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.for.5.r1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.cursor.r1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.expired.r1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.resume.s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.takeover.r1.s0.a1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.exceptions.notifications.agent.p1.s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.exceptions.notifications.team.t1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.wake",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.wake",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.agents.s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.state",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.controller",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "core-publish",
+    "subject": "notifications.role.p1.r1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "core-publish",
+    "subject": "notifications.envoy.deliver.s1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_interests.k1",
+    "crosses": true
+  },
+  { "kind": "listener", "operation": "kv-put", "subject": "$KV.envoy_roles.k1", "crosses": true },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_sessions.k1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_known_sessions.k1",
+    "crosses": true
+  },
+  { "kind": "listener", "operation": "kv-put", "subject": "$KV.legion_agents.k1", "crosses": true },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_ci_state.k1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_merge_state.k1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_dpop_proofs.k1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_session_consumers.k1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_consumer_repairs.k1",
+    "crosses": true
+  },
+  { "kind": "listener", "operation": "request", "subject": "$JS.API.INFO", "crosses": true },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.NAMES",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_roles",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_roles.$KV.envoy_roles.k1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.KV_envoy_merge_state",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "listener",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.s-s1.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.session.p1.s1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.daemon.p1.r1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.session.s1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.fence.p0",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.p1.r1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.hold.barrier",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.fanout.p0",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.authority.pass",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.retire.s1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.deadletter.s1.c1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.deadletter.r.p1.r1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.catchup.visibility",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.agentinput.cut",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.hold.barrier",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.context.p1",
+    "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.input.v1.x",
+    "crosses": false
+  },
 
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.github.acme.repo.push", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.ci.acme.repo.workflow_run", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.agent.p1.s1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.envoy.kept.role.r1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.envoy.kept.for.5.r1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.envoy.kept.cursor.r1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.envoy.kept.expired.r1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.envoy.resume.s1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.envoy.takeover.r1.s0.a1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.envoy.exceptions.notifications.agent.p1.s1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.envoy.exceptions.notifications.team.t1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.legion.wake", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.legion.p1.wake", "crosses": true},
-  {"kind": "webhook-listener", "operation": "stored-publish", "subject": "notifications.legion.p1.agents.s1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "core-publish", "subject": "notifications.envoy.deliver.s1", "crosses": false},
-  {"kind": "webhook-listener", "operation": "kv-put", "subject": "$KV.envoy_ci_state.k1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "kv-put", "subject": "$KV.envoy_merge_state.k1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "crosses": true},
-  {"kind": "webhook-listener", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "webhook-listener", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1", "crosses": true},
-  {"kind": "webhook-listener", "operation": "ack", "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.s-s1.1.1.1.1.0", "crosses": true},
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.github.acme.repo.push",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.ci.acme.repo.workflow_run",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.agent.p1.s1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.role.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.for.5.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.cursor.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.expired.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.resume.s1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.takeover.r1.s0.a1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.exceptions.notifications.agent.p1.s1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.exceptions.notifications.team.t1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.wake",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.wake",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.agents.s1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "core-publish",
+    "subject": "notifications.envoy.deliver.s1",
+    "crosses": false
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_ci_state.k1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_merge_state.k1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.s-s1.1.1.1.1.0",
+    "crosses": true
+  },
 
-  {"kind": "intake-receiver", "operation": "stored-publish", "subject": "envoy.intake.deliveries.github.h1.r1", "crosses": true},
-  {"kind": "intake-receiver", "operation": "stored-publish", "subject": "envoy.intake.deliveries.slack.h1.r1", "crosses": true},
-  {"kind": "intake-receiver", "operation": "stored-publish", "subject": "$O.envoy_intake_bodies.C.n1", "crosses": true},
-  {"kind": "intake-receiver", "operation": "stored-publish", "subject": "$O.envoy_intake_bodies.M.n1", "crosses": true},
-  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES", "crosses": true},
-  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github", "crosses": true},
-  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack", "crosses": true},
-  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies", "crosses": true},
-  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.STREAM.MSG.GET.OBJ_envoy_intake_bodies", "crosses": true},
-  {"kind": "intake-receiver", "operation": "request", "subject": "$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies", "crosses": true},
-  {"kind": "intake-receiver", "operation": "stored-publish", "subject": "envoy.intake.deliveries.fence", "crosses": false},
+  {
+    "kind": "intake-receiver",
+    "operation": "stored-publish",
+    "subject": "envoy.intake.deliveries.github.h1.r1",
+    "crosses": true
+  },
+  {
+    "kind": "intake-receiver",
+    "operation": "stored-publish",
+    "subject": "envoy.intake.deliveries.slack.h1.r1",
+    "crosses": true
+  },
+  {
+    "kind": "intake-receiver",
+    "operation": "stored-publish",
+    "subject": "$O.envoy_intake_bodies.C.n1",
+    "crosses": true
+  },
+  {
+    "kind": "intake-receiver",
+    "operation": "stored-publish",
+    "subject": "$O.envoy_intake_bodies.M.n1",
+    "crosses": true
+  },
+  {
+    "kind": "intake-receiver",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
+    "crosses": true
+  },
+  {
+    "kind": "intake-receiver",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
+    "crosses": true
+  },
+  {
+    "kind": "intake-receiver",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
+    "crosses": true
+  },
+  {
+    "kind": "intake-receiver",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
+    "crosses": true
+  },
+  {
+    "kind": "intake-receiver",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.OBJ_envoy_intake_bodies",
+    "crosses": true
+  },
+  {
+    "kind": "intake-receiver",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies",
+    "crosses": true
+  },
+  {
+    "kind": "intake-receiver",
+    "operation": "stored-publish",
+    "subject": "envoy.intake.deliveries.fence",
+    "crosses": false
+  },
 
-  {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.dispatch.acme.issue", "crosses": true},
-  {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.envoy.kept.role.r1", "crosses": true},
-  {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.envoy.kept.for.5.r1", "crosses": true},
-  {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.envoy.kept.cursor.r1", "crosses": true},
-  {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.envoy.kept.expired.r1", "crosses": true},
-  {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.envoy.takeover.r1.s0.a1", "crosses": true},
-  {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.envoy.exceptions.notifications.agent.p1.s1", "crosses": true},
-  {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.envoy.exceptions.notifications.team.t1", "crosses": true},
-  {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.legion.wake", "crosses": true},
-  {"kind": "dispatch", "operation": "stored-publish", "subject": "notifications.legion.p1.wake", "crosses": true},
-  {"kind": "dispatch", "operation": "core-publish", "subject": "notifications.envoy.deliver.s1", "crosses": false},
-  {"kind": "dispatch", "operation": "kv-put", "subject": "$KV.envoy_webhook_redelivery.k1", "crosses": true},
-  {"kind": "dispatch", "operation": "kv-put", "subject": "$KV.envoy_merge_state.k1", "crosses": true},
-  {"kind": "dispatch", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "dispatch", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events", "crosses": true},
-  {"kind": "dispatch", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.notifications.dispatch.acme.issue", "crosses": true},
-  {"kind": "dispatch", "operation": "ack", "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.1.1.1.1.0", "crosses": true},
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.dispatch.acme.issue",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.role.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.for.5.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.cursor.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.expired.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.takeover.r1.s0.a1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.exceptions.notifications.agent.p1.s1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.exceptions.notifications.team.t1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.wake",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.wake",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "core-publish",
+    "subject": "notifications.envoy.deliver.s1",
+    "crosses": false
+  },
+  {
+    "kind": "dispatch",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_webhook_redelivery.k1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_merge_state.k1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.notifications.dispatch.acme.issue",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.1.1.1.1.0",
+    "crosses": true
+  },
 
-  {"kind": "edge-listener", "operation": "stored-publish", "subject": "notifications.agent.p1.s1", "crosses": true},
-  {"kind": "edge-listener", "operation": "stored-publish", "subject": "notifications.envoy.resume.s1", "crosses": true},
-  {"kind": "edge-listener", "operation": "stored-publish", "subject": "notifications.envoy.exceptions.notifications.agent.p1.s1", "crosses": true},
-  {"kind": "edge-listener", "operation": "core-publish", "subject": "notifications.role.p1.r1", "crosses": false},
-  {"kind": "edge-listener", "operation": "core-publish", "subject": "notifications.envoy.deliver.s1", "crosses": false},
-  {"kind": "edge-listener", "operation": "core-publish", "subject": "notifications.envoy.relayreply.e1.x", "crosses": false},
-  {"kind": "edge-listener", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "edge-listener", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1", "crosses": true},
+  {
+    "kind": "edge-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.agent.p1.s1",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.resume.s1",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.exceptions.notifications.agent.p1.s1",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "core-publish",
+    "subject": "notifications.role.p1.r1",
+    "crosses": false
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "core-publish",
+    "subject": "notifications.envoy.deliver.s1",
+    "crosses": false
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "core-publish",
+    "subject": "notifications.envoy.relayreply.e1.x",
+    "crosses": false
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s1",
+    "crosses": true
+  },
 
-  {"kind": "daemon", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "daemon", "operation": "request", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "daemon", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-p1-wake", "crosses": true},
-  {"kind": "daemon", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-p1-wake", "crosses": true},
-  {"kind": "daemon", "operation": "request", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-p1-wake", "crosses": true},
-  {"kind": "daemon", "operation": "ack", "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-p1-wake.1.1.1.1.0", "crosses": true},
+  {
+    "kind": "daemon",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-p1-wake",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-p1-wake",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-p1-wake",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-p1-wake.1.1.1.1.0",
+    "crosses": true
+  },
 
-  {"kind": "session", "operation": "core-publish", "subject": "agentstream.s1.frames", "crosses": false},
-  {"kind": "session", "operation": "core-publish", "subject": "_INBOX.x.s1.y", "crosses": false},
+  {
+    "kind": "session",
+    "operation": "core-publish",
+    "subject": "agentstream.s1.frames",
+    "crosses": false
+  },
+  { "kind": "session", "operation": "core-publish", "subject": "_INBOX.x.s1.y", "crosses": false },
 
-  {"kind": "measure", "operation": "request", "subject": "$JS.API.INFO", "crosses": true},
-  {"kind": "measure", "operation": "request", "subject": "$JS.API.STREAM.LIST", "crosses": true},
-  {"kind": "measure", "operation": "request", "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "measure", "operation": "request", "subject": "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-m1", "crosses": true},
-  {"kind": "measure", "operation": "request", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers", "crosses": true},
+  { "kind": "measure", "operation": "request", "subject": "$JS.API.INFO", "crosses": true },
+  { "kind": "measure", "operation": "request", "subject": "$JS.API.STREAM.LIST", "crosses": true },
+  {
+    "kind": "measure",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "measure",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-m1",
+    "crosses": true
+  },
+  {
+    "kind": "measure",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+    "crosses": true
+  },
 
-  {"kind": "jsread", "operation": "request", "subject": "$JS.API.INFO", "crosses": true},
-  {"kind": "jsread", "operation": "request", "subject": "$JS.API.STREAM.NAMES", "crosses": true},
-  {"kind": "jsread", "operation": "request", "subject": "$JS.API.STREAM.LIST", "crosses": true},
-  {"kind": "jsread", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "jsread", "operation": "request", "subject": "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "jsread", "operation": "request", "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "jsread", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events", "crosses": true},
+  { "kind": "jsread", "operation": "request", "subject": "$JS.API.INFO", "crosses": true },
+  { "kind": "jsread", "operation": "request", "subject": "$JS.API.STREAM.NAMES", "crosses": true },
+  { "kind": "jsread", "operation": "request", "subject": "$JS.API.STREAM.LIST", "crosses": true },
+  {
+    "kind": "jsread",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "jsread",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "jsread",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "jsread",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events",
+    "crosses": true
+  },
 
-  {"kind": "stepdown", "operation": "request", "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "stepdown", "operation": "request", "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.delivery-events", "crosses": true},
+  {
+    "kind": "stepdown",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "stepdown",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.delivery-events",
+    "crosses": true
+  },
 
-  {"kind": "ossv-find", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder", "crosses": true},
-  {"kind": "ossv-find", "operation": "request", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder", "crosses": true},
-  {"kind": "ossv-find", "operation": "ack", "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.1.1.1.1.0", "crosses": true},
+  {
+    "kind": "ossv-find",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
+    "crosses": true
+  },
+  {
+    "kind": "ossv-find",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder",
+    "crosses": true
+  },
+  {
+    "kind": "ossv-find",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.1.1.1.1.0",
+    "crosses": true
+  },
 
-  {"kind": "ossv-find-consumers", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder", "crosses": true},
-  {"kind": "ossv-find-consumers", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder", "crosses": true},
+  {
+    "kind": "ossv-find-consumers",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder",
+    "crosses": true
+  },
+  {
+    "kind": "ossv-find-consumers",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
+    "crosses": true
+  },
 
-  {"kind": "topology", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "crosses": true},
-  {"kind": "topology", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "crosses": true, "steps": ["first-hold"]},
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
 
-  {"kind": "consumer-age", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", "crosses": true},
-  {"kind": "consumer-age", "operation": "request", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "crosses": true},
+  {
+    "kind": "consumer-age",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+    "crosses": true
+  },
+  {
+    "kind": "consumer-age",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
 
-  {"kind": "proof-frontier", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-PROJ", "crosses": true},
-  {"kind": "proof-frontier", "operation": "request", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-PROJ", "crosses": true},
-  {"kind": "proof-frontier", "operation": "ack", "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-PROJ.1.1.1.1.0", "crosses": true},
+  {
+    "kind": "proof-frontier",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-PROJ",
+    "crosses": true
+  },
+  {
+    "kind": "proof-frontier",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-PROJ",
+    "crosses": true
+  },
+  {
+    "kind": "proof-frontier",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-PROJ.1.1.1.1.0",
+    "crosses": true
+  },
 
-  {"kind": "operator", "operation": "request", "subject": "$JS.API.INFO", "crosses": true},
-  {"kind": "operator", "operation": "request", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "operator", "operation": "request", "subject": "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS", "crosses": true},
-  {"kind": "operator", "operation": "request", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers", "crosses": true},
+  { "kind": "operator", "operation": "request", "subject": "$JS.API.INFO", "crosses": true },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+    "crosses": true
+  },
 
-  {"kind": "clickhouse", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", "crosses": true},
-  {"kind": "clickhouse", "operation": "request", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications", "crosses": true},
-  {"kind": "clickhouse", "operation": "ack", "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.1.1.1.1.0", "crosses": true},
-  {"kind": "clickhouse", "operation": "request", "subject": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "crosses": true},
-  {"kind": "clickhouse", "operation": "request", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci", "crosses": true},
-  {"kind": "clickhouse", "operation": "ack", "subject": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.1.1.1.1.0", "crosses": true}
+  {
+    "kind": "clickhouse",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+    "crosses": true
+  },
+  {
+    "kind": "clickhouse",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+    "crosses": true
+  },
+  {
+    "kind": "clickhouse",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "clickhouse",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
+    "crosses": true
+  },
+  {
+    "kind": "clickhouse",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci",
+    "crosses": true
+  },
+  {
+    "kind": "clickhouse",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.1.1.1.1.0",
+    "crosses": true
+  }
 ]

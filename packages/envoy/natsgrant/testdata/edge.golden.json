@@ -87,5 +87,11 @@
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.m.>"
   ],
-  "publish_deny": ["notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"]
+  "publish_deny": [
+    "notifications.dispatch.>",
+    "notifications.github.>",
+    "notifications.ci.>",
+    "notifications.envoy.hold.barrier",
+    "notifications.envoy.mailbox.hold.barrier"
+  ]
 }

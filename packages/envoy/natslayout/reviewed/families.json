@@ -4,263 +4,269 @@
     "writers": ["fanout", "role-storage"],
     "except": ["notifications.envoy.mailbox.hold.barrier"],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["FANOUT", "ROLE"], "containment": ["FANOUT", "ROLE"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "MAILBOXES"}
+    "writer_accounts": { "first-hold": ["FANOUT", "ROLE"], "containment": ["FANOUT", "ROLE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
   },
   {
     "pattern": "notifications.envoy.mailbox.session.>",
     "writers": ["fanout"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["FANOUT"], "containment": ["FANOUT"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "MAILBOXES"}
+    "writer_accounts": { "first-hold": ["FANOUT"], "containment": ["FANOUT"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
   },
   {
     "pattern": "notifications.envoy.mailbox.fence.>",
     "writers": ["fanout"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["FANOUT"], "containment": ["FANOUT"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "MAILBOXES"}
+    "writer_accounts": { "first-hold": ["FANOUT"], "containment": ["FANOUT"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
   },
   {
     "pattern": "notifications.envoy.mailbox.role.>",
     "writers": ["role-storage"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["ROLE"], "containment": ["ROLE"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "MAILBOXES"}
+    "writer_accounts": { "first-hold": ["ROLE"], "containment": ["ROLE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
   },
   {
     "pattern": "notifications.envoy.mailbox.hold.barrier",
     "writers": ["held-operator"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["JETSTREAM"], "containment": ["MAILBOXES"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "MAILBOXES"}
+    "writer_accounts": { "first-hold": ["JETSTREAM"], "containment": ["MAILBOXES"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
   },
   {
     "pattern": "notifications.envoy.fanout.>",
     "writers": ["fanout"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["FANOUT"], "containment": ["FANOUT"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["FANOUT"], "containment": ["FANOUT"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.authority.>",
     "writers": ["fanout"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["FANOUT"], "containment": ["FANOUT"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["FANOUT"], "containment": ["FANOUT"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.retire.>",
     "writers": ["fanout"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["FANOUT"], "containment": ["FANOUT"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["FANOUT"], "containment": ["FANOUT"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.kept.session.>",
     "writers": ["role-storage"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["ROLE"], "containment": ["ROLE"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["ROLE"], "containment": ["ROLE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.kept.daemon.>",
     "writers": ["role-storage"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["ROLE"], "containment": ["ROLE"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["ROLE"], "containment": ["ROLE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.kept.expired.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "role-storage"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": {"first-hold": ["CLIENTS", "ROLE"], "containment": ["CLIENTS", "ROLE"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CLIENTS", "ROLE"], "containment": ["CLIENTS", "ROLE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.kept.role.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.kept.for.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.kept.cursor.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.resume.>",
     "writers": ["listener", "webhook-listener", "edge-listener"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.takeover.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.exceptions.notifications.agent.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "edge-listener"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.exceptions.notifications.team.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.deliver.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "edge-listener"],
     "except": [],
     "class": "no-crossing",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "", "containment": ""}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "", "containment": "" }
   },
   {
     "pattern": "notifications.envoy.relayreply.>",
     "writers": ["edge-listener"],
     "except": [],
     "class": "no-crossing",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "", "containment": ""}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "", "containment": "" }
   },
   {
     "pattern": "notifications.envoy.refused_message_end.>",
     "writers": ["listener"],
     "except": [],
     "class": "no-crossing",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "", "containment": ""}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "", "containment": "" }
   },
   {
     "pattern": "notifications.envoy.deadletter.*.*",
     "writers": ["catchup-store"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.deadletter.r.*.*",
     "writers": ["role-storage"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["ROLE"], "containment": ["ROLE"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["ROLE"], "containment": ["ROLE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.catchup.visibility",
     "writers": ["catchup-store"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.agentinput.cut",
     "writers": ["held-operator"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["JETSTREAM"], "containment": ["JETSTREAM"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["JETSTREAM"], "containment": ["JETSTREAM"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.hold.barrier",
     "writers": ["held-operator"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["JETSTREAM"], "containment": ["JETSTREAM"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["JETSTREAM"], "containment": ["JETSTREAM"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.envoy.context.>",
     "writers": [],
     "except": [],
     "class": "no-crossing",
-    "writer_accounts": {"first-hold": [], "containment": []},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": [], "containment": [] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.legion.*.wake",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": {"first-hold": ["CLIENTS", "FANOUT"], "containment": ["CLIENTS", "FANOUT"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": {
+      "first-hold": ["CLIENTS", "FANOUT"],
+      "containment": ["CLIENTS", "FANOUT"]
+    },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "private.*.notifications.legion.*.wake",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": {"first-hold": ["CLIENTS", "FANOUT"], "containment": ["CLIENTS", "FANOUT"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": {
+      "first-hold": ["CLIENTS", "FANOUT"],
+      "containment": ["CLIENTS", "FANOUT"]
+    },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "notifications.legion.*.input.v1.>",
     "writers": ["daemon"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["CLIENTS"], "containment": ["CLIENTS"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "JETSTREAM"}
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "envoy.intake.deliveries.>",
     "writers": ["intake-receiver"],
     "except": ["envoy.intake.deliveries.fence"],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["INTAKE"], "containment": ["INTAKE"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "STORE"}
+    "writer_accounts": { "first-hold": ["INTAKE"], "containment": ["INTAKE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },
   {
     "pattern": "envoy.intake.deliveries.fence",
     "writers": [],
     "except": [],
     "class": "no-crossing",
-    "writer_accounts": {"first-hold": [], "containment": []},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "STORE"}
+    "writer_accounts": { "first-hold": [], "containment": [] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },
   {
     "pattern": "$O.envoy_intake_bodies.>",
     "writers": ["intake-receiver"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": {"first-hold": ["INTAKE"], "containment": ["INTAKE"]},
-    "capture_account": {"first-hold": "JETSTREAM", "containment": "STORE"}
+    "writer_accounts": { "first-hold": ["INTAKE"], "containment": ["INTAKE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   }
 ]
