@@ -487,7 +487,7 @@ func (r *backlinkCountRelay) work(ctx context.Context, g *backlinkRelayGeneratio
 		case <-ctx.Done():
 			return
 		case <-g.connected:
-			if !r.scan(ctx, g) {
+			if false && !r.scan(ctx, g) {
 				return
 			}
 		case <-g.owed:
