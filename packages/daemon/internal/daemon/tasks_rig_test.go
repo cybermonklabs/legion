@@ -1223,10 +1223,12 @@ func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaima
 		case !ok:
 			r.passOver(c, prompt)
 		case want(step):
+			r.t.Logf("scratch-order: stepWhere(%q) takes %s's %s step %d of task %s, holding %d before it", what, c.token, step.phase, step.place, step.task, len(held))
 			r.queue = append(held, r.queue...)
 			r.take(c, prompt, step)
 			return c, step
 		default:
+			r.t.Logf("scratch-order: stepWhere(%q) holds %s's %s step %d of task %s", what, c.token, step.phase, step.place, step.task)
 			held = append(held, takenPrompt{agent: c, prompt: prompt})
 		}
 	}
