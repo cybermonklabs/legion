@@ -1034,30 +1034,29 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 }
 
 // settleAttestations settles the issue once a report, the owner's sign-off, or a fact of the engine
-// (the settle, EventSettle) wrote the issue's record. It runs rounds: each round is one whole pass of
-// the attestation settle (settlePass), then the owner's sign-off pass (settleSignOffs). It reaches a
-// fixpoint in at most one round more than the plan has tasks, and returns early when a round emits no
-// effect and makes no task done, every other write of a round coming with an effect. So no settle
-// ends where one more settle with nothing between would move a task: a task one round's moves made
-// finishable, rejoinable or releasable is settled in the same settle, and a sign-off's move, which
-// records the accepted step's head as the task's passed and joined head and can leave a task that
-// needs it with a join no longer current, is followed in the same settle by the pass that joins that
-// task again, since on a quiet issue no next fact would settle it. One round more than the tasks
-// suffices: a task stands signed off only where its acceptance row completed in this visit
-// (SignedOff), so only the first round's sign-off pass moves a task; a pass that moves a task on
-// lowers the count of tasks that run and wait for their attestation, which no round after the
-// first raises; and the pass after a pass that moves no task changes nothing (the copy's
-// SettleFixpoint.settle_bound). Where every task waits after the first round, its sign-off held the
-// one task it moved at the merge's gate, whose other tasks all wait and keep the gate shut, so the
-// next pass moves no task. Reaching the bound right after a round that changed something leaves a
-// fixpoint too.
+// (the settle, EventSettle) wrote the issue's record. It runs rounds: each round is the owner's
+// sign-off pass (settleSignOffs), then one whole pass of the attestation settle (settlePass). It
+// reaches a fixpoint in at most one round more than the plan has tasks, and returns early when a
+// round emits no effect and makes no task done, every other write of a round coming with an effect.
+// So no settle ends where one more settle with nothing between would move a task: a task one
+// round's moves made finishable, rejoinable or releasable is settled in the same settle, and a
+// sign-off's move, which records the accepted step's head as the task's passed and joined head and
+// can leave a task that needs it with a join no longer current, is followed in the same round by
+// the pass that joins that task again, since on a quiet issue no next fact would settle it. One
+// round more than the tasks suffices: a task stands signed off only where its acceptance row
+// completed in this visit (SignedOff), so only the first round's sign-off pass moves a task, and
+// the rounds are then the attestation settle's passes alone, from the stepping that sign-off pass
+// left; a pass that moves a task on lowers the count of tasks that run and wait for their
+// attestation, which no pass raises, and the pass after a pass that moves no task changes nothing
+// (the copy's SettleFixpoint.settle_bound). Reaching the bound right after a round that changed
+// something leaves a fixpoint too.
 func (st *stepping) settleAttestations() {
 	for range len(st.s.Tasks) + 1 {
 		// putTask clones the task list (step.go), so before keeps the round's input tasks, and the
 		// done counts are read only for a round that added no effect.
 		before, effects := st.s.Tasks, len(st.effects)
-		st.settlePass()
 		st.settleSignOffs()
+		st.settlePass()
 		if len(st.effects) == effects && doneTasks(st.s.Tasks) == doneTasks(before) {
 			return
 		}
