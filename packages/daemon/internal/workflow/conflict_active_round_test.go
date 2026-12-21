@@ -285,8 +285,9 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
 	engine := readsAfter(time.Minute)
 	engine.cfg.ReadMergeState = func(PullRequestKey) {}
+	reviewer := wakeTokenOf(t, key, claim.RoleReviewer)
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
-		Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead,
+		Claim: reviewer, Summary: "technical review finished", Commit: conflictHead,
 		HandoffRecord: "review-1", HandoffVersion: 1})
 	bound := 31 * time.Minute // The handoff at minute 1 gets 30 minutes.
 	if applied := heldReleaseDuePoints(t, pool, readsAfter(bound-time.Millisecond), key); len(applied) != 0 {
@@ -302,14 +303,15 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	if applied := heldReleaseDuePoints(t, pool, readsAfter(bound+time.Minute), key); len(applied) != 0 {
 		t.Fatalf("points after the expiry = %q, want none", applied)
 	}
-	if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Summary != "the wait for a merge-state answer expired" {
-		t.Fatalf("review-stuck notices after point delivery = %+v, want one at the deadline", got)
+	if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Summary != "the wait for a merge-state answer expired" ||
+		got[0].Role != claim.RoleReviewer || got[0].Phase != phase.Reviewing || got[0].Topic != "notifications.role."+string(reviewer) {
+		t.Fatalf("review-stuck notices after point delivery = %+v, want one expiry notice for %s in reviewing", got, reviewer)
 	}
-	if got := reviewerDecision(t, pool); got != nil && (got.DeferredStuck != nil || got.State != "") {
-		t.Fatalf("the deadline left a decision = %+v, want no deferral or verdict", got)
+	want := &record.ReviewDecision{Stuck: []string{"undecided@" + conflictHead}}
+	if got := reviewerDecision(t, pool); !reflect.DeepEqual(got, want) {
+		t.Errorf("decision after expiry = %+v, want only the deduplication mark %+v and no remaining wait", got, want.Stuck)
 	}
-	// A fresh answer on the same head settles the round again. It removes the
-	// conflict, not the reason already told: the reviewer still gave no verdict.
+	// A later answer removes the conflict, not the fact that the same missing verdict was told.
 	after := bound + 2*time.Minute
 	readAt := firstConflictRead.Add(after)
 	applyRefusingNothing(t, pool, readsAfter(after), intake.PullRequestMergeability{

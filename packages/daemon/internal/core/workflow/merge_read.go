@@ -58,7 +58,8 @@ func ReadPullRequestMergeState(s State, at core.Time, p PullRequestEvent) bool {
 		return false
 	}
 	var row Row
-	if roundStands(t) {
+	inRound := t.State == TaskRunning && roundStands(t)
+	if inRound {
 		row = rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
 	}
 	if settled && settlementRefreshesConflict(s, t, row, pr) {
@@ -67,7 +68,7 @@ func ReadPullRequestMergeState(s State, at core.Time, p PullRequestEvent) bool {
 	if !own && (!worksLinks(t) || !mergesInRound(pr, false)) {
 		return false
 	}
-	return technicalReadOwed(s, t, row, pr) || roundStands(t) && reviewedPullOwesRead(at, row, pr, own)
+	return technicalReadOwed(s, t, row, pr) || inRound && reviewedPullOwesRead(at, row, pr, own)
 }
 
 func changedReadHead(s State, p PullRequestEvent) bool {
@@ -157,7 +158,8 @@ func MergeComesNext(at, lastStep Phase) bool {
 func (st *stepping) readAfterReviewReport(task string) {
 	t, ok := taskOf(st.s.Tasks, task)
 	pr := st.s.PullRequest
-	if !ok || !roundStands(t) || st.s.OutOfWorkflow || pr.State != PullRequestOpen {
+	// A passed non-merging task can retain its last review place until its dependent attests it.
+	if !ok || t.State != TaskRunning || !roundStands(t) || st.s.OutOfWorkflow || pr.State != PullRequestOpen {
 		return
 	}
 	row := rowAt(st.s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
