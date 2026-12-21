@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // 20261221145941 sets completed_at on the rows that hold a commit or a record at the zero time. Its
@@ -103,25 +104,21 @@ func backfillBeside(t *testing.T, write string, during bool) {
 		done <- err
 	}()
 	if during {
-		deadline := time.Now().Add(60 * time.Second)
-		for {
+		// Wait, at testwait's pace, until the migration's backend waits on the writer's row lock. An
+		// apply that ends first stops the wait with no backend read as waiting.
+		waiting := testwait.Until(t, "the migration to wait on the writer's row", func() (int, bool) {
+			if len(done) > 0 {
+				return 0, true
+			}
 			var waiting int
 			if err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity
 				where datname = current_database() and query like '%phase_completed_at_backfill%' and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
 				t.Fatal(err)
 			}
-			if waiting > 0 {
-				break
-			}
-			select {
-			case err := <-done:
-				t.Fatalf("the migration ended (%v) before it waited on the writer's row", err)
-			default:
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the migration never waited on the writer's row")
-			}
-			time.Sleep(20 * time.Millisecond)
+			return waiting, waiting > 0
+		})
+		if waiting == 0 {
+			t.Fatalf("the migration ended (%v) before it waited on the writer's row", <-done)
 		}
 		if err := writer.Commit(ctx); err != nil {
 			t.Fatal(err)
