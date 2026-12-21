@@ -8,8 +8,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -130,5 +132,53 @@ func TestAStaleApprovalRestartsAJoinedReviewerUnlessItsWorkIsOnMain(t *testing.T
 					"reports of %v; want accepting and no start: the reviewer's report at headTwo decides its step, not GitHub's round", got, after, before, reported)
 			}
 		})
+	}
+}
+
+// A restart of a step of a group whose start waits for its agent leaves it in the agent queue: the
+// workflow core holds that start, and it starts when its agent is free. Tasks b,
+// `implementer:k`, and c, `implementer tester+reviewer:k`, run at their implementer's steps, and
+// z, a tester's, needs both. c's implementer passes: c enters its group at the tester, whose start
+// is owed, and its reviewer's step waits for k, which does b's step. The operator restarts the
+// reviewer: no start of the reviewer reaches k while k works b, and the reviewer's wait stays in
+// the queue the core loads. The control is the tester's restart, a member that runs: its start
+// is sent again.
+//
+// The fault it catches is the retry's engine-side restart of each unreported step of a group
+// (stepsToStart, then restart), which sends a waiting member's start beside its queue: two starts
+// of one agent.
+func TestARestartOfAJoinedStepThatWaitsForItsAgentLeavesItWaiting(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := waitEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "c", steps: []string{"implementer", "tester", plan.JoinMark + "reviewer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"b", "c"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "c")
+	taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
+	waits := func(when string) {
+		t.Helper()
+		s := committedCoreState(t, pool, engine, root.Key)
+		if !slices.ContainsFunc(s.AgentWaiters, func(w coreworkflow.AgentWaiter) bool { return w.Task == "c" && w.Place == 3 && w.Episode != 0 }) {
+			t.Fatalf("c's joined reviewer %s does not wait for k at its place 3 in the loaded state (waiters %+v)", when, s.AgentWaiters)
+		}
+	}
+	waits("after c's implementer")
+	reviewers := len(roleStartsOf(t, pool, root.Key, claim.RoleReviewer))
+	tester := newestStart(t, pool, root.Key, claim.RoleTester)
+
+	if result := applyFacts(t, pool, engine)("restart-reviewer", intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer}); result.Refusal != nil {
+		t.Logf("the reviewer's restart was refused: %+v", *result.Refusal)
+	}
+	if got := len(roleStartsOf(t, pool, root.Key, claim.RoleReviewer)); got != reviewers {
+		t.Fatalf("after the reviewer's restart its starts number %d, want %d: a step that waits for its agent starts when the agent is free, not beside its wait", got, reviewers)
+	}
+	waits("after the reviewer's restart")
+
+	applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: root.Key, Role: claim.RoleTester})
+	if again := newestStart(t, pool, root.Key, claim.RoleTester); again.Task == tester.Task {
+		t.Fatalf("control: after the tester's restart its newest start is the one c's entry sent (%q), want its start sent again with the restart's task", again.Task)
 	}
 }
