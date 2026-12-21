@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -227,6 +228,10 @@ func (startup *startupState) configureRuntime() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
+	// The broker-token verifier's two gauges (ciphertoken.RegisterGauges), on a Dispatch that takes
+	// broker tokens: the most distinct tokens whose broker answers were live at once, and the
+	// answers the verifier retains at most. A Dispatch with no broker writes no sample of either.
+	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 	built.Metrics = met
 	// The process's one ledger of each caller's database time: every access line the router and
 	// the API write charges its db_ms to the request's caller, counted by caller kind on met, and
