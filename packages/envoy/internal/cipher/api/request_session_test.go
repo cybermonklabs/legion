@@ -100,6 +100,15 @@ func TestRequestPendingNamesWhoseRequestIsWaiting(t *testing.T) {
 		refusal.SessionID == nil || *refusal.SessionID != "session-a" || !strings.Contains(refusal.Error, "this session's request") {
 		t.Fatalf("session A asking again for another lifetime = %d %s, want 409 REQUEST_PENDING calling %s this session's request", status, body, requestID)
 	}
+
+	a.session = ""
+	status, body = ts.askFor(t, a, 900, ownerProxyReason, "DEEL_API_KEY")
+	refusal = decode[wireSessionRefusal](t, body)
+	if status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.RequestID != requestID ||
+		refusal.SessionID == nil || *refusal.SessionID != "session-a" || refusal.SessionTitle != "the owner proxy" ||
+		refusal.Reason != ownerProxyReason || refusal.ThisSession || strings.Contains(refusal.Error, "this session's") {
+		t.Fatalf("ask with no caller session id = %d %s, want 409 REQUEST_PENDING naming session-a without claiming a match or mismatch", status, body)
+	}
 }
 
 // wireRequestRead is what GET /v1/requests/{id} answers of who made a request and for what.

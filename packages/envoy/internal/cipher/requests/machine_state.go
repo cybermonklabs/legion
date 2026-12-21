@@ -236,8 +236,9 @@ type SessionRefusal struct {
 	RequestID, SessionID string
 	// Reason is the reason the request's signed request object gave.
 	Reason string
-	// ThisSession reports a known match. If neither side names a session, the broker cannot tell.
-	ThisSession bool
+	// ThisSession reports a known match. If either id is unknown, the broker cannot tell.
+	ThisSession        bool
+	callerSessionKnown bool
 }
 
 func (e *SessionRefusal) Error() string { return e.Words("") }
@@ -258,7 +259,7 @@ func (e *SessionRefusal) Words(title string) string {
 	if e.ThisSession {
 		return words + fmt.Sprintf("; it is this session's request, made by %s for %q: ask again once it is decided", who, e.Reason)
 	}
-	if e.SessionID == "" {
+	if e.SessionID == "" || !e.callerSessionKnown {
 		return words + fmt.Sprintf("; it was made by %s for %q: ask again once it is decided", who, e.Reason)
 	}
 	return words + fmt.Sprintf("; it was made by %s for %q, and it is not this session's: ask again once it is decided", who, e.Reason)
@@ -1355,9 +1356,11 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		}
 		// The enrollment's session id takes precedence over an id sent in the request body.
 		owning := cmp.Or(enr.SessionID, kept.SessionID)
+		caller := cmp.Or(enr.SessionID, sessionID)
 		refused := &SessionRefusal{
 			RequestID: kept.ID, SessionID: owning, Reason: kept.Reason,
-			ThisSession: owning != "" && owning == cmp.Or(enr.SessionID, sessionID),
+			ThisSession:        owning != "" && owning == caller,
+			callerSessionKnown: caller != "",
 		}
 		if len(ended) == 0 {
 			return Request{}, refused

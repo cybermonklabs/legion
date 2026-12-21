@@ -210,7 +210,7 @@ type sessionRefusal struct {
 	SessionTitle string `json:"session_title,omitempty"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
-	// Whether the request belongs to the asking session.
+	// Whether the broker knows the session ids match; false also covers an unknown id.
 	ThisSession bool `json:"this_session"`
 }
 
