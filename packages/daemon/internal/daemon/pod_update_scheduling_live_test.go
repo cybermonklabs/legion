@@ -754,6 +754,7 @@ func (r *schedulingRig) finish() {
 		fmt.Printf("CLAIM-TIMES %s\n", encoded)
 	}
 	for _, row := range r.rounds {
+		r.fillRound(row)
 		encoded, _ := json.Marshal(row)
 		fmt.Printf("DECISION-TIMES %s\n", encoded)
 	}
@@ -787,6 +788,75 @@ func (r *schedulingRig) finish() {
 	for _, failure := range failed {
 		r.t.Error(failure)
 	}
+}
+
+// fillRound gives row, once observation ends, what its round did over the whole run: every
+// decision line of the round, every completion of its issue's replacement, and, as a hold, each
+// replacement operation of the round that a later decision of the round follows, so the report
+// judges a decision made while that replacement was in flight as one that crossed it. The
+// deadline checks of each case read the lines at their own moment; a decision after them, such as
+// one after a replacement call failed, is in the row all the same.
+//
+// The hold starts at the operation's first runtime replacement call, which follows the operation's
+// own decision: the operation line's startedAt precedes that decision, and the report reads times
+// to the millisecond, so a hold from startedAt would cross the decision that made it. An operation
+// that made no call replaced nothing, and holds nothing. The hold ends where the issue stopped
+// being held for that replacement: the operation line's completedAt, or, where its record stood
+// past it, the completedAt of the last finish of the issue's standing records before the round's
+// next decision. A hold that ends after the round's bound is its last hold cleared, from which the
+// report counts the decision deadline.
+func (r *schedulingRig) fillRound(row map[string]any) {
+	round, issue := row["round"].(string), row["issue"].(string)
+	decisions := r.logLines(schedulingDecisionLog, round)
+	row["decisions"] = decisions
+	r.recordCompletions(row)
+	var decided []time.Time
+	for _, line := range decisions {
+		if at, ok := schedulingLineTime(line, "decidedAt"); ok {
+			decided = append(decided, at)
+		}
+	}
+	slices.SortFunc(decided, time.Time.Compare)
+	holds, _ := row["holds"].([]map[string]any)
+	bound, _ := row["effectiveBound"].(time.Time)
+	calls := r.replacementCalls(issue)
+	var finishes []map[string]any
+	for _, line := range r.logLines(schedulingFinishLog, "") {
+		if line["issue"] == issue {
+			finishes = append(finishes, line)
+		}
+	}
+	for _, line := range r.logLines(schedulingOperationLog, round) {
+		started, a := schedulingLineTime(line, "startedAt")
+		completed, b := schedulingLineTime(line, "completedAt")
+		next := slices.IndexFunc(decided, completed.Before)
+		if !a || !b || next < 0 {
+			continue
+		}
+		var first time.Time
+		for _, call := range calls {
+			if !call.Started.Before(started) && !call.Started.After(completed) && (first.IsZero() || call.Started.Before(first)) {
+				first = call.Started
+			}
+		}
+		if first.IsZero() {
+			continue
+		}
+		end := completed
+		for _, finish := range finishes {
+			from, c := schedulingLineTime(finish, "startedAt")
+			to, d := schedulingLineTime(finish, "completedAt")
+			if c && d && !from.Before(completed) && to.Before(decided[next]) && to.After(end) {
+				end = to
+			}
+		}
+		holds = append(holds, map[string]any{"kind": "replacement-operation", "startedAt": first, "endedAt": end,
+			"evidence": fmt.Sprintf("operation %v: its first runtime replacement call, to its operation line's completedAt or the last finish of its standing record before the next decision", line["operation"])})
+		if cleared, _ := row["lastHoldClearedAt"].(time.Time); end.After(bound) && end.After(cleared) {
+			row["lastHoldClearedAt"] = end
+		}
+	}
+	row["holds"] = holds
 }
 
 // assertPod checks the API server, not the stub or the fake runtime, for the pod's gVisor class.

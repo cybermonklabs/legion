@@ -74,19 +74,20 @@ Each `rounds` element contains:
 - `holds`, always an array.
   An empty array is explicit evidence that no applicable preserved hold stood, not missing evidence.
   Each hold names `kind`, `startedAt`, `endedAt` (null while standing) and a source `evidence` description or path.
+  The fixture records as a hold each replacement operation of the round that a later decision of the round follows, from the operation's first runtime replacement call to its operation line's `completedAt` or, where its record stood past it, to the end of the last finish of the issue's standing records before the round's next decision, so a decision made while that replacement was in flight crosses it.
 
-- `dueAtBound: true` when the selected round reaches its effective bound unheld.
+- `dueAtBound: true` when the selected round is not over at its effective bound: it reaches that bound unheld, or a recorded hold, such as its own replacement in flight, holds it there.
   `lastHoldClearedAt` optionally records the last fixed hold clearing after that bound.
   The decision deadline is the later of those two times plus two minutes, not a new grace period.
 
 - `onlyUnansweredHold: true` when an independent snapshot establishes that only an unanswered role keeps the round before its bound.
   A decision before that bound fails.
 
-- `endedBeforeBound: true` for an answered, settled round decided before its bound, or `endedGone: true` for a round whose pod is confirmed gone.
+- `endedBeforeBound: true` for an answered, settled round decided before its bound and not decided again after it, or `endedGone: true` for a round whose pod is confirmed gone.
 
-- `decisions`, an array carrying `decidedAt` and `effectiveBound` from the decision log.
+- `decisions`, an array carrying `decidedAt` and `effectiveBound` from the decision log: every decision line of the round, read once observation ends.
 
-- `completions`, an array of completion observations with `at` and their evidence.
+- `completions`, an array of completion observations with `at` and their evidence: every runtime replacement call of the issue that ended without an error.
   Completion time has no two-minute limit.
 
 - `launches`, an array with `at`, claim/session identity and evidence, including every observed launch into the pod after its effective bound.

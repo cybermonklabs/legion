@@ -92,6 +92,7 @@ The wrapper holds P's actual replacement call after that decision, without takin
 Its test barrier ignores the call's one-minute cancellation deadline, but respects the fixture's lifetime.
 On release it delegates with the original context, which may already have expired.
 The eventual replacement may therefore be a later ordinary scheduling retry, not the first call.
+Where it is, P's round is decided again after its bound, so its report row names it `dueAtBound` rather than `endedBeforeBound`, with its held replacement operation as a hold, and a decision while that replacement was in flight fails the report.
 The driver requires the in-flight replacement record to remain standing and exactly one runtime call while the barrier stands.
 `ReadAct` is not blocked or hidden, so recovery that incorrectly forgets an active operation is detected.
 

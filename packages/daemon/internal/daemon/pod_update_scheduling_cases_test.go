@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,9 +26,8 @@ func schedulingEntered(b *schedulingBarrier) bool {
 // firstCall is the start of the issue's first runtime replacement call since opened.
 func (r *schedulingRig) firstCall(issue string, opened time.Time) (time.Time, bool) {
 	var first time.Time
-	for _, call := range r.calls(issue) {
-		if (call.Method == "ReplacePod" || call.Method == "ReplaceIssuePod") && !call.Started.Before(opened) &&
-			(first.IsZero() || call.Started.Before(first)) {
+	for _, call := range r.replacementCalls(issue) {
+		if !call.Started.Before(opened) && (first.IsZero() || call.Started.Before(first)) {
 			first = call.Started
 		}
 	}
@@ -305,6 +305,15 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 		return false
 	})
 	r.checkDurations(p, qb.Add(schedulingLimit))
+	// P's held call outlives its own deadline, so where it fails, P's round is decided again after
+	// its bound: the round was not over at its bound, and its in-flight replacement held it
+	// (finish records that operation as a hold).
+	for _, line := range r.logLines(schedulingDecisionLog, pr) {
+		if at, ok := schedulingLineTime(line, "decidedAt"); ok && at.After(pb) {
+			delete(pRow, "endedBeforeBound")
+			pRow["dueAtBound"] = true
+		}
+	}
 	r.finish()
 }
 
@@ -518,14 +527,7 @@ func (r *schedulingRig) failOnce(name, detail string) {
 }
 func (r *schedulingRig) completed(row map[string]any) bool {
 	issue := row["issue"].(string)
-	var completions []map[string]any
-	for _, call := range r.calls(issue) {
-		if !call.Ended.IsZero() && call.Error == "" {
-			completions = append(completions, map[string]any{"at": call.Ended, "startedAt": call.Started})
-		}
-	}
-	row["completions"] = completions
-	if len(completions) == 0 {
+	if r.recordCompletions(row) == 0 {
 		return false
 	}
 	for _, c := range r.group(issue) {
@@ -535,6 +537,27 @@ func (r *schedulingRig) completed(row map[string]any) bool {
 	}
 	pod, read := r.rt.real.IssuePod(issue)
 	return read && "pod:"+pod != row["round"]
+}
+
+// recordCompletions sets row's completions to every replacement call of its issue that ended
+// without an error, and answers how many there are. A read of an act replaces nothing, so it is no
+// completion.
+func (r *schedulingRig) recordCompletions(row map[string]any) int {
+	var completions []map[string]any
+	for _, call := range r.replacementCalls(row["issue"].(string)) {
+		if !call.Ended.IsZero() && call.Error == "" {
+			completions = append(completions, map[string]any{"at": call.Ended, "startedAt": call.Started})
+		}
+	}
+	row["completions"] = completions
+	return len(completions)
+}
+
+// replacementCalls is every runtime call that replaces the issue's pod, by process or by issue.
+func (r *schedulingRig) replacementCalls(issue string) []schedulingCall {
+	return slices.DeleteFunc(r.calls(issue), func(call schedulingCall) bool {
+		return call.Method != "ReplacePod" && call.Method != "ReplaceIssuePod"
+	})
 }
 func (r *schedulingRig) checkUnanswered(line map[string]any, token claim.Token) {
 	rows, ok := line["unanswered"].([]any)
