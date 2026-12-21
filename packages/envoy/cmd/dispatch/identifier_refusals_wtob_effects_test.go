@@ -38,6 +38,8 @@ var identifierWToBListedMembers = []identifierWToBListedMember{
 	{Entry: "WB-17", Table: "events", Member: "payload.rank_revision"},
 	{Entry: "WB-19", Table: "artifact_versions", Member: "renderer_version"},
 	{Entry: "WB-19", Table: "text_trees", Member: "version"},
+	{Entry: "WB-34", Table: "events", Member: "payload.rank_order"},
+	{Entry: "WB-35", Table: "events", Member: "payload.visibility"},
 }
 
 const (
@@ -3390,12 +3392,14 @@ func wtobWB15Observation(*identifierWToBObservationCase, *identifierWToBRules) e
 
 // wtobFxStamped is a member B's issues (and for rank_revision its projects) carry that W's lack,
 // with the values the entry permits: value judges the member's value where event is the events
-// row or the envelope's event that carries it, nil for an object of an answer.
+// row or the envelope's event that carries it, nil for an object of an answer. holder names the
+// side whose copy carries the member in a failure, B where it is empty: a member only W's copy
+// carries is judged on the two sides swapped (wtobFxSwapped).
 type wtobFxStamped struct {
-	entry, member, want string
-	value               func(event map[string]any, v any) bool
-	object              func(obj map[string]any) bool
-	event               func(kind string) bool
+	entry, member, want, holder string
+	value                       func(event map[string]any, v any) bool
+	object                      func(obj map[string]any) bool
+	event                       func(kind string) bool
 }
 
 var (
@@ -3419,7 +3423,11 @@ var (
 )
 
 func (s wtobFxStamped) invalid(v any) error {
-	return fmt.Errorf("B's %s is %v, where the entry permits only %s", s.member, v, s.want)
+	holder := s.holder
+	if holder == "" {
+		holder = "B"
+	}
+	return fmt.Errorf("%s's %s is %v, where the entry permits only %s", holder, s.member, v, s.want)
 }
 
 // cutObject is a rule at an object that B's copy carries the member on and W's lacks.

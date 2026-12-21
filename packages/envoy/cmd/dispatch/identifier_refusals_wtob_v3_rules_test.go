@@ -24,6 +24,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-27", wtobV3TestWB27)
 	t.Run("WB-29", wtobV3TestWB29)
 	t.Run("WB-33", wtobV3TestWB33)
+	t.Run("WB-34-35", wtobV3TestWB34WB35)
 }
 
 func wtobV3TestWB9d(t *testing.T) {
@@ -445,4 +446,60 @@ func wtobV3TestWB33(t *testing.T) {
 	} {
 		wtobFxExpect(t, name, false, wtobFxAnswers(compareWToB, c, wtobWB33Answer))
 	}
+}
+
+func wtobV3TestWB34WB35(t *testing.T) {
+	const w, b = `{"key":"IDRF","name":"Seed","rank_order":"priority_first"}`, `{"key":"IDRF","name":"Seed","rank_revision":0,"visibility":"public"}`
+	effects := func(kind, wPayload, bPayload string) identifierWToBCase {
+		row := func(payload string) r4TableRow {
+			var p map[string]any
+			if err := json.Unmarshal([]byte(payload), &p); err != nil {
+				t.Fatal(err)
+			}
+			return wtobFxRow("id=2", "added", nil, map[string]any{"id": wtobFxNum(2), "type": kind, "payload": p})
+		}
+		subject := "notifications.dispatch.project.IDRF." + kind
+		side := func(win identifierTimeWindow, payload string) *identifierRequestEffectDelta {
+			note := wtobFxOutboxNote(1, 2, subject, subject, fmt.Sprintf(`{"id":2,"type":%q,"payload":%s,"notify":true}`, kind, payload))
+			return wtobFxDelta(win, map[string][]r4TableRow{"events": {row(payload)}}, map[string][]map[string]any{"nats": {note}}, nil)
+		}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/architecture-title/reference-head", Answer: "window:reference-issue",
+			W: wtobFxNeutral(side(wtobFxLWin, wPayload), nil), B: wtobFxNeutral(side(wtobFxRWin, bPayload), nil)}
+	}
+	all := []wtobFxBuilder{wtobWB17Answer, wtobWB34Answer, wtobWB35Answer}
+	recorded := effects("project.created", w, b)
+	wtobFxExpect(t, "the recorded project.created row and its notification", true, wtobFxEffects(compareWToB, recorded, all...))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, all...))
+	wtobFxExpect(t, "no WB-34", false, wtobFxEffects(compareWToB, recorded, wtobWB17Answer, wtobWB35Answer))
+	wtobFxExpect(t, "no WB-35", false, wtobFxEffects(compareWToB, recorded, wtobWB17Answer, wtobWB34Answer))
+	for name, c := range map[string]identifierWToBCase{
+		"another visibility":             effects("project.created", w, `{"key":"IDRF","name":"Seed","rank_revision":0,"visibility":"private"}`),
+		"another rank_order on W":        effects("project.created", `{"key":"IDRF","name":"Seed","rank_order":"board_rank_alone"}`, b),
+		"rank_order present on B":        effects("project.created", w, `{"key":"IDRF","name":"Seed","rank_order":"one_board_order","rank_revision":0,"visibility":"public"}`),
+		"visibility present on W":        effects("project.created", `{"key":"IDRF","name":"Seed","rank_order":"priority_first","visibility":"private"}`, b),
+		"the members on project.updated": effects("project.updated", w, b),
+	} {
+		wtobFxExpect(t, name, false, wtobFxEffects(compareWToB, c, all...))
+	}
+
+	observed := func(kind string, wPayload, bPayload map[string]any) identifierWToBObservationCase {
+		row := func(p map[string]any) r4TableRow {
+			return r4TableRow{Key: "id=2", Columns: map[string]any{"id": wtobFxNum(2), "type": kind, "payload": p}}
+		}
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/architecture-title/delivery-live",
+			W: r4Observation{Tables: map[string][]r4TableRow{"events": {row(wPayload)}}}, B: r4Observation{Tables: map[string][]r4TableRow{"events": {row(bPayload)}}}}
+	}
+	both := func(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+		if err := wtobWB34Observation(c, out); err != nil {
+			return err
+		}
+		return wtobWB35Observation(c, out)
+	}
+	wPayload := map[string]any{"key": "IDRF", "rank_order": "priority_first"}
+	bPayload := map[string]any{"key": "IDRF", "visibility": "public"}
+	wtobFxExpect(t, "an R4 events row's project.created", true, wtobFxR4(compareWToB, observed("project.created", wPayload, bPayload), both))
+	wtobFxExpect(t, "an R4 events row's project.created in B-to-H", false, wtobFxR4(compareBToH, observed("project.created", wPayload, bPayload), both))
+	wtobFxExpect(t, "an R4 events row's other visibility", false,
+		wtobFxR4(compareWToB, observed("project.created", wPayload, map[string]any{"key": "IDRF", "visibility": "private"}), both))
+	wtobFxExpect(t, "an R4 events row of another type", false, wtobFxR4(compareWToB, observed("issue.created", wPayload, bPayload), both))
 }

@@ -626,6 +626,83 @@ func wtobWB33KeyRow(at string, refusal []byte) identifierWToBPathRule {
 
 func wtobWB33Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
+// ---- WB-34: B's project.created payload carries no rank_order ----
+
+// wtobFxProjectCreated reports whether event is a project.created, the one event type WB-34 and
+// WB-35 judge.
+func wtobFxProjectCreated(event map[string]any) bool {
+	return event != nil && wtobFxText(event["type"]) == "project.created"
+}
+
+// wtobFxProjectRankOrder is the rank_order W's project.created payload carries and B's lacks, since
+// 889f903887 (#7693) took Project.RankOrder out of B's model (model/model.go:543 at W): census 21
+// and the runs after it recorded W's value priority_first alone.
+var wtobFxProjectRankOrder = wtobFxStamped{
+	entry: "WB-34", member: "rank_order", want: `"priority_first" on a project.created`, holder: "W",
+	value:  func(event map[string]any, v any) bool { return v == "priority_first" && wtobFxProjectCreated(event) },
+	object: func(map[string]any) bool { return false },
+	event:  func(kind string) bool { return kind == "project.created" },
+}
+
+// wtobFxSwapped is paths judged on the two sides swapped, so a member only W's copy carries is
+// judged as wtobFxStamped judges one only B's carries.
+func wtobFxSwapped(paths []identifierWToBPathRule) []identifierWToBPathRule {
+	out := make([]identifierWToBPathRule, 0, len(paths))
+	for _, p := range paths {
+		unwrap := p.Rule.UnwrapBody
+		p.Rule.UnwrapBody = func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+			r, l, done, err := unwrap(right, left, cfg, res)
+			return l, r, done, err
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// wtobWB34Answer permits W's rank_order priority_first in the payload of a project.created, in its
+// events row and its notification's copy, where B's payload of the same event lacks the member.
+func wtobWB34Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	swapped := *c
+	swapped.W, swapped.B = c.B, c.W
+	var rules identifierWToBRules
+	err := wtobFxProjectRankOrder.answer(&swapped, &rules)
+	out.Paths = append(out.Paths, wtobFxSwapped(rules.Paths)...)
+	return err
+}
+
+// wtobWB34Observation permits the same at an R4 observation's own events rows.
+func wtobWB34Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	swapped := *c
+	swapped.W, swapped.B = c.B, c.W
+	var rules identifierWToBRules
+	err := wtobFxProjectRankOrder.observation(&swapped, &rules)
+	out.Paths = append(out.Paths, wtobFxSwapped(rules.Paths)...)
+	return err
+}
+
+// ---- WB-35: B's project.created payload carries the project's visibility ----
+
+// wtobFxProjectVisibility is the visibility B writes beside the project in a project.created's
+// payload (ProjectCreatedPayload, model/model.go:588-590 at B, 055ea8883d, #10058), where W's
+// payload is the project alone: census 21 and the runs after it recorded public alone.
+var wtobFxProjectVisibility = wtobFxStamped{
+	entry: "WB-35", member: "visibility", want: `"public" on a project.created`,
+	value:  func(event map[string]any, v any) bool { return v == "public" && wtobFxProjectCreated(event) },
+	object: func(map[string]any) bool { return false },
+	event:  func(kind string) bool { return kind == "project.created" },
+}
+
+// wtobWB35Answer permits B's visibility public in the payload of a project.created, in its events
+// row and its notification's copy, where W's payload of the same event lacks the member.
+func wtobWB35Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	return wtobFxProjectVisibility.answer(c, out)
+}
+
+// wtobWB35Observation permits the same at an R4 observation's own events rows.
+func wtobWB35Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return wtobFxProjectVisibility.observation(c, out)
+}
+
 // identifierRedactedKey is key as a failure names it: a key holding a CR by its length alone.
 func identifierRedactedKey(key string) string {
 	if strings.ContainsRune(key, '\r') {
