@@ -129,15 +129,31 @@ function cardEventID(text: string): string | undefined {
   return undefined;
 }
 
+/** `writtenCardIdentity` of each object it read, `null` where it names none. Oh My Pi rewrites a
+ *  written entry in place only for its content (images, reasoning, shaken regions), never its type
+ *  or details, while it reads an older entry's details back from its session store on each access,
+ *  parsing the entry's whole record: on a long session, each walk of the cards read every card's
+ *  record again. */
+const cardIdentities = new WeakMap<object, LedgerIdentity | null>();
+
 /**
  * The frame an `envoy-message` card shows, or names in a failure notice, read from a message the
  * host wrote or the `custom_message` entry it wrote it as: the identity its `details` carry (the
  * frame's `ledgerIdentity`, which the extension puts there), else the event id its rendered
- * text names. Undefined for anything else, the extension's own notices included.
+ * text names. Undefined for anything else, the extension's own notices included. Read once per
+ * object.
  */
 export function writtenCardIdentity(message: unknown): LedgerIdentity | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if (stringField(message, "customType") !== ENVOY_MESSAGE) return undefined;
+  const known = cardIdentities.get(message);
+  if (known !== undefined) return known ?? undefined;
+  const identity = readCardIdentity(message);
+  cardIdentities.set(message, identity ?? null);
+  return identity;
+}
+
+function readCardIdentity(message: object): LedgerIdentity | undefined {
   const details: unknown = "details" in message ? message.details : undefined;
   if (typeof details === "object" && details !== null) {
     const eventID = stringField(details, "event_id");
