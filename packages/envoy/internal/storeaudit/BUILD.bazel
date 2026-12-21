@@ -86,6 +86,7 @@ go_test(
     # The hub runs Linux release binaries of nats-server, so Bazel skips the test on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",

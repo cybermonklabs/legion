@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/storesites"
 )
@@ -378,12 +379,31 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 			time.Sleep(10 * time.Second)
 			driven = append(driven, fmt.Sprintf("reconnect: %d connections dropped", n))
 		case "role-routed-outbox":
-			driven = append(driven, "role-routed-outbox: "+roleRoutedComment(t, s))
+			driven = append(driven, "role-routed-outbox: "+c.claimRole(t, acc)+", "+roleRoutedComment(t, s))
 		default:
 			t.Errorf("the register names the event %s of %s, which the rig has no driver for", event.Name, event.Process)
 		}
 	}
 	return driven
+}
+
+// auditRole is the role the driven comment mentions.
+const auditRole = "reviewer"
+
+// claimRole puts, as acc's admin, a claim of auditRole held by a session no listener serves, so
+// the outbox's routing of the mention reads the role's claim and then its holder's session record
+// (roles.Buckets.Holder). It publishes to the bucket's subject, which sends no JetStream API
+// request the run's sources would count; where the account holds no role bucket, nothing answers.
+func (c *cluster) claimRole(t *testing.T, acc *runAccount) string {
+	t.Helper()
+	conn := c.admin(t, acc, 0)
+	defer conn.Close()
+	claim := fmt.Sprintf(`{"holder_session_id":"storeaudit-holder","claimed_at":%d}`, time.Now().UnixMilli())
+	ack, err := conn.Request("$KV."+bus.RoleClaimBucket+"."+auditRole, []byte(claim), 10*time.Second)
+	if err != nil {
+		return fmt.Sprintf("no claim of %s: %v", auditRole, err)
+	}
+	return fmt.Sprintf("claimed %s: %s", auditRole, ack.Data)
 }
 
 // roleRoutedComment posts, through Dispatch's API as a person, an issue's comment that mentions a
@@ -419,7 +439,7 @@ func roleRoutedComment(t *testing.T, s *started) string {
 		t.Errorf("create the issue a role is mentioned on: %d %s", status, body)
 		return strings.Join(out, ", ")
 	}
-	status, body = send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", `{"body":"@role:reviewer please read this."}`)
+	status, body = send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", `{"body":"@role:`+auditRole+` please read this."}`)
 	out = append(out, fmt.Sprintf("comment %d", status))
 	if status != http.StatusCreated && status != http.StatusOK {
 		t.Errorf("post the role-routed comment: %d %s", status, body)

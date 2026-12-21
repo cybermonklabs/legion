@@ -73,12 +73,13 @@ func judgeNoWrites(t *testing.T, res *result) {
 	}
 }
 
-// opensOf are p's sites of use open of a store it needs under run.
+// opensOf are p's sites of use open of a store it needs under run that can send a read: a site
+// whose every verb writes is reached only by a write, which a run with the variable must not send.
 func opensOf(list storesites.List, p string, run storesites.Settings) []storesites.SiteKey {
 	needed := neededStores(list, p, run)
 	var keys []storesites.SiteKey
 	for _, site := range list.Sites {
-		if !slices.Contains(needed, site.Store) {
+		if !slices.Contains(needed, site.Store) || !slices.ContainsFunc(site.Verbs, func(v storesites.Verb) bool { return !v.Write() }) {
 			continue
 		}
 		if slices.ContainsFunc(site.Reached, func(r storesites.Reach) bool {

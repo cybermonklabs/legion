@@ -120,10 +120,12 @@ func calleeName(call string) string {
 	return call[strings.LastIndexByte(call, '.')+1:]
 }
 
-// attribute finds each record's site in the register: the first frame, outward from the callee,
-// whose package and function hold a site of the record's store whose callee the frame's line
-// calls, with the ordinal of that call among the function's calls of that callee, read from the
-// function's syntax alone. It answers each site found.
+// attribute finds each record's sites in the register: each frame, outward from the callee, whose
+// package and function hold a site of the record's store whose callee the frame's line calls,
+// with the ordinal of that call among the function's calls of that callee, read from the
+// function's syntax alone. A request reaches each such site on its stack: the register lists a
+// call that leads to a request in the function that makes it, at each level. It answers each site
+// found.
 func attribute(t *testing.T, list storesites.List, p storesites.Process, records []siteRecord) map[storesites.SiteKey]bool {
 	t.Helper()
 	mainPackage := modulePath + "/cmd/listener"
@@ -164,7 +166,6 @@ func attribute(t *testing.T, list storesites.List, p storesites.Process, records
 			}
 			if found != nil {
 				reached[found.SiteKey] = true
-				break
 			}
 		}
 	}
