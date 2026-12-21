@@ -785,12 +785,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		statusAfter = &status
 	}
 	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	statusRights, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
+	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	var labelController bool
 	if input.Labels != nil {
-		if err := refuseLegionLabelRemoval(ctx, tx, call.writer, before.Key, before.Project, before.Labels, labels, true); err != nil {
+		labelController, err = checkLegionLabelRemoval(ctx, tx, call.writer, before.Key, before.Project, before.Labels, labels, statusAuthority.controller)
+		if err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -998,6 +1000,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+	if !reopenNeedsController && (statusAuthority.controller || labelController) {
+		matched, err := lockProjectStatusControllerMatch(ctx, tx, call.writer, before.Project)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if !matched {
+			if labelController {
+				return issueWriteResult{}, legionLabelRefusal(key)
+			}
+			return issueWriteResult{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the writer no longer holds the project's controller role.", key, before.Status))
+		}
+	}
 	// A move between equal neighbours writes its run's new ranks first, with the issue's own update
 	// after them: the transaction takes its id here, in the write phase, and holds none through the
 	// document work, the advice and the link read above.
@@ -1143,7 +1157,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	payload.P0Role = p0Role
-	payload.StatusRights = statusRights
+	payload.StatusRights = statusAuthority.marked
+	if statusAuthority.controller {
+		payload.StatusRole = "controller"
+	}
 	// The marked status write's UUID goes on this payload alone, which only the write's own issue
 	// event below carries: every other event the write appends builds a payload of its own.
 	payload.WriteID = call.writeID

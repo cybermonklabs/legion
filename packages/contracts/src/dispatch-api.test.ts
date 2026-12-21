@@ -374,6 +374,16 @@ test("only a true status authority mark survives the issue event decoder", () =>
   );
 });
 
+test("only controller survives the status role event decoder", () => {
+  expect(IssueEventPayloadSchema.parse({ status: "todo", status_role: "controller" })).toEqual({
+    status: "todo",
+    status_role: "controller",
+  });
+  expect(
+    IssueEventPayloadSchema.parse({ status: "todo", status_role: "architect" }).status_role
+  ).toBe(undefined);
+});
+
 test("reads the proven mark of an actor and of its act's session, only as true", () => {
   const session = {
     kind: "session",
