@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1006,7 +1006,7 @@
+   const retirement = retirementOf(readiness);
+   if (readiness.admission.state === "refused" && retirement === undefined) return { kind: "ended" };
+   const node = readinessNode(readiness);
+-  if (node === undefined) return { kind: retirement === undefined ? "ended" : "unreadable" };
++  if (node === undefined) return { kind: retirement === undefined ? "waiting" : "unreadable" };
+   if (retirement === "unknown") return { kind: "unreadable" };
+   if (!ownerRead) return { kind: "waiting" };
+   const served = servedAskOfBlock(

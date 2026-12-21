@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1513,7 +1513,6 @@
+   // undo whatever the reader has scrolled since.
+   useLayoutEffect(() => {
+     const turn = theirTurn.current;
+-    if (placed && turn !== undefined) holdTheirTurn.current(turn);
+   }, [placed]);
+   // A thread that falls back stands alone for good, with no drawing pass to place it: it lets the
+   // column go once it is done opening, and a document that comes back before then leaves the

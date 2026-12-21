@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1349,7 +1349,6 @@
+   );
+   // A failed document builds nothing, though a decision's fall-back waits for its readiness.
+   const builds =
+-    !retired &&
+     !unreadable &&
+     !fallsBack &&
+     !failed &&

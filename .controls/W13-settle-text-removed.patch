@@ -1,0 +1,10 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-judge.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-judge.ts
+@@ -1413,7 +1413,6 @@
+     `The full-frame delay control delays \`${fixed.delayControl.event}\` by one frame and must fail ${fixed.delayControl.kind}; the positive control draws ${fixed.positiveControl.kind} one frame late in the one pair of each ${report.seeded.oneIn} that seed ${report.seeded.seed} chooses, and must fail it.`,
+     `Launch ${launch.id} at ${launch.ref}: ${launch.jobs} Jobs of ${launch.rounds} rounds, ${PAIRING_KEYS.map((pairing) => `${launch.pairs[pairing]} ${pairing}`).join(", ")} pairs.`,
+     'Each pair counts as its state\'s cell of the scoring table (`inbox-open-press.md`, "Scoring each pair") says. Each count is later / not later (of them earlier) / excluded, then the pairs that fail the kind or make the run no pass, and the pairs toward the caps.',
+-    `The ${SETTLE_BOUND_MS / 1_000} s settle bound (\`SETTLE_BOUND_MS\`) is the instrument's limit, not a deadline on the product, and it holds both builds alike: base/base shows how often two base pages miss it, and the judge compares rates, never one pair's time. A pair that misses it counts as later on the build that missed it: the record reads the bound for both pages together, so a candidate/base pair that misses it counts as later for the candidate, and a base/base pair that misses it leaves the count and is listed as unavailable.`,
+     "",
+     "## Pair states",
+     "",
