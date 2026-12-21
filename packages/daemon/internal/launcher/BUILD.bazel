@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "launcher",
@@ -145,10 +144,17 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":launcher"],
-    env = {"LEGION_TEST_LAUNCHER_SANDBOX": "1"},  # keep
+    # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
+    # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
+    # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
+    # the socket's own; the runner's HOME is short (and outside the sandbox, which this target
+    # runs without, it is writable).
+    env_inherit = ["HOME"],  # keep
     race = "on",  # keep
-    services = ["postgres"],  # keep
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "no-sandbox",
+        "requires-network",
         "requires-userns",
         "x86_64",
     ],  # keep
@@ -157,7 +163,6 @@ go_test(
     # //bazel/postgres, so no leg installs one. The pod's watchman's test runs the watchman the
     # worker image pins, first on PATH, as the launcher finds it in a pod.
     tools = [
-        "jj",
         "postgresql_server",
         "watchman",
     ],  # keep
@@ -207,8 +212,10 @@ go_test(
     }),
 )
 
-# The source walk cannot run under the race detector (//go:build !race). Its Go command
-# reads the launcher's import closure, without the race tests' fixtures or user namespaces.
+# The one test the race build cannot run (//go:build !race), in a build without the race detector.
+# Its own tags: launcher_test's, and resources:memory: its processes held 3,169 MB at once (run
+# 50601219288's test-x86_64 (10), its leg's `ci-leg: machine` line at 08:31:23Z), with a tenth
+# more (INFRA-6469).
 # keep
 go_test_part(
     name = "launcher_norace_test",
@@ -217,22 +224,12 @@ go_test_part(
         "-test.run",
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
-    data = [":launcher_go_srcs"],
     deadline = 900,
-    env = {},
-    services = [],
     tags = [
+        "no-sandbox",
+        "requires-network",
+        "requires-userns",
         "resources:memory:3500",
         "x86_64",
     ],
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-go_srcs(
-    name = "launcher_go_srcs",
-    deps = [":launcher"],
 )

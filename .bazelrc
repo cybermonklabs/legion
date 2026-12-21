@@ -42,7 +42,7 @@ test --test_env=LEGION_GH_PATH
 # puts it there; without one a Go test finds no $HOME at all (os.UserCacheDir, testcontainers).
 # The runner's own HOME is no answer: the sandbox mounts it read-only. A unit whose tests need the
 # runner's HOME passes --test_env=HOME on its own command line; a target that runs outside the
-# sandbox and needs it whoever runs it inherits it (env_inherit).
+# sandbox and needs it whoever runs it inherits it (env_inherit, as the launcher's tests do).
 test --test_env=HOME=
 # Every test runs under bazel/sh/test-path.sh, which takes each directory of mise shims off that
 # PATH before the test starts: under the HOME above, from below the output base, a shim refuses the
@@ -112,9 +112,12 @@ test:ci --test_timeout=60,300,900,4200
 # --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
 # servers a job starts reach no test from here: the test macros add them to the env_inherit of an
 # external test that starts no servers of its own alone (bazel/go/services.bzl#JOB_URLS), so a
-# test whose result may be reused reads none. The tests that run uv, Claude Code or Codex
-# declare the tools in Bazel (bazel/tools/defs.bzl), which supplies their pinned paths.
-# A test that inherits Oh My Pi gets the pinned path from its leg's prepare step.
+# test whose result may be reused reads none. Nor do the paths of the pinned Oh My Pi and uv
+# (LEGION_TEST_OMP, LEGION_TEST_UV): each install action puts the pinned bytes at a path that names
+# them (the archive's digest, or the pinned release), and only the targets that run the tool
+# inherit its variable, so a raise of one pin re-keys its readers alone. Claude Code and Codex are
+# declared tools of the tests that run them (bazel/tools/defs.bzl), which set LEGION_TEST_CLAUDE
+# and LEGION_TEST_CODEX to the pinned binary, so no leg installs either and no test inherits them.
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
 # Actual runner executable/shared-library bytes, and the identities of the job's own container.

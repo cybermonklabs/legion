@@ -28,11 +28,12 @@ Extends docs/solutions/testing/a-struct-that-gains-a-slice-field-stops-being-com
 - **A helper that parses a fixture fails the test on a shape it does not know.** Returning zero
   values for an unexpected shape lets an assertion read nothing.
 - **Run the callers your environment skips before you push.** The launcher's PID-namespace tests
-  (`namespace_test.go`) use `unshare --map-current-user --pid --fork --mount-proc --kill-child`.
-  They skip where unprivileged namespaces are unavailable and fail instead under `GITHUB_ACTIONS`.
-  Run `go test -run TestPIDOneLauncher ./internal/launcher/` from `packages/daemon` on a machine
-  where `unshare --map-current-user --pid --fork --mount-proc true` succeeds. Disable the PID 1
-  cleanup in a control run and confirm the tests fail.
+  (`namespace_test.go`) need `sudo -n unshare --pid …`. They call `t.Skipf` without it and
+  `t.Fatalf` under `GITHUB_ACTIONS`, so a pod run is green and CI is their first run. In a pod,
+  put a `sudo` shim first on `PATH`. The shim drops `-n` and the `--setuid`/`--setgid` pairs,
+  then runs `unshare -r` with the rest. Run
+  `PATH=<shim dir>:$PATH go test -run TestPIDOneLauncher ./internal/launcher/`. Then disable the
+  PID-1 cleanup by mutation once, and see the tests fail, so you know they assert.
 
 ## Evidence
 

@@ -412,27 +412,6 @@ func TestARemovalOfADirectoryStillBeingWrittenInNamesTheErrorItMet(t *testing.T)
 	}
 }
 
-// removalFixtureDir uses the launcher test's private tmpfs when available. These fixtures
-// need a filesystem that can list both orders and build a deep tree through directory
-// descriptors; the sandbox's default temporary directory need not support either.
-func removalFixtureDir(t *testing.T) string {
-	t.Helper()
-	base := os.Getenv(namespaceScratchEnv)
-	if base == "" {
-		return t.TempDir()
-	}
-	dir, err := os.MkdirTemp(base, "lg-remove-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("remove %s: %v", dir, err)
-		}
-	})
-	return dir
-}
-
 // Among the names of one directory a subdirectory still being written in is no more the answer
 // than it is within one: an entry holding such a subdirectory beside a name whose removal fails
 // for a reason of its own is answered with that reason, whichever of the two the directory lists
@@ -455,7 +434,7 @@ func TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling(t *testing.T
 		{"filling listed last", false},
 	} {
 		t.Run(order.name, func(t *testing.T) {
-			dir := removalFixtureDir(t)
+			dir := t.TempDir()
 			held, err := os.Open(dir)
 			if err != nil {
 				t.Fatal(err)
@@ -671,7 +650,7 @@ func TestARemovalThatFailsDeepInATreeAnswersABoundedError(t *testing.T) {
 	const depth = 1000
 	const errorBytes = 512
 	name := strings.Repeat("d", 100)
-	held, err := os.Open(removalFixtureDir(t))
+	held, err := os.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,10 +24,6 @@ With a long test name and a socket under it, or under a directory made from it (
   The once-per-binary directories a package's `TestMain` owns (the build directories of `internal/daemon`, `internal/stream` and `internal/runtime/tmux`, the jj configuration directory of `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon module;
   the sign-in secret directory of `internal/cipher/config`, the overlay directory of the exec rows' hooked `agent-secrets` build in `cmd/cipher` (`exec_wait_test.go`), the certificate directory of `infra/seed/main_test.go`, the counted build directory of `internal/dispatch/pmdoc/counted_work_test.go` and the untouched initdb data directory of `internal/cipher/store/storetest/main_test.go` in the envoy module) bind no socket, so they need no byte budget, and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a removal in that `TestMain`.
 
-- The launcher tests also need paths that stay visible when a role replaces `/tmp` and `/dev/shm`.
-  Their Bazel test puts those fixtures on a short path in its own mount namespace; it does not
-  need the runner's home directory.
-
 - A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test that must unset one calls the module's `fixtureenv.Unset`, which goes through `t.Setenv`, never a bare `os.Setenv` or `os.Unsetenv`.
   `t.Setenv` puts back what the process held when the test ends, and Go refuses it in a parallel test or under a parallel parent, while a parallel test runs only beside other parallel tests, so no test can read a value another test changed.
   A bare call has neither fence.

@@ -94,9 +94,9 @@ textcheck_go_list_test do. Bazel compiles a job's own Go tests with its own Go S
 family, and a test that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh)
 reads none either: its GOCACHE and GOMODCACHE are its own, under `$TEST_TMPDIR`. The
 test-x86_64 legs' tests of the plugin pack and of Envoy's shell harnesses read none:
-daemon_plugin_pack_test runs Oh My Pi, `bun pm pack` and tar, and its host go reads no module; the
-harnesses' harness_test targets hold no go_test, and those whose harness names go put a stand-in go
-on PATH.
+daemon_plugin_pack_test runs the declared Oh My Pi, Bun and jq, and tar, in the sandbox, and no go;
+the harnesses' harness_test targets hold no go_test, and those whose harness names go put a
+stand-in go on PATH.
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
@@ -686,9 +686,9 @@ ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
 
 ## The go-envoy-infra fill, and the hash in its key
 
-The test legs restore go-envoy-infra for the infra module's tests that build with the host go: `//packages/envoy/infra:go_vet_darwin` in the arm64 legs, and `host_pulumilive_test`'s build of the provider in the x86_64 legs, which compiles the module's Pulumi SDKs.
+The test legs restore go-envoy-infra for the infra module's tests that build with the host go: `//packages/envoy/infra:go_vet_darwin` in the arm64 legs, and `host_pulumilive_test`'s build of an SDK consumer in the x86_64 legs (`TestLiveGoConsumersCanUseTheSDK`), which compiles the Pulumi SDK.
 `ci-caches.yaml`'s envoy-infra fill builds that vet on arm64 and the module's test binaries on x86_64.
-Without the entry a host-go build of the same provider (`plugin_schema`'s, which Bazel builds now) compiled the SDKs from nothing and passed its 900 s timeout in run 49317923722.
+Without the entry a host-go build of the provider (`plugin_schema`'s, which Bazel builds now, as it builds the live tests' plugin) compiled the SDKs from nothing and passed its 900 s timeout in run 49317923722.
 The key is the fill's and `release-envoy-infra.yaml`'s, and the same chmod comes first.
 Only a leg whose part holds one of those two tests restores it (`ci-leg.sh restores`).
 
@@ -710,7 +710,8 @@ module-file hash), and runs only after a fill.
 
 Each leg builds what that runner's readers build with the host go, compiled and not run (.github/scripts/go-envoy-infra-fill-build.sh).
 On ubuntu-24.04 it runs release-envoy-infra.yaml's vet with the live-test tags and compiles the test binaries of that workflow's plain `go test ./...`, without running them.
-The test-x86_64 leg whose part holds host_pulumilive_test reads that entry for it: its pulumitest.Plugin builds the provider with the host go and links what the fill's test binaries compiled (`-ldflags -X` changes only the link).
+The test-x86_64 leg whose part holds host_pulumilive_test reads that entry for it. The live tests run the provider plugin Bazel built (`pulumi-resource-envoy-infra-live`), and only `TestLiveGoConsumersCanUseTheSDK` runs the host go: its `go build` of a program on the SDK the plugin generates compiles the Pulumi SDK packages that the fill's test binaries compiled.
+In scratch run 50465558881 (ubuntu-24.04, the leg's go-daemon and go-envoy-test restores, the plugin and test binary built in caches of their own) that test took 4.8 s with the entry and 31.9 s without it, and the restore took 29 s, so leaving the restore out of the leg saves nothing.
 Without the entry, run 49317923722's `test-x86_64 (2)` compiled the Pulumi SDKs from nothing (7.3 GB at the leg's lowest memory), and plugin_schema's host-go build of the same provider passed its 900 s timeout; plugin_schema now reads a provider Bazel built.
 On ubuntu-24.04-arm the leg runs the darwin vet as `//packages/envoy/infra:go_vet_darwin` runs it, and the test-arm64 leg whose part holds that vet reads that entry for it.
 The fill makes no other build, because no host go reads one.
@@ -946,13 +947,16 @@ The job's services are not passed: a test that reads one is
 re-keyed each leg's cacheable tests, which read none of them, at each change of their image.
 No hash of `.github/ci-tools.yaml`, `.github/ci-images.yaml` or `.bazelrc` is a test input either:
 Bazel keys what an option line changes in a test's action, a tool a test runs from the runner is in
-`LEGION_RUNNER_TOOLS` or a declared tool (uv, Claude Code and Codex among them,
-`bazel/tools/defs.bzl`).
-The prepare step gives a test that inherits `LEGION_TEST_OMP` a path to its pinned Oh My Pi binary.
-The leg installs the Docker provider plugin only if its selection declares
-`ENVOY_INFRA_DOCKER_PLUGIN`. Neither is on PATH, so neither changes the runner's tool identity.
-A tool on PATH still installs in every leg that runs a test: a leg without it would hash it as
-missing and re-key every test of the leg.
+`LEGION_RUNNER_TOOLS` or a declared tool (Claude Code and Codex among them, `bazel/tools/defs.bzl`),
+and the pinned Oh My Pi and uv are installed at a path that names the pinned bytes, which only the
+targets that run them inherit (`LEGION_TEST_OMP`, `LEGION_TEST_UV`). Since neither is on PATH, the
+runner's identity is the same in a leg that installs one and a leg that does not, so a test leg
+installs each only where a test of its part, or a rule that test's data reaches (a timed service
+test inherits its service's environment), declares the variable (`.github/scripts/ci-leg.sh`
+restores, from the selection's `env_inherit`; Oh My Pi in the prepare step of a test-x86_64 leg,
+from Bazel's declared repository of it), and so the docker provider plugin
+(`ENVOY_INFRA_DOCKER_PLUGIN`). A tool on PATH still installs in every leg that runs a test: a leg
+without it would hash it as missing and re-key every test of the leg.
 Postgres read-back remains a separate check of the requested settings.
 The values are explicit `test:ci --test_env` entries in the frozen runtime rc file, which the
 ordinary invocation verifies and reads; a target must not override them with `env_inherit`.

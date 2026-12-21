@@ -93,14 +93,13 @@ func skipOutsideCI(t *testing.T, format string, args ...any) {
 	t.Skipf(format, args...)
 }
 
-const namespaceScratchEnv = "LEGION_TEST_LAUNCHER_SCRATCH"
-
 // namespaceScratch is a directory for a test whose role mounts its own /tmp over the container's:
 // a layout kept under /tmp would be hidden from role-init the moment it binds the role's own
 // temporary directory there, so the scratch sits outside it. A non-empty socket is the path,
 // relative to the directory, of a socket a generation binds or a role connects to under it. The
-// directory must also fit the unix socket path limit, using the private short mount the
-// Bazel test prepares (enterNamespaceScratch) or a plain go test's HOME.
+// directory then comes from testtmp.Dir, with room for that path, and one made under HOME instead
+// takes testtmp's two-byte prefix and is held to the length a unix socket path holds
+// (testtmp.MaxSocketPath).
 func namespaceScratch(t *testing.T, socket string) string {
 	t.Helper()
 	dir, prefix := "", "legion-launcher-"
@@ -113,9 +112,6 @@ func namespaceScratch(t *testing.T, socket string) string {
 		return dir
 	}
 	home := os.Getenv("HOME")
-	if scratch := os.Getenv(namespaceScratchEnv); scratch != "" {
-		home = scratch
-	}
 	if home == "" {
 		skipOutsideCI(t, "no directory outside /tmp for the role's layout: TMPDIR is under /tmp and HOME is unset")
 	}

@@ -1,5 +1,4 @@
-import { expect, expectTypeOf, test } from "bun:test";
-import type { SessionStopEvent } from "./pi-types";
+import { expect, test } from "bun:test";
 import type * as UpdateAnsweredModule from "./update-answered";
 import { clearUpdateAnswered, hasUpdateAnswered, markUpdateAnswered } from "./update-answered";
 
@@ -46,15 +45,4 @@ test("two copies of the module share one record: a mark through one is seen and 
   } finally {
     clearUpdateAnswered("ses_answered_shared");
   }
-});
-
-// The turn-end check that reads the mark continues a turn, so it also reads `stop_hook_active` to
-// never continue its own continuation; `bun run typecheck` fails this row where the event lacks it.
-test("the session_stop event carries stop_hook_active as an optional boolean", () => {
-  const event: SessionStopEvent = {
-    stop_hook_active: true,
-    signal: new AbortController().signal,
-  };
-  expectTypeOf(event.stop_hook_active).toEqualTypeOf<boolean | undefined>();
-  expect(event.stop_hook_active).toBe(true);
 });

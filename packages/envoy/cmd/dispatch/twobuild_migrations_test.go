@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -294,5 +295,67 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		if want := appliedTextRefusal(file.release, pgmigrate.Checksum(file.edited)); !strings.Contains(output, want) {
 			t.Errorf("control: release N's refusal does not say %q:\n%s", want, output)
 		}
+	}
+}
+
+// The seed counts display trees through their parent, not through tables retention can drop.
+// Its required tables still have to grow, regardless of what happened to the display trees.
+func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T) {
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("connect to the census fixture: %v", err)
+	}
+	defer conn.Close(context.Background())
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatalf("census fixture %q: %v", sql, err)
+		}
+	}
+	exec(`
+		create table public.text_trees (version int) partition by range (version);
+		create table public.text_trees_legacy partition of public.text_trees for values from (minvalue) to (11);
+		create table public.text_trees_v11 partition of public.text_trees for values from (11) to (12);
+		create table public.text_trees_v12 partition of public.text_trees for values from (12) to (13);
+		create table public.text_trees_v11_cache (id int);
+		insert into public.text_trees values (10), (11), (12), (12);
+		insert into public.text_trees_v11_cache values (1);
+	`)
+	checkCensus := func(wantTrees int64) {
+		t.Helper()
+		want := map[string]int64{"text_trees": wantTrees, "text_trees_v11_cache": 1}
+		if got := tableRowCounts(t, conn); !maps.Equal(got, want) {
+			t.Fatalf("census = %v, want %v", got, want)
+		}
+	}
+	checkCensus(4)
+	exec(`alter table public.text_trees detach partition public.text_trees_legacy concurrently`)
+	exec(`alter table public.text_trees detach partition public.text_trees_v11 concurrently`)
+	checkCensus(2) // The retired tables still exist but are no longer part of the parent.
+	exec(`drop table public.text_trees_legacy, public.text_trees_v11`)
+	checkCensus(2)
+
+	for _, seeded := range seededTables {
+		exec("create table " + pgx.Identifier{"public", seeded.table}.Sanitize() + " (id int)")
+	}
+	exec(`insert into public.people values (1)`)
+	before := tableRowCounts(t, conn)
+	for _, seeded := range seededTables {
+		if seeded.table != "people" && seeded.table != "events" {
+			exec("insert into " + pgx.Identifier{"public", seeded.table}.Sanitize() + " values (1)")
+		}
+	}
+	exec(`drop table public.events`)
+	want := []string{
+		"people (the test's person, whom the earlier build records at its first request (header identity))",
+		"events (every write, the change of an issue's status (PATCH /api/v1/issues/{key}) among them)",
+	}
+	if got := seededTablesWithoutGrowth(before, tableRowCounts(t, conn)); !slices.Equal(got, want) {
+		t.Fatalf("missing or unchanged required tables = %q, want %q", got, want)
+	}
+	exec(`insert into public.people values (2); create table public.events (id int); insert into public.events values (1)`)
+	if got := seededTablesWithoutGrowth(before, tableRowCounts(t, conn)); len(got) > 0 {
+		t.Fatalf("all required tables grew, but the seed would refuse %q", got)
 	}
 }

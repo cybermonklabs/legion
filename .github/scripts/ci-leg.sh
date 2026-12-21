@@ -57,10 +57,14 @@
 #             dispatch-build-cache, the entry's
 #             fact; docker, the entry's fact that the part holds a requires-docker test or that
 #             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
-#             its canary first (ci.yaml); and docker-plugin=true where the entry's env_inherit
-#             (the variables the part's tests and the rules their data reaches declare) contains
-#             ENVOY_INFRA_DOCKER_PLUGIN. The plugin is not on PATH, so this setup does not change
-#             LEGION_RUNNER_TOOLS. A leg number the manifest does not hold
+#             its canary first (ci.yaml); and, for each tool an install step of ci.yaml puts at a
+#             path its tests read from a variable and puts on no PATH (so the runner's identity,
+#             LEGION_RUNNER_TOOLS, is the same with it or without it), <tool>=true where the entry's
+#             env_inherit (the variables the part's tests, and the rules their data reaches,
+#             declare) holds that variable, else <tool>=false: uv (LEGION_TEST_UV) and
+#             docker-plugin (ENVOY_INFRA_DOCKER_PLUGIN), so a leg installs only what its tests read
+#             (Claude Code and Codex are declared tools of the tests that run them,
+#             bazel/tools/defs.bzl, which no leg installs). A leg number the manifest does not hold
 #             fails here, first, as validate says. It runs no Bazel command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
@@ -1176,12 +1180,12 @@ fast_only() {
   [ "$(field route)" = pull_request ]
 }
 
-# The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as
+# What CI restores or installs at a path a test reads from a variable rather than from PATH.
 # <restores output>=<the variable its tests declare in env_inherit>.
-VARIABLE_TOOLS=(docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
+VARIABLE_RESTORES=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN worker-tar-cache=LEGION_WORKER_TAR_CACHE)
 
 cmd_restores() {
-  local empty=false whole=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
+  local empty=false whole=false infra=false darwin_vet=false label pair output variable wanted name restores=()
   # A part with no label skips the leg's setup, unless its entry says docker: then the leg sets up
   # to run the test Docker's canary, its one step of a test, and its empty part runs no test.
   [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
@@ -1210,13 +1214,13 @@ cmd_restores() {
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
-  for pair in "${VARIABLE_TOOLS[@]}"; do
-    tool=${pair%%=*} variable=${pair#*=} wanted=false
+  for pair in "${VARIABLE_RESTORES[@]}"; do
+    output=${pair%%=*} variable=${pair#*=} wanted=false
     for name in "${inherited[@]}"; do
       [ "$name" != "$variable" ] || wanted=true
     done
-    echo "$tool=$wanted" >> "$GITHUB_OUTPUT"
-    tools+=("$tool=$wanted")
+    echo "$output=$wanted" >> "$GITHUB_OUTPUT"
+    restores+=("$output=$wanted")
   done
   echo "docker=$docker" >> "$GITHUB_OUTPUT"
   if [ "$empty" = true ]; then
@@ -1224,7 +1228,7 @@ cmd_restores() {
   elif [ "${#labels[@]}" -eq 0 ]; then
     echo "ci-leg: $job leg $leg: an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty host-go=$whole buildx=$whole go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
+  echo "ci-leg: $job leg $leg: empty=$empty host-go=$whole buildx=$whole go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${restores[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.

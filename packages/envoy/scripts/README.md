@@ -244,12 +244,18 @@ post-settle answer cannot pass.
   many list answers. Every `old` and `both` row must be listed until the read's completed
   `cache warm-up` line, a delivered row never goes back, and the list is exactly the bucket after
   it.
-- `interrupt`: on a 41,000-record session bucket, stops NATS the moment the read of the new bucket
+- `interrupt`: on a 21,000-record session bucket, stops NATS the moment the read of the new bucket
   begins (its `bucket was recreated; its cache is re-read` line), either with `SIGSTOP` until the
   scan times out (or the watcher ends) and then `SIGCONT`, or with `SIGKILL` and a restart
   (`--interrupt-by stop|restart`, both by default). Nothing may be removed until a later read,
   which the listener starts itself, completes and sweeps; the verdict names which incomplete
-  outcome the log shows.
+  outcome the log shows. The bucket is three times what NATS sends before the listener
+  acknowledges more (2 MB, about 6,700 of these records), so the scan cannot end on what arrived
+  before the stop. The `SIGSTOP` mode starts `listener-quick-reread`, a test build of the listener
+  whose session registry ends a read that delivers nothing for 2 s as timed out and reads the
+  bucket again 500 ms later (`-X main.sessionScanIdleBuild=2s -X main.sessionRereadDelayBuild=500ms`),
+  in place of the production 10 s and 5 s, so the phase fits its 20 s before the next tick on a slow
+  machine.
 - `recreate-live`: recreates the session bucket under a running listener before the next possible
   self-health tick, so the tick cannot be what reads it, in two shapes: an old stream shorter than
   the new one, and one longer (the old bucket's records written three times). The old bucket has a
@@ -303,11 +309,13 @@ Each shard claims its own NATS loopback address; shard 1 uses the listener base 
 default), and shard 2 uses the next port, or the preceding port when the base is 65535. A direct
 script invocation still runs all selected scenarios.
 
-`--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
+`--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener, `listener-quick-reread` and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
 Without it the script builds each with the host `go` into `<out>/bin`.
 With it, the script refuses, before it creates or removes anything, an `--out` that shares a tree with that directory: the same directory, one inside the other, or either reached through a link to the other.
 `e2e-refill.test.sh` (`e2e_refill_test`) checks each of those refusals, and that disjoint directories pass, with stand-in programs and no NATS or listener.
-`--listener-bin` and `--natsd-bin` run other builds, such as a listener with a planted fault.
+`--listener-bin` and `--natsd-bin` run other builds, such as a listener with a planted fault. A
+listener given with `--listener-bin` also runs the `SIGSTOP` mode of `interrupt`, at that build's
+own waits (a 10 s scan idle timeout and a 5 s wait to read again in a production build).
 The listener must log `self-health monitor started` after arming its monitor; an older binary that
 does not emit it cannot supply the tick bound and the run fails.
 A natsd given with `--natsd-bin` must honor `-a` and `-p`:
@@ -2044,57 +2052,43 @@ shards.
 
 ## Measuring search on a copy of the corpus
 
-Three scripts measure a change to Dispatch search against the real corpus rather than a seeded
-one. The copy is production data: it stays on the machine that restored it.
+Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
+Start the Job with the command in [The copy run](../../../scripts/search-measure/README.md#the-copy-run).
+The copy stays in the Job.
 
-`corpus-copy.sh` restores the newest nightly dump into a Postgres container of its own and prints
-its `DATABASE_URL`. The bucket the dumps land in is the deployment's, so it is a required input:
+`corpus-copy.sh` restores the nightly evaluation export only in that Job as the evaluation account.
+For its own tests, it can also restore a local directory that holds a dump of a seeded database.
+It prints the restored database's `DATABASE_URL`.
 
-```bash
-DISPATCH_BACKUP_BUCKET=<bucket> packages/envoy/scripts/corpus-copy.sh
+Run `search-smoke.sh` inside the same Job with `--no-snippets`.
+For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
+The flag omits snippets and delete marks, so the Job's output carries no item text.
+If the server fails to start, the flag makes the script report the server log's path and line count instead of its contents.
+Without the flag, the script prints up to 60 characters of each snippet or the delete mark.
+
+The script starts `envoy-dispatch` from its checkout unless you pass `--binary`.
+The server uses a temporary `HOME`, a made-up agent token, a trusted identity header and no NATS.
+The server migrates its database at startup. Give it only a disposable database.
+
+In the build's `scripts` list, use an entry like this:
+
+```json
+{
+  "path": "packages/envoy/scripts/search-smoke.sh",
+  "args": ["--queries", "packages/envoy/scripts/search-smoke-queries.txt", "--binary", "{binary}", "--no-snippets"],
+  "starts_server": true
+}
 ```
 
-It downloads the dump under `DISPATCH_CORPUS_DIR` (default `$TMPDIR` or `/tmp`) and deletes it once
-it is restored, whether or not the restore succeeded. `DISPATCH_CORPUS_CONTAINER` (default
-`dispatch-corpus-pg`), `DISPATCH_CORPUS_PORT` (default `55433`, on `127.0.0.1`) and
-`DISPATCH_CORPUS_DATABASE` (default `dispatch_corpus`) name the copy. Run again while the container
-runs with compression off and holds the database, it prints the URL and restores nothing;
-`docker rm -f -v <container>` deletes the copy and its data volume.
-A stopped corpus container created without `pg_textsearch.compress_segments=off` is not started.
-A running one is refused before the download where its server reports `pg_textsearch.compress_segments`
-as anything but `off`, answers that read with an error, which the refusal prints, or does not answer it.
-Choose another `DISPATCH_CORPUS_CONTAINER` and port to restore a new copy without deleting the old one.
-`corpus-copy.test.sh` checks each of these paths with stand-in storage and Docker commands.
-CI runs it as `//packages/envoy/scripts:corpus_copy_test`.
-
-`corpus-copy.sh` restores the dump with `restore-dispatch-dump.sh <dump-file> [database-name]`,
-which restores one dump on any server: into a database of its own on the server
-`DISPATCH_ADMIN_URL` names (default: `dispatch-pg`'s), after which it prints that database's
-`DATABASE_URL`. The printed URL leaves out any password `DISPATCH_ADMIN_URL` carries, which its
-operator already holds, and keeps the default's fixed dev password `dispatch`.
-
-`search-smoke.sh` prints what a searcher sees for each query in a file
-(`search-smoke-queries.txt` is one): it starts `envoy-dispatch` against the copy, built from this
-checkout or named with `--binary`, and prints each answer as one line of totals, a `took_ms` line,
-and one `pos kind owner id snippet` line per hit. Two builds' runs diff, which is the before and
-after of a ranking change. The server runs with a throwaway `HOME`, a made-up agent token and a
-trusted identity header, so it reads no operator configuration and holds no credential, and with
-NATS off. It migrates the database it is given, as every start does, so point it only at a copy.
-
-```bash
-DATABASE_URL=<copy> packages/envoy/scripts/search-smoke.sh \
-  --queries packages/envoy/scripts/search-smoke-queries.txt [--binary <envoy-dispatch>] [--limit 20] [--offset 0]
-```
-
-`search-latency-compare.sh` compares a base checkout (usually `main`) with this one on the same
-copy: it runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
+To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
+to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
+The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
+It runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
 every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
 base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
 never a fixed number of milliseconds.
 
-```bash
-DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
-```
+See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
 
 ## Measuring the card on a fixed set of questions
 
@@ -2374,12 +2368,12 @@ holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have pa
 test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
 the target starts its own servers first (`bazel/go/services.bzl`).
 
-`//packages/envoy/cmd/dispatch` holds five. `dispatch_twobuild_previous_test` (this tree beside the
-pinned previous release), `dispatch_twobuild_same_test` (this tree beside its own build),
-`dispatch_twobuild_first_rollout_gate_test` (the owner lock gate's boot row beside the pinned
-first-rollout release) and `dispatch_basebuild_test` (`TestNoReadReachesTheDecisionsDocument`
-beside the pinned base release, which `--base-build` links as `$TMPDIR/base-dispatch`) hold every
-build, run in the sandbox with a Postgres server of their own, and are cacheable.
+`//packages/envoy/cmd/dispatch` holds four. `dispatch_twobuild_previous_test` pairs this tree with
+the pinned previous release and includes the protocol-0 refusal rows against the pinned
+first-rollout build. It, `dispatch_twobuild_same_test` (this tree beside its own build) and
+`dispatch_basebuild_test` (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release,
+which `--base-build` links as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with
+a Postgres server of their own, and are cacheable.
 `dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
 the one a release dispatch names) and runs in the schedule and the release route. The two builders
 (`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
@@ -3039,31 +3033,30 @@ CI never runs it: the test skips while `DISPATCH_SESSION_TITLES_SCALE_URL` is un
 ## going-smoke.sh
 
 Proves, on a booted server, that the real `envoy-dispatch` binary answers a question over HTTP and
-streams it. It builds `./cmd/dispatch`, starts the fake chat-completions model it serves itself,
-boots the binary against `DATABASE_URL` with `DISPATCH_ANSWERER=endpoint` pointed at that model,
-reads `GET /api/v1/going/capability` and refuses anything but `{"model_configured":true}`, seeds a
-project and an issue whose own text is worth citing through the API as the identity header's
-person, asks a question of that issue over `POST /api/v1/going/requests` and prints the run's id
-and `ends_at`, then prints every frame of `GET /api/v1/going/requests/{id}/stream` as
+streams it. It builds `./cmd/dispatch`, starts the fake Anthropic Messages model it serves itself,
+boots the binary against `DATABASE_URL` with the command bar's model group
+(`DISPATCH_COMMAND_BAR_MODEL_*`) pointed at that model, reads `GET /api/v1/going/capability` and
+refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"}}`,
+seeds a project and an issue whose own text is worth citing through the API as the identity
+header's person, asks a question of that issue over `POST /api/v1/going/requests` and prints the
+run's id and `ends_at`, then prints every frame of `GET /api/v1/going/requests/{id}/stream` as
 `<elapsed ms> <event> <data>` as it arrives, so two builds' runs diff, with the first `text`
 frame's arrival on a line of its own. It ends `going-smoke: OK` only when the stream carried at
 least one `text` frame, exactly one `item` frame naming the seeded issue and exactly one terminal
 frame, and the first `text` frame arrived before the stream ended; any refusal names what was
-missing and prints the server's and the model's logs. It needs `curl`, `jq`, `python3`, `openssl`
-and `psql`, and names the one it cannot find.
+missing and prints the server's and the model's logs. It needs `curl`, `jq`, `python3` and `psql`,
+and names the one it cannot find.
 
-No cloud model is called: the model is a fake the script starts. It serves TLS, because
-`DISPATCH_CHAT_ENDPOINT` is an absolute https URL with a host and no query or fragment
-(`cmd/dispatch/answerer.go`, `chatEndpoint`), so the run makes a self-signed certificate for
-`127.0.0.1` with the IP in a subject alternative name, serves it from a small `python3` server and
-hands the binary `SSL_CERT_FILE`, which Go's `crypto/x509` reads — no setting of Dispatch's own is
-bent to admit a plain-http endpoint. The fake answers a streamed completion that links the seeded
-issue by the href the server gave it, in several frames with a pause between them, and refuses any
-call that does not present the bearer `DISPATCH_CHAT_TOKEN_FILE` holds, so a run that reports OK is
-one whose token file reached the call. The server runs with a throwaway `HOME`, a made-up agent
-token and a trusted identity header, so it reads no operator configuration and holds no credential,
-and with NATS off. `DATABASE_URL` names the Postgres server rather than one database: the run makes
-a database of its own on it, which the binary migrates as every start does, and drops it at the end.
+No cloud model is called: the model is a fake the script starts. It serves plain HTTP on
+`127.0.0.1`, which the group's endpoint takes for a loopback host. The fake answers a streamed
+message that links the seeded issue by the href the server gave it, in several deltas with a
+pause between them, and refuses any call that does not present the key
+`DISPATCH_COMMAND_BAR_MODEL_KEY_FILE` holds, or that asks for reasoning, so a run that reports OK
+is one whose key file reached the call and whose card asked for none. The server runs with a
+throwaway `HOME`, a made-up agent token and a trusted identity header, so it reads no operator
+configuration and holds no credential, and with NATS off. `DATABASE_URL` names the Postgres server
+rather than one database: the run makes a database of its own on it, which the binary migrates as
+every start does, and drops it at the end.
 
 ```bash
 legion-testpg ensure
@@ -3077,13 +3070,13 @@ Options:
 - `--model-status <code>` — answer every call to the fake model with that status instead of a
   completion. `--model-status 401` is one negative control: the stream carries
   `error ANSWER_FAILED` and nothing else, and the run exits 1 naming the frames it did not get.
-- `--no-model` — boot the server with `DISPATCH_ANSWERER` unset and no `DISPATCH_CHAT_*` setting.
-  That is the other negative control: the capability route answers `{"model_configured":false}`
-  and the run exits 1 naming it.
+- `--no-model` — boot the server with no `DISPATCH_COMMAND_BAR_MODEL_*` setting. That is the
+  other negative control: the capability route answers that no model is configured and the run
+  exits 1 naming it.
 
-No CI job runs this one, and none should: it builds the binary, boots a server, serves TLS and
-reads an answer as it streams, which takes a machine with a Postgres server and the better part of
-a minute, and what it proves is that a reader gets an answer on a real deployment's own path — a
-thing a person reads rather than a status a job reports. Run it by hand, or as the role proving a
-change to `going/`, to the answerer settings in `cmd/dispatch`, or to the three `going` routes, and
+No CI job runs this one, and none should: it builds the binary, boots a server and reads an answer
+as it streams, which takes a machine with a Postgres server and the better part of a minute, and
+what it proves is that a reader gets an answer on a real deployment's own path — a thing a person
+reads rather than a status a job reports. Run it by hand, or as the role proving a change to
+`going/`, to the command bar's model group in `cmd/dispatch`, or to the three `going` routes, and
 paste its output: the frame lines are the evidence.

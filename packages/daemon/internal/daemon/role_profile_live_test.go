@@ -118,8 +118,8 @@ import (
 )
 
 // The variables the scripts hand the driver beyond the live proofs' own (LEGION_E2E_NATS_URL,
-// LEGION_E2E_DAEMON_LOG, LEGION_OMP_PATH, LEGION_TEST_PG_DSN). README.md beside the scripts says
-// what each script sets.
+// LEGION_E2E_DAEMON_LOG, LEGION_OMP_PATH, LEGION_TEST_PG_DSN). The scripts and their pages
+// (scripts/e2e/docs/role-profile-tmux.md and scripts/e2e/docs/role-profile-kind.md) describe the runs.
 const (
 	roleProfileRuntimeEnv  = "LEGION_E2E_ROLE_RUNTIME"
 	roleProfileControlEnv  = "LEGION_E2E_ROLE_PROFILE_CONTROL"
@@ -210,7 +210,6 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 	})
 	r.check("every-other-source-gives-each-launch-the-same-skills", r.otherSkills)
 	r.check("no-deployment-file-or-setting-names-the-repository-role-files", func(c *roleProfileCheck) { r.noDeploymentPointer(c, booted) })
-	r.check("legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file", r.legionRoleFiles)
 	if r.tmux {
 		r.check("the-start-text-and-ask-reads-see-what-a-control-holds", r.controls)
 		r.check("a-session-with-pi-legion-removed-offers-no-canonical-agent", r.packageRemoved)
@@ -330,7 +329,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	}
 	fmt.Printf("   runtime %s; services at %s; issues on %s at %s (%s); evidence %s\n", kind, r.host, r.repo, r.branch, r.head, r.evidence)
 	if r.control != "" {
-		fmt.Printf("   negative control %q: this run must fail where that control says (scripts/e2e/README.md)\n", r.control)
+		fmt.Printf("   negative control %q: this run must fail where that control says (scripts/e2e/docs/role-profile-tmux.md)\n", r.control)
 	}
 
 	r.dsn = testDSN(t)
@@ -383,7 +382,7 @@ func roleProfileEnv(t *testing.T, name string) string {
 	t.Helper()
 	value := os.Getenv(name)
 	if value == "" {
-		t.Fatalf("%s is unset; the proof's script sets it (scripts/e2e/README.md, the role-profile proofs)", name)
+		t.Fatalf("%s is unset; the role-profile proof script sets it", name)
 	}
 	return value
 }

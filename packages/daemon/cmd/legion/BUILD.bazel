@@ -301,29 +301,23 @@ go_test(
         # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
-        "//packages/daemon:legion_go_srcs",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":legion_lib"],
-    # Tests link the running test's deadline into legion; the release tests also link
-    # the order computed from the API entries. Use the declared Go tool and source closure.
-    # Reserve resources for these builds, which Bazel would otherwise count as one test's
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # resources and cpu: what those builds hold, which Bazel would otherwise count as one test's
     # 100 MB and one CPU: 2,680 MB resident at once in run 50601219288's test-x86_64 (12) (its
     # leg's `ci-leg: machine` line, 08:32:21Z), with margin; cpu:2 counts it as two of the leg's
     # four CPUs.
-    services = ["postgres"],  # keep
     tags = [
         "cpu:2",
+        "no-sandbox",
+        "requires-network",
         "resources:memory:3000",
         "x86_64",
-    ],  # keep
-    tools = [
-        "go",
-        "jj",
-        "source_tree",
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
@@ -419,7 +413,8 @@ go_test(
 # The census walks every *_test.go of the daemon module in the tree of the files declared here
 # (source_tree, testcheckout): //packages/daemon:tree, every file under packages/daemon. It parses
 # them alone, running no go command and reaching no network, so it runs in the sandbox and its
-# passes are cached. It neither runs Go nor links a binary, so it runs in test-arm64.
+# passes are cached. Its own tags, not legion_test's: it runs none of the host go that takes
+# legion_test out of the sandbox, to the network and to x86_64's legs, so it runs in test-arm64.
 # keep
 go_test_part(
     name = "legion_builds_census_test",
@@ -429,7 +424,6 @@ go_test_part(
         anchored(LEGION_BUILDS_CENSUS),
     ],
     data = ["//packages/daemon:tree"],
-    services = [],
     tags = [],
     tools = ["source_tree"],
 )

@@ -56,9 +56,6 @@ func mainHelperProbe() { fmt.Print(mainHelperProbeLine) }
 // (memoryguard_live_test.go).
 var guardKeep []string
 
-// prepareNamespaceScratch is set by the Linux fixture that gives the sandbox a short mount.
-var prepareNamespaceScratch func() error
-
 // TestMain takes out of the process every variable that could lead git or jj to a workspace,
 // remote or credential not the test's own (fixtureenv.Guard). The tests here run both, and the
 // launcher starts every generation under the process's own environment merged with the start's
@@ -67,7 +64,7 @@ var prepareNamespaceScratch func() error
 // issue pod that variable names the pod's live workspace, so without this a test whose start named
 // no workspace of its own would have the sweep remove git locks from the clone the pod's own roles
 // work in, under the first pass's rule, which removes every lock no process it can see holds,
-// whatever its age (docs/testing.md, "A test that starts jj or git inherits no pod's
+// whatever its age (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's
 // environment"). It keeps guardKeep, the gated live tests' own inputs.
 //
 // It takes out the two variables that name a session store as well, which Guard leaves: Guard
@@ -88,12 +85,6 @@ var prepareNamespaceScratch func() error
 // that run them again. Each test that starts such a copy asks helperCopyRefusal first, and
 // TestACopyStartedAsAMainHelperRunsAsTheHelper fails in such a build by name.
 func TestMain(m *testing.M) {
-	if prepareNamespaceScratch != nil {
-		if err := prepareNamespaceScratch(); err != nil {
-			fmt.Fprintln(os.Stderr, "TestMain:", err)
-			os.Exit(1)
-		}
-	}
 	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
@@ -134,7 +125,7 @@ func TestMain(m *testing.M) {
 // runtime reads GORACE once, when the process starts, so the process that sets it keeps its own
 // options; TestMain sets it before any test starts a child, and every child inherits it with the
 // rest of the environment, as do the children it starts. A child started with an environment of
-// its own (`unshare … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
+// its own (`sudo … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
 // quoted value's spaces among them; options that already ends so is returned as it is.
 func childRaceOptions(options string) string {
 	const noSleep = "atexit_sleep_ms=0"
