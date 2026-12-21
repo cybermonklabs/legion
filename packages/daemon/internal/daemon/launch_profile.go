@@ -48,31 +48,26 @@ func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaun
 }
 
 // replayLaunches recovers a stop between a launch row's first insert and its process-start fact.
-// Final totals or the locator write can insert that row first. Read only the rows of this daemon's
+// Final totals or the locator write can insert that row first. It reads the rows of this daemon's
 // claims, whose project is projectID (the project token the claims table holds, not the Dispatch
-// project key), with no applied launch fact, in generation order, and use each row's own profile,
-// including unknown. Boot runs it before it launches any claim again (supervision.start), so a
-// launch row the stop left unapplied splits its run before the relaunch's own fact applies.
+// project key), with no applied launch fact, whose fact can still act (store.UnappliedLaunchesTx:
+// a live claim's, and a retired claim's that an open run of this project names), in generation
+// order, and uses each row's own profile, including unknown. Boot runs it before it launches any
+// claim again (supervision.start), and after the open of the uncounted runs (openUncountedRuns), so
+// a launch row the stop left unapplied splits its run before the relaunch's own fact applies.
 // Replaying an old launch cannot split a later run: its start generation fences splitAtProfile.
 func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Duration) error {
 	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {
-		rows, err := tx.Query(ctx, `select c.issue, l.claim, l.generation, coalesce(l.role_profile, '')
-			from claim_launches l join claims c on c.token = l.claim
-			where c.project = $1 and c.role <> 'controller' and not exists (
-				select 1 from processed_events p where p.source = $2
-				and p.event_id = 'launch-started:' || l.claim || ':' || l.generation::text)
-			order by l.claim, l.generation`, w.projectID, terminalSource)
+		launches, err := store.UnappliedLaunchesTx(ctx, tx, w.projectID, terminalSource)
 		if err != nil {
-			return nil, fmt.Errorf("read unapplied actual launches: %w", err)
+			return nil, err
 		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (intake.ClaimLaunched, error) {
-			var fact intake.ClaimLaunched
-			var generation int64
-			err := row.Scan(&fact.Issue, &fact.Claim, &generation, &fact.Profile)
-			fact.Generation = uint64(generation)
-			return fact, err
-		})
+		facts := make([]intake.ClaimLaunched, 0, len(launches))
+		for _, l := range launches {
+			facts = append(facts, intake.ClaimLaunched{Issue: l.Issue, Claim: l.Claim, Generation: l.Generation, Profile: l.Profile})
+		}
+		return facts, nil
 	})
 	cancel()
 	if err != nil {

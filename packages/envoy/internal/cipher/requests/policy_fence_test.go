@@ -261,7 +261,8 @@ func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, f
 	}
 	t.Cleanup(service.Close)
 	service.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 41, "ada": 42}}).Answer)
-	m.Minters = map[string]Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: service.URL()}.Mint}
+	app := secrets.GitHubApp{Base: service.URL()}
+	m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}}
 	s := newBehindScene(t, m, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")))
 	return s, enr, &GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, func() string { return signAsk(t, m, key, new(oneDay), nil, "APP_KEY") }
 }
@@ -285,7 +286,7 @@ func behindRows() []behindRow {
 		{"person_approval", func(t *testing.T) *behindScene {
 			m, enr, key, approver := newFixture(t)
 			s := newBehindScene(t, m, "")
-			req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
+			req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
 			if err != nil || req.RecordID == nil {
 				t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", req, err)
 			}
@@ -314,7 +315,7 @@ func behindRows() []behindRow {
 		{"person_denial", func(t *testing.T) *behindScene {
 			m, enr, key, approver := newFixture(t)
 			s := newBehindScene(t, m, "")
-			req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
+			req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
 			if err != nil || req.RecordID == nil {
 				t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", req, err)
 			}
@@ -468,7 +469,7 @@ func behindRows() []behindRow {
 			s.narrow = s.notListed("AUTO_TOKEN")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
-				req, err = m.Create(t.Context(), enr, compact, "")
+				req, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -494,7 +495,7 @@ func behindRows() []behindRow {
 			s.narrow = s.notListed("AUTO_TOKEN")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
-				req, err = m.Create(t.Context(), enr, compact, "")
+				req, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 				return err
 			}
 			s.allowed = func(t *testing.T, _ policyrev.Head, err error) {
@@ -566,7 +567,7 @@ func behindRows() []behindRow {
 			s.narrow = s.notListed("APP_KEY")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
-				req, err = m.CreateNarrowed(t.Context(), enr, compact, "", *narrowing, "")
+				req, err = m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), compact, "", *narrowing, "")
 				return err
 			}
 			s.allowed = func(t *testing.T, head policyrev.Head, err error) {
@@ -585,7 +586,7 @@ func behindRows() []behindRow {
 		{"narrowed_reuse", func(t *testing.T) *behindScene {
 			s, enr, narrowing, ask := narrowedFixture(t)
 			m := s.m
-			first, err := m.CreateNarrowed(t.Context(), enr, ask(), "", *narrowing, "")
+			first, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), ask(), "", *narrowing, "")
 			if err != nil || first.GrantID == nil {
 				t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", first, err)
 			}
@@ -593,7 +594,7 @@ func behindRows() []behindRow {
 			s.narrow = s.notListed("APP_KEY")
 			var req Request
 			s.act = func(t *testing.T) (err error) {
-				req, err = m.CreateNarrowed(t.Context(), enr, compact, "", *narrowing, "")
+				req, err = m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), compact, "", *narrowing, "")
 				return err
 			}
 			s.allowed = func(t *testing.T, _ policyrev.Head, err error) {
@@ -615,7 +616,7 @@ func behindRows() []behindRow {
 		{"narrowed_values", func(t *testing.T) *behindScene {
 			s, enr, narrowing, ask := narrowedFixture(t)
 			m := s.m
-			granted, err := m.CreateNarrowed(t.Context(), enr, ask(), "", *narrowing, "")
+			granted, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), ask(), "", *narrowing, "")
 			if err != nil || granted.GrantID == nil {
 				t.Fatalf("CreateNarrowed(APP_KEY) = %+v, %v; want a grant at once", granted, err)
 			}
@@ -991,12 +992,12 @@ func TestAReplicaThatIsStillBehindAfterOneLoadRefusesPolicyStale(t *testing.T) {
 		_, grantID := grantOf(t, m, enr, key, "read the value", "LOGIN_KEY")
 		var moved error
 		var once sync.Once
-		m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
+		m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
 			once.Do(func() {
 				_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { unrelated(s.local, "MOVED_DURING_THE_MINT") })
 			})
 			return secrets.Minted{Value: "minted-access-token"}, nil
-		}}
+		}}}
 		gaveBack := make(chan string, 4)
 		m.GiveBacks = map[string]GiveBack{policy.TypeGoogleLogin: func(_ context.Context, _, value, _ string) { gaveBack <- value }}
 		var again error
@@ -1072,7 +1073,7 @@ func TestThePolicyMovesBetweenTheChainCheckAndTheFence(t *testing.T) {
 			compact := signJudgeable(t, m, key, "post the release notes", 600, "DEEL_API_KEY")
 			arm()
 			if path == "reuse" {
-				got, err := m.Create(t.Context(), enr, compact, "")
+				got, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 				if moved != nil {
 					t.Fatalf("the commit after the chain check: %v", moved)
 				}
@@ -1153,7 +1154,7 @@ func TestReuseHoldsTheRevisionFenceWithoutChangingTheOriginalDecision(t *testing
 			t.Parallel()
 			m, enr, key, approver := newFixture(t)
 			s := newBehindScene(t, m, "")
-			asked, err := m.Create(t.Context(), enr, signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
+			asked, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
 			if err != nil || asked.RecordID == nil {
 				t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", asked, err)
 			}
@@ -1169,7 +1170,7 @@ func TestReuseHoldsTheRevisionFenceWithoutChangingTheOriginalDecision(t *testing
 					_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagRequesters, "bob@example.com")) })
 				})
 				arm()
-				got, err := m.Create(t.Context(), enr, compact, "")
+				got, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 				if moved != nil {
 					t.Fatalf("the commit during the reuse's chain check: %v", moved)
 				}
@@ -1187,7 +1188,7 @@ func TestReuseHoldsTheRevisionFenceWithoutChangingTheOriginalDecision(t *testing
 			}
 			before := committedOf(t, m)
 			lists := s.view.ListCount.Load()
-			got, err := m.Create(t.Context(), enr, compact, "")
+			got, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 			if err != nil || got.ID != asked.ID || got.GrantID == nil || *got.GrantID != dec.GrantID {
 				t.Fatalf("the ask = %+v, %v; want request %s's live grant %s back", got, err, asked.ID, dec.GrantID)
 			}
@@ -1297,10 +1298,10 @@ func TestARefusedValueDuringAWaitingLoadDeadlocksNothing(t *testing.T) {
 	testwait.Receive(t, "the load holding the writer lock in its listing", listing)
 	refusing := make(chan struct{})
 	var once sync.Once
-	m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		once.Do(func() { close(refusing) })
 		return secrets.Minted{}, fmt.Errorf("%w: the fixture's minter refuses it", secrets.ErrMintStoredValue)
-	}}
+	}}}
 	released := onItsOwn(func() (Release, error) { return m.Values(t.Context(), grantID, enr, ReleaseCall{}) })
 	testwait.Receive(t, "the minter's refusal of the stored value", refusing)
 	close(letGo)
@@ -1345,7 +1346,7 @@ func TestAMissPathRereadThatFindsThePolicyStaleRefusesCreate(t *testing.T) {
 	}
 	compact := signRequest(t, m, key, "use the new key", "NEW_KEY")
 	before, lists := committedOf(t, m), s.view.ListCount.Load()
-	req, err := m.Create(t.Context(), enr, compact, "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 	if again != nil {
 		t.Fatalf("the commit during the catch-up listing: %v", again)
 	}
@@ -1425,6 +1426,108 @@ func TestOperationsBehindOneRevisionTakeOneCatchUpLoad(t *testing.T) {
 	}
 }
 
+// TestAnOperationBehindARevisionThisProcessPublishesListsNothingUnlessItIsAged: the other replica
+// rereads a secret the store has just added, which commits a revision of the head that holds no
+// full validation, as a reread's commit does not; the replica still publishes the revision before
+// it. Each row's operation on the replica captures that older set and then waits at its fenced
+// transaction's head read, behind a transaction of the test's that holds the head for update.
+// While it waits, the replica rereads the same secret, as a peer's fan-out makes it do, and adopts
+// the head's revision without a load. The head is then let go.
+//
+// create: Create's automatic grant needs only the head's revision (fence's aged false). Its fence
+// finds the revision ahead of the set it captured, and the request runs again under the set the
+// replica now publishes: it is granted under the head's revision, and the replica lists nothing.
+//
+// release: a release needs the head's full validation too (aged), which this head does not hold,
+// so the same wait still takes its one catch-up load: the replica lists the store once and the
+// release answers the value.
+func TestAnOperationBehindARevisionThisProcessPublishesListsNothingUnlessItIsAged(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		lists int64
+	}{{"create", 0}, {"release", 1}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, key, _ := newFixture(t)
+			s := newBehindScene(t, m, "")
+			// The release row releases a grant made before the head moves; the create row asks
+			// with no live grant, so its Create decides rather than hands one back.
+			var grantID, compact string
+			var principal SessionPrincipal
+			if row.name == "release" {
+				_, grantID = grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
+			} else {
+				compact = signRequest(t, m, key, "read it", "AUTO_TOKEN")
+				principal = fixturePrincipal(t, m, enr)
+			}
+			unrelated(s.local, "ANOTHER_KEY")
+			if _, err := s.ahead.RefreshOne(t.Context(), "ANOTHER_KEY"); err != nil {
+				t.Fatalf("the other replica's reread of ANOTHER_KEY: %v", err)
+			}
+			head := headOf(t, m)
+			if published := m.Policy.Get().Head.Revision; published == head.Revision || head.ValidatedRevision == head.Revision {
+				t.Fatalf("the replica publishes revision %d and the head is revision %d, validated at %d; want the replica behind a head that holds no full validation",
+					published, head.Revision, head.ValidatedRevision)
+			}
+			connect := func() *pgx.Conn {
+				t.Helper()
+				conn, err := pgx.ConnectConfig(t.Context(), m.Store.Pool.Config().ConnConfig)
+				if err != nil {
+					t.Fatalf("connect: %v", err)
+				}
+				t.Cleanup(func() { conn.Close(context.Background()) })
+				return conn
+			}
+			watch := connect()
+			holder, err := connect().Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the head's holder: %v", err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(t.Context(), `select 1 from policy_head where singleton for update`); err != nil {
+				t.Fatalf("hold the policy head: %v", err)
+			}
+			lists := s.view.ListCount.Load()
+			var created <-chan callAnswer[Request]
+			var released <-chan callAnswer[Release]
+			if row.name == "create" {
+				created = onItsOwn(func() (Request, error) { return m.Create(t.Context(), principal, compact, "") })
+			} else {
+				released = onItsOwn(func() (Release, error) { return m.Values(t.Context(), grantID, enr, ReleaseCall{}) })
+			}
+			storetest.AwaitLockWaiters(t, watch, holder, 1)
+			if _, err := m.Policy.RefreshOne(t.Context(), "ANOTHER_KEY"); err != nil {
+				t.Fatalf("the replica's reread of ANOTHER_KEY: %v", err)
+			}
+			if got := m.Policy.Get().Head.Revision; got != head.Revision {
+				t.Fatalf("the replica publishes revision %d after its reread; want the head's %d", got, head.Revision)
+			}
+			if got := s.view.ListCount.Load() - lists; got != 0 {
+				t.Fatalf("the replica's reread listed the store %d times; want it to adopt the head's revision with no load", got)
+			}
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatalf("let the head go: %v", err)
+			}
+			if row.name == "create" {
+				got := testwait.Receive(t, "Create(AUTO_TOKEN)", created)
+				if got.err != nil || got.value.State != "granted" || got.value.GrantID == nil {
+					t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant at once", got.value, got.err)
+				}
+				requireRevision(t, m, got.value.ID, head.Revision)
+			} else {
+				got := testwait.Receive(t, "Values(AUTO_TOKEN)", released)
+				if got.err != nil || got.value.Values["AUTO_TOKEN"] != "auto-v1" {
+					t.Fatalf("Values = %+v, %v; want AUTO_TOKEN released", got.value, got.err)
+				}
+			}
+			if got := s.view.ListCount.Load() - lists; got != row.lists {
+				t.Fatalf("the replica listed the store %d times for the %s; want %d", got, row.name, row.lists)
+			}
+		})
+	}
+}
+
 // TestAFenceBehindACommitReadsTheHeadItLeft: every fenced transaction reads the head as READ
 // COMMITTED reads it, whatever the pool's default, so a fence that waits behind another pod's
 // commit reads the head that commit left. Each row's machine runs on a pool whose transactions
@@ -1452,7 +1555,7 @@ func TestAFenceBehindACommitReadsTheHeadItLeft(t *testing.T) {
 			case "create_grant":
 				compact := signRequest(t, m, key, "read it", "AUTO_TOKEN")
 				act = func() (string, error) {
-					req, err := m.Create(t.Context(), enr, compact, "")
+					req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 					return req.State, err
 				}
 			case "values":
