@@ -18,12 +18,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -43,21 +43,6 @@ import (
 // checkResultRole accepts 1 to 32 lowercase letters, digits or hyphens. The requested role is
 // never stored (resultRoleOf); the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
-
-const resultCommitHexLength = 40
-
-// resultCommitSHA is the commit a result ran at, as the column's own check spells it.
-var resultCommitSHA = regexp.MustCompile(fmt.Sprintf(`^[0-9a-f]{%d}$`, resultCommitHexLength))
-
-// refuseAtCommit refuses a read whose ?at= names no full commit as GitHub names it
-// (githubapp.IsCommitSHA), and says so; at is "" where the read names none.
-func refuseAtCommit(w http.ResponseWriter, r *http.Request, at string) bool {
-	if at == noCommitNamed || githubapp.IsCommitSHA(at) {
-		return false
-	}
-	writeError(w, r, apicode.InvalidQuery, "at must be a commit of 40 or 64 lowercase hex characters")
-	return true
-}
 
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
@@ -777,7 +762,9 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	at := r.URL.Query().Get("at")
-	if refuseAtCommit(w, r, at) {
+	if at != noCommitNamed && !commitid.Valid(at) {
+		writeError(w, r, apicode.InvalidQuery,
+			"at must be a commit of "+commitid.Words)
 		return
 	}
 	issueKey := r.PathValue("key")
@@ -912,8 +899,8 @@ func (input checkResultInput) refusal() error {
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
 	}
-	if !resultCommitSHA.MatchString(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the 40-character lowercase hex commit the check ran at")
+	if !commitid.Valid(input.Commit) {
+		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
 	}
 	for _, count := range []struct {
 		name  string
