@@ -24,7 +24,8 @@ theorem case_facts :
     (Case.stands gated (tester VerdictPass) = Testing ∨ Case.stands gated (tester VerdictPass) = StepPhase) ∧
     (tester VerdictPass).verdict = VerdictPass ∧ GateHolds gated 200 (tester VerdictPass) ∧
     (broken gated (NewReport 200 (tester VerdictPass))).2 = [] ∧
-    ¬ Kept ((broken gated (NewReport 200 (tester VerdictPass))).1.tasks.getD (Case.index gated (tester VerdictPass)) default) := by
+    ¬ KeptFrom gated ((broken gated (NewReport 200 (tester VerdictPass))).1.tasks.getD
+      (Case.index gated (tester VerdictPass)) default) (broken gated (NewReport 200 (tester VerdictPass))).1 := by
   decide +kernel
 
 theorem closed : ¬ ValidReportAdvances broken := by

@@ -9,7 +9,7 @@ own head's read lacks an input, waited at the gate forever: the gate needed its 
 input never gives, and the settle's last pass does not return a task whose work is on main
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
-The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:897-905`) is called only by
+The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:923-931`) is called only by
 `passAttested` (`Attest.lean`), which is called only by `moveOn` (`Step.lean`), which `settleRound`, `settlePass`,
 `applyOnMain`, `pullRequestEvent`, `decideTesting` and `report` call; `pullRequestEvent` calls `applyOnMain`,
 `testingEventStep` calls `decideTesting`, `testingDecisions` calls `testingEventStep` and `settleAttestations`,
@@ -57,7 +57,7 @@ def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   return (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 
-/-- `passAttested` (`Attest.lean:924-957`) over the gate `gate`. -/
+/-- `passAttested` (`Attest.lean:950-983`) over the gate `gate`. -/
 def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) : Bool × Stepping :=
     Id.run do
   let mut st := st
@@ -117,7 +117,7 @@ def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (t
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- `settleRound` (`Step.lean:456-477`) over the gate `gate`. -/
+/-- `settleRound` (`Step.lean:482-503`) over the gate `gate`. -/
 def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (row : Row) (before : Round)
     («at» : Core.Time) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
@@ -141,7 +141,7 @@ def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
-/-- `settlePass` (`Step.lean:509-559`), the copy's one pass, over the gate `gate`. -/
+/-- `settlePass` (`Step.lean:561-611`), the copy's one pass, over the gate `gate`. -/
 def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -178,19 +178,20 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
                                   body := row.report } ended worked
   return st
 
-/-- `settleRounds` (`Step.lean:564-569`) over the gate `gate`. -/
+/-- `settleRounds` (`Step.lean:616-622`) over the gate `gate`. -/
 def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
     let next := settlePassGate gate st
-    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRoundsGate gate fuel next
 
-/-- `settleAttestations` (`Step.lean:575-576`) over the gate `gate`. -/
+/-- `settleAttestations` (`Step.lean:628-629`) over the gate `gate`. -/
 def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
   settleRoundsGate gate (st.s.tasks.length + 1) st
 
-/-- `applyOnMain` (`Step.lean:610-615`) over the gate `gate`. -/
+/-- `applyOnMain` (`Step.lean:663-668`) over the gate `gate`. -/
 def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) («at» : Core.Time) (ti : Nat)
     (carried : Handoff) (ended : Notice) (worked : StepRecord) (head : String) : Stepping :=
   let st := moveOnGate gate { st with s.movedAt := «at» } ti carried ended worked
@@ -198,7 +199,7 @@ def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
   let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
   { st with s.tasks := putTask st.s.tasks ti t }
 
-/-- `pullRequestEvent` (`Step.lean:617-661`) over the gate `gate`. -/
+/-- `pullRequestEvent` (`Step.lean:670-714`) over the gate `gate`. -/
 def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time)
     (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
@@ -239,7 +240,7 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
 
-/-- `decideTesting` (`Step.lean:705-743`) over the gate `gate`. -/
+/-- `decideTesting` (`Step.lean:758-796`) over the gate `gate`. -/
 def decideTestingGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (cause : String) :
     Bool × Stepping := Id.run do
   let t := st.s.tasks.getD ti default
@@ -281,7 +282,7 @@ def decideTestingGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepp
   return (true, returnWork st ti (namedReturn st.s.issue (st.s.tasks.getD ti default) row) carried move.sentence ended
     worked)
 
-/-- `testingEventStep` (`Step.lean:750-764`) over the gate `gate`. -/
+/-- `testingEventStep` (`Step.lean:803-817`) over the gate `gate`. -/
 def testingEventStepGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (e : TestingEvent) :
     Bool × Stepping := Id.run do
   let t := st.s.tasks.getD ti default
@@ -299,7 +300,7 @@ def testingEventStepGate (gate : Stepping → Nat → Bool × Stepping) (st : St
     return (false, st)
   return decideTestingGate gate st ti e.cause
 
-/-- `testingDecisions` (`Step.lean:769-779`) over the gate `gate`. -/
+/-- `testingDecisions` (`Step.lean:822-832`) over the gate `gate`. -/
 def testingDecisionsGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (e : TestingEvent) :
     Stepping := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
@@ -313,14 +314,14 @@ def testingDecisionsGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
     st := settleAttestationsGate gate st
   return st
 
-/-- `testingEvent` (`Step.lean:783-786`) over the gate `gate`. -/
+/-- `testingEvent` (`Step.lean:836-839`) over the gate `gate`. -/
 def testingEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (e : TestingEvent) :
     State × List Effect :=
   let st := testingDecisionsGate gate s «at» e
   let st := if e.cause == CauseWaitBound then { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) } else st
   (st.s, st.effects)
 
-/-- `report` (`Step.lean:799-972`) over the gate `gate`. -/
+/-- `report` (`Step.lean:852-1025`) over the gate `gate`. -/
 def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (r : Report) :
     State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
@@ -491,13 +492,15 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:1218-1221`) over the gate `gate`. -/
+/-- `settle` (`Step.lean:1279-1282`) over the gate `gate`: the release of the waits for a verifying first, then the
+attestation settle over `gate` and the passes after it. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate (releaseVerifying st))
+    none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1229-1241`) over the gate `gate`. -/
+/-- `step` (`Step.lean:1290-1302`) over the gate `gate`. -/
 def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then reportGate gate s e.«at» e.report
   else if e.kind == EventDelivered then

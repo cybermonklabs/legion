@@ -137,6 +137,7 @@ go_test(
         "facts_test.go",
         "failing_fact_alone_test.go",
         "first_message_wake_test.go",
+        "github_caught_up_test.go",
         "giveup_consume_test.go",
         "giveup_inventory_test.go",
         "giveup_reconcile_test.go",
