@@ -1253,28 +1253,6 @@ func TestTokenModeCloseEndsARunningCommand(t *testing.T) {
 	}
 }
 
-// The command is told the owner whose installation token the daemon wants and whether it wants
-// a read-only one: an operator's command maps those onto --target and the read profile's name.
-// No repository selector is sent to the command.
-func TestTokenModeTellsTheCommandTheOwnerAndTheReadOnlyFlag(t *testing.T) {
-	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
-	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
-	var stderr bytes.Buffer
-	tokens := tokenModeManager(github.serve(t), broker, &now, &stderr)
-
-	if _, err := tokens.Token(context.Background(), Implement, "acme"); err != nil {
-		t.Fatalf("Token: %v", err)
-	}
-	if _, err := tokens.ReadToken(context.Background(), Implement, "acme"); err != nil {
-		t.Fatalf("ReadToken: %v", err)
-	}
-	want := []string{"acme|", "acme|1"}
-	if got := broker.runs(t); !slices.Equal(got, want) {
-		t.Fatalf("command runs = %q, want %q", got, want)
-	}
-}
-
 // The read scope and the write scope of one owner are two runs: whether the daemon wants a
 // read-only release is part of the key a run is shared under, so a caller that asked for a
 // reading token never gets the run that releases a writing one, while a caller asking for the

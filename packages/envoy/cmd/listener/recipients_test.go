@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -89,7 +88,7 @@ func (rig *recipientRig) unsubscribe(t *testing.T, sessionID string, topics []st
 func (rig *recipientRig) removeInterest(t *testing.T, sessionID string) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	if _, err := rig.harness.registry.Remove(ctx, sessionID, nil, store.RoleReleaseAuthority{}); err != nil {
+	if _, err := rig.harness.registry.Remove(ctx, sessionID, nil, store.RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("remove %s's interest row: %v", sessionID, err)
 	}
 	if _, cached := rig.harness.registry.CachedInterest(sessionID); cached {
@@ -186,7 +185,7 @@ func (rig *recipientRig) publish(t *testing.T, topic, key string) *httptest.Resp
 // state it read last).
 func (rig *recipientRig) storeSessionEntryOf(t *testing.T, sessionID, topic string, heartbeat time.Time, want session.State) {
 	t.Helper()
-	if _, err := rig.harness.registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: sessionID, MachineID: "other-machine"}, []string{topic}); err != nil {
+	if _, err := rig.harness.registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: sessionID, MachineID: "other-machine"}, []string{topic}, nil); err != nil {
 		t.Fatalf("register %s's interest: %v", sessionID, err)
 	}
 	storeSessionHeartbeat(t, rig.harness.client, sessionID, heartbeat)
@@ -335,7 +334,7 @@ func TestAPublishCountsEverySessionTheTopicIsForOtherThanItsSender(t *testing.T)
 
 	// A stopped interest row is enough even without a known-session record.
 	const stoppedFollower = "ses_stopped_interest_only"
-	if _, err := rig.harness.registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: stoppedFollower, MachineID: "test-machine"}, []string{topic}); err != nil {
+	if _, err := rig.harness.registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: stoppedFollower, MachineID: "test-machine"}, []string{topic}, nil); err != nil {
 		t.Fatalf("write %s's interest: %v", stoppedFollower, err)
 	}
 	reapFollowedSession(t, rig.sessionConsumerRig, stoppedFollower)
@@ -515,8 +514,7 @@ func TestAHundredPublishesSendNoJetStreamAPIRequest(t *testing.T) {
 // on that connection, which a row's rig holds off (newQuietKnownSessionRig). A route that must
 // answer from memory asserts the probe took none of its calls while it ran (callsBeforeControl).
 type jetStreamAPIProbe struct {
-	mu       sync.Mutex
-	observed []string
+	messages chan *natsgo.Msg
 	prefix   string
 }
 
@@ -537,13 +535,12 @@ const jetStreamAPISubjects = "$JS.API.>"
 // JetStream API, and the probe records a call that one of them matches, as a subscription to it
 // would take the call.
 //
-// The probe takes every call on one subscription, so it records them on one goroutine in the
-// order its connection read them. nats.go gives each subscription that has a handler a goroutine
-// and a queue of its own, so with one subscription for each subject a call read after another
-// could be recorded before it. The subscription's queue has no limit (SetPendingLimits), so
-// nats.go drops no call of it as a slow consumer, and the connection never reconnects
-// (testnats.Connect): if the server drops the connection, no call reaches the probe after that,
-// the control call among them, so a lost call fails the wait in callsBeforeControl.
+// One subscription feeds the common channel in wire receive order. nats.go gives each
+// subscription that has a handler a goroutine and a queue of its own, so separate callbacks could
+// record a later call first. The subscription's queue has no limit (SetPendingLimits), so a full
+// channel holds its callback without dropping calls. The connection never reconnects
+// (testnats.Connect): if the server drops it, no later call reaches the probe, the control among
+// them, so a lost call fails the wait in callsBeforeControl.
 func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...string) *jetStreamAPIProbe {
 	t.Helper()
 	for _, subject := range subjects {
@@ -551,16 +548,18 @@ func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...
 			t.Fatalf("watch %s: the probe takes the calls on %s alone", subject, jetStreamAPISubjects)
 		}
 	}
-	probe := &jetStreamAPIProbe{prefix: jetStreamInboxPrefix(t, conn)}
+	probe := &jetStreamAPIProbe{messages: make(chan *natsgo.Msg, 1<<16), prefix: jetStreamInboxPrefix(t, conn)}
+	done := t.Context().Done()
 	watcher := testnats.Connect(t, uri)
 	t.Cleanup(watcher.Close)
 	subscription, err := watcher.Subscribe(jetStreamAPISubjects, func(msg *natsgo.Msg) {
 		if !strings.HasPrefix(msg.Reply, probe.prefix) || !slices.ContainsFunc(subjects, func(subject string) bool { return subjectMatches(subject, msg.Subject) }) {
 			return
 		}
-		probe.mu.Lock()
-		probe.observed = append(probe.observed, msg.Subject)
-		probe.mu.Unlock()
+		select {
+		case probe.messages <- msg:
+		case <-done:
+		}
 	})
 	if err != nil {
 		t.Fatalf("watch %s: %v", jetStreamAPISubjects, err)
@@ -579,9 +578,9 @@ func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...
 
 // callsBeforeControl sends the probe's control call through js, the watched connection's
 // JetStream context, waits for the probe to see it, and returns every call the probe took before
-// it. The server hands one connection's messages on in the order it took them, and the probe
-// records them on one subscription in the order they arrive (watchJetStreamAPI), so once the
-// control call is recorded every call that connection sent before it is recorded before it.
+// it, in wire receive order. The server hands one connection's messages on in the order it took
+// them, so once the control call has arrived every call that connection sent before it has arrived
+// too. The whole read keeps the same bound as the package's other waits (listenerWaitBound).
 func (p *jetStreamAPIProbe) callsBeforeControl(t *testing.T, js natsgo.JetStreamContext) []string {
 	t.Helper()
 	if _, err := js.StreamInfo(jetStreamAPIControlStream); !errors.Is(err, natsgo.ErrStreamNotFound) {
@@ -589,17 +588,22 @@ func (p *jetStreamAPIProbe) callsBeforeControl(t *testing.T, js natsgo.JetStream
 	}
 	subject := "$JS.API.STREAM.INFO." + jetStreamAPIControlStream
 	var before []string
-	testwait.Eventually(t, "the probe to see the control call on "+subject+", without which it watches nothing", func() bool {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		index := slices.Index(p.observed, subject)
-		if index < 0 {
-			return false
+	end := testwait.Now().Add(listenerWaitBound(t))
+	for {
+		msg, ok := testwait.Within(p.messages, end.Sub(testwait.Now()))
+		// Within can return a ready message after its timer expires. Traffic must not extend
+		// the whole read's deadline, even when the channel never empties.
+		if !ok || !testwait.Now().Before(end) {
+			t.Fatalf("the probe did not see the control call on %s, without which it watches nothing", subject)
 		}
-		before = slices.Clone(p.observed[:index])
-		return true
-	})
-	return before
+		if !strings.HasPrefix(msg.Reply, p.prefix) {
+			continue
+		}
+		if msg.Subject == subject {
+			return before
+		}
+		before = append(before, msg.Subject)
+	}
 }
 
 // jetStreamInboxPrefix is the prefix every response inbox conn puts on a request carries, which no
