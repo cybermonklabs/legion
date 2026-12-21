@@ -177,8 +177,25 @@ func TestEstimateTokensCountsImageInsteadOfBase64(t *testing.T) {
 			t.Errorf("%s: estimated %d tokens; want %d (5 for text and arguments, the rest for a 768×1024 image)", c.api, got, c.want)
 		}
 	}
-	if got := ImageTokens(data, "low", agentloop.AzureAnthropic); got != 1049 {
-		t.Errorf("Azure estimated %d image tokens for low detail; want 1049 from the image dimensions", got)
+	if got := ImageTokens(data, agentloop.AzureAnthropic); got != 1049 {
+		t.Errorf("Azure estimated %d image tokens; want 1049 from the image dimensions", got)
+	}
+}
+
+func TestImageTokensOnlyReadsTheBase64Header(t *testing.T) {
+	t.Parallel()
+	var img bytes.Buffer
+	if err := png.Encode(&img, image.NewGray(image.Rect(0, 0, 768, 1024))); err != nil {
+		t.Fatal(err)
+	}
+	img.Write(make([]byte, 4096))
+	data := base64.StdEncoding.EncodeToString(img.Bytes()) + ";base64,!"
+	for _, c := range []struct{ name, payload string }{{"raw base64", data}, {"data URL", "data:image/png;base64," + data}} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ImageTokens(c.payload, agentloop.OpenAIResponses); got != 765 {
+				t.Errorf("image with a valid header and corrupt trailer estimates %d tokens; want 765", got)
+			}
+		})
 	}
 }
 

@@ -33,7 +33,7 @@ func blockTokens(blocks []agentloop.Block, api agentloop.Kind) int {
 	n := 0
 	for _, b := range blocks {
 		if b.Kind == agentloop.ImageBlock {
-			n += ImageTokens(b.Data, "", api)
+			n += ImageTokens(b.Data, api)
 			continue
 		}
 		n += TextTokens(b.Text) + TextTokens(b.Name) + runeTokens(utf8.RuneCount(b.Input))
@@ -54,15 +54,14 @@ const unknownImageTokens = 1600
 
 // ImageTokens estimates the cost by the model API's rule: Anthropic bills width×height/750
 // after scaling to 1568 px a side and 1.15 megapixels; OpenAI bills 85 tokens plus 170 per
-// 512-pixel tile after scaling to 2048 px a side and a short side of 768 (85 alone at low detail).
+// 512-pixel tile after scaling to 2048 px a side and a short side of 768.
 // Data can be base64 or a data URL.
-func ImageTokens(data, detail string, kind agentloop.Kind) int {
+func ImageTokens(data string, kind agentloop.Kind) int {
 	anthropic := kind == agentloop.AnthropicMessages || kind == agentloop.AzureAnthropic
-	if !anthropic && detail == "low" {
-		return 85
-	}
-	if i := strings.Index(data, ";base64,"); strings.HasPrefix(data, "data:") && i >= 0 {
-		data = data[i+len(";base64,"):]
+	if rest, ok := strings.CutPrefix(data, "data:"); ok {
+		if _, payload, found := strings.Cut(rest, ";base64,"); found {
+			data = payload
+		}
 	}
 	cfg, _, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {

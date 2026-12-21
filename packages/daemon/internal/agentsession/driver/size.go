@@ -15,11 +15,7 @@ import (
 // by the API's own image rule, and no signature, encrypted payload or event a request does not
 // send. With no such reply in the window, the request is estimated whole the same way. The size
 // trigger and the routes' context windows both read this number.
-func (s *session) requestTokens(req modelcall.Request) int {
-	if len(s.routes) == 0 {
-		return 0
-	}
-	kind := s.routes[0].Model.Endpoint.Kind
+func (s *session) requestTokens(req modelcall.Request, kind agentloop.Kind) int {
 	evs := s.window.Events
 	n, from := -1, 0
 	for i := len(evs) - 1; i >= 0 && n < 0; i-- {
@@ -62,7 +58,7 @@ func eventTokens(ev event.Event, kind agentloop.Kind) int {
 			for _, c := range r.Result.Content {
 				switch {
 				case c.Type == "image" && c.Data != "":
-					n += reqctx.ImageTokens(c.Data, "", kind)
+					n += reqctx.ImageTokens(c.Data, kind)
 				default:
 					n += reqctx.TextTokens(c.Text)
 				}
@@ -83,7 +79,7 @@ func itemTokens(items []event.Item, kind agentloop.Kind) int {
 			for _, p := range parts {
 				n += reqctx.TextTokens(p.Text) + reqctx.TextTokens(p.Refusal)
 				if p.ImageURL != "" {
-					n += reqctx.ImageTokens(p.ImageURL, p.Detail, kind)
+					n += reqctx.ImageTokens(p.ImageURL, kind)
 				}
 				if p.FileData != "" {
 					n += len(p.FileData) * 3 / 4 / 4
