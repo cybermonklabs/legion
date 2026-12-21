@@ -465,7 +465,7 @@ func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agent
 	}
 	if s.RunningAgentsKnown {
 		for _, w := range s.AgentWaiters {
-			if w.Task != t.ID && w.Generation == s.Generation && !w.ChildrenHeld &&
+			if w.Task != t.ID && w.Generation == s.Generation && s.ChildrenWait.Owner != w.Task &&
 				invalidAgentWait(s, w) == "" && agentsMatch(identity, agentIdentity{planned: w.Agent, claim: w.ClaimAgent}) {
 				return true
 			}
@@ -474,7 +474,7 @@ func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agent
 	}
 	for _, u := range s.Tasks {
 		other, ok := stepAt(u, u.At)
-		if u.ID != t.ID && ok && u.State == TaskRunning && u.Wait == WaitAgent && !u.AgentHeldByChildren &&
+		if u.ID != t.ID && ok && u.State == TaskRunning && u.Wait == WaitAgent &&
 			agentsMatch(identity, agentOfStep(other, claimOf(s, u, u.At))) {
 			return true
 		}

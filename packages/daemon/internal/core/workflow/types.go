@@ -171,8 +171,6 @@ type Task struct {
 	PullMergeForward        MergeForward
 	PullMergedIntoIssueBase bool
 
-	AgentHeldByChildren bool
-
 	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
 	// with each task, and onMain is it or the task's own pull request's merge.
@@ -262,15 +260,12 @@ type Owed struct {
 	Entry  int64
 }
 
-// AgentOccupant is a running step's two agent identities, and the place on its task's line it runs
-// at. The record also lists held steps; ChildrenHeld marks the distinct children-wait case that
-// does not reserve an agent.
+// AgentOccupant identifies a step that reserves an agent.
 type AgentOccupant struct {
-	Task         string
-	Place        int64
-	Agent        string
-	ClaimAgent   string
-	ChildrenHeld bool
+	Task       string
+	Place      int64
+	Agent      string
+	ClaimAgent string
 }
 
 // AgentWaiter is a wait for an agent the core owns (Episode above 0, its start obligation's): the
@@ -278,17 +273,16 @@ type AgentOccupant struct {
 // obligation together, though the step still reads one as a wait it does not own. The slice is
 // sorted by Since and then Task. Start is kept until it ends.
 type AgentWaiter struct {
-	Generation   int64
-	Task         string
-	Place        int64
-	Role         string
-	Claim        string
-	Agent        string
-	ClaimAgent   string
-	Since        core.Time
-	Episode      core.EffectID
-	ChildrenHeld bool
-	Start        Owe
+	Generation int64
+	Task       string
+	Place      int64
+	Role       string
+	Claim      string
+	Agent      string
+	ClaimAgent string
+	Since      core.Time
+	Episode    core.EffectID
+	Start      Owe
 }
 
 // AgentWaitIdentity stays on the retained await_agent effect after the task's wait row is cleared.

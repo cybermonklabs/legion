@@ -95,8 +95,7 @@
 //     a testing or review step that is neither the acceptance nor an owner's); Agent and ClaimAgent,
 //     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). The core
 //     reads no step as lost: the daemon refuses to boot with a deployment that loses a role or a
-//     model a registered plan uses. AgentHeldByChildren says the issue's children
-//     wait holds the task's current start (record.StartHeldByChildren). ReadCompared, where
+//     model a registered plan uses. ReadCompared, where
 //     ReadComparedKnown, is the inputs the read of the task's own head compared, in key order: the
 //     loader sets them where the record names them under that read's digest (record.ReadCompared:
 //     read:<task>.compared beside read:<task>, or, for a digest-only read, the inputs its answer
@@ -129,14 +128,12 @@
 //   - AgentWaiters, by (Since, Task, Episode): the issue's agent waiters in the record's FIFO order
 //     (StepWaitSince, task), each core-owned (Episode above 0: a wait row whose mark names no open
 //     start obligation is none). Each names Generation, Task, Place, Role, Claim, planned Agent and
-//     actual ClaimAgent, Since, whether children hold
-//     its start, and for a core-owned waiter its Episode (the await_agent effect's id) and Start
+//     actual ClaimAgent, Since, its Episode (the await_agent effect's id) and Start
 //     (the Owe payload). The runner keeps a core-owned await_agent until its Close or Moot and loads
 //     it even if the record has already cleared StepWait, so withdrawal cannot orphan the wait.
 //   - RunningAgents, by Task, and RunningAgentsKnown: the current record's running-step snapshot,
-//     including held steps, with each step's Place on its task's line (its own place, else the
-//     task's), planned Agent, actual ClaimAgent and ChildrenHeld
-//     (record.RunningSteps, record.StartHeldByChildren). Known distinguishes a read that found none
+//     excluding the owner of a children wait, with each step's place and two agent names.
+//     Known distinguishes a read that found none
 //     from a pure caller that did not supply this snapshot; the latter derives reservations from
 //     Tasks. Each move updates this derived snapshot inside the step; the runner reloads it.
 //   - LastEffect.
@@ -796,9 +793,9 @@
 //     moved back, with no reason and no notice of the move, carrying the report of its last step:
 //     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
 //     Body, under its phase's handoff word where the step's role writes that record.
-//   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
-//     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
-//     and Phase of its step at At, and JoinUnqueued becomes false.
+//   - Where Lingers is false, each running task whose Wait is join and JoinUnqueued is joined
+//     again at its JoinAttempt, with the Role, Place and Phase of its step at At.
+//     JoinUnqueued becomes false.
 //   - Where Attests and Lingers is false, each task of the state this pass begins with whose work is
 //     not on main (a merge into another issue's branch is no merge of its work), that passed or
 //     merges and waits for attestation at the merge's gate, and that is in one of two cases returns

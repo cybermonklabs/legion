@@ -22,7 +22,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/core/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/core"],
+    deps = [
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/childwait",
+    ],
 )
 
 go_test(

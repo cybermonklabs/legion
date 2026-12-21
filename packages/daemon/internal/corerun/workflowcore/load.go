@@ -95,9 +95,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if err != nil {
 			return workflow.State{}, err
 		}
-		if task.At > 0 && task.At <= int64(len(l.phases)) {
-			task.AgentHeldByChildren = record.StartHeldByChildren(*issue, stored, task.ID, l.phases[task.At-1])
-		}
 		s.Tasks = append(s.Tasks, task)
 	}
 	if err := mergeContract(s.Tasks); err != nil {
@@ -110,7 +107,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s.RunningAgentsKnown = true
 	for _, step := range running {
 		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+			ClaimAgent: string(step.RunsAsAgent)})
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err

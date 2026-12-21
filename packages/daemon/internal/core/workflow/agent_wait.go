@@ -47,7 +47,7 @@ func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
 func agentRunning(s State, except string, identity agentIdentity) bool {
 	if s.RunningAgentsKnown {
 		for _, running := range s.RunningAgents {
-			if running.Task != except && !running.ChildrenHeld &&
+			if running.Task != except &&
 				agentsMatch(identity, agentIdentity{planned: running.Agent, claim: running.ClaimAgent}) {
 				return true
 			}
@@ -62,7 +62,7 @@ func agentRunning(s State, except string, identity agentIdentity) bool {
 			step, ok = stepAt(task, place)
 		}
 		if !ok || task.ID == except || (task.State != TaskRunning && task.State != TaskHeld && task.State != TaskHeldForChildren) ||
-			task.Wait != "" || task.AgentHeldByChildren || step.Owner || step.Phase == Merging {
+			task.Wait != "" || step.Owner || step.Phase == Merging {
 			continue
 		}
 		if agentsMatch(identity, agentOfStep(step, claimOf(s, task, place))) {
@@ -286,7 +286,7 @@ func waiterAt(waiters []AgentWaiter, i int) AgentWaiter {
 func agentWaitReady(s State, index int) bool {
 	w := s.AgentWaiters[index]
 	ti, ok := taskIndex(s.Tasks, w.Task)
-	if !ok || s.Tasks[ti].State != TaskRunning || w.ChildrenHeld || s.Tasks[ti].AgentHeldByChildren {
+	if !ok || s.Tasks[ti].State != TaskRunning {
 		return false
 	}
 	identity := agentIdentity{planned: w.Agent, claim: w.ClaimAgent}
@@ -297,11 +297,11 @@ func agentWaitReady(s State, index int) bool {
 		return false
 	}
 	for _, earlier := range s.AgentWaiters[:index] {
-		if earlier.Generation != s.Generation || earlier.ChildrenHeld || invalidAgentWait(s, earlier) != "" {
+		if invalidAgentWait(s, earlier) != "" {
 			continue
 		}
 		ti, ok := taskIndex(s.Tasks, earlier.Task)
-		if ok && s.Tasks[ti].State == TaskRunning && !s.Tasks[ti].AgentHeldByChildren &&
+		if ok && s.Tasks[ti].State == TaskRunning &&
 			agentsMatch(identity, agentIdentity{planned: earlier.Agent, claim: earlier.ClaimAgent}) {
 			return false
 		}

@@ -125,8 +125,8 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 			claimAgent = claimed
 		}
 		w := workflow.AgentWaiter{Generation: int64(issue.Generation), Task: t.ID, Place: at, Role: line.Role, Claim: claimed, Agent: line.Agent,
-			ClaimAgent: claimAgent, ChildrenHeld: record.StartHeldByChildren(issue, stored, t.ID, l.phases[at-1]),
-			Start: workflow.Owe{Claim: claimed, Role: line.Role, Task: t.ID, Place: at, Phase: line.Phase}}
+			ClaimAgent: claimAgent,
+			Start:      workflow.Owe{Claim: claimed, Role: line.Role, Task: t.ID, Place: at, Phase: line.Phase}}
 		if row, ok := stored.TaskOf(t.ID); ok {
 			w.Start.MovedBack, w.Start.Reason = row.StartMovedBack, row.StartReason
 			if row.StepWaitSince != nil {

@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "childwait",
+    srcs = ["childwait.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/childwait",
+    visibility = ["//packages/daemon:__subpackages__"],
+)

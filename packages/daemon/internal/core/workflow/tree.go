@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 )
 
 // AwaitingChildren is the phase of a task whose start the issue's wait on its open children holds.
@@ -91,7 +92,7 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 	if !at {
 		return retroHold{}, false
 	}
-	childInputs := ChildrenAreTaskInputs(s.ExplicitPlan, ownPullMerged(s.PullRequest))
+	childInputs := childwait.Needed(s.ExplicitPlan, ownPullMerged(s.PullRequest))
 	switch {
 	case childInputs && len(s.Beneath) > 0:
 		return retroHold{code: signOffChildInWorkflow, names: strings.Join(s.Beneath, ", "), before: before}, true
@@ -139,7 +140,7 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
-	return len(s.OpenChildren) > 0 && OpenChildHoldsPhase(from) &&
+	return len(s.OpenChildren) > 0 && childwait.StartPhase(string(from)) &&
 		ChildCanHoldStart(s.ExplicitPlan, ownPullMerged(s.PullRequest), s.ChildrenWait.Start != "", t.Line[t.At-1].Phase)
 }
 
@@ -147,24 +148,10 @@ func ownPullMerged(pr PullRequest) bool {
 	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
 }
 
-// ChildrenAreTaskInputs distinguishes default integration from the tasks in an owner plan.
-// An unbound child remains included work for issue closure in either case.
-func ChildrenAreTaskInputs(explicitPlan, ownPullMerged bool) bool {
-	return !explicitPlan && !ownPullMerged
-}
-
 // ChildCanHoldStart is the rule for a start not yet owed. The shell calls it
 // before reading open children at the remaining start doors.
 func ChildCanHoldStart(explicitPlan, ownPullMerged, waiting bool, to Phase) bool {
-	return ChildrenAreTaskInputs(explicitPlan, ownPullMerged) && !waiting && OpenChildHoldsPhase(to)
-}
-
-func OpenChildHoldsPhase(p Phase) bool {
-	switch p {
-	case Planning, Implementing, Testing, Reviewing, StepPhase, Accepting:
-		return true
-	}
-	return false
+	return childwait.Needed(explicitPlan, ownPullMerged) && !waiting && childwait.StartPhase(string(to))
 }
 
 // awaitChildren holds t's start at its place on the issue's wait on its open children. The moment

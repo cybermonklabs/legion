@@ -1141,13 +1141,12 @@ func sequences() []sequence {
 			name:    "a legacy waiter held by children does not block a later core-owned waiter",
 			control: "the hand-on treats a children-held waiter as occupying the agent",
 			start: with(olderLegacyReviewer(), func(s *State) {
-				s.Tasks[1].AgentHeldByChildren = true
-				s.AgentWaiters[0].ChildrenHeld = true
+				s.Tasks[1].State = TaskAwaitingChildren
 			}),
 			steps: []step{{NewAgentAvailable(500, 3), with(olderLegacyReviewer(), func(s *State) {
-				s.Tasks[1].AgentHeldByChildren = true
+				s.Tasks[1].State = TaskAwaitingChildren
 				s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "m", Place: 1, Role: Reviewer,
-					Claim: cReviewer, ClaimAgent: cReviewer, Since: 100, ChildrenHeld: true}}
+					Claim: cReviewer, ClaimAgent: cReviewer, Since: 100}}
 				s.Tasks[0].Wait = ""
 				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
 				s.Owed = []Owed{{Effect: 6, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}

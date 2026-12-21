@@ -287,7 +287,7 @@ func (st *stepping) joinCarried() {
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
 		step, ok := stepAt(t, t.At)
-		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren {
+		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued {
 			continue
 		}
 		t.JoinUnqueued = false
