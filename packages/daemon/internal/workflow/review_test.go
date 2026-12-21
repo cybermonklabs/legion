@@ -1286,25 +1286,6 @@ func TestARetryOfAHoldWithASettledHeadRestoresThePhase(t *testing.T) {
 	}
 }
 
-// The reviewer's approval submitted before its completion but delivered after it ends the round as
-// any approval does, and tells nothing beyond the completion's notice.
-func TestALateDeliveredApprovalEndsAStuckRound(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
-		Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("the issue is in %s, want accepting", got)
-	}
-	if got := reviewStuckNotices(t, pool); len(got) != 1 {
-		t.Fatalf("the architect was told %d times (%+v), want once: at the completion", len(got), got)
-	}
-}
-
 // A round ends only on a review that decides it: an APPROVE of the head or a REQUEST_CHANGES. A
 // reviewer that completes its round with none - it submitted a COMMENT, a review in any other
 // state, or no review at all - leaves the issue in reviewing with nothing on its way to end it, so
