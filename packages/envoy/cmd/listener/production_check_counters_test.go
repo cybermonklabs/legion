@@ -127,12 +127,16 @@ type productionCounterRig struct {
 	interests, knownRows, sessions             nats.KeyValue
 }
 
-func newProductionCounterRig(t *testing.T) *productionCounterRig {
+func newProductionCounterRig(t *testing.T, chunked bool) *productionCounterRig {
 	t.Helper()
 	start := time.Now().Truncate(time.Millisecond)
 	r := &productionCounterRig{start: start, met: metrics.New(), stamp: clocktest.New(start), interestTimers: clocktest.New(start), knownTimers: clocktest.New(start), interestWrites: &bucketWriteProbe{}, knownWrites: &bucketWriteProbe{}, sessionWrites: &bucketWriteProbe{}}
 	r.counters = newProductionCheckCounters(r.met)
-	r.client = setupPublishTestClient(t)
+	if chunked {
+		r.client = setupPublishTestClientOn(t, kvchunktest.SmallPayloadURL(t))
+	} else {
+		r.client = setupPublishTestClient(t)
+	}
 	r.harness = newListenerDeliveryHarnessAt(t, r.client, r.stamp.Now, []store.OpenOption{
 		store.WithTimerClock(r.interestTimers),
 		store.WithReaperCounters(r.counters.reaper()),
@@ -220,7 +224,9 @@ func (r *productionCounterRig) requireCounts(t *testing.T, before map[string]int
 
 func counterTopics(chunked bool) []string {
 	if chunked {
-		return kvchunktest.Topics("counter", 4000)
+		// Cross the small server's payload limit without making the record view compare
+		// thousands of topics. The fixture still has to lay the record out in two chunks.
+		return kvchunktest.Topics("counter", 240)
 	}
 	return []string{"notifications.team.counter"}
 }
@@ -358,7 +364,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		}
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newProductionCounterRig(t)
+			r := newProductionCounterRig(t, row.chunked)
 			productionCounterSamples(t, r.met, true)
 			var orphan string
 			switch row.path {
@@ -519,7 +525,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 	}
 	t.Run("reap two locally refused interest deletes", func(t *testing.T) {
 		t.Parallel()
-		r := newProductionCounterRig(t)
+		r := newProductionCounterRig(t, false)
 		productionCounterSamples(t, r.met, true)
 		if r.interestWrites.KeyValue == nil {
 			t.Fatal("the interest bucket wrapper was not installed, so refused deletes cannot be observed")
@@ -594,7 +600,7 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"InterestReaperStopped", "InterestReaperDeleted", "InterestChunksCollected", "KnownSessionRefreshes", "KnownSessionChunksCollected"} {
 		t.Run(path, func(t *testing.T) {
-			r := newProductionCounterRig(t)
+			r := newProductionCounterRig(t, false)
 			var orphan string
 			switch path {
 			case "InterestReaperStopped", "InterestReaperDeleted":
