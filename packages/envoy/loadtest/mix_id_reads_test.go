@@ -365,7 +365,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 		account       = "dispatch-account"
 		brokerSession = "ses_loadgen_replay"
 	)
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "credentials")
 	seedHandler := newAgentTestServer(t, database)
 	for _, project := range []string{traceProject, "OTH"} {
 		copyTestPost(t, seedHandler, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":"Credentials"}`, project))

@@ -490,8 +490,9 @@ func TestStubLegionCountsAMessageItFailedToPublish(t *testing.T) {
 // phase's step 2 the stand-in publishes nothing; in step 3 it publishes each project's day at
 // multiple 1 for the phase's time, each message M times, each copy a transaction of its own changing
 // the same issue, under a message id of its own, then nothing until step 7 sets the window's
-// multiple again; and a phase at multiple 3 draws the same messages as one at multiple 1. A setting
-// the route cannot read is refused 400.
+// multiple again; and a phase at multiple 3, after a longer window, draws the same messages as one
+// at multiple 1: the phase draws afresh, whatever the window published. A setting the route cannot
+// read is refused 400.
 func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t *testing.T) {
 	start := func() (*stubLegion, *legionPublished, func(string) int) {
 		opts, err := stubLegionArgs([]string{"-sample", legionPhaseSample(t), "-token-file", writeLegionTokens(t, map[string]string{"LGA": "token-a"}), "-nats", "nats://127.0.0.1:1"})
@@ -519,10 +520,10 @@ func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t 
 		}
 		return held
 	}
-	phase := func(copies int) []stubLegionMessage {
+	phase := func(copies, window int) []stubLegionMessage {
 		t.Helper()
 		stand, published, set := start()
-		waitFor("publish at the window's multiple", func() bool { return published.count() > 0 })
+		waitFor("publish at the window's multiple", func() bool { return published.count() >= window })
 		if status := set("mode=hold"); status != http.StatusOK {
 			t.Fatalf("mode=hold answered %d", status)
 		}
@@ -570,7 +571,7 @@ func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t 
 		}
 		return groups
 	}
-	once, thrice := phase(1), phase(3)
+	once, thrice := phase(1, 1), phase(3, 40)
 	n := min(len(once), len(thrice))
 	for i := range n {
 		if once[i].Events[0].Issue != thrice[i].Events[0].Issue {
