@@ -188,8 +188,7 @@
         "!packages/pi-envoy/extensions/envoy.test.ts",
         "!packages/pi-legion/extensions/legion-phase-stall-omp.test.ts",
         "!packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts",
-        "!scripts/e2e/lib/dispatch-thread-pages.test.ts",
-        "!scripts/sessions/__tests__/message-wait.test.ts"
+        "!scripts/e2e/lib/dispatch-thread-pages.test.ts"
       ],
       "plugins": ["./.github/biome/no-test-sleep.grit"]
     },
