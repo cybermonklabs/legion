@@ -221,6 +221,50 @@ func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
 	}
 }
 
+func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{"", ".compiler"} {
+		t.Run("legion/KEY"+suffix, func(t *testing.T) {
+			t.Parallel()
+			r, h := newAcceptanceGateRig(t, false)
+			head := h.Origin.SHA("p11")
+			branch := "legion/" + r.issue + suffix
+			r.head(t, 70, branch, head, nil)
+			pr := gatePullRequest(r.issue, head, 70)
+			pr.HeadRef = branch
+			snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base, PullRequests: []mergewindow.PullRequest{pr}}
+			pool := r.served.deps.Store.Pool
+			view := mergebot.View{Bot: &mergebot.Bot{
+				Modes: mergebot.Modes{r.repo: mergebot.ModeStage}, Stagings: mergebotstore.New(pool), Results: r.gate.ResultsAt,
+			}}
+			setGate := func(open bool) {
+				t.Helper()
+				_, err := pool.Exec(t.Context(), `insert into design_gate_publications(issue,published_at,open,open_present)
+					values($1,now(),$2,true) on conflict(issue) do update set open=excluded.open`, r.issue, open)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(state string, want bool) {
+				t.Helper()
+				take, unread := view.WouldTake(t.Context(), snapshot, pr)
+				if take != want || unread != "" {
+					t.Errorf("%s: would take = %t, unread = %q; want %t and fully read", state, take, unread, want)
+				}
+			}
+
+			check("neither gate nor acceptance", false)
+			setGate(true)
+			check("open gate without acceptance", false)
+			setGate(false)
+			passOwnerAcceptance(t, r, head)
+			check("acceptance without open gate", false)
+			setGate(true)
+			check("both acceptance and open gate", true)
+		})
+	}
+}
+
 func TestTheMergeBotRequiresPullRequestAcceptanceWithoutAPlannedStep(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
