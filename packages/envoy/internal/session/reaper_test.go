@@ -682,7 +682,7 @@ func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *tes
 		t.Run(c.name, func(t *testing.T) {
 			// The client's request wait and the registry's are those of
 			// TestAReapedSessionsStoredCountStartsAtItsLastRegistration, for the same reads.
-			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+			client := setupNATS(t)
 			clock := &heldClock{now: time.Now()}
 			var logs logtest.Buffer
 			r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
