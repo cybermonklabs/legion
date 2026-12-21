@@ -325,23 +325,29 @@ function namesPending(open: OpenWatch): boolean {
 function stopAt(open: OpenWatch, check: InboxOpenIncomplete, inView: readonly Element[]): false {
   const at = performance.now();
   open.journal.last = { at, check, inView };
+  // A pass that stops at a body before it reaches the stand-ins or the bylines still finds the
+  // result drawing while a stand-in, or a byline the registry has not settled, is in view: that
+  // is the hold that keeps the result from being complete.
+  const body =
+    check === INBOX_OPEN_INCOMPLETE.bodyWithoutTarget || check === INBOX_OPEN_INCOMPLETE.noBody;
+  const hold =
+    body && laterInView(open)
+      ? INBOX_OPEN_INCOMPLETE.laterShown
+      : body && namesPending(open)
+        ? INBOX_OPEN_INCOMPLETE.namesPending
+        : check;
   if (
-    check !== INBOX_OPEN_INCOMPLETE.targetUnpainted &&
-    check !== INBOX_OPEN_INCOMPLETE.nothingInView
+    hold !== INBOX_OPEN_INCOMPLETE.targetUnpainted &&
+    hold !== INBOX_OPEN_INCOMPLETE.nothingInView
   ) {
-    open.holding = check;
+    open.holding = hold;
   }
   const wasDrawing = open.drawing;
-  // A pass that stops at a body before it reaches the stand-ins or the bylines still finds the
-  // result drawing while a stand-in, or a byline the registry has not settled, is in view.
   open.drawing =
-    check === INBOX_OPEN_INCOMPLETE.pendingMarkdown ||
-    check === INBOX_OPEN_INCOMPLETE.pictureLoading ||
-    check === INBOX_OPEN_INCOMPLETE.laterShown ||
-    check === INBOX_OPEN_INCOMPLETE.namesPending ||
-    ((check === INBOX_OPEN_INCOMPLETE.bodyWithoutTarget ||
-      check === INBOX_OPEN_INCOMPLETE.noBody) &&
-      (laterInView(open) || namesPending(open)));
+    hold === INBOX_OPEN_INCOMPLETE.pendingMarkdown ||
+    hold === INBOX_OPEN_INCOMPLETE.pictureLoading ||
+    hold === INBOX_OPEN_INCOMPLETE.laterShown ||
+    hold === INBOX_OPEN_INCOMPLETE.namesPending;
   if (wasDrawing && !open.drawing) open.drawnAt = at;
   return false;
 }

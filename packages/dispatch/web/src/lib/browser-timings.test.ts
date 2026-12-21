@@ -2803,6 +2803,48 @@ test("an Inbox open with a stand-in in view and no body shown yet takes no frame
   );
 });
 
+// A pass that stops at a missing body while a stand-in or an unsettled byline is in view finds
+// the result drawing, so that stand-in or byline is the hold the record names, and its lower bound
+// says whether that hold kept part of the view from being shown.
+test.each([
+  { holder: "stand-in", attribute: INBOX_OPEN_LATER_ATTRIBUTE, hold: "later_shown", kept: true },
+  {
+    holder: "unsettled byline",
+    attribute: INBOX_OPEN_NAMING_ATTRIBUTE,
+    hold: "names_pending",
+    kept: false,
+  },
+] as const)(
+  "an Inbox open whose body is missing while a $holder is in view records the $holder's hold as its lower bound",
+  async ({ attribute, hold, kept }) => {
+    await withNativeInboxOpen(
+      async ({ timings, press, result, content, pane, screen, frame, to }) => {
+        pane.append(content);
+        const holder = document.createElement("div");
+        holder.setAttribute(attribute, "");
+        holder.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+        result.append(holder);
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        frame(216);
+        frame(232);
+        to(1_300);
+        holder.remove();
+        result.append(content);
+        await mutationsDelivered();
+        frame(1_316);
+        frame(1_332);
+        to(2_332);
+        expect(screen.mark).toHaveBeenCalledTimes(1);
+        expect(screen.mark.mock.calls[0]?.[1]).toHaveProperty("missed_paint.lower_bound", {
+          hold,
+          kept_view: kept,
+          ms: 1_216,
+        });
+      }
+    );
+  }
+);
+
 test("an Inbox open whose picture is still loading takes no frame bound, and completes on the loaded picture's paint", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
     // Chromium makes no entry for an image until it has fully loaded, however long its box has
