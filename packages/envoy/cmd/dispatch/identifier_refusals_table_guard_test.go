@@ -1152,23 +1152,29 @@ func identifierPresentedSince(databaseURL string, from int) []identifierPresenta
 }
 
 // identifierSnapshotRowsOf is the rows snap compares of table, each column's value decoded with its
-// numbers kept as written, by the row's snapshot key.
+// numbers kept as written (identifierSnapshotColumn), by the row's snapshot key.
 func identifierSnapshotRowsOf(snap identifierEffectSnapshot, table string) map[string]map[string]any {
 	rows := map[string]map[string]any{}
 	for key, row := range snap.Rows[table].Rows {
 		decoded := make(map[string]any, len(row))
 		for column, raw := range row {
-			decoder := json.NewDecoder(strings.NewReader(string(raw)))
-			decoder.UseNumber()
-			var value any
-			if err := decoder.Decode(&value); err != nil {
-				value = string(raw)
-			}
-			decoded[column] = value
+			decoded[column] = identifierSnapshotColumn(raw)
 		}
 		rows[key] = decoded
 	}
 	return rows
+}
+
+// identifierSnapshotColumn is a snapshot column's value decoded with its numbers kept as written,
+// or its text where it is no JSON.
+func identifierSnapshotColumn(raw json.RawMessage) any {
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return string(raw)
+	}
+	return value
 }
 
 // identifierProofRetention is how long past a DPoP proof's acceptance window dpop_proofs keeps it
@@ -1891,16 +1897,24 @@ func identifierRowsByColumn(rows map[string]map[string]any, column string) map[s
 // the snapshot's events and the created_at of the event each row's safe names, null where none
 // is; each completed for the database at databaseURL as every guard image is
 // (identifierCompleteImage), so its Floor and Held follow the same database's earlier snapshots.
+// Of each event it decodes only the two columns the image reads.
 func identifierWindowImages(databaseURL string, snap identifierEffectSnapshot) (map[string]*identifierTableImage, error) {
 	horizon := identifierTableImage{SafeCreatedAt: map[string]any{}}
-	created := map[string]any{}
-	var logMax int64
-	for _, event := range identifierSnapshotRowsOf(snap, "events") {
-		id, err := strconv.ParseInt(fmt.Sprint(event["id"]), 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("event id %v is no number", event["id"])
+	column := func(row map[string]json.RawMessage, name string) any {
+		raw, ok := row[name]
+		if !ok {
+			return nil
 		}
-		created[strconv.FormatInt(id, 10)] = event["created_at"]
+		return identifierSnapshotColumn(raw)
+	}
+	created := map[string]map[string]json.RawMessage{}
+	var logMax int64
+	for _, event := range snap.Rows["events"].Rows {
+		id, err := strconv.ParseInt(fmt.Sprint(column(event, "id")), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("event id %v is no number", column(event, "id"))
+		}
+		created[strconv.FormatInt(id, 10)] = event
 		if horizon.LogMax == nil || id > logMax {
 			logMax = id
 			number := json.Number(strconv.FormatInt(id, 10))
@@ -1916,7 +1930,7 @@ func identifierWindowImages(databaseURL string, snap identifierEffectSnapshot) (
 		image.Rows = identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
 		if table == "event_horizon" {
 			for key, row := range image.Rows {
-				image.SafeCreatedAt[key] = created[fmt.Sprint(row["safe"])]
+				image.SafeCreatedAt[key] = column(created[fmt.Sprint(row["safe"])], "created_at")
 			}
 		}
 		raw, err := json.Marshal(image)
@@ -4517,6 +4531,104 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			check(t, c.before, c.after, credentials, c.caseTables, accessLines, c.fails, nil, c.kept, c.refreshed)
 		})
+	}
+}
+
+// TestIdentifierWindowImagesMatchAWholeDecodeOfEachEvent holds identifierWindowImages, which decodes
+// only each event's id and created_at, to the images a decode of every column of every event gives
+// on a snapshot whose events carry payloads, one column no JSON, and an event_horizon row whose safe
+// names an event and one whose safe names none. A safe moved past the log inside a window still
+// fails the window's judgment (identifierEventHorizonViolations), as
+// TestIdentifierR4WindowJudgesEachSideAlone holds through identifierJudgeR4Window.
+func TestIdentifierWindowImagesMatchAWholeDecodeOfEachEvent(t *testing.T) {
+	t.Parallel()
+	raw := func(value any) json.RawMessage {
+		out, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	snap := identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{}}
+	events := identifierSnapshotTable{PrimaryKey: []string{"id"}, Rows: map[string]map[string]json.RawMessage{}}
+	for id := 1; id <= 40; id++ {
+		cols := map[string]json.RawMessage{
+			"id":         raw(json.Number(strconv.Itoa(id))),
+			"created_at": raw(fmt.Sprintf("2026-12-21T10:%02d:00.000001Z", id)),
+			"payload":    raw(map[string]any{"comment_id": fmt.Sprintf("c-%d", id), "nested": []any{1, "two", nil}}),
+			"note":       json.RawMessage(`not json`),
+		}
+		key, err := identifierSnapshotRowKey(events.PrimaryKey, cols)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events.Rows[key] = cols
+	}
+	snap.Rows["events"] = events
+	horizon := identifierSnapshotTable{PrimaryKey: []string{"id"}, Rows: map[string]map[string]json.RawMessage{}}
+	for id, safe := range map[int]int{1: 17, 2: 99} {
+		cols := map[string]json.RawMessage{"id": raw(json.Number(strconv.Itoa(id))), "safe": raw(json.Number(strconv.Itoa(safe)))}
+		key, err := identifierSnapshotRowKey(horizon.PrimaryKey, cols)
+		if err != nil {
+			t.Fatal(err)
+		}
+		horizon.Rows[key] = cols
+	}
+	snap.Rows["event_horizon"] = horizon
+
+	// whole is identifierWindowImages as it read the events before: every column of every event
+	// decoded (identifierSnapshotRowsOf).
+	whole := func(databaseURL string) map[string]*identifierTableImage {
+		image := identifierTableImage{SafeCreatedAt: map[string]any{}}
+		created := map[string]any{}
+		var logMax int64
+		for _, event := range identifierSnapshotRowsOf(snap, "events") {
+			id, err := strconv.ParseInt(fmt.Sprint(event["id"]), 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			created[strconv.FormatInt(id, 10)] = event["created_at"]
+			if image.LogMax == nil || id > logMax {
+				logMax = id
+				number := json.Number(strconv.FormatInt(id, 10))
+				image.LogMax = &number
+			}
+		}
+		images := map[string]*identifierTableImage{}
+		for _, table := range append([]string{"event_horizon"}, slices.Sorted(maps.Keys(identifierCursorTables))...) {
+			each := identifierTableImage{}
+			if table == "event_horizon" {
+				each = image
+			}
+			each.Rows = identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
+			if table == "event_horizon" {
+				for key, row := range each.Rows {
+					each.SafeCreatedAt[key] = created[fmt.Sprint(row["safe"])]
+				}
+			}
+			completed, err := identifierCompleteImage(databaseURL, table, string(raw(each)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if images[table], err = identifierDecodeImage(completed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return images
+	}
+	got, err := identifierWindowImages("postgres://control/"+url.PathEscape(t.Name())+"/read", snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := whole("postgres://control/" + url.PathEscape(t.Name()) + "/whole")
+	if g, w := string(raw(got)), string(raw(want)); g != w {
+		t.Fatalf("images differ from a whole decode of each event:\n got %s\nwant %s", g, w)
+	}
+	if at := got["event_horizon"].SafeCreatedAt["1"]; at != "2026-12-21T10:17:00.000001Z" {
+		t.Fatalf("the safe event's created_at is %v", at)
+	}
+	if at, named := got["event_horizon"].SafeCreatedAt["2"]; !named || at != nil {
+		t.Fatalf("a safe that names no event must read null, got %v (named %t)", at, named)
 	}
 }
 
