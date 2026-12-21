@@ -145,7 +145,7 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 				}
 			}
 			actual := hex.EncodeToString(sum.Sum(nil))
-			if len(build.SeedSources.Templates) != 2 || actual != build.Digests["seed-source"] ||
+			if len(build.SeedSources.Templates) != 3 || actual != build.Digests["seed-source"] ||
 				actual != build.SeedSources.SourceSha256 {
 				t.Fatalf("release-owned-seed-prerequisite: %s combined selected seed source %s differs from %+v", build.Ref, actual, build.SeedSources)
 			}
