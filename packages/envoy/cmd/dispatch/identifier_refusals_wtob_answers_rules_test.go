@@ -30,7 +30,7 @@ const (
 )
 
 // wtobTestSubjectBound is the bus's bound on a subject, 4 KiB less 64 bytes (maxSubjectBytes,
-// internal/bus/nats.go:3697 at B), stated apart from the harness's own copy.
+// internal/bus/nats.go:3748 at B), stated apart from the harness's own copy.
 const wtobTestSubjectBound = 4<<10 - 64
 
 // wtobTestAnswer is one side's answer (0 W, 1 B): Date at the side's server time, and for a body

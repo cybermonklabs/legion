@@ -16,7 +16,7 @@ import (
 
 // wtobWB51Source is the commit whose send keeps an item for a role no session holds (f1a4fdbcbe,
 // #6218): B publishes it on the role's topic and records the attempt queued (sendResolvedDelivery,
-// keptForIssueRole and publishForRole, api/comment_delivery.go:257,317-329,425-443 at B 58d974a3),
+// keptForIssueRole and publishForRole, api/comment_delivery.go:257,317-329,425-443 at B da72fb0f),
 // where W's listener answers 404 no holder and W records the attempt failed with that text
 // (api/envoy_resolve.go:226-237,443-445 at W 6cece6d2).
 const wtobWB51Source = "f1a4fdbcbe (#6218)"

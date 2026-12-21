@@ -966,7 +966,7 @@ func actorReplyFormValue(replier, form string) (string, []identifierSideTokenPai
 // through the trigger its insert fires (user_threads_message and user_threads_comment calling
 // user_threads_record, whose update is
 // store/migrations/20261105093501_user_threads_record_dismissed.up.sql:66-71 at W 6cece6d2, :74-79
-// at B e8e1d26b and H).
+// at B da72fb0f and H).
 func actorReplyExtraTables(c *actorRowCase, branch string) []string {
 	tables := append(append([]string(nil), c.extraTables()...),
 		"message_deliveries", "comment_deliveries", "request_keys", "request_key_steps", "message_send_request_keys", "user_threads")
