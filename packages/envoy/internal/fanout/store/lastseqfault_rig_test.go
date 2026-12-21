@@ -6,7 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -108,6 +111,33 @@ func lastSeqSettled(t *testing.T, rig *lastseqfault.Rig) {
 	for _, stream := range []string{bus.Stream, native.MailboxStream, lastSeqStateStream, "KV_" + topology.FanoutLivenessBucket} {
 		testnats.AwaitSettledStream(t, js, stream)
 	}
+}
+
+// lastSeqServerLogsEnv names a directory where each trial of a case that keeps its servers' logs
+// writes them as it ends (lastSeqKeepServerLogs): what turned a member's JetStream off, which the
+// outcome records only as the outage, is in that member's log.
+const lastSeqServerLogsEnv = "LASTSEQFAULT_SERVER_LOGS"
+
+// lastSeqKeepServerLogs writes, where lastSeqServerLogsEnv names a directory, each of the rig's
+// servers' logs once the trial ends, before its servers stop, as <trial>.<server>.log.
+func lastSeqKeepServerLogs(t *testing.T, rig *lastseqfault.Rig) {
+	t.Helper()
+	dir := os.Getenv(lastSeqServerLogsEnv)
+	if dir == "" {
+		return
+	}
+	t.Cleanup(func() {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Errorf("make %s: %v", dir, err)
+			return
+		}
+		trial := strings.ReplaceAll(t.Name(), "/", "_")
+		for _, srv := range rig.Cluster.Servers {
+			if err := os.WriteFile(filepath.Join(dir, trial+"."+srv.Name()+".log"), []byte(srv.Log()), 0o644); err != nil {
+				t.Errorf("keep %s's log: %v", srv.Name(), err)
+			}
+		}
+	})
 }
 
 // lastSeqConn is a connection of its own to the rig's member for contender n, named name, on a bus

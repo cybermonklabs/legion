@@ -107,6 +107,7 @@ func ownerKeyCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Shape:     shape,
 		Provision: provisionLastSeqStores,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
+			lastSeqKeepServerLogs(t, rig)
 			r := newLastSeqAcquisition(t, rig)
 			gate := func(c *store.Contender) func(context.Context) (bool, string) {
 				return func(ctx context.Context) (bool, string) {
