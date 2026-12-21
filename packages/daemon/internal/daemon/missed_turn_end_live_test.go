@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -151,7 +152,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 
 	var drop relayDrop
 	r.step("the-own-turn-ends-and-its-agent-end-is-dropped", func() {
-		dropped := r.relay.dropTurnEnd(tester)
+		dropped := r.relay.dropTurnEnd(r.t, tester)
 		answered := time.Now()
 		model.own.release()
 		select {
@@ -247,12 +248,19 @@ func newMissedEndTurn(marker string) *missedEndTurn {
 	return &missedEndTurn{marker: marker, reached: make(chan struct{}), let: let, release: sync.OnceFunc(func() { close(let) })}
 }
 
-// serveMissedEndModel serves that model in front of standin, its own turn told by message, until
-// the panes are stopped.
+// serveMissedEndModel serves that model in front of standin, its own turn told by message, at a
+// loopback address of its own (testport.ListenLoopback) until the panes are stopped.
 func serveMissedEndModel(t *testing.T, r *rig, standin *completionStandin, message string) *missedEndModel {
 	t.Helper()
 	m := &missedEndModel{standin: standin, own: newMissedEndTurn(message), task: newMissedEndTurn(missedEndTaskText)}
-	server := httptest.NewServer(m)
+	server := httptest.NewUnstartedServer(m)
+	_ = server.Listener.Close()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Listener = listener
+	server.Start()
 	m.url = server.URL
 	r.cleanupAfterPanes(server.Close)
 	// These run before the runtime's cleanup stops the panes, so no pane is stopped while an

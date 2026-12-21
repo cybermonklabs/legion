@@ -25,7 +25,11 @@ The implementer's turn calls the real `legion` tool's `handoff_complete`, and a 
 The panes reach a model of the driver's own in front of the completion stand-in.
 It holds the answer to two turns of the tester until the driver lets each go: the turn the tester's first message opens, and the turn testing's task opens.
 Every other request goes to the completion stand-in.
-The worker-stream relay drops the tester's next `agent_end` once the driver arms it (`dropTurnEnd`, [`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md)).
+The worker-stream relay drops the tester's next plain `agent_end` line once the driver arms it (`dropTurnEnd`, [`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md)); an `agent_end` sent as an `rpc_chunk` sequence passes through.
+
+When the model answers the tester's own turn, Oh My Pi can start another run in the same session before it sends that turn's terminal `agent_end`.
+The daemon's log then holds `supervise: a turn ended` with `endRead=false` and `supervise: a turn started` with `inOpenTurn=true`, its two lines for a new run whose start it read while the turn it saw start was still open: no `agent_end` of that turn reached it.
+The relay drops the terminal `agent_end` that ends the last of those runs, and that drop starts the probe clock.
 
 Each step prints what it drove and read between its `== <step>` and `ok <step> (<s>s)` lines.
 A step that fails prints `FAIL <step> at <assertion> (<s>s)`, and no later step runs.
@@ -35,8 +39,8 @@ A step that fails prints `FAIL <step> at <assertion> (<s>s)`, and no later step 
 | `the-implementers-completion-reaches-the-daemon-and-waits` | `implementer-claim`, `completion-held` | the implementer's turn reaches the model, the daemon holds its claim, and its `handoff_complete` reaches the proxy within 3 minutes, so testing stays closed |
 | `the-testers-own-turn-starts-and-is-held` | `first-message`, `own-turn-at-the-model`, `turn-start-read`, `own-turn` | a kept role message to the tester's role starts the tester; the turn it opens reaches the model, which holds it; the daemon holds the tester `working` with its turn start recorded, logged `supervise: a turn started` for it with no delivery, and holds no task on it |
 | `testing-is-queued-on-the-working-tester` | `handoff-taken`, `testing-opened`, `task-queued`, `task-held-behind-the-turn`, `task-not-sent`, `implementer-turn-over` | the held `handoff_complete` goes and is taken; the issue moves to testing; the tester holds testing's task, neither delivered nor confirmed, while it is still `working` in the same turn; no turn carrying the task reached the model; the implementer's turn is over |
-| `the-own-turn-ends-and-its-agent-end-is-dropped` | `end-dropped` | the model answers the tester's turn with text, and the relay drops that turn's `agent_end` within 2 minutes; that moment is the dropped end |
-| `the-held-task-reaches-the-worker-within-one-sweep` | `sent-within-one-sweep`, `same-delivery-confirmed`, `transcript`, `daemon-reconciled`, `no-end-read` | within one probe interval (`ProbeInterval`, 30 seconds) of the dropped end, a turn carrying testing's task reaches the model; the tester's pending task is the one queued, under the same id, and confirmed; the tester's transcript holds `Phase: testing`; the daemon's first `a turn that held an unread phase task is over` line after the dropped end comes before that turn reached the model and names that delivery and `testing`; the relay carried no `agent_end` of the tester between the dropped end and that turn |
+| `the-own-turn-ends-and-its-agent-end-is-dropped` | `end-dropped` | the model answers the tester's turn with text, and the relay drops the tester's next plain `agent_end` line, the turn's terminal one, within 2 minutes; that moment is the dropped end |
+| `the-held-task-reaches-the-worker-within-one-sweep` | `sent-within-one-sweep`, `same-delivery-confirmed`, `transcript`, `daemon-reconciled`, `no-end-read` | within one probe interval (`ProbeInterval`, 30 seconds) of the dropped end, a turn carrying testing's task reaches the model; the tester's pending task is the one queued, under the same id, and confirmed; the tester's transcript holds `Phase: testing`; the daemon's first `a turn that held an unread phase task is over` line after the dropped end comes before that turn reached the model and names that delivery and `testing`; the relay carried no plain `agent_end` line of the tester between the dropped end and that turn |
 
 The last step watches for three probe intervals before it fails at `sent-within-one-sweep`.
 On that failure it prints what `legion claims list --json` says of the tester: its state, its last turn's start and end, and its pending task's id, phase, delivery and confirmation.

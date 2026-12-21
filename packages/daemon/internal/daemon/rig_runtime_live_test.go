@@ -177,8 +177,8 @@ func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 // rigRelay carries every shim's connection to the daemon's worker stream: it accepts on a socket
 // of its own, which every shim of the rig dials, reads the shim's hello, dials the daemon's stream
 // (whatever address the daemon booted last bound it at) and copies each line both ways, recording
-// each frame the daemon sends the shim. It changes nothing it carries, but for the one turn end a
-// proof arms it to drop (dropTurnEnd).
+// each frame the daemon sends the shim. Unarmed, it carries every byte as it was sent; a proof may
+// arm it once to drop one claim's next plain agent_end line (dropTurnEnd).
 type rigRelay struct {
 	address  string
 	upstream atomic.Value
@@ -188,16 +188,16 @@ type rigRelay struct {
 	mu    sync.Mutex
 	links []*relayLink
 	seq   int
-	// ends is the record of each claim a proof armed a drop of a turn end for (dropTurnEnd), and
-	// watching whether there is one, so the copy of a proof that arms none reads no shim's frame.
-	ends     map[claim.Token]*relayEnds
-	watching atomic.Bool
+	// ends is the one armed drop, nil while none is, so a relay no proof arms reads no shim frame.
+	ends atomic.Pointer[relayEnds]
 }
 
-// relayEnds is what the relay did with the agent_end frames one claim's shims sent the daemon
-// once a proof armed a drop for that claim: the channel the drop is sent on, nil once the drop is
-// made, and when it carried each agent_end after the drop.
+// relayEnds is what the relay did with the plain agent_end lines claim's shims sent the daemon
+// once a proof armed the drop: the channel the drop is sent on, nil once the drop is made, and
+// when it carried each agent_end line after the drop. drop and carried are held under the
+// relay's mu.
 type relayEnds struct {
+	claim   claim.Token
 	drop    chan relayDrop
 	carried []time.Time
 }
@@ -371,7 +371,7 @@ func (r *rigRelay) carry(shim net.Conn) {
 }
 
 // copyLines copies one direction line by line, and records each frame of the daemon's to the shim.
-// Of a shim's frames it drops the one agent_end a proof armed a drop for (dropsEnd).
+// Of a shim's lines it drops the one agent_end line a proof armed a drop for (dropsEnd).
 func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toShim bool) {
 	for {
 		line, err := from.ReadBytes('\n')
@@ -397,45 +397,40 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 	}
 }
 
-// dropTurnEnd arms the relay to drop the next agent_end a shim of token sends the daemon, so the
-// daemon never reads that turn's end. The channel receives the drop once it is made; endsCarried
-// is every agent_end of token's the relay carried after it. An agent_end too large for one line
-// crosses as an rpc_chunk sequence, whose type the relay does not read: it carries that one, and
-// the channel stays empty.
-func (r *rigRelay) dropTurnEnd(token claim.Token) <-chan relayDrop {
-	drop := make(chan relayDrop, 1)
-	r.mu.Lock()
-	if r.ends == nil {
-		r.ends = map[claim.Token]*relayEnds{}
+// dropTurnEnd arms the relay to drop the next plain agent_end line a shim of token sends the
+// daemon, so the daemon never reads that turn's end, and fails t where a drop is already armed.
+// The channel receives the drop once it is made; endsCarried is every agent_end line of token's
+// the relay carried after it. Only a line whose own type is agent_end is dropped or recorded: an
+// agent_end too large for one line crosses as an rpc_chunk sequence, which the relay carries
+// whole, and then the channel stays empty.
+func (r *rigRelay) dropTurnEnd(t testing.TB, token claim.Token) <-chan relayDrop {
+	t.Helper()
+	ends := &relayEnds{claim: token, drop: make(chan relayDrop, 1)}
+	if !r.ends.CompareAndSwap(nil, ends) {
+		t.Fatalf("the relay already has a drop armed, for %s; it arms one", r.ends.Load().claim)
 	}
-	r.ends[token] = &relayEnds{drop: drop}
-	r.mu.Unlock()
-	r.watching.Store(true)
-	return drop
+	return ends.drop
 }
 
-// endsCarried is when the relay carried each agent_end of token's to the daemon after the one it
-// dropped (dropTurnEnd), oldest first.
+// endsCarried is when the relay carried each agent_end line of token's to the daemon after the
+// one it dropped (dropTurnEnd), oldest first.
 func (r *rigRelay) endsCarried(token claim.Token) []time.Time {
+	ends := r.ends.Load()
+	if ends == nil || ends.claim != token {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if ends := r.ends[token]; ends != nil {
-		return slices.Clone(ends.carried)
-	}
-	return nil
+	return slices.Clone(ends.carried)
 }
 
-// dropsEnd reads one line c's shim sent, once a proof armed a drop for c's claim, and answers
-// whether the relay drops it: the claim's first agent_end since the drop was armed. It records
-// each later agent_end of the claim's, which the relay carries.
+// dropsEnd reads one line c's shim sent and answers whether the relay drops it: the armed claim's
+// first agent_end line since the drop was armed. It records each later agent_end line of that
+// claim's, which the relay carries. c's claim is read without the lock: carry sets it before it
+// starts either copy.
 func (r *rigRelay) dropsEnd(c *relayLink, line []byte) bool {
-	if !r.watching.Load() {
-		return false
-	}
-	r.mu.Lock()
-	ends := r.ends[c.rec.claim]
-	r.mu.Unlock()
-	if ends == nil {
+	ends := r.ends.Load()
+	if ends == nil || c.rec.claim != ends.claim {
 		return false
 	}
 	frame := relayFrameOf(line)
