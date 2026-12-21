@@ -10,7 +10,7 @@ Their retry rules are defined in [`keyed-write.ts`](https://github.com/cybermonk
 No route requires the header: a write without one runs as it always did, unkeyed; Legion's outbox sends a key on message posts.
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
 on `/api/v2` they are keyed unless declared with `NoRequestKey`, so a repeated keyed `PUT` or `DELETE` is answered as its first was.
-The legacy-shaped delivery and Legion routes (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`) and the test hooks keep `/api/v1`'s rule.
+The legacy-shaped delivery and Legion routes (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…` but its `fence`) and the test hooks keep `/api/v1`'s rule.
 A `/api/v2` `PUT` whose whole body equals the object's present state and fields, sent by the caller the object records as having set them (anyone, for an object that records no setter; for a credential request, a caller the broker would let decide it, `record.MayDecide`), answers `200` with the object and writes nothing (`putChangesNothing`), and it is held first to the scopes and authorities the write it stands in for needs, so a caller the write would not let write is refused as the write refuses it;
 a `/api/v2` `PUT` answers `200` with the object, the follower `PUT` included, which `/api/v1` answers `204`.
 The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route and then to its `/api/v2` route is two requests under one key, `422 KEY_REUSED`.
@@ -122,6 +122,10 @@ Each item below names a status and code, then its meaning.
 
   The keyed layer could not read the whole body, so the handler did not run and no key was claimed, and the same key may be sent again.
   [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) and [`body_drain.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/body_drain.go) define which read failures use this refusal.
+
+A Legion daemon's write that the fence's first check refuses (`409 STALE_EPOCH`, `409 EPOCH_NOT_RAISED`, `400 EPOCH_INPUT`; [Legion status scope](/legion/dispatch/server/credentials-and-scopes/#legion-status-scope)) claims no key: the check runs before this layer, so a repeat under the same key is judged again, and runs once its epoch is the fence's.
+A refusal by a transaction's own check of the fence before its `COMMIT` is the keyed write's answer, `409 STALE_EPOCH`, kept under its key as any other 409 is, and what the write committed before it stays.
+The raise of the fence (`PUT /api/v2/projects/{key}/legion/fence`) is keyed, and its checks of its caller (`403 FENCE_WRITER`) and of its body (`400 FENCE_INPUT`) come before this layer, so no caller but the project's daemon is answered what a key kept for the daemon; its two `503`s are not kept, so a repeat of either runs again.
 
 A 5xx but `503 CHECK_STATES_UNSETTLED`, a 401, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write.
