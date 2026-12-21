@@ -140,11 +140,6 @@ const { schema, readMarkdown } = await createMarkdownReader();
 const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
 const blockSchema = readBlockSchema();
 const defaults = liveSchemaDefaults(blockSchema);
-const schemaDefaultPolicy = {
-  rule: `${defaults.names} absent -> null; preserve every other attribute, text, mark and node`,
-  implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
-  raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
-} as const;
 // MAIN's raw capture stays unchanged. Derive the absent attributes from the current schema as
 // null, and supply "none" for null-aligned cells and headers. liveFixtures refuses other changes.
 function deriveLiveTree(tree: DocumentJSON): DocumentJSON {
@@ -167,7 +162,7 @@ const taskFormLive = {
   schema: "pmdoc/task-form-live/v1",
   main: MAIN,
   soft_breaks: "inline",
-  schema_defaults: schemaDefaultPolicy,
+  schema_defaults: defaults.policy,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: liveTrees,
 };
@@ -175,7 +170,7 @@ const nextTaskFormLive = `${JSON.stringify(taskFormLive, null, 2)}\n`;
 const taskFormPaste = {
   schema: "pmdoc/task-form-paste/v1",
   main: MAIN,
-  schema_defaults: schemaDefaultPolicy,
+  schema_defaults: defaults.policy,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: pastes,
 };
