@@ -62,8 +62,10 @@ func merged(requestID, identity string, readSeq uint64) listenerwire.CatchupCatc
 
 // rig is a catch-up cluster with every store the service reads, made from their declarations, the
 // role service's bucket of role leases holding one lease, which the service never reads or writes,
-// a writer of stored state (catchuptest.Writer), and the operator's connection, on which the test
-// reads the stores and takes the answers of the requests it writes into the queue itself.
+// so a rig fails its test when that bucket's stream ends the test with another first or last
+// sequence or message count than the lease left it, a writer of stored state (catchuptest.Writer),
+// and the operator's connection, on which the test reads the stores and takes the answers of the
+// requests it writes into the queue itself.
 type rig struct {
 	t        *testing.T
 	cluster  *testnats.CatchupCluster
@@ -129,6 +131,14 @@ func newRig(t *testing.T, config rigConfig) *rig {
 		t.Fatalf("store a role lease: %v", err)
 	}
 	r := &rig{t: t, cluster: cluster, writer: catchuptest.NewWriter(t, cluster), operator: operator, js: js, queued: &recorder[queuedAnswer]{}, replicas: &replicaSet{}}
+	// Registered after the cluster's and the operator's cleanups, so it runs before they stop what
+	// it reads, and after every cleanup the test registers, its replicas' stops among them.
+	leased := r.roleLeases()
+	t.Cleanup(func() {
+		if state := r.roleLeases(); state != leased {
+			t.Errorf("the role leases' stream moved from %+v, where the rig left it after its lease, to %+v", leased, state)
+		}
+	})
 	if _, err := operator.Subscribe(queuedReplies+".>", func(msg *natsgo.Msg) {
 		body, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](msg.Data)
 		r.queued.add(queuedAnswer{subject: msg.Subject, body: body, err: err})
@@ -338,7 +348,18 @@ func (r *rig) streamInfo(name string) *jetstream.StreamInfo {
 // roleLeasesLast is the last sequence of the role leases' stream, which the rig made.
 func (r *rig) roleLeasesLast() uint64 {
 	r.t.Helper()
-	return r.streamInfo("KV_" + catchuptest.RoleLeasesBucket).State.LastSeq
+	return r.roleLeases().last
+}
+
+// roleLeasesState is the first and last sequences and the message count of the role leases'
+// stream: a write moves the last, and a purge or a delete the first or the count.
+type roleLeasesState struct{ first, last, msgs uint64 }
+
+// roleLeases is the role leases' stream's state now.
+func (r *rig) roleLeases() roleLeasesState {
+	r.t.Helper()
+	state := r.streamInfo("KV_" + catchuptest.RoleLeasesBucket).State
+	return roleLeasesState{first: state.FirstSeq, last: state.LastSeq, msgs: state.Msgs}
 }
 
 // durable is the queue's durable's information now.

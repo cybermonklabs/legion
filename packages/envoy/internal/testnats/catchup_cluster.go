@@ -101,16 +101,10 @@ func (u CatchupUser) Options(t testing.TB) []natsgo.Option {
 // (StartCatchupCluster), and its users.
 type CatchupCluster struct {
 	*Cluster
-	// Answerer is the catch-up service's answering user: it publishes only answers, on
-	// catchupImportReplies and envoyInboxes, and subscribes only to the catch-up endpoints and the
-	// NATS Services discovery subjects ($SRV.>).
+	// Answerer is the catch-up service's answering user, held to CatchupAnswererGrant.
 	Answerer CatchupUser
-	// Storage is the catch-up service's storage user, which reads and writes the stores: it
-	// publishes the live subjects, the queue subjects of topology.CatchupRequestsStream with the
-	// acknowledgements of its durable, the context and dead-letter records, the dead-letter notice
-	// on a sender's direct subject, and JetStream's API and KV subjects, and subscribes to
-	// JetStream's answers and under notifications.: a stored read's event-driven wait subscribes the
-	// one subject it reads, never a wildcard, so a publish there tells it to read the store again.
+	// Storage is the catch-up service's storage user, which reads and writes the stores, held to
+	// CatchupStorageGrant.
 	Storage CatchupUser
 	// Operator may subscribe to anything and publish anything but a session's requests
 	// (catchupSessionRequests), so no store-account identity forges a request that the service
@@ -208,6 +202,91 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 	return c
 }
 
+// CatchupAnswererGrant is the grant of a catch-up cluster's answering user
+// (CatchupCluster.Answerer), from which the cluster's configuration renders that user: it publishes
+// only answers, on catchupImportReplies and envoyInboxes, and subscribes only to the catch-up
+// endpoints and the NATS Services discovery subjects ($SRV.>).
+func CatchupAnswererGrant() Grant {
+	return Grant{
+		Publish:   GrantRules{Allow: []string{catchupImportReplies, envoyInboxes}},
+		Subscribe: GrantRules{Allow: []string{native.CatchupPrefix + ">", "$SRV.>"}},
+	}
+}
+
+// CatchupStorageGrant is the grant of a catch-up cluster's storage user (CatchupCluster.Storage),
+// from which the cluster's configuration renders that user: it publishes the live subjects, the
+// queue subjects of topology.CatchupRequestsStream with the acknowledgements of its durable, the
+// context and dead-letter records, the dead-letter notice on a sender's direct subject, the
+// JetStream API calls catch-up makes on its stores and the KV subjects it writes, and subscribes
+// to JetStream's answers and under notifications.: a stored read's event-driven wait subscribes the
+// one subject it reads, never a wildcard, so a publish there tells it to read the store again.
+func CatchupStorageGrant() Grant {
+	return Grant{
+		Publish: GrantRules{Allow: []string{
+			native.SessionLivePrefix + ">",
+			topology.CatchupRequestsSubjects,
+			// The acknowledgements of the queue's durable and of catchup-retirements, each in the
+			// two forms nats-server's consumer takes them on (server/consumer.go in v2.15.4):
+			// $JS.ACK.<stream>.<consumer> and five fields, and the form its ack format v2 feature
+			// flag turns on (FeatureFlagJsAckFormatV2), which puts the domain and the account's
+			// hash first and takes five fields or more. Neither form matches an acknowledgement of
+			// another stream's consumer, whatever that stream is named.
+			"$JS.ACK." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".*.*.*.*.*",
+			"$JS.ACK.*.*." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".*.*.*.*.>",
+			"$JS.ACK." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".*.*.*.*.*",
+			"$JS.ACK.*.*." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".*.*.*.*.>",
+			native.ContextPrefix + ">",
+			native.DeadLetterPrefix + ">",
+			// The dead-letter notice goes to the sender's direct subject,
+			// notifications.agent.<project>.<sender sid>.
+			contracts.AgentSubject("*", "*"),
+			// The JetStream API calls of internal/bus that catch-up makes, stream by stream: a
+			// stream's state (StreamStatus, and a stored publish's read of the stream it expects)
+			// is STREAM.INFO, and a message read (LastBySubject, NextBySubject, MessageAt) is
+			// STREAM.MSG.GET.
+			"$JS.API.STREAM.INFO." + notificationsStream,
+			"$JS.API.STREAM.MSG.GET." + notificationsStream,
+			// The consumption of catchup-retirements binds the durable (CONSUMER.INFO) and pulls
+			// from it (CONSUMER.MSG.NEXT).
+			"$JS.API.CONSUMER.INFO." + notificationsStream + "." + topology.CatchupRetirementsDurable,
+			"$JS.API.CONSUMER.MSG.NEXT." + notificationsStream + "." + topology.CatchupRetirementsDurable,
+			"$JS.API.STREAM.INFO." + native.MailboxStream,
+			"$JS.API.STREAM.MSG.GET." + native.MailboxStream,
+			// A capture's reader (bus.Client.OpenReader) is an ephemeral consumer of a name of its
+			// own: created with its one filter in the subject, or with more filters without it,
+			// read, pulled from and deleted.
+			"$JS.API.CONSUMER.CREATE." + native.MailboxStream + ".*",
+			"$JS.API.CONSUMER.CREATE." + native.MailboxStream + ".*.>",
+			"$JS.API.CONSUMER.INFO." + native.MailboxStream + ".*",
+			"$JS.API.CONSUMER.MSG.NEXT." + native.MailboxStream + ".*",
+			"$JS.API.CONSUMER.DELETE." + native.MailboxStream + ".*",
+			"$JS.API.STREAM.INFO.KV_" + native.ContextRecordsBucket,
+			"$JS.API.STREAM.MSG.GET.KV_" + native.ContextRecordsBucket,
+			"$JS.API.STREAM.INFO." + topology.CatchupRequestsStream,
+			"$JS.API.CONSUMER.INFO." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable,
+			"$JS.API.CONSUMER.MSG.NEXT." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable,
+			"$JS.API.STREAM.INFO.KV_" + native.TransfersBucket,
+			"$JS.API.STREAM.MSG.GET.KV_" + native.TransfersBucket,
+			"$JS.API.STREAM.INFO.KV_" + native.PositionsBucket,
+			"$JS.API.STREAM.MSG.GET.KV_" + native.PositionsBucket,
+			"$JS.API.STREAM.INFO.KV_" + topology.SenderBudgetBucket,
+			"$JS.API.STREAM.MSG.GET.KV_" + topology.SenderBudgetBucket,
+			// A stored publish that no stream answered asks which stream holds its subject.
+			"$JS.API.STREAM.NAMES",
+			"$KV." + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
+			"$KV." + topology.SenderBudgetBucket + ".*",
+			"$KV." + native.ContextRecordsBucket + ".>",
+		}},
+		Subscribe: GrantRules{Allow: []string{jetStreamInboxes, "notifications.>"}},
+	}
+}
+
+// grantEntry is the nkey user public of a configuration, held to grant.
+func grantEntry(public string, grant Grant) string {
+	return fmt.Sprintf("{ nkey: %q, permissions: { publish: %s, subscribe: %s } }",
+		public, grantRulesConfig(grant.Publish), grantRulesConfig(grant.Subscribe))
+}
+
 // newCatchupUser is a fresh nkey user whose connections take inboxPrefix.
 func newCatchupUser(t testing.TB, inboxPrefix string) CatchupUser {
 	t.Helper()
@@ -289,32 +368,8 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 
 	_, ready := User(t)
 	store := []string{
-		userEntry(c.Answerer.Public,
-			[]string{catchupImportReplies, envoyInboxes},
-			[]string{native.CatchupPrefix + ">", "$SRV.>"}),
-		userEntry(c.Storage.Public,
-			[]string{
-				live,
-				topology.CatchupRequestsSubjects,
-				// The acknowledgements of the queue's durable and of catchup-retirements, each in
-				// nats-server's subject form $JS.ACK.<stream>.<consumer>.… and in the form its ack
-				// format v2 feature flag turns on (FeatureFlagJsAckFormatV2, server/consumer.go in
-				// v2.15.1), which puts the domain and the account's hash first.
-				"$JS.ACK." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".>",
-				"$JS.ACK.*.*." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".>",
-				"$JS.ACK." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".>",
-				"$JS.ACK.*.*." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".>",
-				native.ContextPrefix + ">",
-				native.DeadLetterPrefix + ">",
-				// The dead-letter notice goes to the sender's direct subject,
-				// notifications.agent.<project>.<sender sid>.
-				contracts.AgentSubject("*", "*"),
-				"$JS.API.>",
-				"$KV." + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
-				"$KV." + topology.SenderBudgetBucket + ".*",
-				"$KV." + native.ContextRecordsBucket + ".>",
-			},
-			[]string{jetStreamInboxes, "notifications.>"}),
+		grantEntry(c.Answerer.Public, CatchupAnswererGrant()),
+		grantEntry(c.Storage.Public, CatchupStorageGrant()),
 		fmt.Sprintf("{ nkey: %q, permissions: { publish: { deny: [%q] } } }", c.Operator.Public, catchupSessionRequests+">"),
 		userEntry(c.Writer.Public,
 			[]string{"notifications.>", topology.CatchupRequestsSubjects, "$KV.>", "$JS.API.>"},
