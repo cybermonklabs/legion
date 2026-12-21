@@ -163,12 +163,14 @@ func TestGoalStartedAfterTheLastItemClosesEndsImmediately(t *testing.T) {
 	issue := createPlainIssue(t, rig.handler, brokerTestProject)
 	createIssueDocument(t, rig.handler, issue, "plan.md", ":::plan_task{#check}\nCheck the draft.\n:::\n")
 	base := "/api/v2/issues/" + issue
-	checkIn := rig.asPerson(t, http.MethodPost, base+"/plan-updates", map[string]any{
+	req := withPerson(brokerRequest(t, http.MethodPost, base+"/plan-updates", map[string]any{
 		"note": "The draft passed review.",
 		"changes": []map[string]any{{
 			"block_id": "check", "revision": 1, "state": "done", "evidence_url": "https://example.com/review",
 		}},
-	})
+	}, "", ""), brokerTestPerson)
+	req.Header.Set(contracts.IdempotencyKeyHeader, "finish-before-start")
+	checkIn := rig.serve(req)
 	if checkIn.Code != http.StatusOK {
 		t.Fatalf("close the only item: %d %s", checkIn.Code, checkIn.Body)
 	}
