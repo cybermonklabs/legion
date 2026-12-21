@@ -37,6 +37,14 @@ func Kill(pid int) {
 	_ = signalGroup(pid, syscall.SIGKILL)
 }
 
+// Leads reports whether cmd starts as the leader of a process group of its own, as Setpgid with no
+// Pgid, or Setsid, starts it: then the group's id is its pid, and Kill reaches what it started that
+// is still in its group, also once its parent has died and left it to another.
+func Leads(cmd *exec.Cmd) bool {
+	attr := cmd.SysProcAttr
+	return attr != nil && (attr.Setsid || attr.Setpgid && attr.Pgid == 0)
+}
+
 // KillLeft kills what is left of the child's group once the child, pid, has been waited for: a
 // child that exits by itself can leave one of its own holding its output, which a wait delay stops
 // the wait for and does not kill. The group is the child's own, so nothing else is in it, and while

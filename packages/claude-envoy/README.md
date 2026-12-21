@@ -482,6 +482,12 @@ and does not register.
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
+  Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
+  through the file it last opened at the rollout's path, so a rollout moved away while the
+  session runs still tells it: Codex keeps appending to the file it opened. "Load earlier turns"
+  reads that file too. When another file takes the path's place, the plugin first reads the file
+  it held to its end, then reads the new file on from after the last line it read, or whole where
+  the new file does not hold that line, as a copy taken before that line was written does not.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.
@@ -772,6 +778,9 @@ for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
 `claude-envoy:dispatch-first` is the injected routing text.
 `claude-envoy:envoy`, `claude-envoy:agent-secrets`, `claude-envoy:asd-ste100` and
 `claude-envoy:plain-words` cover messaging, credentials and writing.
+`claude-envoy:spec-statement-review` is read only by a reviewer of a change request of The Spec,
+before its approval request: what no program decides in the proposed statements, checks and terms,
+and the line form of its answer.
 The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
 `claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which

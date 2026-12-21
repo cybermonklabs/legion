@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -239,7 +240,7 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 			logs := &syncBuffer{}
 			records := projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: quietLogger()}
 			w.handlers = []intake.Handler{workflow.New(records, workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour},
-				slog.New(slog.NewTextHandler(logs, nil)))}
+				slog.New(slog.NewTextHandler(logs, nil)), workflowtest.Core)}
 			wakes := recordLaneWakes(w, pauseIssue)
 			starts := func() int {
 				t.Helper()

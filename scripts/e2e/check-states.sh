@@ -12,7 +12,7 @@
 # packages/daemon/internal/daemon/check_states_live_test.go and the check_states_live_*_test.go
 # files beside it, which this script builds with `-tags e2e`; its header and the group's comment in
 # check_states_live_ci_results_test.go say each row and each assertion.
-# It expects a Dispatch build that appends check.state_changed (F0 withholds it): an F0 build fails it.
+# Each row waits for its states on the check.state_changed events Dispatch appends.
 #
 # The cases, chosen with CHECK_STATES_E2E_CASES (a comma- or space-separated list of case names;
 # every case when it is unset or empty):
@@ -64,8 +64,8 @@
 # DISPATCH_TEST_CI_RECONCILE_INTERVAL), where a deployment runs it every five minutes. No setting
 # and no hook touches the settler, the delivery intake or the record watch.
 #
-# Run it from a checkout on a Linux host with go, awk, python3, git and jj 0.38 or later (the
-# daemon's boot refuses to start without them), as
+# Run it from a checkout on a Linux host with go, awk, python3, git, tmux and jj 0.38 or later (the
+# daemon's boot refuses to start without them), with libpq for the DSN's check, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [LEGION_E2E_NATS_BIN=<nats-server>] [CHECK_STATES_E2E_CASES=<case>[,<case>...]] \
 #     bash scripts/e2e/check-states.sh

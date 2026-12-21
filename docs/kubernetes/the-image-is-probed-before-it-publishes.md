@@ -32,7 +32,7 @@ The Legion plugin ships these in `agents/`:
 - `fresh-reader`, a fresh reader for a cross-check
 
 All task agents ship in the canonical `agents/` directory.
-It ships the Legion skills that rows of `packages/pi-shared/src/role-skills.json` name in its `dist/skills`: `legion-fast-feedback`, `legion-plan-review`, `legion-pr-state`, `legion-retro` and `legion-stalled-work`.
+It ships the Legion skills that rows of `packages/pi-shared/src/role-skills.json` name in its `dist/skills`: `legion-fast-feedback`, `legion-plan-review`, `legion-retro` and `legion-stalled-work`.
 It bundles the community skill packages `superpowers` and `compound-engineering`, each at the release its manifest pins.
 Each role gets the skills of its row of the role skill table, so only the architect sees `brainstorming`.
 The launch probes resolve every skill some row names.
@@ -54,6 +54,8 @@ The Envoy plugin ships these skills in its `dist/skills`:
 - `envoy`
 
 - `plain-words`
+
+- `spec-statement-review`
 
 - the reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, which both
   harnesses install
@@ -145,7 +147,7 @@ The runtime requires `capabilities=checked` too:
 an image whose `legion` predates the capability check prints no such mark and is refused naming that (`Succeeded without checking the capability list (its legion CLI predates the
 check): build the image from this daemon's commit`), a line that carries `capabilities=browser-skipped` (a probe run with `--skip-browser`, which the daemon's probe never passes) is refused naming that mark, and a probe pod that exits 1 on a missing capability is refused with its log tail, which names it (`capability <name> is missing: <detail>` under the table's `missing` row;
 the stage 4a harness's `image-probe-capability-negative` check drives that with an operator pod env `PUPPETEER_EXECUTABLE_PATH=/nonexistent/chromium`).
-With `runtime.kubernetes.agent_secrets.exchange_audience` set, the runtime requires `omp-session-id=taken`, because it starts each new Oh My Pi role of a pod that carries the exchange identity with `--session-id <id>`; under [`controller_only_exchange`](the-controllers-own-dispatch-credential-controller_only_exchange.md#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker`, that is the controller's pod alone.
+With `runtime.kubernetes.agent_secrets.exchange_audience` set, the runtime requires `omp-session-id=taken`, because it starts each new Oh My Pi role of a pod that carries the exchange identity with `--session-id <id>`.
 It refuses `absent`, `unread`, or no `omp-session-id` mark, and names the Oh My Pi version where the line carries one.
 The first cybermonklabs/oh-my-pi release that takes that flag is `v18.18.6-sami.20261117-074351`; the version does not distinguish fork revisions, because each release of the fork's 18.18.6 line prints `omp/18.18.6`.
 An older worker `legion` is refused first for its daemon API contract.

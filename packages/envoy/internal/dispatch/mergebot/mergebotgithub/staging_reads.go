@@ -12,31 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-func (r Reads) StagingRuns(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
-	ctx, owner, name, err := botRepo(ctx, repo)
-	if err != nil {
-		return nil, err
-	}
-	runs, err := delivery.ListStagingRuns(ctx, r.clock, r.client, owner, name, sha)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]mergebot.StagingRun, 0, len(runs))
-	for _, run := range runs {
-		if run.HeadSHA != sha {
-			continue
-		}
-		if run.RunAttempt == nil || *run.RunAttempt != 1 {
-			run, err = delivery.FetchMergeGroupAttempt(ctx, r.clock, r.client, owner, name, run.RunID, 1)
-			if err != nil {
-				return nil, err
-			}
-		}
-		out = append(out, stagingRunOf(run))
-	}
-	return out, nil
-}
-
 func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
 	s := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: run.RunID, Attempt: 1, Completed: run.Status == "completed"}}
 	if run.HeadBranch != nil {

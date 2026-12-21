@@ -4,6 +4,7 @@ go_library(
     name = "contracts",
     srcs = [
         "ci_lane.go",
+        "ci_ok.go",
         "dedupe.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
@@ -40,6 +41,7 @@ go_test(
         "github_snippet_event_compatibility_test.go",
         "golden_test.go",
         "message_envelope_test.go",
+        "normalize_pushed_at_test.go",
         "normalize_test.go",
         "parallel_rule_test.go",
         "plan_rating_test.go",
@@ -61,6 +63,7 @@ go_test(
     ],
     embed = [":contracts"],
     deps = [
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",

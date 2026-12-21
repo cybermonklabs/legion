@@ -452,13 +452,14 @@ type PodUpdateOpen struct {
 //
 // So the text gives five steps, in this order (dispatch://INFRA-4203 R2): push, let each subagent
 // and each background job the role started finish or stop it and push what it made, put code and
-// scripts on the issue's branch and logs and evidence files in the storage the deployment names,
-// linked from Dispatch, answer, and end the turn. The push comes first, so a job
-// that outlives endsAt never keeps a role from pushing its own commits. The answer comes after the
-// work, so a role that follows the steps answers with nothing of its own running. A role whose
-// work finishes after its answer pushes what that work made and answers again with the same
-// round, which podUpdateSignalled records in place of the first answer. One round sends the same
-// preservation instructions to every role.
+// scripts on the issue's branch and every other file it wants to keep on the issue in Dispatch
+// (text to be found by search as a Markdown document), with a file larger than 25 MiB, the most
+// Dispatch takes for any file, in the storage the deployment names, linked from Dispatch, answer,
+// and end the turn. The push comes first, so a job that outlives endsAt never keeps a role from
+// pushing its own commits. The answer comes after the work, so a role that follows the steps
+// answers with nothing of its own running. A role whose work finishes after its answer pushes what
+// that work made and answers again with the same round, which podUpdateSignalled records in place
+// of the first answer. One round sends the same preservation instructions to every role.
 //
 // The step to answer is the one step a role can be unable to do: the op list its `legion` tool
 // holds is a closed enum compiled into its plugin, and a plugin below PodUpdateContract has no
@@ -515,7 +516,7 @@ This message can arrive while you are in a turn. Do these five steps, in this or
 
 1. Push every commit that you want to keep to this issue's branch.
 2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Then commit and push what it made.
-3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.
+3. Put code and scripts on this issue's branch. Attach every other file that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 
@@ -696,6 +697,28 @@ type RequestSuspend struct {
 	// StepSuspend leaves the previous session behind for the agent of the step or retro that
 	// this start serves. Claim.StepSuspended records that ownership.
 	StepSuspend bool
+	// sessionNotHeld is a suspension whose sender read that the claim records a session name it
+	// does not hold. Only SuspendSessionNotHeld sets it, and only the boot's suspension of such a
+	// claim sends one (internal/daemon's suspendSessionConflicts); no package outside this one can
+	// set it, so every other sender leaves it false. A suspension with it sends no clean stop of
+	// the claim's Envoy session and asks the store nothing for one (RequestSuspend.owes, which
+	// suspendedFor reads for every suspension of a request, and suspendOverADeadProcess): the hold
+	// check of that stop (sessionGone) would refuse the stop of such a claim anyway, and it asks the
+	// store on Machine.write's own bounds, which neither the boot call's bound nor a stop of the
+	// daemon ends. A held suspension keeps it (holdSuspension, holdSuspendUntilReady), and a request
+	// that takes a held one over sets it to its own. Keeping it is its one cost: an operator's
+	// settle statement that makes the claim the holder of its name before the held suspension runs
+	// leaves that suspension sending no clean stop, and the session's registration lapses when its
+	// record expires, the outcome sessionGone gives a store that does not answer.
+	sessionNotHeld bool
+}
+
+// SuspendSessionNotHeld is the operator's suspension of claim token for reason, sent by one that
+// read that the claim records a session name it does not hold (RequestSuspend.sessionNotHeld):
+// the boot's suspension of such a claim (internal/daemon's suspendSessionConflicts), its one
+// caller.
+func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
+	return RequestSuspend{Claim: token, Reason: reason, By: SuspendedByOperator, sessionNotHeld: true}
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,
@@ -2185,8 +2208,8 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 // state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
 // (awaitResult) and its request as the one whose acknowledgement the machine took last
 // (Machine.prompts), and, for a phase task, records the agent working in that task's working copy
-// (agentCopy), since the agent took the prompt that puts it there. It records no news: what a turn
-// of the task is credited with is the one rule's (creditNews), read when the turn is credited. It
+// (workIn), since the agent took the prompt that puts it there. It records no news: what a turn of
+// the task is credited with is the one rule's (creditNews), read when the turn is credited. It
 // answers the pending delivery.
 func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
@@ -2196,9 +2219,21 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 		m.notePrompt(p.ID, a.Request, true)
 	}
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
-		m.agentCopy = at
+		m.workIn(at)
 	}
 	return p
+}
+
+// workIn records the claim's agent working in the copy whose branch is at, as the acknowledgement
+// of a phase task's prompt puts it there (takeAck) and a build reads it off the acknowledged task
+// the row holds (build): agentCopy names it, and workedCopies holds it among the copies the
+// agent's jobs may run in, since a job it starts there stays there. A copy workedCopies does not
+// hold yet goes on a new slice, since a published view shares the old one.
+func (m *Machine) workIn(at string) {
+	m.agentCopy = at
+	if !slices.Contains(m.workedCopies, at) {
+		m.workedCopies = append(slices.Clip(m.workedCopies), at)
+	}
 }
 
 // ackedInTurn is the acknowledgement of a prompt whose turn the stream reported first: Oh My Pi's
@@ -2891,7 +2926,15 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 }
 
 // turnStartedWhileBusy is a turn starting in a claim that is already working. A claim working a
-// turn is in the turn it is already in and nothing moves, except in three claims.
+// turn is in the turn it is already in and nothing moves, except in three claims. Where this
+// daemon read that turn's start itself (Machine.turnStartRead), a new start that names no delivery
+// still writes the turn lines (logRunInOpenTurn), since the agent began a new run whose earlier
+// one's end never reached the daemon; a start that names one is the shim's replay of the running
+// turn's start, answering a send of its task again (shimwire's Dedupe), and is no new run. A claim
+// a restart restored in a turn writes none for the first start it reads, which may be the start of
+// the turn an earlier daemon recorded; that start is the one this daemon read, so a later one
+// writes them. Under a compaction this daemon took while a turn ran, a new run that names no
+// delivery closes the earlier one's line the same way before its own start line.
 //
 // One is a claim recorded working from the agent's word (busyTurn, recordAgentTurn): the start is
 // the start of the turn the record stands for, the first frame of it this daemon reads. It is
@@ -2950,9 +2993,16 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 		return m.beginTurn(ctx, ev.(StreamTurnStart), m.busyTurnBegun)
 	}
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
+		if m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
+			m.logRunInOpenTurn()
+		}
+		m.turnStartRead = true
 		return nil
 	}
 	if m.compacting != nil {
+		if m.compacting.inTurn && m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
+			m.logTurn(turnEndedLine, m.turnsDelivery, "endRead", false)
+		}
 		m.compacting.inTurn, m.compacting.back = true, StateIdle
 	} else {
 		m.askFirst = false
@@ -2960,6 +3010,24 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: a turn started while this claim works for a compaction; the claim is left working for it",
 		"generation", m.claim.Generation, "compactionKnown", m.compacting != nil)
 	return m.beginTurn(ctx, ev.(StreamTurnStart), m.startTurn)
+}
+
+// logRunInOpenTurn writes the turn lines of an agent_start that reaches a claim still in the turn
+// whose start this daemon read last, with no agent_end read between them: Oh My Pi went on from
+// that turn with no end on its RPC stream (a background job's wake, a queued follow-up), or the
+// end's frame never reached the daemon. The agent runs one turn at a time, so the earlier turn is
+// over. The claim stays in its turn and nothing of it moves: the agent has been working throughout,
+// and that turn's date (Claim.LastTurnStart), its step record and whatever it confirmed stand.
+// Only the log follows the agent: the earlier turn's end line, naming what its start line named
+// and marked as an end the daemon did not read (endRead false), then this start's line. The new
+// run confirmed no task, so neither its start line nor its end line names a delivery
+// (Machine.turnsDelivery). Without these lines a turn the agent began while the daemon held
+// another open wrote no line at all, and a reader counting starts against ends read one turn as
+// long as several.
+func (m *Machine) logRunInOpenTurn() {
+	m.logTurn(turnEndedLine, m.turnsDelivery, "endRead", false)
+	m.turnsDelivery = ""
+	m.logTurn(turnStartedLine, "", "inOpenTurn", true)
 }
 
 // busyTurnBegun is the line of the agent_start of a turn recorded from the agent's word
@@ -2974,6 +3042,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 	if delivery != "" {
 		m.turnsDelivery = delivery
 	}
+	m.turnStartRead = true
 	m.logTurn("supervise: the turn the agent reported has begun", delivery)
 }
 
@@ -3884,6 +3953,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	m.registered(ctx)
 	// A stale registration's process is let go by its relaunch, so it is never enrolled: the
 	// refusal returns before the enrollment a current registration gets.
 	if err := m.staleRegistration(ctx, r.PluginContract); err != nil {
@@ -3917,6 +3987,7 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	m.registered(ctx)
 	return m.staleRegistration(ctx, r.PluginContract)
 }
 

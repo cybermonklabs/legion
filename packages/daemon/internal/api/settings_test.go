@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/consumernames"
+
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -98,10 +100,10 @@ var settingsEmitted = map[string]string{
 	"Config.WorkerBackground":                        "worker_background_hours",
 	"Config.PodUpdateMaxOpenRounds":                  "pod_update_max_open_rounds",
 	"Config.PodUpdateRoundsPerMinute":                "pod_update_rounds_per_minute",
-	"Config.ReviewRoundCap":                          "review_round_cap",
 	"Config.ControllerLaunch":                        "controller",
 	"Config.ControllerTurnBound":                     "controller_turn_bound_minutes",
 	"Config.ControllerSessionMaxAge":                 "controller_session_max_age_hours",
+	"Config.ConsumerNames":                           "consumer_names",
 	"Config.Capabilities":                            "capabilities",
 	"Config.WorkerBackends":                          "worker_backends",
 	"Config.RoleConfigFiles":                         "role_config_files",
@@ -274,13 +276,44 @@ var settingsExcluded = map[string]string{
 	"Config.Revision":                    "not a setting: the commit this binary was built from, which `legion start` sets from cmd/legion's link-time revision and no legion.yaml key names",
 	"Config.GitHubGraphQLShare":          "not shown yet: the pace of the daemon's own GraphQL reads of GitHub, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"GitHubApps.OneAppForBothRoles":      "not shown: github_apps.one_app_for_both_roles, a project's switch to one App, which the daemon's boot reads and names in its `legion daemon: github apps` log line and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Project.CommentReviews":             "not shown: projects.<KEY>.review_on_github, which only the daemon's boot reads (its engine and its role prompts) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Config.ControllerP0":                "not shown: controller_p0, which only the daemon's controller publication to Dispatch reads (publishProjectController) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
-	"Config.ControllerOnlyExchange":      "not shown: controller_only_exchange is read by the daemon's runtime configuration and its supervisor's pod-session registration (supervise.Deps.ControllerOnlyExchange); the controller reads its launch environment, not this API setting",
 	"Config.GitOrigin":                   "not shown: git_base_url and git_ca_file, the deployment's own git host and the path of its CA bundle, which every process takes from its launch environment and its clone's git config (workspace.GitBaseURLVariable, workspace.GitOriginCASecret), named by a route every registered session reads (GET /legion/v1/state) if shown; no pod or plugin reads them from that route",
 
 	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.
 	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route every registered session reads (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
 	"RepositoryCacheConfig.ServiceAccount": "runtime.kubernetes.repository_cache.service_account: the ServiceAccount the cache pods alone run as, the one holding the bucket's grant, which each cache pod reads from its own spec",
+
+	// The `answers` block and the tmux session database's file, which the loader reads and checks
+	// and no other daemon code reads yet.
+	"Config.Answers":                 "not shown yet: answers, the answer loop's block, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Answers.RoutesFile":             "not shown yet: answers.routes_file, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.Providers":              "not shown yet: answers.providers, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.Prices":                 "not shown yet: answers.prices, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.ConversationStore":      "not shown yet: answers.conversation_store, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.Bounds":                 "not shown yet: answers.bounds, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.WebSearch":              "not shown yet: answers.web_search, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerEndpoint.BaseURL":         "not shown yet: answers.providers.<provider>.base_url, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerEndpoint.Credential":      "the source of a credential: a model provider's key as answers.providers.<provider>.api_key_file or api_key_command names it",
+	"AnswerCredential.File":          "the path of a file holding a credential: answers.providers.<provider>.api_key_file",
+	"AnswerCredential.Command":       "the source of a credential: answers.providers.<provider>.api_key_command, the command that prints a model provider's key",
+	"AnswerPrice.Input":              "not shown yet: answers.prices.<model>.input, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerPrice.Output":             "not shown yet: answers.prices.<model>.output, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerPrice.CacheWrite":         "not shown yet: answers.prices.<model>.cache_write, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerPrice.CacheRead":          "not shown yet: answers.prices.<model>.cache_read, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.Answer":            "not shown yet: answers.bounds.answer_seconds, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.ModelCalls":        "not shown yet: answers.bounds.model_calls, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.OutputTokens":      "not shown yet: answers.bounds.output_tokens, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.GHCall":            "not shown yet: answers.bounds.gh_seconds, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.GHOutputChars":     "not shown yet: answers.bounds.gh_output_chars, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.GHCalls":           "not shown yet: answers.bounds.gh_calls, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.Concurrent":        "not shown yet: answers.bounds.concurrent, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.DailyUSD":          "not shown yet: answers.bounds.daily_usd, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerWebSearch.Model":          "not shown yet: answers.web_search.model, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerWebSearch.PricePerSearch": "not shown yet: answers.web_search.price_per_search, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"ConversationStore.DSNFile":      "the path of a file holding a credential: answers.conversation_store.dsn_file, the file holding the session database's DSN, which carries its password",
+	"ConversationStore.Database":     "not shown yet: answers.conversation_store.user with the instance and database runtime.kubernetes.session_database names, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Tmux.SessionDSNFile":            "the path of a file holding a credential: runtime.tmux.session_dsn_file, the file holding the session database's DSN, which carries its password",
 
 	// Whether the file sets issue_pods' act share, which the loader reads from issue_pods' block.
 	"MemoryGuardConfig.IssuePodsActPercentSet": "derived: whether runtime.kubernetes.memory_guard.issue_pods.act_percent is set, which the loader settles from issue_pods' block and by which an issue pod launcher whose hello does not say that its guard acts again after a give-up is sent that share or its own default; no legion.yaml key names it, and the settings carry that key",
@@ -420,8 +453,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"dispatch_url", "projects", "gates", "github_apps", "linger_hours", "production_check_hours",
 		"pod_update_grace_minutes", "stalled_tree_notice_hours", "worker_silence_minutes",
 		"worker_background_hours",
-		"pod_update_max_open_rounds", "pod_update_rounds_per_minute", "review_round_cap",
-		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours",
+		"pod_update_max_open_rounds", "pod_update_rounds_per_minute",
+		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours", "consumer_names",
 		"capabilities", "worker_backends", "role_config_files", "repository_renames",
 		"hooks", "roles", "role_types", "models",
 	}
@@ -562,6 +595,9 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	}
 	if settings.LingerHours != 1.5 || settings.WorkerStopTimeoutSeconds != 30 || settings.Controller != config.ControllerLaunchDaemon {
 		t.Errorf("linger_hours %v, worker_stop_timeout_seconds %d, controller %q; want 1.5, 30, daemon", settings.LingerHours, settings.WorkerStopTimeoutSeconds, settings.Controller)
+	}
+	if settings.ConsumerNames != consumernames.ModeFresh {
+		t.Errorf("consumer_names = %q, want the file's fresh", settings.ConsumerNames)
 	}
 	controller := settings.Runtime.Kubernetes.Resources.Controller
 	if controller.CPU != "2" || controller.CPURequest != "1" || controller.MemoryRequest != "4Gi" || controller.EphemeralStorage != "10Gi" {
@@ -720,8 +756,8 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if settings.ReviewRoundCap != 3 || settings.WorkerBootTimeoutSeconds != 120 {
-		t.Errorf("review_round_cap %d, worker_boot_timeout_seconds %d; want the defaults 3 and 120", settings.ReviewRoundCap, settings.WorkerBootTimeoutSeconds)
+	if settings.WorkerBootTimeoutSeconds != 120 {
+		t.Errorf("worker_boot_timeout_seconds %d; want the default 120", settings.WorkerBootTimeoutSeconds)
 	}
 	if settings.Runtime.Name != "tmux" || settings.Runtime.Kubernetes != nil {
 		t.Errorf("runtime = %+v, want tmux with no kubernetes block", settings.Runtime)
@@ -752,9 +788,9 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 		t.Errorf("settings carry the DSN: %s", encoded)
 	}
 
-	set := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"review_round_cap: 5\n"))
-	if set.ReviewRoundCap != 5 {
-		t.Errorf("review_round_cap = %d, want the file's 5", set.ReviewRoundCap)
+	set := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"worker_boot_timeout_seconds: 90\n"))
+	if set.WorkerBootTimeoutSeconds != 90 {
+		t.Errorf("worker_boot_timeout_seconds = %d, want the file's 90", set.WorkerBootTimeoutSeconds)
 	}
 }
 

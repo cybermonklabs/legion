@@ -5,6 +5,7 @@ load(":families/images.bzl", "images_targets")
 load(":families/release.bzl", "release_targets")
 load(":families/tree_checks.bzl", "tree_checks_targets")
 load(":families/workflow_checks.bzl", "workflow_checks_targets")
+load(":families/workflow_limits.bzl", "workflow_limits_targets")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh, each named after its
 # file, its data what the harness's own lines source, run, copy or read (the scripts beside it and
@@ -33,6 +34,8 @@ release_targets()
 tree_checks_targets()
 
 workflow_checks_targets()
+
+workflow_limits_targets()
 
 # The files of this package other packages' targets read, one filegroup for each package whose
 # targets read them, named in those targets' data.
@@ -75,7 +78,7 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's pull-request-lane test reads each shard lane's project selection.
+    # dispatch's full-lane and shard-split tests read the shard runner's project selection.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -86,8 +89,11 @@ filegroup(
 # once it is listed.
 exports_files(
     [
+        "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
+        "ci-graph.sh",
+        "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
@@ -109,10 +115,10 @@ exports_files(
         "go_build_tags.py",
         "gofmt-check.sh",
         "leg_selection.py",
-        "merge-group-entries.sh",
         "postgres-service-settings.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
+        "test-intake-receiver-image.sh",
         "test-lib.sh",
         "with-legion-base.sh",
         "workflow_expressions.py",

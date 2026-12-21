@@ -10,10 +10,10 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/fault",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
-        "//packages/envoy/tlsalert",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
@@ -30,6 +30,7 @@ go_test(
         "export_test.go",
         "natsauth_test.go",
         "printed_test.go",
+        "reconnectbuffer_test.go",
         "service_test.go",
         "silentcut_test.go",
         "unreachable_test.go",
@@ -37,8 +38,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":natsauth"],
     # It inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests
-    # read LEGION_RUN_FUZZ_ITERS, which a pull request's run sets and a merge group's leaves empty,
-    # so its cache key is one for both.
+    # read LEGION_RUN_FUZZ_ITERS, which CI leaves empty and a developer may set by hand.
     env_inherit = [],
     # Its pool tests (URL) take the nats_jetstream server of the target's own, and its nkey tests
     # run their servers in the test process (testnats' in-process nkey starts); it starts no
@@ -57,9 +57,11 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsversion",
         "//packages/envoy/testnatscallout",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_nats_io_nuid//:nuid",
     ],
 )

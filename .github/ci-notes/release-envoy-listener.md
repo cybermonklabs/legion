@@ -10,14 +10,20 @@ In the text moved here, "this workflow" and "this file" refer to
 
 ## What the push paths list, and why
 
-Every file packages/envoy/docker/Dockerfile builds from: the Go module and the Dockerfile
+Every file packages/envoy/docker/Dockerfile builds from: the Go module, the Dockerfile and its own
+ignore file, Dockerfile.dockerignore, which BuildKit reads in place of the root .dockerignore
 (packages/envoy/**), the web stage's frozen install (the root manifest, lockfile, patches and every
 root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
-the SPA and the Go contracts from, the context's .dockerignore, and this workflow. A commit touching
-only one of them would otherwise publish no image, so no pin could name it.
+the SPA and the Go contracts from, and this workflow. A commit touching only one of them would
+otherwise publish no image, so no pin could name it.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
-build reads. The envoy-infra plugin's module (packages/envoy/infra) is no input of the image or of
-this release's binaries, and release-envoy-infra.yaml releases it.
+build reads. Of the envoy-infra module (packages/envoy/infra), which release-envoy-infra.yaml
+releases, the image builds /usr/local/bin/envoy-infra from go.mod, go.sum and non-test Go sources.
+The image's build stage makes a workspace of the Envoy and envoy-infra modules alone for that
+build, and reads no go.work of the repository.
+The root .dockerignore stays on the list
+for the merge window's image (packages/envoy/docker/merge-window.Dockerfile), which this workflow
+also builds from the root context and which has no ignore file of its own.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 
@@ -46,18 +52,20 @@ of runs that have already built and pushed an image, and none of them is dropped
 ## Why the workflow level permissions are empty, and the three kinds of job
 
 Every job declares its own permissions (ref, targets, build, docker, docker_push,
-merge_window_docker, merge_window_push, image_index, merge_window_index, attest,
-merge_window_attest, release_build, dispatch_grant, release_names, release_publish); nothing runs
+merge_window_docker, merge_window_push, intake_receiver_docker, intake_receiver_push,
+image_index, merge_window_index, intake_receiver_index, attest, merge_window_attest,
+intake_receiver_attest, release_build, dispatch_grant, release_names, release_publish); nothing runs
 under this workflow-level default, so it stays empty rather than becoming an unreviewed grant to a
 job added later with no block of its own.
 
 The release is split into build jobs and credentialed jobs. build, docker, merge_window_docker,
-release_build and dispatch_grant run the module's code and every third-party module its builds
+intake_receiver_docker, release_build and dispatch_grant run the module's code and every third-party module its builds
 link, so they hold no secret and no write scope (contents: read alone), and each ends in a tripwire
 (`release-push.sh no-credential`) that fails when a credential is reachable from it anyway. The
 image legs hand their images over as OCI archives instead of pushing them.
-docker_push, merge_window_push, image_index, merge_window_index, attest, merge_window_attest and
-release_publish hold the credentials and run no dependency code: the push jobs run skopeo over the
+docker_push, merge_window_push, intake_receiver_push, image_index, merge_window_index,
+intake_receiver_index, attest, merge_window_attest, intake_receiver_attest and release_publish
+hold the credentials and run no dependency code: the push jobs run skopeo over the
 archives the image legs hand over; the index jobs run `docker buildx imagetools` over the digests
 those legs hand over; each attestation job runs one pinned action; release_publish only
 release-push.sh, git, gh, jq, sha256sum, `docker buildx imagetools` and the pinned actions of its
@@ -74,7 +82,10 @@ The arguments of the one version computation, shared by release_build (which dec
 and release_publish (which confirms it, --expect, inside the concurrency group): every notices
 script changes an artifact this release publishes, and the target lists decide the archives, so they
 take a patch release; packages/envoy/infra is excluded, since release-envoy-infra.yaml releases it
-and nothing this workflow publishes compiles it in.
+and no archive this workflow releases compiles it in. The image does, as /usr/local/bin/envoy-infra:
+a push that changes only the module's files the image builds from publishes the image under its
+commit and moves `latest`, as every push matching the push paths does, and cuts no legion-envoy-v
+release.
 
 ## What the targets job reads and derives, and why it is a build job
 
@@ -85,15 +96,16 @@ tree (and the wider CI config) does regardless of how much of the tree it touche
 in targets alone would be the inconsistency.
 
 It also derives the image docker_push, image_index, attest and release_publish push, tag, attest or
-read back, and with it the worker's image, the same name with `-merge-window` appended, which
-merge_window_push, merge_window_index and merge_window_attest push, tag and attest, from
-$GITHUB_REPOSITORY (.github/scripts/repo-paths.sh), so moving the repository to another owner or
-name moves both images with it instead of leaving a literal in every job that names one. It is
+read back, and with it the worker's `-merge-window` image and the receiver's `-intake-receiver` image.
+merge_window_push, merge_window_index and merge_window_attest handle the worker;
+intake_receiver_push, intake_receiver_index and intake_receiver_attest handle the receiver.
+The base name comes from $GITHUB_REPOSITORY (.github/scripts/repo-paths.sh), so moving the repository
+to another owner or name moves all three images instead of leaving a literal in every job. It is
 derived in targets and read everywhere else through its output because those jobs hold credentials
 (contents, packages, id-token or attestations: write), and a job holding a credential runs no
 script of this repository but release-push.sh (.github/scripts/check-release-credentials.sh). The
 targets job holds contents: read alone, so it may run one - which makes it a build job, hence the
-tripwire last, as in build, docker, merge_window_docker and release_build.
+tripwire last, as in build, docker, merge_window_docker, intake_receiver_docker and release_build.
 
 ## Why build, docker and dispatch_grant restore go-envoy and save nothing
 
@@ -184,13 +196,20 @@ stamp back from the binary and fails without it.
 
 Each leg runs on a runner of its own architecture, so no build runs under emulation.
 `docker` builds and smoke-tests Envoy.
-`merge_window_docker` builds the conflict worker from the same revision with the same builder
-settings. Neither pushes: each leg writes its image as an OCI archive and hands it over with its
-digest, two artifacts per leg, and docker_push or merge_window_push pushes it on main. Each leg
-hands its digest over as a file of its own because a matrix job output would retain only one
-leg's value. The worker build, push and index jobs publish no Envoy image. A worker build failure
-publishes no worker index. `release_publish` requires `merge_window_attest` to succeed, so any
-failure or skip in the worker lane stops that run's `latest` move and `legion-envoy-v*` release.
+`merge_window_docker` builds the conflict worker and `intake_receiver_docker` builds and smoke-tests
+the standalone receiver from the same revision with the same builder settings.
+None pushes: each leg writes its image as an OCI archive and hands it over with its digest,
+two artifacts per leg. docker_push, merge_window_push or intake_receiver_push pushes it on main.
+Each leg hands its digest over as a file of its own because a matrix job output would retain only
+one leg's value. The worker and receiver build, push and index jobs publish no Envoy image.
+A worker or receiver build failure publishes no index for that image.
+`release_publish` requires `merge_window_attest` and `intake_receiver_attest` to succeed, so any
+failure or skip in the worker or receiver lane stops that run's `latest` move and
+`legion-envoy-v*` release. The release carries the receiver's image as it carries the worker's,
+and the receiver is deployed from the release, so a release whose receiver image has no
+attestation is not published. The receiver lane runs on main exactly where the worker lane does
+(intake_receiver_push has merge_window_push's `needs` and `if:`), so the gate stops no release
+for a lane that had no reason to run.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
@@ -277,8 +296,9 @@ The index job adds the tag only after the push and the digest check succeed.
 No artifact of the image legs may have a name that starts with `legion-envoy-`: release_publish
 downloads `pattern: legion-envoy-*` into the release's assets, and release-push.sh handed refuses
 anything there but the files the release ships. So the digests go as
-`envoy-image-digest-<arch>` and `merge-window-image-digest-<arch>`, and the archives as
-`envoy-image-oci-<arch>` and `merge-window-image-oci-<arch>`. The repository's default retention
+`envoy-image-digest-<arch>`, `merge-window-image-digest-<arch>` and `intake-receiver-image-digest-<arch>`,
+and the archives as `envoy-image-oci-<arch>`, `merge-window-image-oci-<arch>` and
+`intake-receiver-image-oci-<arch>`. The repository's default retention
 applies to all of them, so a re-run of a failed push job, of an index job or of one failed leg
 still finds both legs'
 artifacts (docs/solutions/github/an-artifact-a-later-job-reads-keeps-the-default-retention-so-a-re-run-of-failed-jobs-still-finds-it-pr2297.md);
@@ -286,10 +306,10 @@ the digest files are empty.
 
 ## What image_index does, and why it checks each digest
 
-The two index jobs use the same steps, each with its own image name and artifact prefix.
+The three index jobs use the same steps, each with its own image name and artifact prefix.
 Each joins its native manifests into a commit-tagged index and passes the index's digest to its
-attestation job. `release_publish` reads only the Envoy index's digest, and requires both `attest`
-and `merge_window_attest` to succeed.
+attestation job. `release_publish` reads only the Envoy index's digest, and requires `attest`,
+`merge_window_attest` and `intake_receiver_attest` to succeed.
 Each needs its image's push job, so it runs on main alone, once both legs are in the registry.
 The index jobs hold `packages: write` and run no dependency code, but their inputs come from jobs that ran dependency code.
 Each index job checks that the two build digests are SHA-256 digests with 64 lowercase hexadecimal digits before passing them to a command.
@@ -310,11 +330,12 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
-and adds `--source-digest <the commit its tag names>` to pin the commit as well; the worker image
-verifies the same way at `ghcr.io/cybermonklabs/legion/envoy-merge-window`. The certificate
+and adds `--source-digest <the commit its tag names>` to pin the commit as well.
+The worker and receiver images verify the same way at `ghcr.io/cybermonklabs/legion/envoy-merge-window`
+and `ghcr.io/cybermonklabs/legion/envoy-intake-receiver`. The certificate
 names the workflow whose job signed, so the attestation jobs stay in this file: moved into a called
 workflow, they would name that file and every consumer's check would refuse them. The subject is
-the image index's digest, the one image_index, or merge_window_index for the worker's image, writes
+the image index's digest, which image_index, merge_window_index or intake_receiver_index writes
 with `imagetools create` and a deployment pins; a per-platform manifest's attestation would not
 verify against it. This statement is GitHub's, separate from the BuildKit provenance each image
 leg attaches to its platform (`provenance: mode=min`), which the index carries. A branch dispatch
@@ -444,9 +465,10 @@ package that reaches `net` keys apart, so that entry would bring release_build i
 10 s of downloads, for a 1.3 GB restore. So release_build keeps go-agent-secrets of its own. The key
 is the Go version and the hash of every file that decides the build's modules and targets: the root
 go.work and go.work.sum, each workspace module's go.mod and go.sum, scripts/go-third-party-notices.sh
-(whose GO_LICENSES_VERSION is go-licenses' module) and the two target lists. release_build restores
-it by that exact key alone and saves it only when the key missed, after deleting the module zips no
-build reads (`go-cache-working-set.sh zips`, as the fills do;
+and the go.mod and go.sum of tools/pinned/go-licenses, the module it builds go-licenses from, and
+the two target lists. release_build restores it by that exact key alone and saves it only when the
+key missed, after deleting the module zips no build reads (`go-cache-working-set.sh zips`, as the
+fills do;
 [ci-caches.md](ci-caches.md#why-the-fills-delete-the-module-zips)). A restore by prefix would carry
 every earlier module version into each new entry
 (docs/solutions/github/only-main-saves-an-actions-cache-restore-and-save-steps-gated-on-the-ref-because-cache-mode-takes-no-expression-INFRA-584.md,
@@ -524,12 +546,14 @@ docker_push and image_index publish the immutable `envoy:<sha>` index in paralle
 jobs, outside release_publish's group; release_publish serializes only moving tags and releases.
 Only main pushes, moves `latest` or cuts a `legion-envoy-v*` tag and release: a workflow_dispatch
 from any other branch builds and smoke-tests its images and stops there, and image-candidate.yaml
-pushes its `envoy:<sha>` image once the run has ended green. release_publish requires attest and
-merge_window_attest to succeed. The release's own Envoy and merge-window indexes therefore have
-GitHub build-provenance attestations before its `legion-envoy-v*` tag and release are published.
-A failure or skip in either chain skips release_publish, so that run moves no `latest` tag and
-publishes no release. Any index already pushed stays in the registry. A rerun of failed jobs or a
-later run on main can release the commit. Once both attestations succeed, `latest` moves whatever
+pushes its `envoy:<sha>` image once the run has ended green. release_publish requires attest,
+merge_window_attest and intake_receiver_attest to succeed. The release's own Envoy, merge-window
+and receiver indexes therefore have GitHub build-provenance attestations before its
+`legion-envoy-v*` tag and release are published.
+A failure or skip in any of the three chains skips release_publish, so that run moves no `latest`
+tag and publishes no release. Any index already pushed stays in the registry. A rerun of failed
+jobs or a later run on main can release the commit. Once the three attestations succeed, `latest`
+moves whatever
 release_build did;
 the release steps run only on its success, release_names' and dispatch_grant's, and once
 "Confirm the version" finds no other run took the version. release_publish needs targets too: it
@@ -626,7 +650,7 @@ read-back, or a digest mismatch, which leaves the tag naming another digest.
 
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 
-The release just tagged is the previous build every pull request and merge group from now on
+The release just tagged is the previous build every merge group and train from now on
 resolves for the release-comparison targets of ci.yaml's test-x86_64 legs, and those legs only
 restore it: the fill of this push in .github/workflows/ci-caches.yaml ran before the tag existed
 and built the release before. So the
@@ -678,3 +702,12 @@ release_build's entries become the release body's one "## Changelog" section, be
 sentence the release step writes. release-section replaces a section that heading already holds, and
 says there why the write is a replace and not an append. The artifact holds the one file fold-notes
 wrote, under the name release_build gave it, `envoy-release-notes`.
+
+## The receiver image
+
+Native amd64 and arm64 jobs build the standalone receiver Dockerfile, list its files, check its entrypoint and run `--help`.
+They hold only read permissions, export OCI archives with provenance and end with the credential tripwire.
+The main-only push jobs reuse the data-only archive push steps.
+The index job joins the two verified digests at `${envoy_image}-intake-receiver:<sha>` and the attestation job records that index.
+Neither credentialed job checks out or runs repository code.
+The branch image candidate workflow handles the receiver archive alongside the other Envoy images.

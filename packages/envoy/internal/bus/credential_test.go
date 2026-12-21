@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // seedFile writes contents to a 0600 file and returns its path.
@@ -487,48 +489,74 @@ func respelled(t *testing.T, seed string, letter byte) string {
 // fill is unit repeated to n bytes.
 func fill(unit string, n int) string { return strings.Repeat(unit, n/len(unit)+1)[:n] }
 
-// costInputs are 1 MiB values that once cost HoldsSeed the most: a '%' nested 524,288 times, base32
-// joined by dashes that starts like a seed, the densest windows that start like one (every third
-// letter), those windows again beside nested '%' so every decoding rescans them, and ordinary text.
-func costInputs() []struct{ name, text string } {
-	const mib = 1 << 20
+// costInputs are values of size bytes that once cost HoldsSeed the most: a '%' nested size/2
+// times, base32 joined by dashes that starts like a seed, the densest windows that start like one
+// (every third letter), those windows again beside nested '%' so every decoding rescans them, and
+// ordinary text.
+func costInputs(size int) []struct{ name, text string } {
 	return []struct{ name, text string }{
-		{"a percent sign nested 524,288 times", "%" + fill("25", mib-1)},
-		{"dash-joined base32 that starts like a seed", fill("s-u-", mib)},
-		{"a window that starts like a seed every third letter", fill("s-u-a-", mib)},
-		{"those windows beside nested percent signs", fill("SUA", mib/2) + "%" + fill("25", mib/2-1)},
-		{"a window that starts like a post-quantum seed every sixth letter", fill("SUPQ2A", mib)},
-		{"ordinary text", fill("the quick brown fox jumps over the lazy dog, so it was said. ", mib)},
+		{"a percent sign nested half the value's length times", "%" + fill("25", size-1)},
+		{"dash-joined base32 that starts like a seed", fill("s-u-", size)},
+		{"a window that starts like a seed every third letter", fill("s-u-a-", size)},
+		{"those windows beside nested percent signs", fill("SUA", size/2) + "%" + fill("25", size/2-1)},
+		{"a window that starts like a post-quantum seed every sixth letter", fill("SUPQ2A", size)},
+		{"ordinary text", fill("the quick brown fox jumps over the lazy dog, so it was said. ", size)},
 	}
 }
 
-// HoldsSeed's cost is linear in its input, so each 1 MiB input returns well inside costBound. The
-// bound is not a performance target: it separates linear from quadratic. A quadratic cost at 1 MiB
-// takes hours (the recursive decoding this replaced took 8.9 s at 32 KiB, and 51 s under the race
-// detector, four times as long per doubling). The slowest input here, the windows that every
-// decoding rescans, took at most 280 ms, and 1.35 s under the race detector, over three runs on a
-// 24-core workstation: 35 and 7 times under the bound. CI runs it under the race detector, in
-// //packages/envoy/internal/bus:bus_test (race = "on"), and nowhere else, so the 1.35 s run is the
-// timing that must hold: a runner slower and busier than that workstation still passes it, while a
-// quadratic regression cannot.
+// The growth TestHoldsSeedCostIsLinear reads, as pmdoc's timed row reads its own
+// (timed_row_test.go): each input at costLarge bytes and at costLarge/costScale, the small one
+// costScale times, each side costSamples times, the least of each side its work (cputest.Growth).
+// costBound is three times the growth of a linear cost.
+const (
+	costScale   = 16
+	costBound   = 3 * costScale
+	costSamples = 3
+	costLarge   = 1 << 20
+)
+
+// HoldsSeed's cost is linear in its input: the work of an input at 16 times the length grows about
+// 16 times, under costBound, where a quadratic cost grows about 256 times (the recursive decoding
+// this replaced took 8.9 s at 32 KiB, and 51 s under the race detector, four times as long per
+// doubling). The work is the CPU time of the thread HoldsSeed runs on (cputest.Growth), which
+// leaves out every moment a busy runner keeps that thread off a core, and the bound is a ratio of
+// two measures of one machine, so a constant factor that slows every step cancels. A bound on one
+// read's wall time measured the runner instead: under the race detector, beside this package's
+// other parallel rows, on an arm64 runner at load 46, the 1 MiB read of the windows beside nested
+// percent signs passed a 10 s bound (run 50154658680), linear as it is. The full input is 1 MiB,
+// not less: a cost that rescans from each 16 KiB offset grew only 32.5 times at 256 KiB on the
+// nested percent signs, under the bound, and at 1 MiB grew more than 48 times on every input. The
+// measures run on a goroutine the row waits for with testwait.Receive, whose one bound is the test
+// binary's deadline less its margin, so a quadratic cost, which would take hours at 1 MiB, fails
+// by this row's name rather than at the package's timeout.
 func TestHoldsSeedCostIsLinear(t *testing.T) {
 	t.Parallel()
-	const costBound = 10 * time.Second
-	for _, in := range costInputs() {
-		t.Run(in.name, func(t *testing.T) {
-			done := make(chan bool, 1)
-			start := time.Now()
-			go func() { done <- bus.HoldsSeed(in.text) }()
-			// The bound under test, not a wait: costBound separates a linear cost from a quadratic
-			// one (above), so it stays a fixed span.
-			select {
-			case found := <-done:
-				if found {
-					t.Fatal("HoldsSeed found a seed in a value that holds none")
-				}
-				t.Logf("%d bytes in %v", len(in.text), time.Since(start))
-			case <-time.After(costBound):
-				t.Fatalf("HoldsSeed did not return within %v on %d bytes", costBound, len(in.text))
+	small, large := costInputs(costLarge/costScale), costInputs(costLarge)
+	for i := range small {
+		t.Run(small[i].name, func(t *testing.T) {
+			t.Parallel()
+			type cost struct {
+				found                bool
+				growth               float64
+				smallWork, largeWork time.Duration
+			}
+			measured := make(chan cost, 1)
+			go func() {
+				found := bus.HoldsSeed(small[i].text) || bus.HoldsSeed(large[i].text)
+				growth, smallWork, largeWork := cputest.Growth(costSamples, costScale,
+					cputest.Again(func() { bus.HoldsSeed(small[i].text) }),
+					cputest.Again(func() { bus.HoldsSeed(large[i].text) }))
+				measured <- cost{found, growth, smallWork, largeWork}
+			}()
+			got := testwait.Receive(t, fmt.Sprintf("HoldsSeed's CPU time on %d and %d bytes", len(small[i].text), len(large[i].text)), measured)
+			if got.found {
+				t.Fatalf("HoldsSeed found a seed in a value of %d or %d bytes that holds none", len(small[i].text), len(large[i].text))
+			}
+			t.Logf("%d bytes %d times %v, %d bytes once %v: %.1f times, at most %d",
+				len(small[i].text), costScale, got.smallWork, len(large[i].text), got.largeWork, got.growth, costBound)
+			if got.growth >= costBound {
+				t.Fatalf("HoldsSeed's work grew %.1f times, from %v for %d reads of %d bytes to %v for one read of %d, want less than %d times: a linear cost grows about %d times, a quadratic one %d",
+					got.growth, got.smallWork, costScale, len(small[i].text), got.largeWork, len(large[i].text), costBound, costScale, costScale*costScale)
 			}
 		})
 	}

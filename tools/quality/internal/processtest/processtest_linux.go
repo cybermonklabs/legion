@@ -123,7 +123,9 @@ func (f *Fixture) Wait(t *testing.T) (parent, child Member) {
 }
 
 // Close kills only recorded identities, never process names or the test runner's session. It
-// does not reap them: they are descendants of the command under test, not this test's children.
+// does not reap them. A member of the command's session is the command's descendant or an orphan
+// the command's cleanup reaps. A child that left the session ("session" mode) is neither: once the
+// process package has made this test process its reaper, its zombie stays until this process exits.
 func (f *Fixture) Close() {
 	_ = f.listener.Close()
 	for _, conn := range f.conns {
@@ -172,18 +174,30 @@ func Alive(t *testing.T, m Member) bool {
 	return live
 }
 
-func alive(m Member) (bool, error) {
+// stat reads m's /proc stat fields after comm, or nil once m's pid is gone or names another process.
+func stat(m Member) ([]string, error) {
 	fields, _, err := process.StatAfterComm("/proc", m.PID)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if len(fields) < 20 {
-		return false, fmt.Errorf("pid %d stat holds only %d fields after comm", m.PID, len(fields))
+		return nil, fmt.Errorf("pid %d stat holds only %d fields after comm", m.PID, len(fields))
 	}
-	return m.start != "" && fields[19] == m.start && fields[0] != "Z" && fields[0] != "X" && fields[0] != "x", nil
+	if m.start == "" || fields[19] != m.start {
+		return nil, nil
+	}
+	return fields, nil
+}
+
+func alive(m Member) (bool, error) {
+	fields, err := stat(m)
+	if err != nil || fields == nil {
+		return false, err
+	}
+	return fields[0] != "Z" && fields[0] != "X" && fields[0] != "x", nil
 }
 
 func WaitExited(t *testing.T, m Member) {
@@ -192,6 +206,61 @@ func WaitExited(t *testing.T, m Member) {
 	for Alive(t, m) {
 		if !time.Now().Before(deadline) {
 			t.Fatalf("owned pid %d is still live", m.PID)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// WaitReaped waits until m is gone from /proc, not only dead: its reaper collected it, so it
+// leaves no zombie behind.
+func WaitReaped(t *testing.T, m Member) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		fields, err := stat(m)
+		if err != nil {
+			t.Fatalf("read owned pid %d: %v", m.PID, err)
+		}
+		if fields == nil {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("owned pid %d is still in /proc (state %s), want it reaped", m.PID, fields[0])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// WaitReparented waits until m's parent is neither leader nor a child of leader: the launcher
+// leader started has exited, and the kernel moved m to a reaper outside leader's tree.
+func WaitReparented(t *testing.T, m, leader Member) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		fields, err := stat(m)
+		if err != nil {
+			t.Fatalf("read owned pid %d: %v", m.PID, err)
+		}
+		if fields == nil {
+			t.Fatalf("owned pid %d is gone before it was reparented", m.PID)
+		}
+		parent, err := strconv.Atoi(fields[1])
+		if err != nil {
+			t.Fatalf("owned pid %d's parent %q is not a pid", m.PID, fields[1])
+		}
+		if parent != leader.PID {
+			grand, _, err := process.StatAfterComm("/proc", parent)
+			switch {
+			case errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH):
+				// The parent exited after m's read: m is being moved, and the next read shows where.
+			case err != nil || len(grand) < 2:
+				t.Fatalf("read pid %d's parent: %v, %v", parent, grand, err)
+			case grand[1] != strconv.Itoa(leader.PID):
+				return
+			}
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("owned pid %d is still in leader %d's tree (parent %s), want it reparented", m.PID, leader.PID, fields[1])
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -217,6 +286,21 @@ func Helper(t *testing.T) {
 }
 
 func helper(args []string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	// A launcher starts the child in its own process group and exits at once, so the child is
+	// reparented while it keeps the session: the double fork a daemon makes.
+	if args[3] == "launcher" {
+		cmd := childCommand(exe, dir, args, "child")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		return cmd.Start()
+	}
 	conn, err := net.DialTimeout("tcp", args[2], 5*time.Second)
 	if err != nil {
 		return err
@@ -232,18 +316,14 @@ func helper(args []string) error {
 		_, _ = io.Copy(io.Discard, conn)
 		return nil
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
+	if args[4] == "orphan" {
+		if err := childCommand(exe, dir, args, "launcher").Run(); err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, conn)
+		return nil
 	}
-	childArgs := append([]string(nil), args...)
-	childArgs[3] = "child"
-	cmd := exec.Command(exe, append([]string{"-test.run=^" + args[1] + "$", "--"}, childArgs...)...)
-	cmd.Dir, err = os.Getwd()
-	if err != nil {
-		return err
-	}
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd := childCommand(exe, dir, args, "child")
 	switch args[4] {
 	case "group":
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -270,4 +350,14 @@ func helper(args []string) error {
 		<-done
 		return nil
 	}
+}
+
+// childCommand runs this helper again as role, with the same test, address, mode and root.
+func childCommand(exe, dir string, args []string, role string) *exec.Cmd {
+	childArgs := append([]string(nil), args...)
+	childArgs[3] = role
+	cmd := exec.Command(exe, append([]string{"-test.run=^" + args[1] + "$", "--"}, childArgs...)...)
+	cmd.Dir = dir
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd
 }

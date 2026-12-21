@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "modelrun",
+    srcs = ["record.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/modelrun",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "modelrun_test",
+    srcs = ["record_test.go"],
+    deps = [":modelrun"],
+)

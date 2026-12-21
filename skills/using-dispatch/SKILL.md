@@ -15,7 +15,10 @@ Keep the request, decisions and outcome in the work's record, so another reader 
 2. Read relevant hits and their parent issues, including status and recent events.
 3. Read related records suggested by a write's answer.
 4. Use the existing issue when it covers the work. Record what you found or fixed there.
-5. Cite an answered ask when it settles the question. Ask again only when its underlying facts changed.
+5. Cite an answered ask when it answered your question, and ask again only when its underlying facts or factors changed.
+   An answer settles only the question it answered. Never call the person's words a rule unless they did.
+   Cite the person's own words, never a spec's or a proxy's restatement of them: link them, and quote them only outside a spec.
+   An answer the person's proxy gives on an ask settles that ask's question. Where it quotes the person's earlier words, cite those words for what they say, not the proxy's reading of them.
 6. Create an issue only when no existing issue covers the deliverable. Link the nearest issue you ruled out.
 
 If search fails on Dispatch's side or gets no answer (`SEARCH_BUSY`, `SEARCH_TIMEOUT`, `SEARCH_ITEMS_NOT_FILLED`, `INTERNAL`, another 5xx, or a timeout), the result is unknown: go on without it.
@@ -132,10 +135,10 @@ A data dependency inside the existing credential authority boundary orders the t
 
 A reported defect's fix is its own delivery: ordinary CI, not the fix, decides the dependent's merge, and the dependent's acceptance does not wait on it.
 
-## 5. Store files outside Dispatch
+## 5. Put each file where it belongs
 
-Dispatch holds what a person reads.
 Code and scripts belong on a branch of their repository, under that repository's rules.
-Logs, evidence files, data, HTML, build inputs and outputs, and large files belong in storage the deployment names.
-Link those files from the work's Dispatch record.
-Neither a Dispatch upload nor a public gist substitutes for the repository branch or deployment storage.
+Attach any other file the work cites to its Dispatch record with `dispatch artifact`, within the size limits that `dispatch artifact --help` gives.
+Search reads Markdown documents and no other file, so put text that a reader should find by search in a Markdown document.
+Put a file larger than the most Dispatch takes for any file (25 MiB) in storage the deployment names, and link it from the work's Dispatch record.
+A public gist substitutes for neither the repository branch nor the Dispatch record.

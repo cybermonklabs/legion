@@ -409,6 +409,19 @@ class Reading(unittest.TestCase):
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn("- `ci-ok`: UNKNOWN, no `ci-ok` job completed with success or failure.", p.stdout)
 
+    def test_only_ci_ok_and_its_dispatch_name_are_the_verdict(self):
+        # A pull request's run that tested nothing posts its verdict under a name the gate gives it, such as
+        # `ci-ok (not tested: …)`, which passes without judging a job, so it is no `ci-ok` result.
+        for case, name, want in (("gate", "ci-ok (not tested: needs an approving review at this head)",
+                                  "- `ci-ok`: UNKNOWN, no `ci-ok` job completed with success or failure."),
+                                 ("dispatch", "ci-ok (dispatch)",
+                                  "- `ci-ok (dispatch)` succeeded at 2026-12-16T03:06:00Z")):
+            with self.subTest(name=name):
+                fx = fixture()
+                fx["rest"][f"{RUNS}/1/jobs?filter=latest&per_page=100&page=1"]["jobs"][2]["name"] = name
+                p, _ = self.run_reading(fx, "1", "--cache-dir", os.path.join(self.tmp, case))
+                self.assertIn(want, p.stdout)
+
     def test_jobs_pages_short_of_their_count_are_unknown(self):
         fx = fixture()
         fx["rest"][f"{RUNS}/1/jobs?filter=latest&per_page=100&page=1"]["total_count"] = 5
