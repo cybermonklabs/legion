@@ -480,8 +480,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 	if recorded, ok := r2.recorded(workerToken); !ok || recorded != issue {
 		t.Errorf("the watch holds %+v for the drifted pod's claim, want it adopted at %s", recorded, issue.Incarnation)
 	}
-	// The repository cache the first launch made has a lifecycle of its own, which the same sweep
-	// runs (repocache_test.go); nothing of the issue and controller pods is written.
+	// This comparison covers the issue and controller pods, not repository cache maintenance.
 	cache := CacheSandboxName(testProject, spec.Repository)
 	var writes []action
 	for _, w := range g.writes() {

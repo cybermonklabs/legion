@@ -139,6 +139,23 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the hosted named Go dispatch's routing, exact checkout and evidence.
+    tool_harness_test(
+        name = "named_go_test_test",
+        src = "named-go-test.test.sh",
+        data = [
+            "named-go-test.sh",
+            "test-lib.sh",
+            "workflow_expressions.py",
+            "//:.github/workflows/e2e.yaml",
+            "//scripts/e2e/lib:daemon-go-job-run.sh",
+        ],
+        tools = [
+            "jq",
+            "pyyaml",
+        ],
+    )
+
     # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
     # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
     harness_test(
@@ -345,12 +362,24 @@ def ci_run_targets():
     # Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
     # programs it runs: their order, each ceiling, a failed and a stopped check, the ExecutedByCI
     # file it hands the graph-input checker, given or asked of Bazel, and the one rule-graph file
-    # (--rules) it hands every check, a new one for each run.
+    # (--rules) it hands the inventory and the audit's two programs, a new one for each run.
     harness_test(
         name = "graph_checks_test",
         src = "graph-checks.test.sh",
         data = [
             "graph-checks.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: check-planted-modes.sh, which graph-checks.sh runs on the checkout, over a
+    # scratch repository that stores one planted file 100644 and one 100755: the executable one
+    # fails, the stored mode is read and not the file system's, and a listing of nothing is refused.
+    harness_test(
+        name = "check_planted_modes_test",
+        src = "check-planted-modes.test.sh",
+        data = [
+            "check-planted-modes.sh",
             "test-lib.sh",
         ],
     )
