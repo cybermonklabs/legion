@@ -56,7 +56,7 @@ def receipt(p, request_id, *, status=200, message='', merged=FIRST, at=20):
 
 
 def refusal(p, key, reason):
-    p['operation'] = receipt(p, key, status=405, message=reason)
+    p['operation'] = receipt(p, key, status=405, message=reason, at=p['at'] + 9)
     return p
 
 
@@ -134,7 +134,7 @@ def good_record():
                            'required': refusal(review_required, 'review-no', generic),
                            'changes': refusal(phase(4, own='success', review='CHANGES_REQUESTED', admitted=False, seq=21),
                                               'changes-no', generic),
-                           'approved': landed(phase(4, own='success', seq=22), 'review-yes', FIRST)},
+                           'approved': landed(phase(4, own='success', seq=32), 'review-yes', FIRST)},
                 'optional': {'before': phase(5, own='success', seq=5),
                              'after': landed(phase(5, own='success', optional=True), 'optional-yes', FIRST)},
                 'draft': {'before': phase(6, own='success', seq=5),
