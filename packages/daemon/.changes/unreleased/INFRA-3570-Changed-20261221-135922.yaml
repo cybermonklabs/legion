@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A Dispatch backlog stops an issue's work and the work of every issue below it in Dispatch, in
+  any project. A move to `backlog`, or the removal of the `legion` label (which moves the issue to
+  `backlog`), stops each writer first, then ends the sessions, suspends the pod and gives the
+  admission slot back. Nothing is saved and no merge queue entry changes: each role pushes its
+  commits before its turn ends. Only a person or the project's controller can make the move. An
+  authorized move back to `todo` resumes the same work at the same step, without the label. The
+  task stop (`stop_task`, `POST /legion/v1/tasks/stop`) is removed; the route answers 410.
+
+  At deploy, work that runs under an issue that is already in `backlog` stops. A daemon of the
+  earlier release does not read the new ancestry field, so its issues below an issue in `backlog`
+  keep running until that daemon is upgraded. At its first boot the daemon moves to `backlog` only
+  an issue whose current run an owner stopped with the earlier release, and starts again, at its
+  recorded step, the work that the earlier release held by itself.
+time: 2026-12-21T13:59:22Z
+custom:
+  Issue: INFRA-3570
