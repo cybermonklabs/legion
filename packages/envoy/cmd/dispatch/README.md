@@ -19,7 +19,7 @@ For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/READM
 ## Server guides
 
 Add new guides in `docs/site/src/content/docs/dispatch/server/`, where the site's sidebar lists them automatically.
-Keep the links below and under “Sections that moved” fixed so existing readers still reach those pages.
+Add no heading, list entry or link to this README; a new server guide adds only its own page.
 
 - [Credentials and scopes](../../../../docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md)
 
