@@ -2,10 +2,14 @@ kind: Added
 body: |-
   `merge-bot-runner`, one architecture's runner of the merge bot: it tests a staging push with
   Bazel on the executor service an operator's file names, from a warm partial clone of the whole
-  history and one warm Bazel server, runs each check a GitHub group run requires of that
-  architecture in the inventory's order, and answers the bot over `POST /v1/runs`,
-  `GET /v1/runs/{run}`, `POST /v1/runs/{run}/cancel` and `GET /v1/health` with a verdict that is
-  green only when every owed check passed.
-time: 2026-12-20T04:09:32Z
+  history and warm Bazel clients that keep their servers from one staging to the next, runs each
+  check a GitHub group run requires of that architecture in the table's order as a user of its own
+  that reaches none of the runner's credentials, and answers `green`, `red` or `unavailable` over
+  `POST /v1/runs`, `GET /v1/runs/{run}`, `POST /v1/runs/{run}/cancel` and `GET /v1/health`, which
+  admit Dispatch's own ServiceAccount token alone. A probe of each property set tells a run whose
+  executor never starts (`unavailable: no_executor_started:<detail>`) or stops mid-run
+  (`executor_stopped`) from a slow one. The merge bot reaches it through the contract package
+  `internal/dispatch/mergebot/runner` and its `NewHTTPClient`.
+time: 2026-12-21T13:20:00Z
 custom:
-  Issue: INFRA-6469
+  Issue: INFRA-9393
