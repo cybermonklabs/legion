@@ -12,9 +12,16 @@
 //     fails prints the same object with "error" and exits 1, so a run records what the page showed.
 //     The screenshots are <shots>-collaborators.png, -conversation.png, -sent.png and -answer.png,
 //     and -failed.png for a step that failed.
+//   bun scripts/e2e/lib/dispatch-user-turns.ts mention <dispatch-url> <login> <issue> <session> <role-token> <body> <seconds> <shots>
+//     selects the stopped role from the Conversation's mention picker and reads the exact
+//     delivered comment, its persisted reply, and the rendered reply inside that comment's thread.
 //
 // Playwright is resolved from packages/dispatch, the package that owns the browser suite.
 import { createRequire } from "node:module";
+import {
+  askThroughClosedIssuePicker,
+  type ClosedIssueAnswerPage,
+} from "../../../packages/dispatch/e2e/closed-issue-answer";
 
 const [command, ...args] = process.argv.slice(2);
 
@@ -23,26 +30,7 @@ function refuse(message: string): never {
   process.exit(2);
 }
 
-interface PageLike {
-  goto(url: string): Promise<unknown>;
-  reload(): Promise<unknown>;
-  url(): string;
-  screenshot(options: { path: string; fullPage?: boolean }): Promise<unknown>;
-  getByRole(role: string, options: { name: string }): LocatorLike;
-  getByTestId(id: string): LocatorLike;
-  waitForTimeout(ms: number): Promise<void>;
-  evaluate<T, A>(fn: (arg: A) => T | Promise<T>, arg: A): Promise<T>;
-}
-interface LocatorLike {
-  locator(selector: string): LocatorLike;
-  getByRole(role: string, options: { name: string }): LocatorLike;
-  waitFor(options?: { timeout?: number }): Promise<void>;
-  inputValue(): Promise<string>;
-  fill(value: string): Promise<void>;
-  click(): Promise<void>;
-  allTextContents(): Promise<string[]>;
-  evaluate<T>(fn: (element: HTMLSelectElement) => T): Promise<T>;
-}
+type PageLike = ClosedIssueAnswerPage;
 
 /** A browser page signed in as login through Dispatch's trusted identity header, for run. */
 async function withSignedInPage<T>(login: string, run: (page: PageLike) => Promise<T>): Promise<T> {
@@ -117,6 +105,35 @@ async function dispatchReplies(page: PageLike): Promise<string[]> {
     .locator('[data-testid="agent-dispatch-reply"]')
     .allTextContents();
   return texts.map((text) => text.replace(/^\s*Reply via Dispatch\s*/, "").trim());
+}
+
+type StoredAnswer = {
+  id: string;
+  author: { kind: string; id: string };
+  body: string;
+};
+
+function isAnswerFrom(reply: StoredAnswer, session: string): boolean {
+  return reply.author.kind === "session" && reply.author.id === session &&
+    /<!-- legion-answer:[^ ]+ -->/.test(reply.body);
+}
+
+async function conversationAnswerRecord(page: PageLike, base: string, session: string, body: string) {
+  const response = await page.request.get(`${base}/api/v1/agents/${encodeURIComponent(session)}/messages`);
+  if (!response.ok()) throw new Error(`Dispatch refused the conversation message read (${response.status()})`);
+  const records = (await response.json()) as {
+    message: { id: string; body: string; deliveries?: { state: string; session_id?: string }[] };
+    replies: StoredAnswer[];
+  }[];
+  const matches = records.filter(({ message }) => message.body === body &&
+    message.deliveries?.length === 1 && message.deliveries[0]?.state === "sent" &&
+    message.deliveries[0].session_id === session
+  );
+  if (matches.length > 1) throw new Error("Dispatch stored the browser's question more than once");
+  const record = matches[0];
+  const answers = record?.replies.filter((reply) => isAnswerFrom(reply, session));
+  if (answers && answers.length > 1) throw new Error("Dispatch stored more than one answer for the browser's question");
+  if (record && answers?.[0]) return { id: record.message.id, answer: answers[0] };
 }
 
 async function collaborator(): Promise<void> {
@@ -207,10 +224,16 @@ async function collaborator(): Promise<void> {
         const deadline = started + limit * 1_000;
         let reloads = 0;
         for (;;) {
-          const answer = (await dispatchReplies(page)).find(
-            (text) => text.length > 0 && !before.includes(text)
+          const latest = await dispatchReplies(page);
+          const answer = latest.find((text) => text.length > 0 &&
+            latest.filter((reply) => reply === text).length >
+              before.filter((reply) => reply === text).length
           );
-          if (answer !== undefined) {
+          const record = answer === undefined ? undefined : await conversationAnswerRecord(page, base, session, body);
+          if (answer !== undefined && record) {
+            seen.message = record.id;
+            seen.storedAnswer = record.answer.body;
+            seen.session = session;
             seen.answer = answer;
             seen.waited = Math.round((Date.now() - started) / 1_000);
             seen.reloads = reloads;
@@ -247,6 +270,69 @@ async function collaborator(): Promise<void> {
   process.stdout.write(`${JSON.stringify(seen)}\n`);
 }
 
-if (command !== "collaborator")
-  refuse(`unknown command ${command ?? "(none)"}: expected collaborator`);
-await collaborator();
+async function mention(): Promise<void> {
+  const [base, login, issue, session, token, body, seconds, shots] = args;
+  if (!base || !login || !issue || !session || !token || !body || !seconds || !shots) {
+    refuse("usage: mention <dispatch-url> <login> <issue> <session> <role-token> <body> <seconds> <shots>");
+  }
+  const limit = Number(seconds);
+  if (!Number.isFinite(limit) || limit <= 0) refuse("seconds must be positive");
+  const seen: Record<string, unknown> = { issue, session, target: `role:${token}`, sent: body };
+  try {
+    await withSignedInPage(login, async (page) => {
+      try {
+        const id = await askThroughClosedIssuePicker(page, base, issue, token, body);
+        seen.comment = id;
+        await page.screenshot({ path: `${shots}-sent.png`, fullPage: true });
+        const deadline = Date.now() + limit * 1_000;
+        const readThread = `${base}/api/v1/comments/${encodeURIComponent(id)}`;
+        for (;;) {
+          const response = await page.request.get(readThread, { timeout: 5_000 });
+          if (!response.ok()) throw new Error(`Dispatch refused the stored thread read (${response.status()})`);
+          const thread = (await response.json()) as {
+            comment: { id: string; deliveries?: { target: string; session_id: string; state: string }[] };
+            replies: { id: string; author: { kind: string; id: string }; answers?: string; reply_to?: string; body: string }[];
+          };
+          const deliveries = thread.comment.deliveries ?? [];
+          const answers = thread.replies.filter((reply) =>
+            (reply.answers ?? reply.reply_to) === id &&
+              isAnswerFrom(reply, session)
+          );
+          if (thread.comment.id === id && deliveries.length === 1 &&
+            deliveries[0]?.target === `role:${token}` && deliveries[0].state === "sent" &&
+            deliveries[0].session_id === session && answers.length === 1 && answers[0]) {
+            const answer = answers[0];
+            seen.delivery = deliveries[0];
+            seen.reply = answer.id;
+            seen.storedAnswer = answer.body;
+            // Reload the same Conversation and expand the exact stored question, then locate
+            // the rendered reply by its stored ID rather than by text elsewhere on the page.
+            await page.reload();
+            const card = page.locator(`[data-turn="comment:${id}"]`);
+            await card.getByRole("button", { exact: true, name: "Expand thread" }).click();
+            const rendered = card.locator(`[data-reply][data-turn="comment:${answer.id}"]`);
+            await rendered.waitFor({ timeout: 30_000 });
+            seen.answer = await rendered.innerText();
+            await page.screenshot({ path: `${shots}-answer.png`, fullPage: true });
+            return;
+          }
+          if (Date.now() > deadline) throw new Error(`no delivered mention and marked reply from session ${session} for comment ${id}`);
+          await page.waitForTimeout(1_000);
+        }
+      } catch (error) {
+        await page.screenshot({ path: `${shots}-failed.png`, fullPage: true }).catch(() => undefined);
+        throw error;
+      }
+    });
+  } catch (error) {
+    seen.error = error instanceof Error ? error.message : String(error);
+    process.exitCode = 1;
+  }
+  process.stdout.write(`${JSON.stringify(seen)}\n`);
+}
+
+if (import.meta.main) {
+  if (command === "collaborator") await collaborator();
+  else if (command === "mention") await mention();
+  else refuse(`unknown command ${command ?? "(none)"}: expected collaborator or mention`);
+}
