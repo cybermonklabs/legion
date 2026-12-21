@@ -323,6 +323,7 @@ func TestARestartMidStartRecordsTheProcessOrRelaunchesTheLaunch(t *testing.T) {
 		t.Parallel()
 		c := queuedClaim()
 		c.State, c.Generation = StateLaunching, 2
+		c.LaunchFrom = automaticLaunch()
 		h := newHarnessOf(t, c)
 		spawns := len(h.calls("Spawn"))
 		released, err := h.m.ReleaseUnfinishedLaunch(h.ctx)

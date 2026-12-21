@@ -254,11 +254,11 @@ func (r *sessionsRun) seed() {
 	// each start written through it is the row the daemon's own admission writes.
 	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger())
 	one := 1
-	var starts map[claim.Token]record.SuperviseRequest
+	var starts map[claim.Token]sessionsStart
 	var differences []string
 	var firstPhase map[string][]string
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		starts, differences, firstPhase = map[claim.Token]record.SuperviseRequest{}, nil, map[string][]string{}
+		starts, differences, firstPhase = map[claim.Token]sessionsStart{}, nil, map[string][]string{}
 		r.pulls = map[int]versionNewsPull{}
 		issues := make([]record.Issue, len(r.members))
 		for i, member := range r.members {
@@ -424,15 +424,20 @@ func toldAtFirstOpening(ctx context.Context, tx pgx.Tx, engine *workflow.Engine,
 	})
 }
 
+type sessionsStart struct {
+	record.SuperviseRequest
+	row int64
+}
+
 // takeStart takes off the outbox the one start the daemon's start path queued in tx for role on
 // issue, and answers it. Part two's claims are launches the daemon before the boot began, so that
 // daemon's outbox ran their starts: the start's row goes, as that run finished it, and no start
 // of the boot runs it again against the claim the seed writes in its place (seedClaim).
-func takeStart(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (record.SuperviseRequest, error) {
+func takeStart(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (sessionsStart, error) {
 	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3
 		returning id, payload`, string(record.OutboxKindSupervise), issue, string(role))
 	if err != nil {
-		return record.SuperviseRequest{}, fmt.Errorf("take the start of the %s of %s off the outbox: %w", role, issue, err)
+		return sessionsStart{}, fmt.Errorf("take the start of the %s of %s off the outbox: %w", role, issue, err)
 	}
 	taken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
 		var payload []byte
@@ -442,20 +447,20 @@ func takeStart(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (r
 		return taken, err
 	})
 	if err != nil {
-		return record.SuperviseRequest{}, fmt.Errorf("take the start of the %s of %s off the outbox: %w", role, issue, err)
+		return sessionsStart{}, fmt.Errorf("take the start of the %s of %s off the outbox: %w", role, issue, err)
 	}
 	if len(taken) != 1 {
-		return record.SuperviseRequest{}, fmt.Errorf("the daemon's start path queued %d starts of the %s of %s, where it queues one", len(taken), role, issue)
+		return sessionsStart{}, fmt.Errorf("the daemon's start path queued %d starts of the %s of %s, where it queues one", len(taken), role, issue)
 	}
 	payload, err := record.DecodeOutboxPayload(taken[0])
 	if err != nil {
-		return record.SuperviseRequest{}, err
+		return sessionsStart{}, err
 	}
 	start, ok := payload.(record.SuperviseRequest)
 	if !ok {
-		return record.SuperviseRequest{}, fmt.Errorf("the start of the %s of %s decoded as %T", role, issue, payload)
+		return sessionsStart{}, fmt.Errorf("the start of the %s of %s decoded as %T", role, issue, payload)
 	}
-	return start, nil
+	return sessionsStart{SuperviseRequest: start, row: taken[0].ID}, nil
 }
 
 // takeFirstPhase takes off the outbox every row queued in tx on issue, a child, after the row
@@ -511,7 +516,7 @@ func takeFirstPhase(ctx context.Context, tx pgx.Tx, issue string, after int64) (
 // the catch-up at its launch's ready, and a step's task reaches it through the operator's route
 // once the run has booted (deliver). The run's runtime launches this claim and the others the run
 // seeds, and no other.
-func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, role claim.Role, start record.SuperviseRequest) {
+func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, role claim.Role, start sessionsStart) {
 	t := r.t
 	t.Helper()
 	token := r.token(member, role)
@@ -528,6 +533,7 @@ func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, rol
 	seeded := supervise.Claim{
 		Token: token, Project: r.project, Tree: member.tree, Issue: member.key, Role: role, Generation: 1,
 		State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		LastStartRow: start.row, LaunchFrom: supervise.LaunchFrom{Origin: "started", StartRow: start.row},
 	}
 	switch {
 	case start.Entry == 0 && task != "":

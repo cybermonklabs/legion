@@ -35,6 +35,7 @@ func putUnfinished(t *testing.T, cfg config.Config, issue string, role claim.Rol
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: issue, Role: role,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken(bootToken),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	})
 	writePrompt(t, cfg, token)
 	return token, bootToken

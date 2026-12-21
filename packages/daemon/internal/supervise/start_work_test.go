@@ -706,6 +706,7 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 			}
 			released := queuedClaim()
 			released.State, released.Generation, released.Start, released.Pending = StateLaunching, 1, startOfPhase, tc.task
+			released.LaunchFrom = startedLaunch(7)
 			if err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
@@ -982,6 +983,7 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 			r := &bootRelaunchRig{lookReadFails: true}
 			released := queuedClaim()
 			released.State, released.Generation, released.Start, released.Pending = StateLaunching, 1, tc.start, tc.task
+			released.LaunchFrom = automaticLaunch()
 			if tc.edit != nil {
 				tc.edit(&released)
 			}
@@ -1068,6 +1070,7 @@ func TestABootRelaunchRefusedForItsWorkDoesNotRetryAFailedRetirement(t *testing.
 			h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 			released := queuedClaim()
 			released.State, released.Generation, released.Start = StateLaunching, 1, startOfPhase
+			released.LaunchFrom = startedLaunch(7)
 			released.Pending = &Delivery{ID: "outbox:52", Task: "the old phase's task", Phase: phase.Testing, Generation: 1, QueuedAt: epoch}
 			if err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
@@ -1119,6 +1122,7 @@ func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T)
 			}
 			released := queuedClaim()
 			released.State, released.Generation = StateLaunching, 1
+			released.LaunchFrom = automaticLaunch()
 			released.Pending = &Delivery{ID: "outbox:53", Task: "look at the production check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch},
 				LookID: "look-1", QueuedAt: epoch}
 			if refusal == "session hold" {
@@ -1180,6 +1184,7 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	reads, failAt, lookEnded := 0, 0, false
 	c := queuedClaim()
 	c.State, c.Generation, c.Start = StateLaunching, 1, startOfPhase
+	c.LaunchFrom = startedLaunch(7)
 	c.Pending = &Delivery{ID: "outbox:56", Task: "check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch}, LookID: "look-1", QueuedAt: epoch}
 	h, s := refusingHarness(t, c, func(h *harness) {
 		stepStandsAnswering(&holds, nil)(&h.deps)
@@ -1277,6 +1282,7 @@ func TestARetirementWhileTheBootsRelaunchWaitsKeepsItOwed(t *testing.T) {
 			lookHolds := true
 			c := queuedClaim()
 			c.State, c.Generation = StateLaunching, 1
+			c.LaunchFrom = automaticLaunch()
 			c.Pending = &Delivery{ID: "outbox:58", Task: "old task", Phase: phase.Testing, Generation: 1, QueuedAt: epoch}
 			if look {
 				c.Pending.CheckLook = CheckLook{Look: 1, OpenedAt: epoch}

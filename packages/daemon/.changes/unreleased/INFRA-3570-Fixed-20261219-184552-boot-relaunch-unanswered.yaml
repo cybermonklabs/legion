@@ -24,6 +24,13 @@ body: |-
     stop ended or whose issue left the workflow. A boot whose orphan reconciliation failed now
     tries it again at each orphan sweep until it succeeds, and then relaunches each launch of this
     run that the database left with no process recorded, instead of leaving it to the next restart.
+    The claim keeps the unfinished launch's origin and exact workflow start row across a restart
+    or a refused write, even if a later start row has arrived. If an operator takes over a paused
+    launch, the claim records the operator's retry before continuing. A launch refused while
+    preparing a new Claude Code profile keeps the old session.
+    Launches recorded by an older daemon have no start row the new daemon can trust. On
+    upgrade, recovery still launches one of these claims if its issue permits the launch and
+    no stopped start is recorded; it never grants the exemption for an operator's retry.
     A refusal is still not retried, even when a later call of the same launch gets no answer, such
     as retiring the refused start's old task. A relaunch waiting with no process that the tree's
     lifecycle refuses — a stale epoch, a closed or an absent lifecycle — now ends the role's session
@@ -44,13 +51,11 @@ body: |-
     `supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
     holds a task of the open run; admitting it at the open epoch for that task`, and `supervise: the
     admission at the open epoch waits; trying the relaunch again at the probe interval`.
-    Two store migrations add the claim columns this needs: `20261220164132_claims_relaunch_owed`
-    (`claims.relaunch_owed_at`) and `20261220190713_claims_stopped_start_row`
-    (`claims.stopped_start_row`). A rollback past this release runs the way back in each one's header,
-    which drops its column and deletes its version row, with every daemon on the database stopped
-    and before the release before starts. That release keeps either column's value through every
-    write, so without the way back the roll forward relaunches a role an operator stopped
-    meanwhile, or refuses a start row that an older stop still fences.
+    Three store migrations add the fields: `20261220164132_claims_relaunch_owed`,
+    `20261220190713_claims_stopped_start_row`, and `20261221073232_claims_launch_from`.
+    Before you start an older daemon, stop every daemon on the database and run the rollback
+    SQL in each migration's header. It drops the fields and removes the migration version.
+    An older daemon can leave stale launch data if you skip this step.
 time: 2026-12-19T18:45:52Z
 custom:
     Issue: INFRA-3570

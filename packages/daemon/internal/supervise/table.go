@@ -3546,9 +3546,8 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 // the probe interval as the decision ends (handle, endBootRelaunch): no outbox row retries it, as
 // one retries a workflow start's spawn.
 //
-// The launch it raises is the workflow start's where an outbox start row asked it
-// (RequestSpawn.StartRow), a person's where the operator's API did (RequestSpawn.Exempt), and the
-// machine's own otherwise: the boot's relaunch, the controller keeper's spawn (launchFrom).
+// A boot relaunch keeps the source of the unfinished launch. For a new spawn, an outbox start
+// names its row, an operator's spawn is asked, and the controller keeper's is automatic.
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
 	// The boot's relaunch reads its owed mark again under the claim's lock: an end that landed
@@ -3573,19 +3572,10 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", spawnOrigin(m.claim, spawn), m.takingReadmission(spawn.Readmission))
 }
 
-// spawnOrigin is where the launch a spawn raises came from (launchFrom). A spawn an outbox start
-// row asked is that workflow start's (RequestSpawn.StartRow), and so is the boot's relaunch of a
-// workflow start's launch the previous daemon left unfinished (RequestSpawn.Unfinished over a
-// claim holding its start, Claim.Start), by the start row the claim kept (Claim.LastStartRow), so
-// a stop that ended that start fences the relaunch. The operator's spawn (RequestSpawn.Exempt) is
-// asked. Every other spawn is the machine's own: the boot's relaunch of a launch no workflow start
-// raised, and the controller keeper's spawn.
-func spawnOrigin(c Claim, spawn RequestSpawn) launchFrom {
+func spawnOrigin(c Claim, spawn RequestSpawn) LaunchFrom {
 	switch {
-	case spawn.Unfinished && c.Start != (StartWork{}) && c.LastStartRow > 0:
-		return startedLaunch(c.LastStartRow)
 	case spawn.Unfinished:
-		return automaticLaunch()
+		return c.LaunchFrom
 	case spawn.StartRow > 0:
 		return startedLaunch(spawn.StartRow)
 	case spawn.Exempt:
@@ -3820,7 +3810,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	// the claim changes; the operator's names none. The launch it raises is the workflow start's
 	// where an outbox start row asked it (RequestRetry.StartRow), and a person's, the controller's
 	// or an agent's otherwise: an asked retry, the architect's retry of its reviewer, the
-	// controller keeper's retry of its claim (launchFrom).
+	// controller keeper's retry of its claim (LaunchFrom).
 	var start StartWork
 	from := askedLaunch()
 	if r, ok := ev.(RequestRetry); ok {

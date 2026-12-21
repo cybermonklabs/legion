@@ -1174,6 +1174,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: subArchitect.token, Project: l.ptoken, Tree: root, Issue: sub, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	}); err != nil {
 		t.Fatalf("record the sub-architect's unfinished launch: %v", err)
 	}

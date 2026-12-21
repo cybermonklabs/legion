@@ -766,11 +766,12 @@ func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 		return m.pauseGate(ctx, waiting, pause)
 	}
 	m.wake = nil
-	if left, err := m.startLeftWhileParked(ctx, waiting.kind, waiting.again); left {
+	from := m.claim.LaunchFrom
+	if left, err := m.startLeftWhileParked(ctx, waiting.kind, from, waiting.again.bind(from)); left {
 		return err
 	}
 	m.podPark = nil
-	return waiting.run(ctx)
+	return waiting.run(ctx, from)
 }
 
 // phaseWorker is whether this claim's role works its issue's current phase (Deps.PhaseRole), read

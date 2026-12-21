@@ -42,6 +42,7 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 	idle := earlierBootClaim(project, running, "LEGION-941", "ses_941", supervise.StateIdle, 1)
 	ready := earlierBootClaim(project, unrecorded, "LEGION-942", "ses_942", supervise.StateReady, 2)
 	ready.Locator = nil
+	ready.LaunchFrom = supervise.LaunchFrom{Origin: "automatic"}
 	suspended := earlierBootClaim(project, waiting, "LEGION-943", "ses_943", supervise.StateQueued, 3)
 	suspended.Locator, suspended.CapabilityHash = nil, nil
 	for _, c := range []supervise.Claim{idle, ready, suspended} {

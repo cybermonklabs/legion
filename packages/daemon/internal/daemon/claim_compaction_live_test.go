@@ -414,11 +414,15 @@ func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role 
 	t := r.t
 	t.Helper()
 	token := r.token(issue, role)
-	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
+	seeded := supervise.Claim{
 		Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role,
 		Generation: 1, State: state,
 		BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(t)), ServingGeneration: 1,
-	}); err != nil {
+	}
+	if state == supervise.StateLaunching {
+		seeded.LaunchFrom = supervise.LaunchFrom{Origin: "automatic"}
+	}
+	if _, err := r.st.AdmitClaim(ctx, seeded); err != nil {
 		t.Fatalf("record the claim %s: %v", token, err)
 	}
 	writePrompt(t, r.cfg, token)

@@ -308,10 +308,9 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.wantStarts(h.token, 0)
 		// The daemon stops while the launch waits. Its boot restores the claim it finds launching
 		// with no process as uncertain, releases it and relaunches it, and runs no start row.
-		stored := h.store.load(h.token)
-		stored.State = StateLaunching
-		if err := h.store.PutClaim(h.ctx, stored); err != nil {
-			t.Fatal(err)
+		if stored := h.store.load(h.token); !stored.UnfinishedLaunch() || stored.LaunchFrom != automaticLaunch() {
+			t.Fatalf("the paced spawn left %s with locator %v and launch pair %+v, want an unfinished automatic launch",
+				stored.State, stored.Locator, stored.LaunchFrom)
 		}
 		h.restart()
 		if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {

@@ -173,6 +173,7 @@ func (r *conflictMergerLive) seed() {
 		Token: r.token(claim.RoleArchitect), Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 		ServingGeneration: 1,
+		LaunchFrom:        supervise.LaunchFrom{Origin: "automatic"},
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}

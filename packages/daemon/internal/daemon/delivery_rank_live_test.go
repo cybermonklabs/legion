@@ -538,7 +538,9 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 		t.Fatal(err)
 	}
 	token := r.architectToken(issue.Key)
-	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: p, Tree: issue.Key, Issue: issue.Key, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
+	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: p, Tree: issue.Key, Issue: issue.Key, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"}}); err != nil {
 		t.Fatal(err)
 	}
 	writePrompt(t, r.cfg, token)

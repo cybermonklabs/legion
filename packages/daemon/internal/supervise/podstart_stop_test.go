@@ -298,7 +298,7 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 					return errors.New("the place behind the bucket's one token was let out at its join")
 				}
 				return r.m.waitOnMachine(h.ctx, &wake{place: place, joined: h.clock.Now(), kind: WakeLaunch, state: StateLaunching,
-					run: func(context.Context) error { return nil }})
+					run: func(context.Context, LaunchFrom) error { return nil }})
 			})
 		}},
 		// A path added later that drops the parked wake and takes nothing out of the gate: the

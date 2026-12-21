@@ -56,6 +56,7 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 		Token: relaunched, Project: "legion", Tree: unfinished, Issue: unfinished, Role: claim.RolePlanner, Generation: 1,
 		State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
 		BootTokenHash: supervise.HashBootToken("the previous daemon's launch"), ServingGeneration: 1,
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	})
 	seedWorkflowTreeIn(t, st, "legion", planning(stopped), supervise.Claim{
 		Token: mustClaimToken(t, stopped, claim.RolePlanner), Project: "legion", Tree: stopped, Issue: stopped, Role: claim.RolePlanner,
@@ -177,6 +178,7 @@ func TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval(t *te
 				Token: relaunched, Project: "legion", Tree: unfinished, Issue: unfinished, Role: claim.RolePlanner, Generation: 1,
 				State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
 				BootTokenHash: supervise.HashBootToken("the previous daemon's launch"), ServingGeneration: 1,
+				LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 			})
 
 			calls := &relaunchUnanswered{Store: st}

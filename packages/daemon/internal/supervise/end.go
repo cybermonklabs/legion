@@ -113,7 +113,7 @@ func endRunsNothing(m *Machine, ctx context.Context, ev Event) error {
 	if !owed && m.claim.StoppedStartRow == fence {
 		return nil
 	}
-	m.claim.RelaunchOwedAt = time.Time{}
+	m.claim.RelaunchOwedAt, m.claim.LaunchFrom = time.Time{}, LaunchFrom{}
 	m.disarm(TimerBootRelaunch)
 	m.log.Info("supervise: the end of a claim that runs nothing ends its newest start and the boot's relaunch owed",
 		"reason", request.Reason, "state", m.claim.State, "relaunchOwed", owed, "stoppedStartRow", m.claim.StoppedStartRow)

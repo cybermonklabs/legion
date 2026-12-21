@@ -17,6 +17,7 @@ func TestTheUpgradeRecordsTheStartAStopEndedOfAClaim(t *testing.T) {
 	ctx := context.Background()
 	st := emptyStore(t)
 	migrateThrough(t, st, stoppedStartRowVersion)
+	applyVersion(t, st, launchFromVersion)
 	block := wayBackOf(t, stoppedStartRowVersion, "the start a stop ended")
 	held := tmuxClaim("legion-LEGION-209-implementer")
 	held.StoppedStartRow = 41

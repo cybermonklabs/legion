@@ -287,6 +287,7 @@ func (r *handoffRecordsLive) seedIssues(issues []dispatchSeed) {
 		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 			Token: token, Project: r.project, Tree: s.key, Issue: s.key, Role: s.role, Generation: 1, State: supervise.StateLaunching,
 			BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+			LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 		}); err != nil {
 			t.Fatalf("record the %s's unfinished launch on %s: %v", s.role, s.key, err)
 		}

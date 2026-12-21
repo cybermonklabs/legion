@@ -145,6 +145,7 @@ func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: architect, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch on %s: %v", r.key, err)
 	}

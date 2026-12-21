@@ -120,6 +120,7 @@ func (p *liveIssueProof) seedImplementing(head string) {
 		Token: implementer, Project: p.project, Tree: p.key, Issue: p.key, Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 		ServingGeneration: 1,
+		LaunchFrom:        supervise.LaunchFrom{Origin: "automatic"},
 	}); err != nil {
 		t.Fatalf("record the implementer's unfinished launch: %v", err)
 	}
@@ -150,6 +151,7 @@ func (p *liveIssueProof) seedGatedRoot(head string) {
 	if _, err := p.st.AdmitClaim(ctx, supervise.Claim{
 		Token: architect, Project: p.project, Tree: p.key, Issue: p.key, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}

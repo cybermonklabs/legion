@@ -146,10 +146,10 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // at the window's end (endBootRelaunch), and a launch the machine makes for itself waits for it
 // (admitForOpenRun). A person's request answers the wait.
 //
-// from is where the launch the revive raises came from (launchFrom), which the launch gate weighs
+// from is where the launch the revive raises came from (LaunchFrom), which the launch gate weighs
 // at each of its tries (admitTry).
 func (m *Machine) revive(ctx context.Context, request string, exempt bool, place *wakepace.Place, start StartWork, newSession string,
-	from launchFrom, admitted func()) error {
+	from LaunchFrom, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
 	leave := another || newSession != ""
 	if leave {
@@ -167,6 +167,13 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	c := m.stored()
 	c.Start = start.kept()
+	if c.UnfinishedLaunch() || c.OwedBootRelaunch() {
+		// When admission replaces a held launch, its provenance must already agree with the
+		// admitted work if the daemon stops before the next try is written.
+		c.LaunchFrom = from
+	} else {
+		c.LaunchFrom = LaunchFrom{}
+	}
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
 	if leave {
@@ -202,6 +209,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)
 	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start.kept()
+	m.claim.LaunchFrom = c.LaunchFrom
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
@@ -258,7 +266,7 @@ func (m *Machine) endBootRelaunch(ctx context.Context, err error) error {
 		return nil
 	}
 	if errors.Is(err, ErrStartLeft) || treeRefusal(err) || errors.As(err, new(*RefusedError)) {
-		m.claim.RelaunchOwedAt = time.Time{}
+		m.claim.RelaunchOwedAt, m.claim.LaunchFrom = time.Time{}, LaunchFrom{}
 		return m.persist(ctx)
 	}
 	m.armBootRelaunch(err)
@@ -419,7 +427,7 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // for unrelated work. A store that did not answer leaves the start owed for the next report. Such a
 // claim, and a claim that runs nothing, answers the check's failure as the store's that did not
 // answer (storeUnanswered), and the tree's refusal as it is.
-func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
+func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, from LaunchFrom, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		if !treeRefusal(err) {
 			return storeUnanswered{err}
@@ -434,10 +442,10 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		if read != nil {
 			m.log.Warn("supervise: the read of whether the task the claim holds is of the tree's open run failed, where its relaunch's epoch is stale; trying the relaunch again at the probe interval",
 				"error", read)
-			return m.retryLaunchAtProbe(ctx, kind, relaunch, storeUnanswered{read})
+			return m.retryLaunchAtProbe(ctx, kind, from, relaunch, storeUnanswered{read})
 		}
 		if open {
-			return m.admitForOpenRun(ctx, kind, relaunch, start, err)
+			return m.admitForOpenRun(ctx, kind, from, relaunch, start, err)
 		}
 	}
 	if treeRefusal(err) {
@@ -445,7 +453,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 	}
 	m.log.Warn("supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval", "error", err)
-	return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
+	return m.retryLaunchAtProbe(ctx, kind, from, relaunch, err)
 }
 
 // openRunTask is the work of the task the claim holds where that task is of the tree's open run,
@@ -538,7 +546,7 @@ func (m *Machine) rootRunHolds(ctx context.Context, d Delivery) (bool, error) {
 // lifecycle, and a cleanup the tree reserved between the stale check and the admission, which is a
 // wait to an ordinary start (wait.ErrWaiting) but here the tree's own refusal, whose close retires
 // the claim. A claim write the store refused is left to its rebuild.
-func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, start StartWork, stale error) error {
+func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, from LaunchFrom, relaunch func(context.Context) error, start StartWork, stale error) error {
 	m.log.Info("supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim holds a task of the open run; admitting it at the open epoch for that task",
 		"error", stale, "delivery", m.claim.Pending.ID, "phase", string(start.Phase), "generation", start.Generation, "agent", string(start.Agent))
 	admitted := false
@@ -553,7 +561,7 @@ func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch f
 	}
 	if m.launchUnmade(ctx, err, StateQueued) || errors.Is(err, ErrForgetWaitsForRole) || m.windowWaits(err) {
 		m.log.Warn("supervise: the admission at the open epoch waits; trying the relaunch again at the probe interval", "error", err)
-		return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
+		return m.retryLaunchAtProbe(ctx, kind, from, relaunch, err)
 	}
 	m.claim.State = StateLaunching
 	return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
@@ -575,8 +583,8 @@ func (m *Machine) windowWaits(err error) bool {
 // holding the intent the launch carried (retryHolding), and the claim is written launching
 // (relaunchLater).
 // It answers the decision that raised the launch err, with whatever that write answered.
-func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
-	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
+func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, from LaunchFrom, relaunch func(context.Context) error, err error) error {
+	m.relaunchLater(m.deps.Timeouts.Probe, kind, from, m.retryHolding(m.pluginRelaunch, relaunch))
 	return errors.Join(err, m.persist(ctx))
 }
 
@@ -691,8 +699,8 @@ type waitingRelaunch struct {
 //     takes one, and a credit held that long would stop the lane.
 //   - rebuild passes WakeLaunch: it has given back the plugin intent with everything else the
 //     refused decision held (giveBackHeld).
-func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
-	m.claim.State = StateLaunching
+func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, from LaunchFrom, relaunch func(context.Context) error) {
+	m.claim.State, m.claim.LaunchFrom = StateLaunching, from
 	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}
 	m.arm(TimerRelaunch, wait, "")
 }

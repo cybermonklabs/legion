@@ -8,14 +8,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // newOwedRelaunchRig is ownedWaitRig's implementer claim as a daemon's boot restores a launch the
@@ -34,7 +37,7 @@ func newOwedRelaunchRig(t *testing.T) *ownedWaitRig {
 	r.token = mustClaimToken(t, r.issue.Key, claim.RoleImplementer)
 	r.sup, r.rt = r.boot()
 	row := supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1}
+		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1, LaunchFrom: supervise.LaunchFrom{Origin: "asked"}}
 	if err := r.store.PutClaim(r.ctx, row); err != nil {
 		t.Fatalf("store the unfinished launch: %v", err)
 	}
@@ -170,8 +173,8 @@ func (r *spawnHeldRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (r
 // the end_session row the move writes runs through the outbox behind the start and stops the
 // process the start launched, so the claim is queued with no process.
 //
-// The negative control is the outbox's end of the claim finishing without asking its machine
-// (claimToStop), under which the process the start launched keeps running.
+// The negative control is to omit the end_session emission in workflow's beginLinger. The
+// backlog move still commits, but the process the start launched keeps running.
 func TestABacklogMoveAfterALaunchsGateReadStopsTheProcessItStarted(t *testing.T) {
 	t.Parallel()
 	held := &spawnHeldRuntime{entered: make(chan struct{}), release: make(chan struct{})}
@@ -179,31 +182,55 @@ func TestABacklogMoveAfterALaunchsGateReadStopsTheProcessItStarted(t *testing.T)
 		held.Runtime = rt
 		return held
 	})
+	r.runner.trees = outboxTreeStore(t, r.pool)
+	engine := workflow.New(r.records, workflow.Config{Project: r.issue.Project, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: r.clock.Now}, quietLogger())
+	admission := admit.New(r.records, engine, 1, r.issue.Project, quietLogger())
+	admission.UseClock(r.clock.Now)
+
+	release := sync.OnceFunc(func() { close(held.release) })
+	defer release()
 	ran := make(chan error, 1)
 	go func() { ran <- r.runner.RunOnce(r.ctx) }()
 	select {
 	case <-held.entered:
+	case err := <-ran:
+		t.Fatalf("the start row returned before asking the runtime to spawn: %v", err)
 	case <-time.After(time.Minute):
 		t.Fatal("the start row never asked the runtime for its process")
 	}
 
-	r.issue.Status = "backlog"
-	putOutboxIssue(t, r.pool, r.records, r.issue)
-	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "end_session", Tree: r.issue.Tree,
-		Role: claim.RoleImplementer, Generation: r.issue.Generation, Reason: "LEGION-208 moved to backlog"}, r.clock.Now()))
-	close(held.release)
+	ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
+	defer cancel()
+	move := intake.DispatchIssue{Key: r.issue.Key, Seq: 2, Type: "issue.updated", Status: "backlog",
+		ResolvedRepo: r.issue.Repo, Title: r.issue.Title, Rank: "U", PersonActor: "a-person", StatusChanged: true}
+	result, err := intake.ApplyFact(ctx, r.pool, "dispatch", "move-to-backlog", move, engine, admission)
+	release()
 	if err := <-ran; err != nil {
 		t.Fatalf("run the start row: %v", err)
 	}
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the backlog move: refusal %+v, error %v", result.Refusal, err)
+	}
+	if got := readIssue(t, r.pool, r.issue.Key); got == nil || got.Status != "backlog" || got.Phase != phase.Done {
+		t.Fatalf("the move recorded %+v, want the issue in backlog at phase done", got)
+	}
 	r.machine.Wait()
-	if n, calls := r.launches(r.rt); n != 1 {
-		t.Fatalf("the start launched %d processes (%v), want the one the move overlapped", n, calls)
+	launched := r.machine.Claim().Locator
+	if launched == nil {
+		t.Fatal("the start recorded no process before its outbox lane could run the move's end")
 	}
 
 	r.runOutbox()
+	if n, calls := r.launches(r.rt); n != 1 {
+		t.Fatalf("the claim launched %d processes (%v), want only the start the move overlapped", n, calls)
+	}
 	stops := 0
 	for _, call := range r.rt.CallsOf("Stop") {
 		if call.Locator.Claim == r.token {
+			if call.Locator.Incarnation != launched.Incarnation {
+				t.Fatalf("the move stopped process %s, want the original process %s", call.Locator.Incarnation, launched.Incarnation)
+			}
 			stops++
 		}
 	}

@@ -128,6 +128,7 @@ func (r *busRig) architectClaim(key string) {
 	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
 		Token: token, Project: r.project, Tree: key, Issue: key, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(r.t)),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	}); err != nil {
 		r.t.Fatalf("record the architect's unfinished launch on %s: %v", key, err)
 	}

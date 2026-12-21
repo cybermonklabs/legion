@@ -309,6 +309,8 @@ type memStore struct {
 	// issueStatus is the status each issue's record holds (the issues table's status), by issue
 	// key; an issue it holds none of has no record.
 	issueStatus map[string]string
+	tryToken    claim.Token
+	tryFacts    TryFacts
 }
 
 func newMemStore() *memStore {
@@ -340,7 +342,14 @@ func (s *memStore) AdmitTry(_ context.Context, c Claim) (TryFacts, error) {
 	}
 	facts := TryFactsOf(s.claims[c.Token])
 	facts.IssueStatus = s.issueStatus[c.Issue]
+	s.tryToken, s.tryFacts = c.Token, facts
 	return facts, nil
+}
+
+func (s *memStore) lastTry(token claim.Token) (TryFacts, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tryFacts, s.tryToken == token
 }
 
 // leftWorkflow is the harness's Deps.LeftWorkflow: the four statuses that take an issue out of

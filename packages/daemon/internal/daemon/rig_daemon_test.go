@@ -539,6 +539,7 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: r.token(claim.RoleArchitect), Project: r.project, Tree: r.treeKey(), Issue: r.key, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch on %s: %v", r.key, err)
 	}

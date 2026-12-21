@@ -393,6 +393,7 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: reviewer, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleReviewer,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	}); err != nil {
 		t.Fatalf("record the reviewer's unfinished launch on %s: %v", r.key, err)
 	}
@@ -2091,7 +2092,7 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 	tester := r.token(claim.RoleTester)
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: tester, Project: r.project, Tree: r.key, Issue: r.key,
 		Role: claim.RoleTester, Generation: 1, State: supervise.StateLaunching,
-		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
+		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), LaunchFrom: supervise.LaunchFrom{Origin: "automatic"}}); err != nil {
 		t.Fatalf("record the preceding tester of %s: %v", r.key, err)
 	}
 	writePrompt(t, r.cfg, tester)

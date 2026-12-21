@@ -1821,13 +1821,14 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   claim's task names, or the retirement of that task. The claim stays `queued`, and its row records
   that the boot's relaunch is owed (`relaunch_owed_at`), so the boot writes no start row for it.
   The relaunch is tried again after `wait`: every `probe_interval_seconds`, or at the end of the
-  window after a refused claim write. A daemon restart reads the same mark and relaunches the claim
-  once. A refusal ends the mark and is not retried: the tree's lifecycle refusing the launch, a
-  session another role holds, or work the issue left, even where a later call of the same relaunch
-  got no answer. A claim write the store refuses does not end the mark: the daemon reads the
-  claim's row again, and the mark it still holds is tried again at the probe interval. Every end of
-  the claim's work ends the mark too: a stop, a close, or a move of its issue out of the workflow,
-  such as to backlog, which then launches nothing. If the line keeps coming, look at the database.
+  window after a refused claim write. A daemon restart reads the same mark and tries the same
+  launch again. It uses the launch's saved origin and workflow start row, not the newest start
+  the claim has seen. A refusal ends the mark and is not retried: the tree's lifecycle refusing
+  the launch, a session another role holds, or work the issue left, even where a later call of
+  the same relaunch gets no answer. A claim write the store refuses does not end the mark: the
+  daemon reads the claim's row again, and the mark it still holds is tried at the probe interval.
+  An end also clears the mark: a stop, a close, or a move out of the workflow, such as to backlog.
+  If the line keeps coming, look at the database.
 - **`503 STORE_UNAVAILABLE`**, with `Retry-After`, from `legion claims spawn`, `legion claims
   retry`, the controller's `retry` or fresh session, or an architect's `assign_review` (whose
   assignment is recorded), means the claim's writes are held for the window after a claim write
@@ -1841,10 +1842,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   wait: ask it again after `probe_interval_seconds`.
 - **`supervise: the read of the claim's row before its start failed; the try starts nothing; trying
   the launch again at the probe interval`** means the daemon's Postgres did not answer the read the
-  daemon makes right before it starts an agent's process: the claim's state, the start its last
-  stop ended, and its issue's status. Nothing is started; the claim waits `launching` with no
-  process, and the launch is tried again every `probe_interval_seconds` until the read lands. If
-  the line keeps coming, look at the database.
+  daemon makes right before it starts an agent's process: the claim's state, the launch's saved
+  origin and workflow start row, the newest start an end stopped, and the issue's status.
+  Nothing is started; the claim waits `launching` with no process, and the launch is tried again
+  every `probe_interval_seconds` until the read lands. If the line keeps coming, look at the
+  database.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,

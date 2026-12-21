@@ -506,6 +506,7 @@ func unfinishedLaunch(t *testing.T, i int) supervise.Claim {
 	t.Helper()
 	return supervise.Claim{
 		Generation: 1, State: supervise.StateLaunching,
+		LaunchFrom:    supervise.LaunchFrom{Origin: "automatic"},
 		BootTokenHash: supervise.HashBootToken(fmt.Sprintf("unfinished-%d-%s", i, randomSuffix(t))),
 	}
 }

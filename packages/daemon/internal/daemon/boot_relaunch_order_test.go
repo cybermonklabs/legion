@@ -81,7 +81,8 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 		}
 		r.claims = append(r.claims, supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleTester,
 			Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
-			Pending: &supervise.Delivery{ID: fmt.Sprintf("row-%d", i+1), Task: "test the change", QueuedAt: r.start.Add(-time.Duration(i+1) * time.Minute)}})
+			LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
+			Pending:    &supervise.Delivery{ID: fmt.Sprintf("row-%d", i+1), Task: "test the change", QueuedAt: r.start.Add(-time.Duration(i+1) * time.Minute)}})
 	}
 	if edit != nil {
 		edit(r.claims)

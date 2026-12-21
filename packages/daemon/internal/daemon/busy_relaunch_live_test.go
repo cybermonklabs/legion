@@ -374,6 +374,7 @@ func (r *busyRelaunchLive) seed() {
 			Token: pane.token, Project: r.project, Tree: pane.issue, Issue: pane.issue, Role: pane.role,
 			Generation: 1, State: supervise.StateLaunching,
 			BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(t)), ServingGeneration: 1,
+			LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 		}); err != nil {
 			t.Fatalf("record the claim %s: %v", pane.token, err)
 		}

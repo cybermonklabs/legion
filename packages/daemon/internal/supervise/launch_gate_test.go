@@ -4,10 +4,52 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
+
+func TestLegacyBootRecoveryRequiresAnEligibleIssueAndNoStopFence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, origin, status string
+		fence                int64
+		starts               int
+		wantErr              error
+	}{
+		{name: "active issue, no fence", origin: "legacy", status: "in_progress", starts: 1},
+		{name: "issue left workflow", origin: "legacy", status: "backlog", wantErr: ErrStartLeft},
+		{name: "unknown row cannot clear a fence", origin: "legacy", status: "in_progress", fence: 7, wantErr: ErrStartStopped},
+		{name: "an unset origin is not legacy", status: "in_progress", wantErr: errLaunchOriginUnset},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			holds := true
+			c := queuedClaim()
+			c.State, c.Generation, c.LastStartRow = StateLaunching, 1, 19
+			c.Start, c.StoppedStartRow = startOfPhase, tc.fence
+			c.LaunchFrom = LaunchFrom{Origin: launchOrigin(tc.origin)}
+			h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
+			h.store.setIssueStatus(c.Issue, tc.status)
+			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
+				t.Fatalf("release = %t, %v; want released", released, err)
+			}
+			if err := h.handle(RequestSpawn{Claim: h.token, Unfinished: true}); !errors.Is(err, tc.wantErr) {
+				t.Errorf("legacy recovery returned %v, want %v", err, tc.wantErr)
+			}
+			h.wantStarts(h.token, tc.starts)
+			if tc.starts != 0 {
+				if got, row := lastLaunch(h, h.token); got != "legacy" || row != 0 {
+					t.Fatalf("legacy recovery names (%q, %d), want (legacy, 0)", got, row)
+				}
+			}
+			if c := h.store.load(h.token); c.LaunchFrom != (LaunchFrom{}) || c.OwedBootRelaunch() {
+				t.Fatalf("the finished recovery still records %+v, boot relaunch owed %t", c.LaunchFrom, c.OwedBootRelaunch())
+			}
+		})
+	}
+}
 
 // A stop written after the outbox's start row was recorded on the claim (StartedBy) ends that
 // start: the spawn the row then asks launches nothing, the claim stays queued with no process, and
@@ -228,12 +270,47 @@ func TestABacklogMoveWhileALaunchsSpecIsBuiltLaunchesNothing(t *testing.T) {
 	}
 }
 
+type earlierStartInLaunchRow struct {
+	*testSpecs
+	store *memStore
+}
+
+func (s *earlierStartInLaunchRow) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	// Leave the in-flight try at row 19. Only the late read sees that the row now holds the
+	// older, fenced launch at the same generation.
+	stored := s.store.load(c.Token)
+	stored.LaunchFrom, stored.StoppedStartRow = startedLaunch(7), 7
+	if err := s.store.PutClaim(ctx, stored); err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	return s.testSpecs.SpawnSpec(ctx, c)
+}
+
+func TestTheLateGateDoesNotAdmitAnUnfencedMemoryCopyOfAStoredFencedLaunch(t *testing.T) {
+	t.Parallel()
+	holds := true
+	h := newBareHarness(t)
+	stepStandsAnswering(&holds, nil)(&h.deps)
+	h.deps.Specs = &earlierStartInLaunchRow{testSpecs: h.specs, store: h.store}
+	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	h.startedBy(h.m, 19)
+	_ = h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase, StartRow: 19})
+	got, read := h.store.lastTry(h.token)
+	if !read || got.LaunchFrom != (LaunchFrom{Origin: "started", StartRow: 7}) || got.StoppedStartRow != 7 {
+		t.Fatalf("setup: the gate read %t with pair %+v and fence %d; want (started, 7) with fence 7",
+			read, got.LaunchFrom, got.StoppedStartRow)
+	}
+	h.wantStarts(h.token, 0)
+	h.wantState(StateQueued)
+}
+
 // The boot's relaunch of a workflow start's launch the previous daemon left unfinished
 // (RequestSpawn.Unfinished) launches nothing where an operator's stop landed between the boot's
 // release of that launch and the boot's relaunch of it: the stop ended the boot's relaunch owed
-// (Claim.RelaunchOwedAt), which the spawn reads again under the claim's lock, and the launch is
-// that workflow start's, by the start row the claim kept (Claim.LastStartRow), which the stop's
-// fence holds.
+// (Claim.RelaunchOwedAt), which the spawn reads again under the claim's lock.
 //
 // The negative control is the boot's relaunch weighed as the machine's own launch with no read of
 // the owed mark, under which it starts a process after the stop.
@@ -242,6 +319,7 @@ func TestABootRelaunchAfterAStopThatLandedBeforeItLaunchesNothing(t *testing.T) 
 	holds := true
 	c := queuedClaim()
 	c.State, c.Generation, c.Start, c.LastStartRow = StateLaunching, 1, startOfPhase, 7
+	c.LaunchFrom = startedLaunch(7)
 	h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
 	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
 		t.Fatalf("the boot's release = %t, %v; want it released", released, err)
@@ -253,6 +331,169 @@ func TestABootRelaunchAfterAStopThatLandedBeforeItLaunchesNothing(t *testing.T) 
 	if got, stored := h.claim(), h.store.load(testToken); got.State != StateQueued || got.Locator != nil || stored.State != StateQueued || stored.OwedBootRelaunch() {
 		t.Fatalf("after the boot's relaunch the claim is %s with process %+v and stored %s owing %t, want it queued, owing no boot relaunch",
 			got.State, got.Locator, stored.State, stored.OwedBootRelaunch())
+	}
+}
+
+// writtenStart parks workflow row 7 after the first try is written, not at the earlier pacing
+// gate. Recovery tests start from the row that this launch wrote, not a fabricated launching row.
+func writtenStart(t *testing.T) (*harness, *pauseFlag, *refusingStore) {
+	t.Helper()
+	flag := &pauseFlag{}
+	holds := true
+	h, writes := refusingHarness(t, queuedClaim(), func(h *harness) {
+		h.deps.Paused = flag.Paused
+		stepStandsAnswering(&holds, nil)(&h.deps)
+		pacer, _ := countedPacer(h.deps.Clock, wakepace.New(0, 1, nil), func() { flag.set(7) })
+		h.deps.WakePace = WakePace{Pacer: pacer, Rate: wakeRate, Burst: 1, Interval: time.Minute / wakeRate}
+	})
+	h.startedBy(h.m, 7)
+	h.must(RequestSpawn{Claim: h.token, Start: startOfPhase, StartRow: 7})
+	h.wantStarts(h.token, 0)
+	if c := h.store.load(h.token); c.State != StateLaunching || c.Generation != 1 || c.Locator != nil || c.LastStartRow != 7 || !h.armed(TimerPause) {
+		t.Fatalf("setup: want a written try of row 7 held by the pause; got state %s, generation %d, locator %v, last row %d, pause timer %t",
+			c.State, c.Generation, c.Locator, c.LastStartRow, h.armed(TimerPause))
+	}
+	return h, flag, writes
+}
+
+func TestBootRelaunchFencesTheOriginalStartAfterALaterStartIsRecorded(t *testing.T) {
+	t.Parallel()
+	before, _, _ := writtenStart(t)
+	before.startedBy(before.m, 19)
+	c := before.store.load(before.token)
+	if c.LastStartRow != 19 || c.Generation != 1 {
+		t.Fatalf("setup: the later start should only advance the last row: row %d, generation %d", c.LastStartRow, c.Generation)
+	}
+	// The late gate can see a fence before the old launch's end reaches its machine. Keep
+	// the stored unfinished launch in this fixture so the boot must judge it at that gate.
+	c.StoppedStartRow = 7
+	holds := true
+	h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
+		t.Fatalf("release = %t, %v; want released", released, err)
+	}
+	if err := h.handle(RequestSpawn{Claim: h.token, Unfinished: true}); !errors.Is(err, ErrStartStopped) {
+		t.Errorf("the boot's relaunch answered %v, want ErrStartStopped for row 7, not row 19", err)
+	}
+	h.wantStarts(h.token, 0)
+	h.wantState(StateQueued)
+}
+
+func TestRecoveryKeepsTheOriginalWorkflowStart(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"boot", "stranded", "rebuild"} {
+		t.Run(path, func(t *testing.T) {
+			before, flag, store := writtenStart(t)
+			before.startedBy(before.m, 19)
+			h := before
+			c := before.store.load(before.token)
+			switch path {
+			case "boot", "stranded":
+				holds := true
+				h, _ = refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
+				if path == "boot" {
+					if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
+						t.Fatalf("release = %t, %v; want released", released, err)
+					}
+					h.must(RequestSpawn{Claim: h.token, Unfinished: true})
+				} else {
+					h.m.RelaunchUnfinished()
+					h.advance(testProbe)
+				}
+			case "rebuild":
+				flag.set(0)
+				h.m.deps.WakePace = WakePace{}
+				store.refuseCalls("PutClaim")
+				if err := h.m.StartedBy(h.ctx, 23, nil); writeFailureOf(err) != WriteRefused {
+					t.Fatalf("recording row 23 answered %v; want a refused write and rebuild", err)
+				}
+				store.refuseWhere(nil)
+				h.advance(testProbe)
+			}
+			h.wantStarts(h.token, 1)
+			if got, row := lastLaunch(h, h.token); got != "started" || row != 7 {
+				t.Fatalf("the recovered launch names (%q, %d), want (started, 7)", got, row)
+			}
+		})
+	}
+}
+
+type lostClaimWriteAnswer struct {
+	Store
+	lose bool
+}
+
+func (s *lostClaimWriteAnswer) PutClaim(ctx context.Context, c Claim) error {
+	if err := s.Store.PutClaim(ctx, c); err != nil {
+		return err
+	}
+	if s.lose {
+		s.lose = false
+		return unansweredCall("write the claim")
+	}
+	return nil
+}
+
+func TestAskedRetryTakesOverAPausedWrittenTry(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"direct", "after an unanswered lifecycle read", "refused takeover write", "lost takeover write answer"} {
+		t.Run(path, func(t *testing.T) {
+			h, flag, writes := writtenStart(t)
+			flag.set(0)
+			h.m.deps.WakePace = WakePace{}
+			h.store.setIssueStatus(h.claim().Issue, "backlog")
+			reads := &unansweredCheckLaunchStore{memStore: h.store}
+			lost := &lostClaimWriteAnswer{Store: writes, lose: true}
+			switch path {
+			case "after an unanswered lifecycle read":
+				reads.failing = true
+				h.m.deps.Store = reads
+			case "refused takeover write":
+				h.store.setIssueStatus(h.claim().Issue, "in_progress")
+				writes.refuseWhere(func(method string, c Claim) bool {
+					return method == "PutClaim" && c.State == StateLaunching && c.Generation == 1
+				})
+			case "lost takeover write answer":
+				h.m.deps.Store = lost
+			}
+
+			err := h.handle(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
+			switch path {
+			case "direct":
+				if err != nil {
+					t.Fatalf("the asked takeover answered %v", err)
+				}
+			case "after an unanswered lifecycle read", "lost takeover write answer":
+				if err == nil || !h.armed(TimerRelaunch) {
+					t.Fatalf("the unanswered store call returned %v with retry armed %t", err, h.armed(TimerRelaunch))
+				}
+				h.wantStarts(h.token, 0)
+				if c := h.store.load(h.token); c.LaunchFrom != (LaunchFrom{Origin: "asked"}) || c.Generation != 1 {
+					t.Fatalf("before the probe the store holds pair %+v at generation %d; want (asked, 0) at generation 1", c.LaunchFrom, c.Generation)
+				}
+				reads.failing = false
+				h.advance(testProbe)
+			case "refused takeover write":
+				if writeFailureOf(err) != WriteRefused {
+					t.Errorf("the takeover whose write was refused answered %v; want a refused write", err)
+				}
+				h.wantStarts(h.token, 0)
+				if c := h.store.load(h.token); c.LaunchFrom != (LaunchFrom{Origin: "started", StartRow: 7}) {
+					t.Fatalf("the refused takeover changed the stored pair to %+v, want (started, 7)", c.LaunchFrom)
+				}
+				writes.refuseWhere(nil)
+				h.advance(testProbe)
+				h.wantStarts(h.token, 1)
+				if got, row := lastLaunch(h, h.token); got != "started" || row != 7 {
+					t.Fatalf("the launch after the refused takeover names (%q, %d), want the original (started, 7)", got, row)
+				}
+				return
+			}
+			h.wantStarts(h.token, 1)
+			if got, row := lastLaunch(h, h.token); got != "asked" || row != 0 {
+				t.Fatalf("the taken-over launch names (%q, %d), want (asked, 0)", got, row)
+			}
+		})
 	}
 }
 
@@ -278,6 +519,35 @@ func TestAnOperatorsRetryOfAParkedStartWhoseIssueLeftLaunchesIt(t *testing.T) {
 
 	h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 	h.wantStarts(secondToken, 1)
+}
+
+func TestAskedRetryStillOwnsAPacedStartWhenALifecycleReadDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	holds := true
+	h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
+	second := h.machineFor(wakeClaim(secondToken, StateQueued))
+	h.must(RequestSpawn{Claim: h.token})
+	h.startedBy(second, 7)
+	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, StartRow: 7})
+	h.wantStarts(secondToken, 0)
+	if c := h.store.load(secondToken); c.State != StateLaunching || c.Generation != 0 {
+		t.Fatalf("setup: want a parked launch before writeTry, got %s at generation %d", c.State, c.Generation)
+	}
+	h.store.setIssueStatus(second.Claim().Issue, "backlog")
+	reads := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+	second.deps.Store, second.deps.WakePace = reads, WakePace{}
+	if err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator}); err == nil {
+		t.Fatal("the unanswered lifecycle read returned no error")
+	}
+	h.wantStarts(secondToken, 0)
+
+	reads.failing = false
+	h.clock.Advance(testProbe)
+	h.settle(second)
+	h.wantStarts(secondToken, 1)
+	if got, row := lastLaunch(h, secondToken); got != "asked" || row != 0 {
+		t.Fatalf("the rearmed launch names (%q, %d), want (asked, 0)", got, row)
+	}
 }
 
 // A Claude Code start the launch gate refuses forgets nothing: a claim whose recorded session ran
@@ -307,33 +577,35 @@ func TestAFencedClaudeStartOnAnotherProfileForgetsNothing(t *testing.T) {
 	r.wantNothingLost()
 }
 
-// launchedOrigin is the origin the newest "supervise: launched" line of token's machine names,
-// "" where the machine launched nothing.
-func launchedOrigin(h *harness, token claim.Token) string {
+func lastLaunch(h *harness, token claim.Token) (string, int64) {
 	var origin string
+	row := int64(-1)
 	for _, r := range h.records.of("supervise: launched") {
 		if c, ok := r.attr("claim"); ok && c.String() == string(token) {
 			if o, ok := r.attr("origin"); ok {
 				origin = o.String()
 			}
+			row = -1
+			if n, ok := r.attr("startRow"); ok {
+				row = n.Int64()
+			}
 		}
 	}
-	return origin
+	return origin, row
 }
 
-// Every place a launch is raised names where it came from, and the launch carries that origin to
-// the launch gate (admitTry) and to the line that records it (supervise: launched). Each row
-// raises a launch through one setter and pins the origin the launched line names: a workflow
-// start's spawn and retry, and the boot's relaunch of a workflow start's launch, are started; the
-// operator's spawn, an asked retry, a fresh session and the paced launch an operator's retry takes
-// over are asked; the controller keeper's spawn, the boot's relaunch of a launch no workflow start
-// raised, a death's relaunch and the relaunch of a launch no process carries are automatic. A
-// launch that names no origin is refused at the gate (launchUnset, errLaunchOriginUnset), so a
-// new setter cannot leave its origin out and still launch.
-//
-// Not walked here: the admission at a reopened tree's open epoch (admitForOpenRun), the relaunch
-// after an end from outside the pod, and the relaunch a replacement or a prompt failure makes
-// through launch; each states automaticLaunch() at its one call site.
+type pairAtLifecycleCheck struct {
+	*memStore
+	read bool
+	pair LaunchFrom
+}
+
+func (s *pairAtLifecycleCheck) CheckLaunch(ctx context.Context, c Claim) error {
+	s.read, s.pair = true, s.load(c.Token).LaunchFrom
+	return s.memStore.CheckLaunch(ctx, c)
+}
+
+// Each case runs a launch raiser and checks the origin and row recorded by its latest start.
 func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 	t.Parallel()
 	queued := func(t *testing.T, c Claim) *harness {
@@ -341,28 +613,69 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 		h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
 		return h
 	}
-	unfinished := func(start StartWork, row int64) Claim {
+	unfinished := func(from LaunchFrom) Claim {
 		c := queuedClaim()
-		c.State, c.Generation, c.Start, c.LastStartRow = StateLaunching, 1, start, row
+		c.State, c.Generation, c.LastStartRow = StateLaunching, 1, 19
+		c.LaunchFrom = from
 		return c
+	}
+	bootBeforeFirstTry := func(t *testing.T, before *harness, token claim.Token) (*harness, claim.Token) {
+		t.Helper()
+		before.wantStarts(token, 0)
+		c := before.store.load(token)
+		if c.State != StateLaunching || c.Generation != 0 || c.Locator != nil ||
+			c.LaunchFrom != (LaunchFrom{Origin: "started", StartRow: 7}) {
+			t.Fatalf("before the first try the store holds %s at generation %d with locator %v and pair %+v; want launching at 0 with (started, 7)",
+				c.State, c.Generation, c.Locator, c.LaunchFrom)
+		}
+		h := queued(t, c)
+		if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
+			t.Fatalf("release = %t, %v; want released", released, err)
+		}
+		h.must(RequestSpawn{Claim: token, Unfinished: true})
+		h.wantStarts(token, 1)
+		return h, token
+	}
+	heldRetry := func(t *testing.T, request Event, want LaunchFrom) (*harness, claim.Token) {
+		t.Helper()
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
+		holds := true
+		stepStandsAnswering(&holds, nil)(&h.m.deps)
+		h.startedBy(h.m, 7)
+		h.must(RequestRetry{Claim: h.token, Start: startOfPhase, StartRow: 7})
+		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
+		if got := h.store.load(h.token).LaunchFrom; got != (LaunchFrom{Origin: "started", StartRow: 7}) {
+			t.Fatalf("the failed-launch hold stores %+v, want (started, 7)", got)
+		}
+		h.startedBy(h.m, 19)
+		store := &pairAtLifecycleCheck{memStore: h.store}
+		h.m.deps.Store = store
+		h.must(request)
+		if !store.read || store.pair != want {
+			t.Fatalf("the first lifecycle check read %t with pair %+v, want the existing admission to have written %+v", store.read, store.pair, want)
+		}
+		h.wantStarts(h.token, 1)
+		return h, h.token
 	}
 	failed := queuedClaim()
 	failed.State = StateFailed
 	for _, tc := range []struct {
 		name  string
 		raise func(t *testing.T) (*harness, claim.Token)
-		want  launchOrigin
+		want  string
+		row   int64
 	}{
 		{"the operator's spawn", func(t *testing.T) (*harness, claim.Token) {
 			h := queued(t, queuedClaim())
 			h.must(RequestSpawn{Claim: testToken, Exempt: true})
 			return h, testToken
-		}, launchAsked},
+		}, "asked", 0},
 		{"the controller keeper's spawn", func(t *testing.T) (*harness, claim.Token) {
-			h := queued(t, queuedClaim())
-			h.must(RequestSpawn{Claim: testToken})
-			return h, testToken
-		}, launchAutomatic},
+			c := Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
+			h := queued(t, c)
+			h.must(RequestSpawn{Claim: h.token})
+			return h, h.token
+		}, "automatic", 0},
 		{"a workflow start's spawn", func(t *testing.T) (*harness, claim.Token) {
 			h := queued(t, queuedClaim())
 			if err := h.m.StartedBy(h.ctx, 7, nil); err != nil {
@@ -370,7 +683,7 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			}
 			h.must(RequestSpawn{Claim: testToken, Start: startOfPhase, StartRow: 7})
 			return h, testToken
-		}, launchStarted},
+		}, "started", 7},
 		{"a workflow start's retry", func(t *testing.T) (*harness, claim.Token) {
 			h := queued(t, failed)
 			if err := h.m.StartedBy(h.ctx, 7, nil); err != nil {
@@ -378,46 +691,81 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			}
 			h.must(RequestRetry{Claim: testToken, Start: startOfPhase, StartRow: 7})
 			return h, testToken
-		}, launchStarted},
+		}, "started", 7},
 		{"an asked retry", func(t *testing.T) (*harness, claim.Token) {
 			h := queued(t, failed)
 			h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
 			return h, testToken
-		}, launchAsked},
+		}, "asked", 0},
 		{"a fresh session", func(t *testing.T) (*harness, claim.Token) {
 			h := queued(t, queuedClaim())
 			h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 			return h, testToken
-		}, launchAsked},
+		}, "asked", 0},
 		{"the boot's relaunch of a workflow start's launch", func(t *testing.T) (*harness, claim.Token) {
-			h := queued(t, unfinished(startOfPhase, 7))
+			h := queued(t, unfinished(LaunchFrom{Origin: "started", StartRow: 7}))
 			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
 				t.Fatalf("release = %t, %v", released, err)
 			}
 			h.must(RequestSpawn{Claim: testToken, Unfinished: true})
 			return h, testToken
-		}, launchStarted},
+		}, "started", 7},
 		{"the boot's relaunch of a launch no workflow start raised", func(t *testing.T) (*harness, claim.Token) {
-			h := queued(t, unfinished(StartWork{}, 0))
+			h := queued(t, unfinished(LaunchFrom{Origin: "automatic"}))
 			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
 				t.Fatalf("release = %t, %v", released, err)
 			}
 			h.must(RequestSpawn{Claim: testToken, Unfinished: true})
 			return h, testToken
-		}, launchAutomatic},
+		}, "automatic", 0},
 		{"a death's relaunch", func(t *testing.T) (*harness, claim.Token) {
 			h := queued(t, queuedClaim())
 			h.reach(StateReady)
 			h.dies()
 			h.relaunched()
 			return h, testToken
-		}, launchAutomatic},
+		}, "automatic", 0},
+		{"relaunch of an earlier release's process whose registration was refused", func(t *testing.T) (*harness, claim.Token) {
+			r := newByIDRig(t, byIDClaim(StateLaunching, 3), nil)
+			r.connect()
+			if err := r.registerAs(otherSession, otherSessionFile, r.olderContract()); !errors.Is(err, claim.SameAgentRefusal) {
+				t.Fatalf("registering another session returned %v, want the same-agent refusal", err)
+			}
+			r.observe(runtime.Gone)
+			r.wantBudgets(Budgets{})
+			r.wantStarts(r.token, 1)
+			return r.harness, r.token
+		}, "automatic", 0},
+		{"relaunch after a registration deadline", func(t *testing.T) (*harness, claim.Token) {
+			h := newHarness(t)
+			h.reach(StateRegistered)
+			h.advance(deadline)
+			h.wantStarts(h.token, 2)
+			return h, h.token
+		}, "automatic", 0},
 		{"the relaunch of a launch no process carries", func(t *testing.T) (*harness, claim.Token) {
-			h := queued(t, unfinished(StartWork{}, 0))
+			h := queued(t, unfinished(LaunchFrom{Origin: "automatic"}))
 			h.m.RelaunchUnfinished()
 			h.advance(testProbe)
 			return h, testToken
-		}, launchAutomatic},
+		}, "automatic", 0},
+		{"boot recovery of a launch parked in the pacing before its first try", func(t *testing.T) (*harness, claim.Token) {
+			holds := true
+			h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
+			second := h.machineFor(wakeClaim(secondToken, StateQueued))
+			h.must(RequestSpawn{Claim: h.token})
+			h.startedBy(second, 7)
+			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, StartRow: 7})
+			return bootBeforeFirstTry(t, h, secondToken)
+		}, "started", 7},
+		{"boot recovery of a launch paused before its first try", func(t *testing.T) (*harness, claim.Token) {
+			holds := true
+			h, flag := pauseHarness(t, queuedClaim(), stepStandsAnswering(&holds, nil))
+			flag.set(7)
+			h.startedBy(h.m, 7)
+			h.must(RequestSpawn{Claim: h.token, Start: startOfPhase, StartRow: 7})
+			return bootBeforeFirstTry(t, h, h.token)
+		}, "started", 7},
 		{"the paced launch an operator's retry takes over", func(t *testing.T) (*harness, claim.Token) {
 			holds := true
 			h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
@@ -429,13 +777,125 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, StartRow: 7})
 			h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 			return h, secondToken
-		}, launchAsked},
+		}, "asked", 0},
+		{"the boot's relaunch of an asked launch", func(t *testing.T) (*harness, claim.Token) {
+			c := unfinished(LaunchFrom{Origin: "asked"})
+			c.Start, c.StoppedStartRow = startOfPhase, 19
+			h := queued(t, c)
+			h.store.setIssueStatus(c.Issue, "backlog")
+			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
+				t.Fatalf("release = %t, %v; want released", released, err)
+			}
+			h.must(RequestSpawn{Claim: h.token, Unfinished: true})
+			return h, h.token
+		}, "asked", 0},
+		{"the rebuild after a refused write", func(t *testing.T) (*harness, claim.Token) {
+			h, store := refusingHarness(t, unfinished(LaunchFrom{Origin: "started", StartRow: 7}))
+			store.refuseCalls("PutClaim")
+			if err := h.m.StartedBy(h.ctx, 23, nil); writeFailureOf(err) != WriteRefused {
+				t.Fatalf("recording row 23 answered %v; want a refused write and rebuild", err)
+			}
+			store.refuseWhere(nil)
+			h.advance(testProbe)
+			return h, h.token
+		}, "started", 7},
+		{"admission at the tree's reopened epoch", func(t *testing.T) (*harness, claim.Token) {
+			h, flag, _ := writtenStart(t)
+			store := &epochStore{memStore: h.store, epoch: 2}
+			h.m.deps.Store, h.m.deps.WakePace = store, WakePace{}
+			h.must(RequestDeliver{Claim: h.token, ID: "outbox:61", Row: 61, Task: "work of the reopened tree",
+				Phase: startOfPhase.Phase, Generation: startOfPhase.Generation})
+			flag.set(0)
+			h.must(ResumePause{Claim: h.token, Pause: 7})
+			if got := h.claim().TreeEpoch; got != 2 {
+				t.Fatalf("the attempt binds epoch %d, want the reopened epoch 2", got)
+			}
+			return h, h.token
+		}, "automatic", 0},
+		{"relaunch after an end outside the pod", func(t *testing.T) (*harness, claim.Token) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone,
+				At: h.clock.Now(), EndReading: runtime.PodEndNotOurs}})
+			h.wantStarts(h.token, 2)
+			return h, h.token
+		}, "automatic", 0},
+		{"boot replay of an end outside the pod", func(t *testing.T) (*harness, claim.Token) {
+			h := pacedHarness(t, wakeRate)
+			h.reach(StateReady)
+			queueAhead(h, 1)
+			h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone,
+				At: h.clock.Now(), EndReading: runtime.PodEndNotOurs}})
+			if c := h.store.load(h.token); !c.DeathCharged || !c.decidedFromOutside() {
+				t.Fatal("setup: the boot needs a recorded end outside the pod")
+			}
+			restartBehindAWave(t, h)
+			h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation})
+			h.advanceToTurn(h.m)
+			h.wantStarts(h.token, 2)
+			return h, h.token
+		}, "automatic", 0},
+		{"relaunch replacing a stale address", func(t *testing.T) (*harness, claim.Token) {
+			h := newHarness(t)
+			h.reach(StateWorking)
+			h.observe(runtime.StaleAddress)
+			h.wantStarts(h.token, 2)
+			return h, h.token
+		}, "automatic", 0},
+		{"relaunch after prompt failures", func(t *testing.T) (*harness, claim.Token) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: h.token, Task: "the task"})
+			for range testLimits().PromptFailures - 1 {
+				h.advance(testRPC)
+				h.observe(runtime.Alive)
+			}
+			h.advance(testRPC)
+			h.wantStarts(h.token, 2)
+			return h, h.token
+		}, "automatic", 0},
+		{"the reviewer assignment's rowless retry", func(t *testing.T) (*harness, claim.Token) {
+			c := failed
+			c.Token, c.Role = claim.Token("legion-LEGION-209-reviewer"), claim.RoleReviewer
+			c.FailureCause = CauseAssignedHeadMoved
+			h := queued(t, c)
+			if _, err := h.m.PrepareAskedRetry(h.ctx, Asker(rootToken), false); err != nil {
+				t.Fatalf("prepare the reviewer's retry: %v", err)
+			}
+			h.must(RequestRetry{Claim: h.token})
+			return h, h.token
+		}, "asked", 0},
+		{"the keeper's rowless retry of its controller", func(t *testing.T) (*harness, claim.Token) {
+			c := Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateFailed}
+			h := queued(t, c)
+			h.must(RequestRetry{Claim: h.token})
+			return h, h.token
+		}, "asked", 0},
+		{"the written try an operator's retry takes over", func(t *testing.T) (*harness, claim.Token) {
+			h, flag, _ := writtenStart(t)
+			flag.set(0)
+			h.m.deps.WakePace = WakePace{}
+			h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
+			return h, h.token
+		}, "asked", 0},
+		{"asked retry takes over a launch held for failed launches", func(t *testing.T) (*harness, claim.Token) {
+			return heldRetry(t, RequestAskedRetry{Claim: testToken, By: AskedByController}, LaunchFrom{Origin: "asked"})
+		}, "asked", 0},
+		{"workflow readmission takes over a launch held for failed launches", func(t *testing.T) (*harness, claim.Token) {
+			return heldRetry(t, RequestRetry{Claim: testToken, Start: startOfPhase, StartRow: 19,
+				Readmission: Readmission{Issue: "LEGION-209", Seq: 15}}, LaunchFrom{Origin: "started", StartRow: 19})
+		}, "started", 19},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h, token := tc.raise(t)
-			if got := launchedOrigin(h, token); got != tc.want.String() {
-				t.Fatalf("the launch names the origin %q, want %q", got, tc.want)
+			got, read := h.store.lastTry(token)
+			if !read || got.State != StateLaunching || string(got.LaunchFrom.Origin) != tc.want || got.LaunchFrom.StartRow != tc.row {
+				t.Fatalf("the runtime's admission read %t in %s with (%q, %d), want launching with (%q, %d)",
+					read, got.State, got.LaunchFrom.Origin, got.LaunchFrom.StartRow, tc.want, tc.row)
+			}
+			if c := h.store.load(token); c.Locator == nil || c.LaunchFrom != (LaunchFrom{}) || c.OwedBootRelaunch() {
+				t.Fatalf("the finished launch records locator %v, provenance %+v, boot relaunch owed %t", c.Locator, c.LaunchFrom, c.OwedBootRelaunch())
 			}
 		})
 	}

@@ -262,6 +262,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 			}
 			c.Locator = podUpdateLocator(token, podUpdateIssue, pod)
 		}
+		if c.UnfinishedLaunch() {
+			c.LaunchFrom = supervise.LaunchFrom{Origin: "automatic"}
+		}
 		if role.round != "" {
 			opened := podUpdateStart
 			c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt = role.round, role.reasons, &opened

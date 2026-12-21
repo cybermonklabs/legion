@@ -356,7 +356,8 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	}
 	if spec.implementer {
 		if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: r.implementer, Project: b.project, Tree: key, Issue: key, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
+			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+			LaunchFrom: supervise.LaunchFrom{Origin: "automatic"}}); err != nil {
 			t.Fatalf("record %s's implementer mid-launch: %v", key, err)
 		}
 		task := fmt.Sprintf("Continue %s. Issue: %s. Phase: implementing.", key, key)

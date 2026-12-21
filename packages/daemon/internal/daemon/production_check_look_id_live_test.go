@@ -584,6 +584,7 @@ func (f *lookIDFixture) seedImplementing() {
 		Token: f.token(claim.RoleImplementer), Project: f.project, Tree: f.root, Issue: f.key, Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 		ServingGeneration: 1,
+		LaunchFrom:        supervise.LaunchFrom{Origin: "automatic"},
 	}); err != nil {
 		t.Fatalf("record the implementer's unfinished launch: %v", err)
 	}

@@ -7,78 +7,64 @@ import (
 )
 
 // TryFacts is what the launch gate reads of a claim's row right before a try of its launch starts
-// a process (Store.AdmitTry, admitTry): the row's state and generation, the newest start row a
-// stop ended (Claim.StoppedStartRow), and the status of the record of the claim's issue, "" where
-// no record holds the issue (an operator's spawn of an issue the workflow never made, the project
-// controller's claim).
+// a process: the row's state, generation, launch provenance and stop fence, and the issue's
+// status (empty when the claim has no issue record).
 type TryFacts struct {
 	State           ClaimState
 	Generation      uint64
 	StoppedStartRow int64
+	LaunchFrom      LaunchFrom
 	IssueStatus     string
 }
 
 // TryFactsOf is what a row holding c answers, with no record of its issue: a store that keeps the
 // claim's own row and no issue records answers it (a store of claims alone, a test's).
 func TryFactsOf(c Claim) TryFacts {
-	return TryFacts{State: c.State, Generation: c.Generation, StoppedStartRow: c.StoppedStartRow}
+	return TryFacts{State: c.State, Generation: c.Generation, StoppedStartRow: c.StoppedStartRow, LaunchFrom: c.LaunchFrom}
 }
 
-// launchOrigin is where a launch came from, which the launch gate weighs (admitTry). Its zero value
-// names none and is refused at the gate, so a launch whose call site leaves its origin out starts
-// nothing; every launch states one through its constructor (automaticLaunch, startedLaunch,
-// askedLaunch).
-type launchOrigin uint8
+// The stored strings are part of the claim schema. The zero value names no launch.
+type launchOrigin string
 
 const (
-	// launchUnset is no origin, the zero value, which the gate refuses.
-	launchUnset launchOrigin = iota
-	// launchAutomatic is the machine's own launch: the rebuild's, a death's or a failure's relaunch,
-	// the relaunch of a launch no process carries once the boot reconciles, the admission at a
-	// reopened tree's open epoch, the relaunch after an end from outside the pod, and the
-	// controller keeper's spawn.
-	launchAutomatic
-	// launchStarted is a workflow start's: the spawn or retry an outbox start row asked
-	// (RequestSpawn.StartRow, RequestRetry.StartRow), and the boot's relaunch of such a launch the
-	// previous daemon left unfinished, by the start row the claim kept (Claim.LastStartRow).
-	launchStarted
-	// launchAsked is one a person, the controller or an agent asked: the operator's spawn, an
-	// asked retry and the paced launch it takes over, a fresh session, and a retry no start row
-	// asked (the architect's retry of its reviewer, the controller keeper's).
-	launchAsked
+	launchAutomatic launchOrigin = "automatic"
+	launchStarted   launchOrigin = "started"
+	launchAsked     launchOrigin = "asked"
+	launchLegacy    launchOrigin = "legacy"
 )
 
 func (o launchOrigin) String() string {
-	switch o {
-	case launchAutomatic:
-		return "automatic"
-	case launchStarted:
-		return "started"
-	case launchAsked:
-		return "asked"
+	if o == "" {
+		return "unset"
 	}
-	return "unset"
+	return string(o)
 }
 
-// launchFrom is where a launch came from (origin) and, for a workflow start's, the outbox start
-// row it serves (startRow). Every try of the launch carries it (launchTry.from), the retries the
-// launch arms among them, so a retry is weighed as the launch it retries.
-type launchFrom struct {
-	origin   launchOrigin
-	startRow int64
+// LaunchFrom identifies an unfinished launch. Only a workflow start has a start row; neither
+// Claim.Start nor Claim.LastStartRow identifies the row that raised the launch.
+type LaunchFrom struct {
+	Origin   launchOrigin
+	StartRow int64
 }
 
-// automaticLaunch is the machine's own launch (launchAutomatic).
-func automaticLaunch() launchFrom { return launchFrom{origin: launchAutomatic} }
+func automaticLaunch() LaunchFrom { return LaunchFrom{Origin: launchAutomatic} }
+func startedLaunch(row int64) LaunchFrom {
+	return LaunchFrom{Origin: launchStarted, StartRow: row}
+}
+func askedLaunch() LaunchFrom { return LaunchFrom{Origin: launchAsked} }
 
-// startedLaunch is a workflow start's launch, of the outbox start row row (launchStarted).
-func startedLaunch(row int64) launchFrom { return launchFrom{origin: launchStarted, startRow: row} }
+func (from LaunchFrom) valid() bool {
+	switch from.Origin {
+	case launchStarted:
+		return from.StartRow > 0
+	case launchAutomatic, launchAsked, launchLegacy:
+		return from.StartRow == 0
+	default:
+		return false
+	}
+}
 
-// askedLaunch is a launch a person, the controller or an agent asked (launchAsked).
-func askedLaunch() launchFrom { return launchFrom{origin: launchAsked} }
-
-// errLaunchOriginUnset answers a try whose launch names no origin (launchUnset): a call site left
-// it out, and the gate starts nothing for it.
+// errLaunchOriginUnset answers a try with no usable provenance.
 var errLaunchOriginUnset = errors.New("the launch names no origin: the try starts nothing")
 
 // admitTry is the launch gate: every try of every launch passes it right before the runtime is
@@ -90,11 +76,8 @@ var errLaunchOriginUnset = errors.New("the launch names no origin: the try start
 //   - the row is still launching at the try's generation: an end the store holds since the try was
 //     written, a stop during a pod-grant wait among them, leaves the row queued. Every origin is
 //     held to this;
-//   - the try is not of a workflow start (launchStarted) whose own start row (launchFrom.startRow)
-//     is no newer than the newest start an end ended (Claim.StoppedStartRow, as the row or memory
-//     holds it). A launch a person, the controller or an agent asked, and the machine's own, are
-//     fenced by nothing, whatever start the claim still holds (Claim.Start), so a person can always
-//     start again what a stop ended (dispatch://INFRA-956 R3);
+//   - a workflow start's own row is above the stored stop fence. A legacy launch has no known
+//     row and cannot pass any nonzero fence. Asked and automatic launches are not fenced;
 //   - for every origin but an asked one, the claim's issue is in the workflow (Deps.LeftWorkflow
 //     over the status its record holds), or the claim holds a task of work its issue still holds
 //     (pendingWorkHolds). A launch a person asked is not refused for where its issue stands: an
@@ -111,32 +94,43 @@ var errLaunchOriginUnset = errors.New("the launch names no origin: the try start
 // here: the boot relaunches such a claim only once its reconciliation has set the latch, the
 // rebuild arms such a relaunch only with the latch set (rebuild), and the latch is never cleared.
 //
-// A try whose launch names no origin (launchUnset) is refused before anything is read, and logged
-// at Error: a call site left its origin out.
+// The store must still hold this try's provenance along with its generation. A missing or
+// invalid pair starts nothing; an unset pair is not legacy.
 func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) {
-	if l.from.origin == launchUnset {
+	if !l.from.valid() {
 		m.log.Error("supervise: a launch names no origin; the try starts nothing and the claim's session ends",
 			"generation", m.claim.Generation)
 		return false, errors.Join(errLaunchOriginUnset, m.ended(starting, daemonEnd, stopOwed))
 	}
 	reading, cancel := m.bounded(starting)
-	facts, err := m.deps.Store.AdmitTry(reading, m.current())
+	facts, err := m.deps.Store.AdmitTry(reading, Claim{Token: m.claim.Token, Issue: m.claim.Issue})
 	cancel()
 	if err != nil {
 		return false, m.tryUnread(starting, l, "supervise: the read of the claim's row before its start failed; the try starts nothing", err)
 	}
+	from := facts.LaunchFrom
 	switch fence := max(facts.StoppedStartRow, m.claim.StoppedStartRow); {
 	case facts.State != StateLaunching || facts.Generation != m.claim.Generation:
 		m.log.Info("supervise: the store holds the claim moved since this try was written; the try starts nothing and the claim's session ends",
 			"generation", m.claim.Generation, "stored", facts.State, "storedGeneration", facts.Generation)
 		return false, m.ended(starting, daemonEnd, stopOwed)
-	case l.from.origin == launchStarted && l.from.startRow <= fence:
-		m.log.Info("supervise: a stop ended the start row this launch serves; the try starts nothing and the claim's session ends",
-			"generation", m.claim.Generation, "startRow", l.from.startRow, "stoppedStartRow", fence)
-		stopped := fmt.Errorf("start row %d of %s, at or below the start row %d a stop ended: %w",
-			l.from.startRow, m.claim.Token, fence, ErrStartStopped)
+	case !from.valid():
+		return false, errors.Join(errLaunchOriginUnset, m.ended(starting, daemonEnd, stopOwed))
+	case from != l.from:
+		m.log.Info("supervise: the store holds a different launch at this generation; the try starts nothing",
+			"generation", m.claim.Generation, "origin", from.Origin, "startRow", from.StartRow)
+		return false, m.ended(starting, daemonEnd, stopOwed)
+	case from.Origin == launchLegacy && fence > 0:
+		stopped := fmt.Errorf("legacy launch of %s has no known start row above the stop fence %d: %w",
+			m.claim.Token, fence, ErrStartStopped)
 		return false, errors.Join(stopped, m.ended(starting, daemonEnd, stopOwed))
-	case l.from.origin != launchAsked && facts.IssueStatus != "" && m.deps.LeftWorkflow != nil && m.deps.LeftWorkflow(facts.IssueStatus):
+	case from.Origin == launchStarted && from.StartRow <= fence:
+		m.log.Info("supervise: a stop ended the start row this launch serves; the try starts nothing and the claim's session ends",
+			"generation", m.claim.Generation, "startRow", from.StartRow, "stoppedStartRow", fence)
+		stopped := fmt.Errorf("start row %d of %s, at or below the start row %d a stop ended: %w",
+			from.StartRow, m.claim.Token, fence, ErrStartStopped)
+		return false, errors.Join(stopped, m.ended(starting, daemonEnd, stopOwed))
+	case from.Origin != launchAsked && facts.IssueStatus != "" && m.deps.LeftWorkflow != nil && m.deps.LeftWorkflow(facts.IssueStatus):
 		holds, err := m.pendingWorkHolds(starting)
 		if err != nil {
 			return false, m.tryUnread(starting, l, "supervise: the read of whether the task the claim holds is still its work failed, where its issue left the workflow; the try starts nothing", err)

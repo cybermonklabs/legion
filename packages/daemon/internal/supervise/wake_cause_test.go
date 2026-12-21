@@ -509,7 +509,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 				return nil, errors.New("the place behind the waiting ones was let out at its join")
 			}
 			w := &wake{place: place, joined: h.clock.Now(), kind: WakeLaunch, state: StateQueued, paid: true,
-				run: func(context.Context) error { return nil }}
+				run: func(context.Context, LaunchFrom) error { return nil }}
 			replaced.wakeQueued(w, "the test parks it")
 			return w, replaced.waitOnMachine(h.ctx, w)
 		}

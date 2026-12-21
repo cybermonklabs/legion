@@ -288,6 +288,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
 			Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+			LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 		}); err != nil {
 			t.Fatalf("record the unfinished launch of %s's implementer: %v", child, err)
 		}

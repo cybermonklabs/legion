@@ -26,6 +26,7 @@ func TestASpawnOfAReleasedLaunchForAnotherAgentLeavesItsSessionBehind(t *testing
 			h := newBareHarness(t)
 			uncertain := queuedClaim()
 			uncertain.State, uncertain.Generation = StateLaunching, 1
+			uncertain.LaunchFrom = automaticLaunch()
 			uncertain.Session, uncertain.SessionFile, uncertain.SessionAgent = session, sessionFile, stepAgentA
 			if err := h.store.PutClaim(h.ctx, uncertain); err != nil {
 				t.Fatal(err)

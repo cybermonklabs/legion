@@ -1102,6 +1102,7 @@ func (r *loadRig) seedRecords() {
 		if i.completion {
 			held.State, held.Session, held.SessionFile = supervise.StateLaunching, "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
+			held.LaunchFrom = supervise.LaunchFrom{Origin: "automatic"}
 		}
 		if _, err := st.AdmitClaim(ctx, held); err != nil {
 			t.Fatalf("record the claim %s: %v", token, err)

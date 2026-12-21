@@ -428,6 +428,7 @@ func (r *rhrRun) seed() {
 			if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 				Token: token, Project: r.project, Tree: s.key, Issue: s.key, Role: role, Generation: 1, State: supervise.StateLaunching,
 				BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+				LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 			}); err != nil {
 				t.Fatalf("record the %s's unfinished launch on %s: %v", role, s.key, err)
 			}

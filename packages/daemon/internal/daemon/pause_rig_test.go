@@ -568,6 +568,7 @@ func (r *pauseDaemonRig) unfinished(issue string, role claim.Role) supervise.Cla
 	return supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role, Generation: 1,
 		ServingGeneration: 1, State: supervise.StateLaunching, Session: "ses-" + string(token),
 		SessionFile: "/sessions/" + string(token) + ".jsonl", PluginContract: api.DaemonAPIVersion(),
+		LaunchFrom:    supervise.LaunchFrom{Origin: "automatic"},
 		BootTokenHash: supervise.HashBootToken(pauseRigBootToken(token))}
 }
 
