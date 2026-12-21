@@ -38,18 +38,20 @@ const (
 	liveBootstrapRelease = "/tmp/bootstrap-release"
 )
 
-// startLiveGate starts the gate as the entrypoint of a container of testnats.HubImage, on a store
-// laid out as layout, built on this machine and copied in at liveStore before the gate starts. The
-// container is removed when the test ends. It returns the container and the store as built here.
+// startLiveGate starts the gate as the entrypoint of a container of testnats.HubImage, by the tag
+// its target loads it under where it gives one (testnats.LoadedImage), on a store laid out as
+// layout, built on this machine and copied in at liveStore before the gate starts. The container is
+// removed when the test ends. It returns the container and the store as built here.
 func startLiveGate(t *testing.T, layout storeLayout) (testcontainers.Container, string) {
 	t.Helper()
 	// A directory's copy lands as the directory of its own name in the parent of the path it is
 	// copied to (testcontainers' CopyDirToContainer), so the store is built under liveStore's name.
 	built := filepath.Join(t.TempDir(), path.Base(liveStore))
 	layout.build(t, built)
+	image := testnats.LoadedImage(t, testnats.HubImage)
 	ctr, err := testcontainers.GenericContainer(context.Background(), testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:      testnats.HubImage,
+			Image:      image,
 			Entrypoint: []string{"/bin/sh", "-c", Script, "start-gate", liveStore, testServer, livePodRelease, liveBootstrapRelease},
 			Files:      []testcontainers.ContainerFile{{HostFilePath: built, ContainerFilePath: liveStore, FileMode: 0o755}},
 			HostConfigModifier: func(hostConfig *container.HostConfig) {
@@ -63,7 +65,7 @@ func startLiveGate(t *testing.T, layout storeLayout) (testcontainers.Container, 
 	})
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
-		t.Fatalf("start the gate on %s: %v", testnats.HubImage, err)
+		t.Fatalf("start the gate on %s: %v", image, err)
 	}
 	return ctr, built
 }

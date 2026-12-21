@@ -52,11 +52,13 @@ var imageEnvs = map[string]string{
 	LegacyImage: "LEGION_TEST_TESTNATS_LEGACY_IMAGE",
 }
 
-// loadedImage is the reference startImage runs image by: the tag image's variable gives, or image
-// itself where that is unset, as on a run outside Bazel. A loaded tag ends in the first eight hex
-// of its row's digest (bazel/images/tags.bzl). One that does not end in image's means the target
-// loads another image than image, so its cached pass says nothing of image.
-func loadedImage(t testing.TB, image string) string {
+// LoadedImage is the reference a container of image runs by: the tag image's variable gives, or
+// image itself where that is unset, as on a run outside Bazel. A loaded tag ends in the first eight
+// hex of its row's digest (bazel/images/tags.bzl). One that does not end in image's means the
+// target loads another image than image, so its cached pass says nothing of image. startImage
+// runs its containers by it, and so does a test that starts a container of one of these images
+// itself (packages/envoy/startgate's gate on HubImage).
+func LoadedImage(t testing.TB, image string) string {
 	t.Helper()
 	env, ok := imageEnvs[image]
 	if !ok {
@@ -132,7 +134,7 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 }
 
 // startImage runs the container StartImageConfig runs, on image's loaded tag where its target gives
-// one (loadedImage), and returns it with its client URL, before any wait for the server to answer
+// one (LoadedImage), and returns it with its client URL, before any wait for the server to answer
 // a client: each caller waits the way its configuration admits.
 // Where the Docker daemon is this machine (localDaemon), the client port is published on a
 // loopback address of its own and a port the kernel chose there (testport.LoopbackPorts), as every
@@ -145,7 +147,7 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 // a failure names every refusal before it.
 func startImage(t testing.TB, image, config string, serverArgs []string, options ...testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, string) {
 	t.Helper()
-	image = loadedImage(t, image)
+	image = LoadedImage(t, image)
 	local, err := localDaemon(context.Background())
 	if err != nil {
 		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)

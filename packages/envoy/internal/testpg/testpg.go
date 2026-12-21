@@ -49,10 +49,14 @@ func ImageFor(loaded string) (string, error) {
 	return loaded, nil
 }
 
-// image is ImageFor of LEGION_TEST_PG_IMAGE, failing t where it refuses the tag.
+// LoadedImage is ImageFor of LEGION_TEST_PG_IMAGE: the image a start runs, for a caller that holds
+// no t, as a TestMain that starts one server for its whole binary does.
+func LoadedImage() (string, error) { return ImageFor(os.Getenv(imageEnv)) }
+
+// image is LoadedImage, failing t where it refuses the tag.
 func image(t testing.TB) string {
 	t.Helper()
-	ref, err := ImageFor(os.Getenv(imageEnv))
+	ref, err := LoadedImage()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -292,15 +292,50 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
 )
 
-_LISTENER_BINARIES = [
-    {
-        "flags": [
-            "-ldflags",
-            " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
-        ] if defs else [],
-        "path": "$(rlocationpath :listener_test_%s)" % name,
-    }
-    for name, defs in _LISTENER_DEFS.items()
+# The builds listener_natslive_test's files ask for: the default (edge_live_test.go), the census's
+# tick (absence_census_live_test.go) and the relay sockets' check (relay_socket_live_test.go). The
+# last two are theirs alone.
+_NATSLIVE_DEFS = {
+    "default": _LISTENER_DEFS["default"],
+    "census_tick": [("main.absenceCensusTickBuild", "500ms")],
+    "relay_socket_check": [("main.relaySocketCheckBuild", "1s")],
+}
+
+# keep
+go_binary(
+    name = "listener_test_census_tick",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _NATSLIVE_DEFS["census_tick"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_relay_socket_check",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _NATSLIVE_DEFS["relay_socket_check"]},
+)
+
+# Each build's entry in ENVOY_TEST_BINARIES (internal/cmdtest): the flags a test asks cmdtest for,
+# and the runfile Bazel built with them.
+_LISTENER_BINARIES, _NATSLIVE_BINARIES = [
+    [
+        {
+            "flags": [
+                "-ldflags",
+                " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
+            ] if defs else [],
+            "path": "$(rlocationpath :listener_test_%s)" % name,
+        }
+        for name, defs in builds.items()
+    ]
+    for builds in [
+        _LISTENER_DEFS,
+        _NATSLIVE_DEFS,
+    ]
 ]
 
 # ENVOY_TEST_BINARIES (internal/cmdtest): each build of the listener its tests ask for.
@@ -356,6 +391,7 @@ go_test(
         "away_past_resume_record_fresh_test.go",
         "away_past_resume_record_test.go",
         "body_limit_test.go",
+        "broker_server_live_test.go",
         "brokerauth_rig_test.go",
         "brokerauth_test.go",
         "bucket_age_warn_test.go",
@@ -775,6 +811,7 @@ go_test(
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
@@ -824,6 +861,7 @@ go_test(
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
@@ -846,22 +884,34 @@ go_test(
 )
 
 # The tests of listener_test's //go:build natslive files, in its build with that tag. They test
-# the deployed NATS image through the host Docker daemon, so they run outside the sandbox and start
-# no server of listener_test's: they read the job's Postgres, and cmdtest builds the listener with
-# the host go (no ENVOY_TEST_BINARIES).
+# the deployed NATS image, testnats.HubImage, loaded from //bazel/images and started by the tag
+# LEGION_TEST_TESTNATS_HUB_IMAGE gives, and start no server of listener_test's: the relay rows'
+# broker keeps its store on a Postgres the binary starts from testpg's image, loaded the same way
+# (LEGION_TEST_PG_IMAGE, broker_server_live_test.go), and cmdtest takes each build of the listener
+# they ask for from ENVOY_TEST_BINARIES. They read no other file, so their data is those builds
+# alone, not listener_test's.
 # keep
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
+    data = [":listener_test_%s" % name for name in _NATSLIVE_DEFS],
     deadline = 600,
-    env = {},
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-listener",
+            "binaries": _NATSLIVE_BINARIES,
+        }),
+        "LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
+        "LEGION_TEST_TESTNATS_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+    },
+    env_inherit = [],
+    images = [
+        "//bazel/images:ci_nats_2_15_4_alpine",
+        "//bazel/images:ci_pgvector_textsearch",
+    ],
     services = [],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["requires-docker"],
 )
 
 # The tests of listener_test's //go:build serverchange files, in its build with that tag. They
