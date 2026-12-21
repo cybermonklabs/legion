@@ -15,6 +15,7 @@ import {
   setLiveSessions,
 } from "./agents";
 import { createComment, createIssue, listComments } from "./api";
+import { submitPickedRoleMention } from "./closed-issue-answer";
 import { nextFrames } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
@@ -331,12 +332,9 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
     await expect(reviewer).toContainText(`Legion reviewer · ${issueKey}`);
 
     // Choosing the reviewer addresses the comment to its role, not to a session that has ended.
-    await reviewer.click();
-    await expect(field).toHaveValue(`[@${tokens.reviewer}](dispatch://role/${tokens.reviewer})`);
-    await field.press("End");
-    await field.pressSequentially(" please review the fix");
-    await form.getByRole("button", { exact: true, name: "Send" }).click();
-    await expect(field).toHaveValue("");
+    await submitPickedRoleMention(
+      page, issueKey, tokens.reviewer, "please review the fix", form, reviewer
+    );
     await expect
       .poll(
         async () =>

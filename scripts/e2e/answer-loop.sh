@@ -2656,6 +2656,7 @@ a3_read() {
 check_a3() {
   criterion A3 "a question on a closed issue's own thread, by a role mention of its stopped tester, is answered there, and a second asked from the tester's conversation page reached through the issue's Collaborators view is answered there" agent-registry || return 0
   local issue=${agent["$store:tester.issue"]} session=${agent["$store:tester.session"]} collaborators token comment id reply='' control control_id nobody=legion-e2eal-nobody-$run_tag before refused='' page_leg='' page_body
+  local mention_body mention_reply shots
   set_status "$issue" "done"
   note "closed $issue: status $(dispatch_get "issues/$issue" | jq -r .status)"
   collaborators=$(dispatch_get "issues/$issue/collaborators") || collaborators='{"agents":[],"legion_registry":"unavailable"}'
@@ -2667,9 +2668,27 @@ check_a3() {
   fi
   agent["$store:a3.token"]=$token
   before=$(date +%s)
-  comment=$(dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg body "@tester $(question_text tester-closed-thread) (question tester-closed-thread of run $run_tag)" \
-    --arg t "role:$token" '{body: $body, mentions: [{target: $t}]}')")
-  id=$(jq -r .id <<<"$comment")
+  mention_body="$(question_text tester-closed-thread) (question tester-closed-thread of run $run_tag)"
+  if browser_leg; then
+    shots=$evidence/a3/$store
+    mkdir -p "$shots"
+    if ! comment=$(bun "$root/scripts/e2e/lib/dispatch-user-turns.ts" mention "$dispatch_base" "$proof_human_user" \
+      "$issue" "$session" "$token" "$mention_body" 240 "$shots/mention"); then
+      record_result A3 FAIL "the browser mention did not reach the tester and render its answer: $comment"
+      return 0
+    fi
+    printf '%s\n' "$comment" >"$shots/mention.json"
+    id=$(jq -er '.comment' <<<"$comment")
+    mention_reply=$(jq -er '.answer' <<<"$comment")
+    if ! answer_holds tester-closed-thread "$mention_reply"; then
+      record_result A3 FAIL "the browser mention's thread did not contain the stopped tester's fact"
+      return 0
+    fi
+  else
+    comment=$(dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg body "@tester $mention_body" \
+      --arg t "role:$token" '{body: $body, mentions: [{target: $t}]}')")
+    id=$(jq -r .id <<<"$comment")
+  fi
   agent["$store:a3.comment"]=$id
   note "the person's comment $id on closed $issue mentions role:$token; deliveries $(jq -c '[.deliveries[]? | {target, state, session_id, error}]' <<<"$comment")"
   if soft_wait 240 "the tester's reply to comment $id" comment_reply_by "$issue" "$id" "$session"; then
