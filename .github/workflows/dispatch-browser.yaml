@@ -116,18 +116,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
-      # why: .github/ci-notes/dispatch-browser.md#one-install
-      - *publish_install
-      # why: .github/ci-notes/dispatch-browser.md#alone-contracts
-      - name: Build contracts for dispatch e2e
-        run: bun run build:dispatch
-        working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Build the leg's target with Bazel
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: bazel build --config=ci "//packages/dispatch:e2e_${PROJECT//-/_}"
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
@@ -137,20 +133,20 @@ jobs:
         shell: bash
         env:
           PROJECT: ${{ matrix.project }}
-        run: >-
-          bazel test --config=ci --test_env=GITHUB_WORKSPACE
-          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
-          "//packages/dispatch:e2e_${PROJECT//-/_}"
+        run: bazel test --config=ci --nozip_undeclared_test_outputs "//packages/dispatch:e2e_${PROJECT//-/_}"
+      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run
+      - name: Restore the leg's test outputs
+        if: always()
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: .github/scripts/dispatch-browser-alone-outputs.sh "e2e_${PROJECT//-/_}"
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: ${{ inputs.job }}-blob-alone-${{ matrix.project }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
-      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run
-      - name: What the run left behind
-        if: always()
-        run: .github/scripts/dispatch-browser-alone-record.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -161,7 +157,7 @@ jobs:
         if: always()
         with:
           name: ${{ inputs.job }}-test-results-alone-${{ matrix.project }}-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
+          path: ${{ runner.temp }}/test-results
           if-no-files-found: ignore
 
   # why: .github/ci-notes/dispatch-browser.md#layout-job
@@ -178,38 +174,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
-      # why: .github/ci-notes/dispatch-browser.md#one-install
-      - *publish_install
-      # why: .github/ci-notes/dispatch-browser.md#alone-contracts
-      - name: Build contracts for dispatch e2e
-        run: bun run build:dispatch
-        working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      - name: Build the leg's target with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_layout
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
       - name: Browser-test the complete nesting-layout specs
         # why: .github/ci-notes/dispatch-browser.md#layout-budget
         timeout-minutes: 15
-        run: >-
-          bazel test --config=ci --test_env=GITHUB_WORKSPACE
-          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
-          //packages/dispatch:e2e_layout
+        run: bazel test --config=ci --nozip_undeclared_test_outputs //packages/dispatch:e2e_layout
+      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run
+      - name: Restore the leg's test outputs
+        if: always()
+        run: .github/scripts/dispatch-browser-alone-outputs.sh e2e_layout
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: ${{ inputs.job }}-blob-alone-chromium-layout-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
-      # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run
-      - name: What the run left behind
-        if: always()
-        run: .github/scripts/dispatch-browser-alone-record.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -220,7 +206,7 @@ jobs:
         if: always()
         with:
           name: ${{ inputs.job }}-test-results-alone-chromium-layout-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
+          path: ${{ runner.temp }}/test-results
           if-no-files-found: ignore
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows

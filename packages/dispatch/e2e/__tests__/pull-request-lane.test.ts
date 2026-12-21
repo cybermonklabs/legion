@@ -266,8 +266,21 @@ test("the layout target's specs are the files chromium-layout owns, and no spec 
 
 const buildText = readFileSync(new URL("../../BUILD.bazel", import.meta.url), "utf8");
 
+/** The layout target's call in BUILD.bazel, from its name to the call's close. Its command and
+ *  tags are literals, as web/scripts/census/bazel-steps.ts reads a bun_script_test's. */
+const layoutTarget = /^bun_script_test\(\n {4}name = "e2e_layout",\n[\s\S]*?^\)$/mu.exec(
+  buildText
+)?.[0];
+
 test("the layout target runs the project that owns the layout specs", () => {
-  expect(/^_LAYOUT_PROJECT = "([^"]+)"$/mu.exec(buildText)?.[1]).toBe(nestingLayoutProjectName);
+  expect(layoutTarget, "BUILD.bazel's bun_script_test e2e_layout").toBeDefined();
+  expect(
+    /dispatch-browser-alone-suite\.sh",\s+"([^"]+)",/u.exec(layoutTarget ?? "")?.[1],
+    "the project its command runs"
+  ).toBe(nestingLayoutProjectName);
+  expect(/"e2e-project:([^"]+)"/u.exec(layoutTarget ?? "")?.[1], "its identity").toBe(
+    nestingLayoutProjectName
+  );
 });
 
 // The layout target runs its project whole (dispatch-browser-alone-suite.sh <project> 4), and the

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# What the Dispatch browser suite's stacks get from the image they run in, read once per job
-# before the suite starts, and what the provider that makes those stacks costs.
+# What the Dispatch browser suite's alone and layout stacks get from the PostgreSQL 18 tree their
+# targets declare, read once per job before the suite starts, and what the provider that makes
+# those stacks costs.
 #
 # The alone and layout jobs of .github/workflows/dispatch-browser.yaml run this before their
-# browser steps.
+# browser steps, after the step that builds the leg's target.
 # The browser group targets start their own databases.
 #
 #   .github/scripts/dispatch-browser-postgres.sh <stack count>
@@ -36,18 +37,17 @@
 #               and the figure the provider records for itself can be held against them.
 #
 # It runs the same sequence the stacks' provider runs (packages/dispatch/e2e/harness-postgres.ts),
-# with this image's PostgreSQL 18 on port 55432, which no stack uses: each stack's server listens
-# on a unix socket of its own and on no TCP port. It calls `initdb`, `pg_ctl` and `psql` by name:
-# .github/docker/browser.Dockerfile appends the version directory to PATH and asserts all three
-# are found at build time, so this script writes no version directory of its own and a PostgreSQL
-# major moving in that file moves it here with no edit. The browser step exports
-# DISPATCH_E2E_PG_BIN for the harness itself.
+# with the declared tree's PostgreSQL 18 on port 55432, which no stack uses: each stack's server
+# listens on a unix socket of its own and on no TCP port. It calls `initdb`, `pg_ctl` and `psql` by
+# name, from the bin/ of //bazel/postgres:postgres, which it puts first on PATH: the tree whose
+# bin/ the targets' postgresql_server tool names in PGBIN (bazel/tools/defs.bzl), which the
+# browser step's suite hands the harness as DISPATCH_E2E_PG_BIN. Bazel reads the tree's place.
 #
 # Everything it writes goes under a directory of its own in $RUNNER_TEMP and is removed again,
 # so the checkout stays clean and nothing is left for the suite to find.
 #
-# Run from anywhere: it reads nothing of the checkout and writes only inside that directory.
-# CI runs it in the alone and layout jobs of dispatch-browser.yaml.
+# Run from the repository root, where Bazel reads the tree's place; it writes only inside that
+# directory. CI runs it in the alone and layout jobs of dispatch-browser.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -64,6 +64,13 @@ case "$stacks" in '' | *[!0-9]* | 0) usage "$@" ;; esac
 
 # The user every step of the calling job runs as, this script's own process included.
 id
+
+# The declared tree's bin/, first on PATH. The build is a no-op where the step before built the
+# leg's target, which holds the tree.
+bazel build --config=ci //bazel/postgres:bin_postgres
+server=$(bazel cquery --config=ci --output=files //bazel/postgres:bin_postgres)
+PATH="$(dirname "$(bazel info --config=ci execution_root)/$server"):$PATH"
+export PATH
 
 work="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pg-reading"
 rm -rf "$work"

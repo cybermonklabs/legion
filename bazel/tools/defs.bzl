@@ -92,6 +92,19 @@ TOOLS = {
         dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:host-runtime.json"},
         data = ["@playwright_chromium_linux_amd64//:browsers"],
     ),
+    # Playwright's Firefox and WebKit for the same Playwright, each as `playwright install firefox`
+    # or `playwright install webkit` lays it out (bazel/chromium.bzl), with its host-runtime.json.
+    # Each sets PLAYWRIGHT_BROWSERS_PATH, as playwright_chromium does, so a target names one engine
+    # of the three. The x86_64 build alone; their host packages are the browser container's
+    # (.github/docker/browser.Dockerfile), so a target that holds one runs in a test-browser leg.
+    "playwright_firefox": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_firefox_linux_amd64//:host-runtime.json"},
+        data = ["@playwright_firefox_linux_amd64//:browsers"],
+    ),
+    "playwright_webkit": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_webkit_linux_amd64//:host-runtime.json"},
+        data = ["@playwright_webkit_linux_amd64//:browsers"],
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and

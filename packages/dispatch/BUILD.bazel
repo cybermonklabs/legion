@@ -1133,45 +1133,154 @@ test_suite(
     )
 ]
 
-# The alone job's legs (the full lane): one Playwright project each, one worker, one stack.
-[
-    step_test(
-        name = "e2e_" + project.replace("-", "_"),
-        # why: .github/ci-notes/dispatch-browser.md#alone-budget
-        timeout = "long" if project == "chromium-alone" else "moderate",
-        command = [_RUN_IDENTITY] + _BUILT + [
-            "../../.github/scripts/dispatch-browser-alone-suite.sh",
-            project,
-        ],
-        data = _BUILT_DATA + [
-            _RUN_IDENTITY_DATA,
-            ":e2e_harness_data",
-            "//.github/scripts:dispatch-browser-alone-record.sh",
-            "//.github/scripts:dispatch-browser-alone-suite.sh",
-            "//.github/scripts:dispatch-browser-samples.sh",
-        ] + (["e2e/answer-parties.bus.e2e.ts"] if project == "chromium-bus" else _CLOCK_BROWSER_SPECS),
-        directory = "packages/dispatch",
-        env_inherit = _CI_IDENTITY + [
-            "DISPATCH_E2E_PG_CONNECTIONS",
-            "LANG",
-            "LC_ALL",
-            "PLAYWRIGHT_BROWSERS_PATH",
-        ],
-        # e2e-project: the identity the browser row reader expects records under (see above).
-        tags = [
-            "browser",
-            "e2e-project:" + project,
-            "exclusive",
-            "no-sandbox",
-        ],
-    )
-    for project in [
-        "chromium-alone",
-        "chromium-bus",
-        "firefox-alone",
-        "webkit-alone",
-    ]
+# The alone job's legs (the full lane): one Playwright project each, one worker, one stack. Each runs
+# in the sandbox as a host browser target does (_HOST_BROWSER_BEFORE, _HOST_BROWSER_TOOLS): its
+# browser is the declared one of its engine (bazel/tools/defs.bzl's playwright_chromium,
+# playwright_firefox and playwright_webkit) and its stack's Postgres starts from the declared
+# PostgreSQL 18 tree (postgresql_server), so no input is the leg's container and Bazel may reuse a
+# result whose inputs did not change. browser keeps them in the test-browser legs, whose container
+# carries the host packages Firefox and WebKit load. Each writes its blob report, row count, record
+# and traces into its undeclared outputs (.github/scripts/dispatch-browser-alone-suite.sh).
+# e2e-project: the identity the browser row reader expects records under (see above). The four are
+# four calls, not one comprehension: web/scripts/census/bazel-steps.ts reads each bun_script_test's
+# name, command and tags only as literals.
+_ALONE_DATA = _BUILT_DATA + [
+    _RUN_IDENTITY_DATA,
+    ":e2e_harness_data",
+    "//.github/scripts:dispatch-browser-alone-record.sh",
+    "//.github/scripts:dispatch-browser-alone-suite.sh",
+    "//.github/scripts:dispatch-browser-samples.sh",
 ]
+
+# why: .github/ci-notes/dispatch-browser.md#alone-budget
+bun_script_test(
+    name = "e2e_chromium_alone",
+    timeout = "long",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "../../.github/scripts/dispatch-browser-alone-suite.sh",
+        "chromium-alone",
+    ],
+    data = _ALONE_DATA + _CLOCK_BROWSER_SPECS,
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "LANG",
+        "LC_ALL",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "browser",
+        "e2e-project:chromium-alone",
+        "exclusive",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
+)
+
+# why: .github/ci-notes/dispatch-browser.md#bus-leg
+bun_script_test(
+    name = "e2e_chromium_bus",
+    timeout = "moderate",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "../../.github/scripts/dispatch-browser-alone-suite.sh",
+        "chromium-bus",
+    ],
+    data = _ALONE_DATA + ["e2e/answer-parties.bus.e2e.ts"],
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "LANG",
+        "LC_ALL",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "browser",
+        "e2e-project:chromium-bus",
+        "exclusive",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
+)
+
+# why: .github/ci-notes/dispatch-browser.md#alone-budget
+bun_script_test(
+    name = "e2e_firefox_alone",
+    timeout = "moderate",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "../../.github/scripts/dispatch-browser-alone-suite.sh",
+        "firefox-alone",
+    ],
+    data = _ALONE_DATA + _CLOCK_BROWSER_SPECS,
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "LANG",
+        "LC_ALL",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "browser",
+        "e2e-project:firefox-alone",
+        "exclusive",
+    ],
+    tools = [
+        "playwright_firefox",
+        "postgresql_server",
+    ],
+)
+
+# why: .github/ci-notes/dispatch-browser.md#alone-budget
+bun_script_test(
+    name = "e2e_webkit_alone",
+    timeout = "moderate",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "../../.github/scripts/dispatch-browser-alone-suite.sh",
+        "webkit-alone",
+    ],
+    data = _ALONE_DATA + _CLOCK_BROWSER_SPECS,
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "LANG",
+        "LC_ALL",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "browser",
+        "e2e-project:webkit-alone",
+        "exclusive",
+    ],
+    tools = [
+        "playwright_webkit",
+        "postgresql_server",
+    ],
+)
 
 # The multiprocess job (the full lane), against the harness's Postgres in Docker
 # (e2e/multiprocess-run.sh): the two-builds rows with B serving the previous release's dashboard
@@ -1480,46 +1589,46 @@ step_test(
     ],
 )
 
-_LAYOUT_PROJECT = "chromium-layout"
-
 # The layout job (the full lane): the complete nesting-layout specs (E2E_LAYOUT_SPECS) in the
 # chromium-layout project (e2e/configurations.ts's nestingLayoutProjectName) on four real-stack
 # workers, apart from the spec groups, which leave those files out (E2E_OTHER_STEP_SPECS). The
-# alone suite runs it with a worker count of 4. browser: the browser image the alone targets run
-# in. e2e-project: the identity ci-ok's browser row reader owes its blob report and row count
-# under. exclusive runs it alone in its leg.
+# alone suite runs it with a worker count of 4, in the sandbox, with the declared Chromium and
+# PostgreSQL 18 tree, as the alone targets run (_ALONE_DATA). browser: the test-browser legs the
+# alone targets run in. e2e-project: the identity ci-ok's browser row reader owes its blob report
+# and row count under. exclusive runs it alone in its leg.
 # slow: its one attempt measured above 600 s, so pull requests leave it out.
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
-step_test(
+bun_script_test(
     name = "e2e_layout",
-    command = [_RUN_IDENTITY] + _BUILT + [
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
         "../../.github/scripts/dispatch-browser-alone-suite.sh",
-        _LAYOUT_PROJECT,
+        "chromium-layout",
         "4",
     ],
-    data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
-        ":e2e_harness_data",
-        "//.github/scripts:dispatch-browser-alone-record.sh",
-        "//.github/scripts:dispatch-browser-alone-suite.sh",
-        "//.github/scripts:dispatch-browser-samples.sh",
-    ] + E2E_LAYOUT_SPECS,
+    data = _ALONE_DATA + E2E_LAYOUT_SPECS,
     deadline = 840,
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
-        "DISPATCH_E2E_PG_CONNECTIONS",
         "LANG",
         "LC_ALL",
-        "PLAYWRIGHT_BROWSERS_PATH",
     ],
+    overlay = API_GENERATED,
     tags = [
         "browser",
         "cpu:4",
-        "e2e-project:" + _LAYOUT_PROJECT,
+        "e2e-project:chromium-layout",
         "exclusive",
-        "no-sandbox",
         "slow",
     ],
+    tools = _HOST_BROWSER_TOOLS,
 )
 
 # The e2e harness and the API modules it imports, which the typechecks of the docs site and of

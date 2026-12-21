@@ -713,6 +713,57 @@ playwright_browsers(
     ],
 )
 
+# Playwright's Firefox and WebKit for the same Playwright 1.64.1, each as `playwright install firefox`
+# or `playwright install webkit` lays it out on Ubuntu 24.04 x86_64 (playwright-core's browsers.json
+# and its download table): Firefox 157.0 (firefox revision 1555) and WebKit 27.2 (webkit revision
+# 2370), for the Dispatch alone targets of those engines (bazel/tools/defs.bzl's playwright_firefox
+# and playwright_webkit tools). program_directories are the directories Playwright's own host check
+# reads for the engine, and dlopen_libraries the libraries it requires of the loader cache, so
+# host-runtime.json holds what that check reads (bazel/chromium.bzl). Each sha256 is that of the
+# archive every address after it serves, Playwright's own download hosts in the order its install
+# tries them. Their host packages are the browser container's (.github/docker/browser.Dockerfile),
+# whose base image is Playwright's own for this release; a host that lacks one fails the fetch,
+# naming the library. A Playwright release that installs other revisions moves each directory, its
+# addresses and its digest together, as for Chromium above.
+playwright_browsers(
+    name = "playwright_firefox_linux_amd64",
+    archives = {
+        "firefox-1555": [
+            "564f74fa3c46cb83c6252145cf1569c95236c8c404d6a5a80cc736cf32265f0c",
+            "https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1555/firefox-ubuntu-24.04.zip",
+            "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/firefox/1555/firefox-ubuntu-24.04.zip",
+            "https://cdn.playwright.dev/builds/firefox/1555/firefox-ubuntu-24.04.zip",
+        ],
+    },
+    program_directories = ["firefox-1555/firefox"],
+)
+
+playwright_browsers(
+    name = "playwright_webkit_linux_amd64",
+    archives = {
+        "webkit-2370": [
+            "63b31a5d68d908d9aee2e445b88edc4c1e1d1eba488f5bd7e35668f91315b968",
+            "https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2370/webkit-ubuntu-24.04.zip",
+            "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/webkit/2370/webkit-ubuntu-24.04.zip",
+            "https://cdn.playwright.dev/builds/webkit/2370/webkit-ubuntu-24.04.zip",
+        ],
+    },
+    dlopen_libraries = [
+        "libGLESv2.so.2",
+        "libx264.so",
+    ],
+    program_directories = [
+        "webkit-2370/minibrowser-gtk",
+        "webkit-2370/minibrowser-gtk/bin",
+        "webkit-2370/minibrowser-gtk/lib",
+        "webkit-2370/minibrowser-gtk/sys/lib",
+        "webkit-2370/minibrowser-wpe",
+        "webkit-2370/minibrowser-wpe/bin",
+        "webkit-2370/minibrowser-wpe/lib",
+        "webkit-2370/minibrowser-wpe/sys/lib",
+    ],
+)
+
 # The source of each commit production Dispatch served that pi-legion's replay tests build a parser
 # of (packages/pi-legion:served_parsers): this repository's public archive of the commit, held to
 # its digest, whose packages/envoy the build reads. Repository resolution fetches it once; no test
