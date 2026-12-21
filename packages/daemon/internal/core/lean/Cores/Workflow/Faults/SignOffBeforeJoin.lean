@@ -38,7 +38,7 @@ def judgedBefore (s : State) (task : String) : String × String × Nat :=
     | .ok ti =>
       if (acceptanceHoldOf s).2.2 then
         ((acceptanceHoldOf s).1,
-          signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1 (heldAcceptanceBack (s.tasks.getD ti default)),
+          signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1,
           ti)
       else ("", "", ti)
 

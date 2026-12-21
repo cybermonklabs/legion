@@ -21,7 +21,7 @@ def judgedHoldFirst (s : State) (task : String) : String × String × Nat :=
     (waitingOnChildren, signOffWaitingWords s.issue (waitOwner s) s.openChildren, 0)
   else if (acceptanceHoldOf s).2.2 then
     ((acceptanceHoldOf s).1,
-      signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1 (heldAcceptanceBack (s.tasks.getD 0 default)),
+      signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1,
       0)
   else
     match signOffTaskOf s task with
