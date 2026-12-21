@@ -95,7 +95,12 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
 	if statusesOnly {
 		return head.Known && !head.Whole(), nil
 	}
-	return !head.Known || !head.Whole(), nil
+	for _, gap := range head.Missing {
+		if gap.Reason != cievents.GapStatusBeforeLaneGap {
+			return true, nil
+		}
+	}
+	return !head.Known, nil
 }
 
 // heldContexts are the status contexts the record holds at h (cievents.Head.Statuses), which its
