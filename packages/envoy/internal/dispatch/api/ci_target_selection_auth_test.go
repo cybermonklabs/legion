@@ -96,6 +96,42 @@ func TestAPullRequestRunsSelectionWithAComparisonHeadIsRefused(t *testing.T) {
 	assertReportRefusal(t, response, http.StatusBadRequest, "RESULT_INPUT")
 }
 
+func TestSelectionReportRefusesAnotherTestedTree(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := relayToken(t, rig, "selection-report")
+	body := selectionReportBody(actionsPullHead, actionsOtherCommit, "")
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token), http.StatusForbidden, "COMMIT_NOT_THE_RUNS")
+	if n := countRows(t, rig.database, `select count(*) from ci_selection_reports`); n != 0 {
+		t.Fatalf("wrong tested tree stored %d snapshots", n)
+	}
+}
+
+func TestMergeGroupSelectionNeedsAComparisonHead(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	rig.github.workflows[actionsQueueCommit][actionsCIWorkflowPath] = actionsCIWorkflow + reportRelayJobs
+	rig.github.checkRuns[reportRelayCheckRun] = specCheckRunAnswer{name: "selection-report", headSHA: actionsQueueCommit}
+	rig.github.reportJobs = map[int64]reportJobFixture{
+		reportTargetsCheckRun: {runID: reportProbeRunID, attempt: 1, checkRun: reportTargetsCheckRun, name: "targets", head: actionsQueueCommit},
+	}
+	token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("merge_group", actionsQueueRef, actionsQueueCommit, reportRelayCheckRun))
+	body := selectionReportBody(actionsQueueCommit, actionsQueueCommit, "")
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token), http.StatusBadRequest, "RESULT_INPUT")
+	if n := countRows(t, rig.database, `select count(*) from ci_selection_reports`); n != 0 {
+		t.Fatalf("missing comparison head stored %d snapshots", n)
+	}
+	body["comparison_head"] = actionsOtherCommit
+	id := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
+	var stored string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select header->>'comparison_head' from ci_selection_reports where id=$1`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != actionsOtherCommit {
+		t.Fatalf("stored comparison head %q, want %q", stored, actionsOtherCommit)
+	}
+}
+
 func TestSelectionReportIsAnExplicitComplement(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
@@ -112,7 +148,7 @@ func TestSelectionReportIsAnExplicitComplement(t *testing.T) {
 		{"missing not_selected set", func(b map[string]any) { delete(b, "not_selected") }},
 		{"null not_selected set", func(b map[string]any) { b["not_selected"] = nil }},
 		{"overlap", func(b map[string]any) { b["reached"] = []string{reportedTarget} }},
-		{"target outside universe", func(b map[string]any) { b["reached"] = []string{"//example:outside"} }},
+		{"target outside universe", func(b map[string]any) { b["not_selected"] = []string{"//example:outside"} }},
 		{"duplicate universe member", func(b map[string]any) { u := b["universe"].([]any); b["universe"] = append(u, u[0]) }},
 		{"missing configuration", func(b map[string]any) { delete(b, "configuration") }},
 	} {

@@ -259,6 +259,7 @@ type specGitHub struct {
 	checkRuns              map[int64]specCheckRunAnswer
 	reportJobs             map[int64]reportJobFixture
 	reportHeadRepositoryID int64
+	reportAttemptHead      string
 	files                  map[string]map[string]string
 	workflows              map[string]map[string]string
 	repositoryStatus       int
@@ -351,8 +352,12 @@ func (g *specGitHub) serve(t *testing.T) string {
 		if headRepositoryID == 0 {
 			headRepositoryID = specGitHubRepositoryID
 		}
+		head := g.reportAttemptHead
+		if head == "" {
+			head = actionsPullHead
+		}
 		fmt.Fprintf(w, `{"id":%d,"run_attempt":%d,"event":"pull_request","path":".github/workflows/ci.yaml","head_sha":%q,"head_repository":{"id":%d}}`,
-			id, attempt, actionsPullHead, headRepositoryID)
+			id, attempt, head, headRepositoryID)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
