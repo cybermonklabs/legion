@@ -36,14 +36,19 @@ func init() {
 		t.Helper()
 		stand := modeltest.New(t,
 			modeltest.Rule{
-				Contains: "You write a text again for its reader.",
-				Reply:    modeltest.Reply{Text: `{"question":"Which option should proceed?","options":[{"label":"Option A","description":"Take option A."}],"multiple":false}`},
+				Contains: actRowRewritePrompt,
+				// A rewrite case's own call takes the held rule the case scripts (actRowHoldRewrite).
+				Match: func(r modeltest.Request) bool { return !strings.Contains(r.Text, actRowRewriteHoldMark) },
+				Reply: modeltest.Reply{Text: actRowRewriteReply},
 			},
 			modeltest.Rule{
 				Contains: "You define words for a reader.",
 				Reply:    modeltest.Reply{Text: `{"definitions":[{"words":"transaction","meaning":"A unit of work that commits all writes together.","links":[]}]}`},
 			},
 		)
+		actRowRewriteModelsMu.Lock()
+		actRowRewriteModels[role] = stand
+		actRowRewriteModelsMu.Unlock()
 		env["DISPATCH_TEST_MODEL_URL"] = stand.URL
 		env["DISPATCH_REWRITE_DEFINE_MODEL_KIND"] = "anthropic"
 		env["DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT"] = "stand-in-rewrite-define"
