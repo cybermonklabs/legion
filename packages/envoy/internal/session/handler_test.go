@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	session "github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +45,7 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	// a context that -timeout 0 leaves with no deadline, waits its registry's legacy handle
 	// (WithSessionRequestWait): each until the test's give-up, not its 10 s default. No row here
 	// judges an age, so the registry sets no TTL that could expire ses_recorded first.
-	client := session.SetupNATS(t, bus.WithRequestWait(session.UntilGiveUp(t)))
+	client := session.SetupNATS(t)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(0), session.WithSessionRequestWait(session.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
