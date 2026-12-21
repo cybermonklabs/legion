@@ -44,13 +44,13 @@ func TestAWriteWithoutAThumbprintKeepsTheBinding(t *testing.T) {
 	if stored, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, pod, session, "", 0); err != nil || stored.JKT != kB {
 		t.Fatalf("RegisterPodSession with no thumbprint = %+v, %v; want the binding to %s kept", stored, err, kB)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kA); registered != "" || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
+	if registered, keyBound, err := s.PodSessionRegistered(ctx, pod, session, kA); registered != "" || keyBound || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
 		t.Fatalf("PodSessionRegistered with %s after a write naming no key = %q, %v; want no registrar, ErrPodSessionBoundToAnotherKey: the write removed the binding to %s", kA, registered, err, kB)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kB); registered == "" || err != nil {
-		t.Fatalf("PodSessionRegistered with %s = %q, %v; want a registrar", kB, registered, err)
+	if registered, keyBound, err := s.PodSessionRegistered(ctx, pod, session, kB); registered == "" || !keyBound || err != nil {
+		t.Fatalf("PodSessionRegistered with %s = %q, key bound %t, %v; want a registrar and a matching key", kB, registered, keyBound, err)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, "another-session", kB); registered != "" || err != nil {
+	if registered, keyBound, err := s.PodSessionRegistered(ctx, pod, "another-session", kB); registered != "" || keyBound || err != nil {
 		t.Fatalf("PodSessionRegistered for a session never registered = %q, %v; want no registrar and no error", registered, err)
 	}
 }
@@ -71,11 +71,11 @@ func TestALateOlderGenerationLeavesTheNewerKey(t *testing.T) {
 	if err != nil || late.JKT != kB || late.Generation != 2 || !late.ExpiresAt.Equal(newer.ExpiresAt) {
 		t.Fatalf("a late write with %s at generation 1 after %s at generation 2 = %+v, %v; want it answered the unchanged row %+v: the old incarnation's write put its key back", kA, kB, late, err, newer)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kA); registered != "" || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
+	if registered, keyBound, err := s.PodSessionRegistered(ctx, pod, session, kA); registered != "" || keyBound || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
 		t.Fatalf("PodSessionRegistered with the old key %s = %q, %v; want no registrar, ErrPodSessionBoundToAnotherKey", kA, registered, err)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kB); registered == "" || err != nil {
-		t.Fatalf("PodSessionRegistered with the new key %s = %q, %v; want a registrar", kB, registered, err)
+	if registered, keyBound, err := s.PodSessionRegistered(ctx, pod, session, kB); registered == "" || !keyBound || err != nil {
+		t.Fatalf("PodSessionRegistered with the new key %s = %q, key bound %t, %v; want a registrar and a matching key", kB, registered, keyBound, err)
 	}
 }
 
@@ -602,12 +602,12 @@ func TestAWriteTakesARowNoLiveRegistrationOfItsOwnHolds(t *testing.T) {
 				c.pod, c.session, c.lapsed, kOld, high, c.registrar, c.released); err != nil {
 				t.Fatalf("insert %s: %v", c.what, err)
 			}
-			registered, err := s.PodSessionRegistered(ctx, c.pod, c.session, kOld)
+			registered, keyBound, err := s.PodSessionRegistered(ctx, c.pod, c.session, kOld)
 			var released *oauthstore.PodSessionReleasedError
 			switch {
-			case c.released && (registered != "" || !errors.As(err, &released) || !errors.Is(err, oauthstore.ErrPodSessionReleased) || released.Registrar != registrarA):
+			case c.released && (registered != "" || keyBound || !errors.As(err, &released) || !errors.Is(err, oauthstore.ErrPodSessionReleased) || released.Registrar != registrarA):
 				t.Fatalf("PodSessionRegistered of %s with its own key = %q, %v; want no registrar, ErrPodSessionReleased naming %s", c.what, registered, err, registrarA)
-			case !c.released && (registered != "" || err != nil):
+			case !c.released && (registered != "" || keyBound || err != nil):
 				t.Fatalf("PodSessionRegistered of %s with its own key = %q, %v; want no registrar and no error, as for no registration", c.what, registered, err)
 			}
 
@@ -630,8 +630,8 @@ func TestAWriteTakesARowNoLiveRegistrationOfItsOwnHolds(t *testing.T) {
 				t.Fatalf("%s's write of generation 1 with %q to %s = %+v, %v, leaving the row %s; want it applied, bound to %q at generation 1, expiring a retention from now, replacing %s, and the row %s: the row is taken whole",
 					registrarA, c.jkt, c.what, stored, err, row, c.jkt, kOld, want)
 			}
-			if registered, err := s.PodSessionRegistered(ctx, c.pod, c.session, kNew); registered == "" || err != nil {
-				t.Fatalf("PodSessionRegistered of %s with %s after %s's write took it = %q, %v; want a registrar", c.what, kNew, registrarA, registered, err)
+			if registered, keyBound, err := s.PodSessionRegistered(ctx, c.pod, c.session, kNew); registered != registrarA || keyBound != (c.jkt != "") || err != nil {
+				t.Fatalf("PodSessionRegistered of %s with %s after %s's write took it = %q, key bound %t, %v; want %s with key bound %t", c.what, kNew, registrarA, registered, keyBound, err, registrarA, c.jkt != "")
 			}
 		})
 	}
