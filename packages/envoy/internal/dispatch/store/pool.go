@@ -960,18 +960,6 @@ func (p *Pool) RegisterGitHubGraphQLMetrics(registry *metrics.Registry) {
 }
 
 func (p *Pool) noteGraphQLPoolWait(ctx context.Context, lane int, size int32, installation int64) {
-	p.mu.Lock()
-	if slices.Contains(p.githubGraphQLHolders[lane][:size], 0) {
-		p.mu.Unlock()
-		return
-	}
-	holders, waits := p.githubGraphQLHolders[lane], p.githubGraphQLWaits
-	p.mu.Unlock()
-	name := graphQLLaneNames[lane]
-	if waits != nil {
-		waits.Inc([2]string{"lane", name})
-	}
-	slog.WarnContext(ctx, "dispatch: GitHub GraphQL lane is full", "lane", name, "installation", installation, "holding_installations", holders[:size])
 }
 
 func (p *Pool) trackGraphQLConnection(lane int, installation int64) int {
