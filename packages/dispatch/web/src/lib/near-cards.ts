@@ -67,6 +67,10 @@ interface NearCardsStore extends NearCards {
 
 function nearCardsStore(): NearCardsStore {
   const near = new Set<string>();
+  // The cards the band let go since they were last near: a kept card among them is not counted
+  // near again by `keep`, since its element is watched only for coming near, and would stay near
+  // once it left the kept screenful, far from the reader.
+  const released = new Set<string>();
   const listeners = keyedListeners();
   const comeNear = (id: string) => {
     if (near.has(id)) return;
@@ -77,7 +81,9 @@ function nearCardsStore(): NearCardsStore {
   return {
     watches,
     near: (id) => near.has(id),
-    keep: comeNear,
+    keep: (id) => {
+      if (!released.has(id)) comeNear(id);
+    },
     subscribe: listeners.subscribe,
     watch: (list, { attribute, release, root }) => {
       if (!watches) return () => {};
@@ -88,7 +94,9 @@ function nearCardsStore(): NearCardsStore {
             screen.unobserve(entry.target);
             band?.observe(entry.target);
             const id = entry.target.getAttribute(attribute);
-            if (id !== null) comeNear(id);
+            if (id === null) continue;
+            released.delete(id);
+            comeNear(id);
           }
         },
         { root, rootMargin: NEAR_MARGIN }
@@ -104,6 +112,7 @@ function nearCardsStore(): NearCardsStore {
                   band?.unobserve(entry.target);
                   screen.observe(entry.target);
                   near.delete(id);
+                  released.add(id);
                   listeners.tell(id);
                 }
               },

@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -111,6 +112,18 @@ interface DrawnBody {
   readonly width: number | null;
 }
 
+/** Whether `element` holds the keyboard's focus or an end of the document's selection: a body the
+ *  reader is in, which a swap would take the focus out of or cut the selection of. */
+function holdsTheReader(element: Element): boolean {
+  if (element.contains(document.activeElement)) return true;
+  const selection = document.getSelection();
+  return (
+    selection !== null &&
+    selection.rangeCount > 0 &&
+    (element.contains(selection.anchorNode) || element.contains(selection.focusNode))
+  );
+}
+
 /**
  * The words of an open reasoning part, which every reasoning element of the thread draws.
  *
@@ -125,10 +138,11 @@ interface DrawnBody {
  * text, and laying them out on a jump moves nothing, however far the estimate is from their own
  * height. A part whose turn leaves the band around the reader is held again, so the swap moves
  * nothing and a transcript the reader has scrolled through whole keeps only the parts near them
- * formatted; a part still being written stays formatted. A landing puts many held parts on
- * screen at once, and their bodies grow or shrink as they format, so the reader's place across
- * that has one keeper: the part takes a hold on the reader's line as its turn comes near
- * (`useCardNear`'s `comingNear`), before the body replaces the text, and lets go at the body's
+ * formatted; a part still being written stays formatted, and so does a body that holds the
+ * keyboard's focus or an end of the selection, until the reader leaves it. A landing puts many
+ * held parts on screen at once, and their bodies grow or shrink as they format, so the reader's
+ * place across that has one keeper: the part takes a hold on the reader's line as its turn comes
+ * near (`useCardNear`'s `comingNear`), before the body replaces the text, and lets go at the body's
  * first formatted paint, as it is held again, or as it leaves the page, a fold included
  * (`ReadersLine`). The follow hook keeps what is under the middle of the viewport where it stood
  * meanwhile, and a body that formats under the hold keeps no place of its own (`keepsPlace`).
@@ -142,6 +156,7 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
   const block = useRef<HTMLDivElement>(null);
   const [lineHeld, setLineHeld] = useState(false);
   const [drawn, setDrawn] = useState<DrawnBody | null>(null);
+  const [readerIn, setReaderIn] = useState(false);
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
   const letGo = useCallback(() => {
@@ -164,13 +179,35 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
       const element = block.current;
       if (element !== null) {
         setDrawn({ height: element.getBoundingClientRect().height, text: markdown, width });
+        if (holdsTheReader(element)) setReaderIn(true);
       }
       letGo();
     }
   );
   useLayoutEffect(() => () => holding.current?.(), []);
+  useEffect(() => {
+    if (!readerIn) return;
+    // A focus move fires `focusout` before the focus lands and a selection is read once it is
+    // made, so each is checked a task later. The body is held at the height it draws then.
+    let check: ReturnType<typeof setTimeout> | undefined;
+    const left = () => {
+      clearTimeout(check);
+      check = setTimeout(() => {
+        const element = block.current;
+        if (element === null || holdsTheReader(element)) return;
+        setDrawn({ height: element.getBoundingClientRect().height, text: markdown, width });
+        setReaderIn(false);
+      });
+    };
+    const moves = ["focusin", "focusout", "selectionchange"] as const;
+    for (const move of moves) document.addEventListener(move, left);
+    return () => {
+      clearTimeout(check);
+      for (const move of moves) document.removeEventListener(move, left);
+    };
+  }, [markdown, readerIn, width]);
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
-  if (!near) {
+  if (!near && !readerIn) {
     const size =
       drawn !== null && drawn.text === markdown && drawn.width === width
         ? `${drawn.height}px`

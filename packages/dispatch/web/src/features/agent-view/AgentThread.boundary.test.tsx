@@ -302,10 +302,14 @@ test("an event frame as the wire still sends it, a version-1 user message of tex
 
 /** A turn that reasoned before it answered, as the thread holds it while the session writes it
  *  and once it stops. */
-function reasoningTurn(running: boolean, answer?: string): KeyedMessage {
+function reasoningTurn(
+  running: boolean,
+  answer?: string,
+  words = "Weighing **both** paths."
+): KeyedMessage {
   return {
     content: [
-      { text: "Weighing **both** paths.", type: "reasoning" },
+      { text: words, type: "reasoning" },
       ...(answer === undefined ? [] : [{ text: answer, type: "text" as const }]),
     ],
     createdAt: new Date(40),
@@ -495,6 +499,96 @@ test("a part still being written is formatted from its first draw and stays so a
     expect(screen.getByTestId("agent-reasoning").querySelector("[data-markdown-held]")).toBeNull();
     expect(reasoningWords()).toBe("Weighing both paths.");
   } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a part whose turn leaves the band while among the newest stays formatted there, and is held once it leaves the newest", async () => {
+  const viewport = installIntersectionObserver();
+  try {
+    const view = render(<Harness messages={[reasoningTurn(false)]} />);
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+    const turn = await watchedTurn(viewport);
+
+    act(() => viewport.hide(turn));
+    expect(screen.getByTestId("agent-reasoning").querySelector("[data-markdown-held]")).toBeNull();
+    expect(reasoningWords()).toBe("Weighing both paths.");
+
+    // Turns drawn after it take it out of the newest screenful while it is still far.
+    view.rerender(<Harness messages={[reasoningTurn(false), ...laterTurns()]} />);
+    const held = screen
+      .getByTestId("agent-reasoning")
+      .querySelector<HTMLElement>("[data-markdown-held]");
+    expect(held?.textContent).toBe("Weighing **both** paths.");
+  } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
+/** Whether the reasoning draws its held block in place of its body. */
+function reasoningHeld(): boolean {
+  return screen.getByTestId("agent-reasoning").querySelector("[data-markdown-held]") !== null;
+}
+
+test("a part whose body holds the keyboard's focus is held again only once the focus leaves it", async () => {
+  const viewport = installIntersectionObserver();
+  try {
+    render(
+      <Harness
+        messages={[
+          reasoningTurn(false, undefined, "Read [the notes](https://example.com/notes) first."),
+          ...laterTurns(),
+        ]}
+      />
+    );
+    const turn = await watchedTurn(viewport);
+    act(() => viewport.show(turn));
+    const link = await within(screen.getByTestId("agent-reasoning")).findByRole("link", {
+      name: "the notes",
+    });
+    act(() => link.focus());
+
+    act(() => viewport.hide(turn));
+    expect(reasoningHeld()).toBe(false);
+    expect(link).toHaveFocus();
+
+    act(() => link.blur());
+    await waitFor(() => expect(reasoningHeld()).toBe(true));
+  } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a part whose body holds an end of the document's selection is held again only once the selection leaves it", async () => {
+  const viewport = installIntersectionObserver();
+  const selection = document.getSelection();
+  if (selection === null) throw new Error("the document has no selection");
+  try {
+    render(<Harness messages={[reasoningTurn(false), ...laterTurns()]} />);
+    const turn = await watchedTurn(viewport);
+    act(() => viewport.show(turn));
+    const both = await within(screen.getByTestId("agent-reasoning")).findByText("both", {
+      selector: "strong",
+    });
+    const range = document.createRange();
+    range.selectNodeContents(both);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    act(() => viewport.hide(turn));
+    expect(reasoningHeld()).toBe(false);
+    expect(selection.toString()).toBe("both");
+
+    act(() => {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await waitFor(() => expect(reasoningHeld()).toBe(true));
+  } finally {
+    selection.removeAllRanges();
     cleanup();
     viewport.restore();
   }
