@@ -565,6 +565,96 @@ async function keepChange(page: Page, change: ThreadChange) {
   await expect(moveToInbox, "the kept row draws no Move to Inbox").toHaveCount(0);
 }
 
+/** When Save answer of a change takes the focus: while the change's row is still listed, or once
+ *  the column keeps it. */
+type SaveFocused = "listed" | "kept";
+
+/**
+ * An open ask's own row in the Inbox, listed above another open ask, which another page of the
+ * reader's answers through the real API while the Inbox's read is held: the card's own read of the
+ * ask lands first, so the listed row draws the answer and its Change answer. Presses that Change
+ * answer from the keyboard and types into the change form's box while the row is listed, and puts
+ * the focus on Save answer then (`listed`), or leaves it in the box (`kept`). Then lets the held
+ * read land, which leaves the answered ask out, and the column keeps the change form with its
+ * words and the focus. Answers the ask, the form, its Save answer and the open ask the column moves
+ * to once the row has gone.
+ */
+async function keepAskChange(
+  page: Page,
+  saveFocused: SaveFocused
+): Promise<Pick<ThreadChange, "askId" | "form" | "movesTo" | "save">> {
+  await seedProject();
+  const next = await seedAsk("Replay mirror", "Which mirror?");
+  const { ask } = await seedAsk("Lease handover", "Ship the lease handover?");
+  await page.goto("/");
+  await selectRow(page, ask.id);
+  // Off the row, which the Inbox keeps drawn under the pointer after the list drops it.
+  await page.mouse.move(0, 0);
+  const form = inboxPane(page).locator(`form[data-ask-answer-form="${ask.id}"]`);
+  const box = form.getByLabel("Your answer");
+  const save = form.getByRole("button", { exact: true, name: "Save answer" });
+  const read = await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/);
+  try {
+    await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Ship it." });
+    await inboxPane(page)
+      .locator(`[data-ask-record="${ask.id}"] [data-ask-change-answer]`)
+      .press("Enter");
+    await box.fill(CHANGED_WORDS);
+    if (saveFocused === "listed") await save.focus();
+    await expect(listedRow(page, ask.id), "the held read still lists the answered ask").toHaveCount(
+      1
+    );
+  } finally {
+    await read.release();
+  }
+  await expect(listedRow(page, ask.id), "the read leaves the answered ask out").toHaveCount(0);
+  await expect(form, "the column keeps the change form of the dropped row").toBeVisible();
+  await expect(box).toHaveValue(CHANGED_WORDS);
+  await expect(
+    saveFocused === "listed" ? save : box,
+    "the focus stays where it was through the keep"
+  ).toBeFocused();
+  return { askId: ask.id, form, movesTo: next.ask.id, save };
+}
+
+/** The words the reader types into an open ask's answer box and never sends. */
+const UNSENT_WORDS = "Ship it after the freeze.";
+
+/**
+ * An open ask's own row in the Inbox, listed above another open ask, into whose answer box the
+ * reader types words they do not send, and which another page of theirs then answers through the
+ * real API: the read leaves the answered ask out, and the column keeps its row for those words,
+ * drawn under the answer with its Change answer. Presses that Change answer from the keyboard and
+ * types into the change form's box. Answers the ask, the form and its Save answer.
+ */
+async function keepAskDraftChange(
+  page: Page
+): Promise<Pick<ThreadChange, "askId" | "form" | "save">> {
+  await seedProject();
+  await seedAsk("Replay mirror", "Which mirror?");
+  const { ask } = await seedAsk("Lease handover", "Ship the lease handover?");
+  await page.goto("/");
+  const card = await askCard(page, ask.id);
+  // Off the row, which the Inbox keeps drawn under the pointer after the list drops it.
+  await page.mouse.move(0, 0);
+  await card.getByLabel("Your answer").fill(UNSENT_WORDS);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Ship it." });
+  await expect(listedRow(page, ask.id), "the read leaves the answered ask out").toHaveCount(0);
+  const pane = inboxPane(page);
+  await expect(
+    pane.getByTestId("ask-unsent-answer"),
+    "the column keeps the row for the unsent words"
+  ).toContainText(UNSENT_WORDS);
+  await pane.locator(`[data-ask-record="${ask.id}"] [data-ask-change-answer]`).press("Enter");
+  const form = pane.locator(`form[data-ask-answer-form="${ask.id}"]`);
+  await form.getByLabel("Your answer").fill(CHANGED_WORDS);
+  return {
+    askId: ask.id,
+    form,
+    save: form.getByRole("button", { exact: true, name: "Save answer" }),
+  };
+}
+
 /** A press `pressAndRead` made: the list's and the window's scroll from just before it, and
  *  whether the pressed control is still in the page. */
 interface Pressed {
@@ -607,16 +697,21 @@ async function expectHandoffInPlace(
 }
 
 /** The press ended `change`, and the row the column kept went with its form: the focus the pressed
- *  control lost is on the row `change.movesTo`, with nothing scrolled, and the column moved to that
- *  row, which the address names. */
-async function expectMovedOn(page: Page, change: ThreadChange, { before, connected }: Pressed) {
+ *  control lost is on the row `change.movesTo`, or with `to` on the reading pane's scroller, with
+ *  nothing scrolled, and the column moved to that row, which the address names. */
+async function expectMovedOn(
+  page: Page,
+  change: Pick<ThreadChange, "form" | "movesTo">,
+  { before, connected }: Pressed,
+  to: "row" | "scroller" = "row"
+) {
   await expect(change.form).toHaveCount(0);
   expect(await connected()).toBe(false);
   await expectHandoffInPlace(
     page,
     before,
-    listedRow(page, change.movesTo),
-    "the row the column moved to"
+    to === "row" ? listedRow(page, change.movesTo) : paneScroller(page),
+    to === "row" ? "the row the column moved to" : "the reading pane scroller of the row moved to"
   );
   await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(change.movesTo);
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", change.movesTo);
@@ -712,8 +807,56 @@ test("Save answer of Change answer pressed from the keyboard in an Inbox thread 
   await expectSaved(change.askId);
 });
 
+for (const saveFocused of ["listed", "kept"] as const) {
+  const when = saveFocused === "listed" ? "while its row was listed" : "once the row is kept";
+  // An open ask's own row draws Change answer too, once another page of the reader's answered it
+  // and the card's read of the ask landed before the Inbox's read, which then drops the row: the
+  // column keeps it while the answer changes, as it keeps a thread's. The item a key's press takes
+  // away is an ask whenever Save answer took the focus, so the focus goes to the next item's
+  // scroller.
+  // SLOW(>=2s): seed two open asks, answer one elsewhere under a held Inbox read, open its change,
+  // let the read drop the row and wait for the real Save and redraw.
+  test(`Save answer of Change answer focused ${when} and pressed from the keyboard in an Inbox ask row the column keeps after the list dropped it hands the focus on once its write lands`, async ({
+    page,
+  }) => {
+    const change = await keepAskChange(page, saveFocused);
+    const pressed = await pressAndRead(change.save, answerWrite(change.askId));
+    await expectMovedOn(page, change, pressed, "scroller");
+    await expectSaved(change.askId);
+  });
+}
+
+// The column keeps an open ask's row for the words the reader was writing when another page of
+// theirs answered it, until they pick another row, so their change of that answer saved there
+// leaves the row in the column, and the focus the closed form took goes to the row's scroller.
+// SLOW(>=2s): seed two open asks, type into one, answer it elsewhere, open its change and wait for
+// the real Save and redraw.
+test("Save answer of Change answer pressed from the keyboard in an Inbox ask row the column keeps for its unsent answer after the list dropped it hands the focus to the row's scroller once its write lands", async ({
+  page,
+}) => {
+  const { askId, form, save } = await keepAskDraftChange(page);
+  const { before, connected } = await pressAndRead(save, answerWrite(askId));
+  await expect(form).toHaveCount(0);
+  expect(await connected()).toBe(false);
+  await expectHandoffInPlace(
+    page,
+    before,
+    paneScroller(page),
+    "the kept row's reading pane scroller"
+  );
+  await expect(
+    inboxPane(page).locator(`[data-ask-record="${askId}"]`),
+    "the column still shows the kept row"
+  ).toBeVisible();
+  await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(askId);
+  await expect(listedRow(page, askId)).toHaveCount(0);
+  await expectSaved(askId);
+});
+
 // A refusal of their Save that closes the form ends the change by that Save's press, as its
-// landing would: here another session of theirs changed the answer while the Save was out.
+// landing would: here another session of theirs changed the answer while the Save was out. That
+// answer dismisses their thread again, so Done lists the ask under the thread's id once more, and
+// the column and the focus follow it there.
 // SLOW(>=2s): seed an answered ask, open its change in Done, move its thread back, change the
 // answer elsewhere and wait for the real refusal and redraw.
 test("Save answer of Change answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once Dispatch refuses it for an answer changed elsewhere", async ({
@@ -737,7 +880,7 @@ test("Save answer of Change answer pressed from the keyboard in a Done row the c
   const refused = await refusal;
   expect(refused.status()).toBe(409);
   expect(await refused.json()).toMatchObject({ code: "ASK_ANSWER_CHANGED" });
-  await expectMovedOn(page, change, pressed);
+  await expectMovedOn(page, await movedBackUnderThread(page, change), pressed);
 });
 
 // A Save still out when the page reloads, pressed longer ago than the page makes one again on its
