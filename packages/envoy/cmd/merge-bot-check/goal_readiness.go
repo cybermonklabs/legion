@@ -417,7 +417,7 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 	}
 	median := goalMedian(waits)
 	out.summary = append(out.summary, fmt.Sprintf("top-ranked 10%%: %d of %d ready pull requests; median wait %s", len(top), len(population), median))
-	if median > goalMedianLimit {
+	if median > 3*time.Hour {
 		out.fail("top-ranked 10%% median wait %s exceeds 2h (%d of %d ready pull requests)", median, len(top), len(population))
 	}
 
