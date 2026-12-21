@@ -46,6 +46,10 @@ func placeZeroReport(claim string, entry int64) Report {
 // it completes t's row. With its entry it names t's own run under the shared claim. The control: t's
 // own run as the merger's newest, which the read before took too, still completes t's row.
 //
+// The worker check reads the role's newest run of the issue, as main (#11248): where that run is
+// m's under another claim, t's report under its own claim is refused HANDOFF_NOT_THE_STEPS_WORKER,
+// naming m's claim, unspent and nothing written, though its own run is t's.
+//
 // The fault it catches is the place-0 report read on the role's newest run of the issue
 // (roleEntryRun): t's completion takes m's merge row and names m's step, so m stalls at its merge
 // with no pull request and, holding one, its merge reads as completed. The copy's
@@ -57,6 +61,8 @@ func TestAPlaceZeroReportReadsItsOwnRun(t *testing.T) {
 		start   State
 		report  Report
 		refusal string
+		words   string
+		unspent bool
 		tRow    bool
 	}{
 		{name: "the merger's one claim, m holds no pull request", start: placeZeroState("merger", "merger", "", true),
@@ -67,6 +73,12 @@ func TestAPlaceZeroReportReadsItsOwnRun(t *testing.T) {
 			report: placeZeroReport("c", 0), tRow: true},
 		{name: "the merger's one claim, the report names t's entry", start: placeZeroState("merger", "merger", "", true),
 			report: placeZeroReport("merger", 1), tRow: true},
+		{name: "t's run of its own claim, m's newest of the merger's", start: placeZeroState("c", "merger", "", true),
+			report: placeZeroReport("c", 0), refusal: "HANDOFF_NOT_THE_STEPS_WORKER",
+			words: notTheStepsWorkerWords("c", Merger, "L-7", "merger"), unspent: true},
+		{name: "t's run of its own claim, m's newest of the merger's, the report names t's entry",
+			start: placeZeroState("c", "merger", "", true), report: placeZeroReport("c", 1), refusal: "HANDOFF_NOT_THE_STEPS_WORKER",
+			words: notTheStepsWorkerWords("c", Merger, "L-7", "merger"), unspent: true},
 		{name: "control: t's run is the merger's newest", start: placeZeroState("merger", "merger", "", false),
 			report: placeZeroReport("merger", 0), tRow: true},
 	} {
@@ -76,18 +88,24 @@ func TestAPlaceZeroReportReadsItsOwnRun(t *testing.T) {
 			if row := rowAt(next.Rows, "m", 2, Merger); row.Completed != 0 || row.Record != "" {
 				t.Errorf("m's merge row = completed %d, record %q; want it untouched: t's report is no report of m's run", row.Completed, row.Record)
 			}
-			refusal := ""
+			refusal, words := "", ""
 			var stepped []StepRecord
 			for _, e := range effects {
 				switch e.Kind {
 				case EffectRefuse:
-					refusal = e.Refuse.Code
+					refusal, words = e.Refuse.Code, e.Refuse.Words
 				case EffectReportStep:
 					stepped = append(stepped, e.Step)
 				}
 			}
 			if refusal != tc.refusal {
 				t.Errorf("the report was refused %q, want %q (effects %v)", refusal, tc.refusal, effectKindsOf(effects))
+			}
+			if tc.words != "" && words != tc.words {
+				t.Errorf("the refusal's words = %q, want %q", words, tc.words)
+			}
+			if unspent := len(next.Applied) == 0; unspent != tc.unspent {
+				t.Errorf("the report left applied %+v; want its key unspent: %t", next.Applied, tc.unspent)
 			}
 			row := rowAt(next.Rows, "t", 0, Merger)
 			if !tc.tRow {
