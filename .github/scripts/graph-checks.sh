@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # graph-checks.sh [--execution FILE]: the one command that checks the Bazel graph and what CI reads
-# beside it. The last step of test-arm64 leg 1 in .github/workflows/ci.yaml runs it on pull_request,
-# group and full routes, plus dispatches naming test-arm64, after that leg's tests and beside the
-# other legs. On release and other named routes, which admit no arm64 leg, targets runs the same
-# command instead. Every admitted route runs it exactly once; refused routes never run it.
+# beside it. On a pull request whose gate decided check, the last step of build leg 1 in
+# .github/workflows/ci.yaml runs it, after that leg's build and beside the other legs. The last
+# step of test-arm64 leg 1 runs it on group and full routes, plus dispatches naming test-arm64,
+# after that leg's tests. On release and other named routes, which admit no arm64 leg, targets runs
+# the same command instead. Every admitted route runs it exactly once; refused routes never run it.
 # Any other caller (a local pre-push route) runs this same command, with no list of its own.
-# It runs three checks, each under its own ceiling and to its end however the others end:
+# It runs four checks, each under its own ceiling and to its end however the others end:
 #   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;
 #   the test inventory       bazel/test-inventory.sh, 360 s: every test file in a target, each
 #                            wrapper's inner, and the lock inputs of the Bun tests;
 #   the graph-input audit    .github/scripts/graph_inputs.py, then the Go name lists
 #                            (.github/scripts/go_name_lists.py), 600 s for both; in GitHub
-#                            Actions the Go name lists run only on setup-bazel's host go.
+#                            Actions the Go name lists run only on setup-bazel's host go;
+#   the planted file modes   .github/scripts/check-planted-modes.sh, 60 s: every file the plant
+#                            keeps is stored 100644, read from git's index, which no Bazel test
+#                            can read where a remote executor runs it.
 # A ceiling is the check's bound, not a measured time: a check that runs past it is stopped and
 # fails as incomplete, and the command prints each check's seconds, so a reading of them can tell
 # when a bound needs a faster check rather than more time.
@@ -89,4 +93,5 @@ export BAZEL=$bazel
 check "the image trigger check" 600 .github/scripts/check-image-trigger-paths.sh
 check "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"
 check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && host_go_ready && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
+check "the planted file modes" 60 .github/scripts/check-planted-modes.sh
 exit "$failed"

@@ -37,7 +37,7 @@ jq -r '[.. | objects | select(has("specs")) | .specs[] | .tests[]] | .[]
 for class in stubbed real-stack; do
   # The nearest-rank percentile of the sorted durations, which is the reading the
   # per-test budget's own jq takes, and three zeroes where the lane ran no row of
-  # that class - the pull-request lane before a row moved, or a shard that drew none.
+  # that class.
   stats=$(awk -v want="$class" '$1 == want { print $2 }' "$RUNNER_TEMP/durations.txt" |
     sort -n |
     awk '{ d[NR] = $1 } END { if (NR == 0) { print 0, 0, 0 } else {

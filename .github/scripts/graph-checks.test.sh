@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/graph-checks.sh over a scratch checkout whose four checked programs
+# Harness for .github/scripts/graph-checks.sh over a scratch checkout whose five checked programs
 # are stand-ins: each records that it ran and its arguments, and exits with the status its case
 # gives it (a file named for it in the case's directory). A stand-in that exits 124 stands for a
 # check that `timeout` stopped at its ceiling, since that is the status timeout gives. A stand-in
@@ -9,10 +9,10 @@
 # before it, and the Go SDK's, which the case reaches through a link, as a GOROOT that a repository
 # contents cache resolves. Each case runs with GITHUB_ACTIONS, GOTOOLCHAIN and GOROOT unset unless
 # it sets them, whatever the harness's own environment holds. Cases:
-#   all pass          exits 0, runs the three checks in order with their ceilings, hands the
+#   all pass          exits 0, runs the four checks in order with their ceilings, hands the
 #                     graph-input checker the --execution file, and hands every check that reads
-#                     the graph (all but the image check) one rule-graph file in --rules, a new
-#                     one for each run;
+#                     the graph (the inventory and the audit's two programs) one rule-graph file in
+#                     --rules, a new one for each run;
 #   one fails         a failed inventory fails the command, naming it, and the other checks run;
 #   past a ceiling    an image check stopped at its ceiling fails as incomplete, naming the bound;
 #   audit fails       a failed graph-input checker fails the audit, and the Go name lists do not run
@@ -25,6 +25,7 @@
 #   the SDK's go      in GitHub Actions with GOTOOLCHAIN=local, GOROOT a link to the SDK and the
 #                     SDK's resolved bin first on PATH, the Go name lists run on the SDK's go;
 #   outside Actions   the Go name lists run on whichever go is first on PATH;
+#   planted modes fail  a failed planted-mode check, the last, fails the command, naming it;
 #   no execution      with no --execution, the command asks Bazel for ExecutedByCI over the checkout
 #                     and hands the checker what it printed;
 #   usage             an unknown argument exits 2 and runs no check.
@@ -61,6 +62,7 @@ SH
 }
 stand_in .github/scripts/check-image-trigger-paths.sh
 stand_in bazel/test-inventory.sh
+stand_in .github/scripts/check-planted-modes.sh
 stand_in .github/scripts/graph_inputs.py.sh
 stand_in .github/scripts/go_name_lists.py.sh 'go env GOROOT > /dev/null'
 # The two Python programs run as `python3 <path>`, so the stand-ins are Python that exec a stand-in shell.
@@ -106,25 +108,26 @@ echo '{}' > "$work/execution.json"
 echo "all pass"
 run pass --execution "$work/execution.json"
 check "it exits 0" "$(is "$(cat "$work/pass.status")" 0)"
-check "it runs the image check, the inventory, then the audit's two programs" \
-  "$(is "$(cut -d' ' -f1 "$work/pass/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh")"
+check "it runs the image check, the inventory, the audit's two programs, then the planted modes" \
+  "$(is "$(cut -d' ' -f1 "$work/pass/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh check-planted-modes.sh")"
 check "it hands the checker the --execution file" \
   "$(contains "$(grep '^graph_inputs.py.sh' "$work/pass/ran")" "^graph_inputs.py.sh --execution $work/execution.json --rules ")"
 check "it prints each check's ceiling" \
-  "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 360 s ceiling 600 s")"
-check "the image check gets no rule-graph file" "$(is "$(grep '^check-image' "$work/pass/rules" | cut -d' ' -f2)" none)"
-rules_file=$(grep -v '^check-image' "$work/pass/rules" | awk '{print $2}' | sort -u)
+  "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 360 s ceiling 600 s ceiling 60 s")"
+check "neither the image check nor the planted modes gets a rule-graph file" \
+  "$(is "$(grep -E '^check-(image|planted)' "$work/pass/rules" | cut -d' ' -f2 | paste -sd ' ' -)" "none none")"
+rules_file=$(grep -Ev '^check-(image|planted)' "$work/pass/rules" | awk '{print $2}' | sort -u)
 check "every other check gets the same one" \
-  "$(is "$(grep -cv '^check-image' "$work/pass/rules") $(wc -l <<< "$rules_file") $(grep -c '^none$' <<< "$rules_file" || true)" "3 1 0")"
+  "$(is "$(grep -cEv '^check-(image|planted)' "$work/pass/rules") $(wc -l <<< "$rules_file") $(grep -c '^none$' <<< "$rules_file" || true)" "3 1 0")"
 run pass_again --execution "$work/execution.json"
-check "and the next run a new one" "$(is "$(awk '{print $2}' "$work/pass_again/rules" | sort -u | grep -cxF "$rules_file" || true)" 0)"
+check "and the next run a new one" "$(is "$(grep -Ev '^check-(image|planted)' "$work/pass_again/rules" | awk '{print $2}' | sort -u | grep -cxF "$rules_file" || true)" 0)"
 
 echo "one fails"
 echo 1 > "$(case_dir inventory)/test-inventory.sh"
 run inventory --execution "$work/execution.json"
 check "it exits 1" "$(is "$(cat "$work/inventory.status")" 1)"
 check "it names the failed check" "$(contains "$(cat "$work/inventory.out")" '^::error::the test inventory failed (exit 1)')"
-check "the other checks still run" "$(is "$(wc -l < "$work/inventory/ran")" 4)"
+check "the other checks still run" "$(is "$(wc -l < "$work/inventory/ran")" 5)"
 
 echo "past a ceiling"
 echo 124 > "$(case_dir ceiling)/check-image-trigger-paths.sh"
@@ -146,8 +149,8 @@ refused() {
   check "it names setup-bazel's host Go step" \
     "$(contains "$(cat "$work/$1.out")" "^::error::graph-checks: .*host Go step of setup-bazel")"
   check "it fails the audit" "$(contains "$(cat "$work/$1.out")" '^::error::the graph-input audit failed')"
-  check "the image check, the inventory and the graph-input checker run, and the Go name lists do not" \
-    "$(is "$(cut -d' ' -f1 "$work/$1/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh")"
+  check "the image check, the inventory, the graph-input checker and the planted modes run, and the Go name lists do not" \
+    "$(is "$(cut -d' ' -f1 "$work/$1/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh check-planted-modes.sh")"
   check "no go runs" "$(is "$(cat "$work/$1/image-go" "$work/$1/sdk-go")" '')"
 }
 
@@ -174,6 +177,12 @@ run outside --execution "$work/execution.json"
 check "it exits 0" "$(is "$(cat "$work/outside.status")" 0)"
 check "the Go name lists run on the go first on PATH" "$(is "$(cat "$work/outside/image-go")" "go env GOROOT")"
 
+echo "planted modes fail"
+echo 1 > "$(case_dir modes)/check-planted-modes.sh"
+run modes --execution "$work/execution.json"
+check "it exits 1" "$(is "$(cat "$work/modes.status")" 1)"
+check "it names the planted file modes" "$(contains "$(cat "$work/modes.out")" '^::error::the planted file modes failed (exit 1)')"
+
 echo "no execution"
 run noexec
 check "it exits 0" "$(is "$(cat "$work/noexec.status")" 0)"
@@ -187,4 +196,4 @@ run usage --bogus
 check "it exits 2" "$(is "$(cat "$work/usage.status")" 2)"
 check "it runs no check" "$(is "$(wc -l < "$work/usage/ran")" 0)"
 
-summary "graph-checks.sh runs the image check, the inventory and the graph-input audit, each under its ceiling, and fails when any fails or runs past its bound"
+summary "graph-checks.sh runs the image check, the inventory, the graph-input audit and the planted modes, each under its ceiling, and fails when any fails or runs past its bound"

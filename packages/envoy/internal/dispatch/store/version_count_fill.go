@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // VersionCountFillBatch is how many artifacts with no row one statement of FillVersionCounts
@@ -144,13 +143,11 @@ const versionCountFillStatement = `
 // isForeignKeyViolation reports whether err is Postgres's refusal of a row whose foreign key names
 // a row that does not exist (SQLSTATE 23503).
 func isForeignKeyViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+	return ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation)
 }
 
 // isDeadlock reports whether err is Postgres's end of a transaction it chose to break a cycle of
 // lock waits (SQLSTATE 40P01).
 func isDeadlock(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
+	return ReadSQLState(err).Is(pgerrcode.DeadlockDetected)
 }
