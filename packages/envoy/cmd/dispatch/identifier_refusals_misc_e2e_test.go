@@ -478,7 +478,7 @@ func famMiscAssertRenameToLegacySlug(t *testing.T, h *identifierRefusalsHarness,
 	}
 
 	login := famKeyedKeyLogin(t, stack.Pool, key)
-	beforeRow := famKeyedKeyRowDigest(t, stack.Pool, login, key, true)
+	beforeRow := famKeyedKeyRowDigest(t, stack.Pool, login, key)
 
 	second, _, secondLogs := stack.sendBuilt(t, identifierBuiltRequest{
 		Method:         http.MethodPatch,
@@ -508,7 +508,7 @@ func famMiscAssertRenameToLegacySlug(t *testing.T, h *identifierRefusalsHarness,
 	}); len(findings) != 0 {
 		t.Errorf("second rename leaked stored name: %s", formatLeakFindingsSummary(findings))
 	}
-	if famKeyedKeyRowDigest(t, stack.Pool, login, key, true) != beforeRow {
+	if famKeyedKeyRowDigest(t, stack.Pool, login, key) != beforeRow {
 		t.Errorf("second rename changed held request_keys row")
 	}
 }
