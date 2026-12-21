@@ -565,6 +565,14 @@ export function AskFrameHead({
   const snoozedUntil = isSnoozed({ snoozed_until: snoozeUntil }) ? snoozeUntil : null;
   const placement = head.issue?.placement ?? (inReadingView ? "phone-strip" : "head");
   const showIssue = placement === "head" && (issueKey !== null || documentOwner !== undefined);
+  // When the page names the issue, keep the controls row at the same depth as the Inbox
+  // card without its issue row. On a phone the Inbox also puts the issue outside the card.
+  const hostOwnsIssue = placement === "host";
+  const headInset = inReadingView
+    ? "min-h-9 max-md:py-0"
+    : hostOwnsIssue
+      ? "max-md:py-0 md:pointer-coarse:pt-1 md:pointer-coarse:pb-0"
+      : "";
 
   // Measure the controls rather than a viewport breakpoint: a drawer can be narrow on desktop.
   useLayoutEffect(() => {
@@ -668,7 +676,7 @@ export function AskFrameHead({
   return (
     <div className="@container/askhead">
       <div
-        className={`relative grid items-start gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 @max-[44rem]/askhead:pointer-coarse:pt-1 @max-[44rem]/askhead:pointer-coarse:pb-0" : "grid-cols-[minmax(0,1fr)_auto]"} ${inReadingView ? "min-h-9 max-md:py-0" : ""} ${dsCardHead}`}
+        className={`relative grid items-start gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 @max-[44rem]/askhead:pointer-coarse:pt-1 @max-[44rem]/askhead:pointer-coarse:pb-0" : "grid-cols-[minmax(0,1fr)_auto]"} ${headInset} ${dsCardHead}`}
         data-ask-card-actions=""
         data-ask-card-head=""
         data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
@@ -804,6 +812,7 @@ export function AskFrameHead({
             />
             {head.hostTrail === undefined ? null : (
               <PinButton
+                design
                 label={head.hostTrail.pinned ? "Unpin" : "Pin"}
                 onClick={head.hostTrail.onToggle}
                 pinned={head.hostTrail.pinned}

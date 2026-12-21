@@ -8,8 +8,11 @@ import {
   createIssue,
   createProject,
   getAsk,
+  handAskOn,
+  listMyReplies,
   patchIssue,
 } from "./api";
+import { dashboardAskRow } from "./ask-card-head-surfaces";
 import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
 import {
@@ -373,6 +376,16 @@ export function cardHeadDetailChecks() {
         };
       })
       .toEqual({ state: "open", waiting: "agent", author: open.session_id, turn: "agent" });
+    await handAskOn(waiting.id, "alice");
+    // Dashboard files the agent-turn ask under unread threads, not questions waiting on you.
+    await expect
+      .poll(async () => {
+        const { rows } = await listMyReplies({ issue: issue.key, state: "unread" });
+        return (rows ?? []).some(
+          ({ kind, thread_id }) => kind === "ask" && thread_id === askedBack.id
+        );
+      })
+      .toBe(true);
     return { issue: issue.key, askedBack: askedBack.id, open: waiting.id };
   }
 
@@ -450,9 +463,12 @@ export function cardHeadDetailChecks() {
     expect(read.lineStarts.length).toBeGreaterThan(0);
     for (const left of read.lineStarts) expect(Math.abs(left - read.indent)).toBeLessThanOrEqual(1);
     if (askedOf === undefined) return { wrapped: read.lineStarts.length > 1, cut: false };
-    const chip = own.locator(`[data-testid="turn-${askId}"] [data-agent-name]`).first();
+    const chip = own
+      .getByTestId(`turn-${askId}`)
+      .locator(`[data-agent-name="${sessionIds.planner}"]`);
+    await expect(chip).toHaveCount(1);
     await expect(chip).toBeVisible();
-    await expect(chip.getByRole("link").first()).toHaveAccessibleName(askedOf);
+    await expect(chip.getByRole("link", { name: askedOf, exact: true })).toBeVisible();
     const readChip = await chip.evaluate((node) => {
       const run = node.querySelector<HTMLElement>("[data-name-cut]");
       const ellipsis = run?.querySelector<HTMLElement>("[aria-hidden='true']");
@@ -569,7 +585,7 @@ export function cardHeadDetailChecks() {
 
       await page.goto(`/issues/${scene.issue}/threads/${scene.askedBack}?issue_page=new`);
       await readNames(
-        card(page.locator("[data-thread-record]"), scene.askedBack),
+        card(page.locator(`[data-thread-record="${scene.askedBack}"]`), scene.askedBack),
         scene.askedBack,
         names.askedBack,
         names.open
@@ -583,12 +599,12 @@ export function cardHeadDetailChecks() {
       }
       await page.goto(`/issues/${scene.issue}/dashboard`);
       await readNames(
-        card(page.getByTestId(`dashboard-item-question-${scene.open}`), scene.open),
+        card(page.locator(dashboardAskRow(scene.open)), scene.open),
         scene.open,
         names.open
       );
       await readNames(
-        card(page.getByTestId(`dashboard-item-question-${scene.askedBack}`), scene.askedBack),
+        card(page.locator(dashboardAskRow(scene.askedBack, "thread")), scene.askedBack),
         scene.askedBack,
         names.askedBack,
         names.open

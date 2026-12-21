@@ -59,7 +59,6 @@ export function AskTurnLine({
   const tooltips = useTooltips();
   const waitingOnPerson = askWaitingOnPerson(ask) ?? "";
   const cutSession =
-    agentNames === "live" &&
     !handOn.pending &&
     turnHolder !== null &&
     turnHolder !== "you" &&
@@ -73,7 +72,7 @@ export function AskTurnLine({
           {`${ASK_LINE_WORDS.waiting_on} `}
         </span>
         {cutSession ? (
-          <AgentName actor={turnHolder} cutNameByWords inline />
+          <AgentName actor={turnHolder} cutNameByWords inline readState={agentNames === "live"} />
         ) : (
           <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} />
         )}

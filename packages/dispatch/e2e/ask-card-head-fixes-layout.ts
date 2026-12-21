@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
+import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { COMPACT_VIEWPORT_QUERY, INBOX_SPLIT_WIDTH } from "../web/src/features/shell/useDialog";
 import {
   createAsk,
@@ -13,7 +14,12 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { type HeadSurface, STUB_HEAD_SURFACES } from "./ask-card-head-surfaces";
+import {
+  dashboardAskRow,
+  type HeadSurface,
+  headOrderBoxes,
+  STUB_HEAD_SURFACES,
+} from "./ask-card-head-surfaces";
 import { indexedBlockAsk } from "./editor";
 import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
@@ -47,6 +53,7 @@ interface Seed {
   issueKey: string;
   title: string;
   documentSlug?: string;
+  kind?: "approval";
 }
 
 export interface LayoutScene {
@@ -163,7 +170,12 @@ export async function seedLayout(): Promise<LayoutScene> {
   }
   return {
     baseline: { askId: baselineAsk.id, issueKey: baselineIssue.key, title: baselineIssue.title },
-    approval: { askId: approval.ask.id, issueKey: review.key, title: review.title },
+    approval: {
+      askId: approval.ask.id,
+      issueKey: review.key,
+      kind: "approval",
+      title: review.title,
+    },
     block: {
       askId: block.id,
       documentSlug: document.artifact.slug,
@@ -256,6 +268,14 @@ async function openSurface(
     }
     current = sheet.locator(`[data-margin-item="${seed.askId}"]`).locator(cardSelector);
     await expect(current, `${surface} at ${width}: one margin card`).toHaveCount(1);
+  } else if (surface === "dashboard") {
+    current = page.locator(dashboardAskRow(seed.askId, seed.kind)).locator(cardSelector);
+  } else if (surface === "decisions") {
+    current = page.locator(`[data-row-ask-card="${seed.askId}"]`).locator(cardSelector);
+  } else if (surface === "threads") {
+    current = page.locator(`[data-thread-record="${seed.askId}"]`).locator(cardSelector);
+  } else if (surface === "conversation") {
+    current = page.locator(`[data-turn="ask:${seed.askId}"]`).locator(cardSelector);
   } else {
     current = page.locator(cardSelector).filter({ visible: true }).first();
   }
@@ -277,28 +297,53 @@ function isBefore(a: Box, b: Box): boolean {
   return a.y < b.y + b.height && b.y < a.y + a.height ? a.x < b.x : a.y < b.y;
 }
 
-async function controlLine(card_: Locator, named: string): Promise<number> {
-  const parts = [
-    "[data-ask-head-priority]",
-    "[data-ask-head-urgency]",
-    "[data-ask-head-status]",
-    "[data-inbox-snooze]",
-    "[data-ask-more]",
-  ];
-  const boxes = await Promise.all(
-    parts.map((part) => box(head(card_).locator(part).first(), `${named}: ${part}`))
-  );
-  return (
-    Math.max(...boxes.map((part) => part.y + part.height)) -
-    Math.min(...boxes.map((part) => part.y))
+/** Read all offsets from the same drawing so later viewport movement cancels out. */
+async function readHeadSpace(card: Locator, host: string, issueInStrip = false) {
+  await expect(card.locator("[data-ask-body]").first()).toBeVisible();
+  await expect(card.locator("[data-ask-card-head] [data-inbox-snooze]")).toBeVisible();
+  return card.evaluate(
+    (frame, { host, issueInStrip }) => {
+      const readingSurface = frame.closest(host);
+      const body = frame.querySelector("[data-ask-body]");
+      const head = frame.querySelector("[data-ask-card-head]");
+      if (readingSurface === null || body === null || head === null) {
+        throw new Error(`No card body, head or reading surface under ${host}`);
+      }
+      const box = (root: Element, selector: string) => {
+        const rect = root.querySelector(selector)?.getBoundingClientRect();
+        if (rect === undefined || rect.width === 0 || rect.height === 0) {
+          throw new Error(`No drawn box for ${selector} under ${host}`);
+        }
+        return rect;
+      };
+      const priority = box(head, "[data-ask-head-priority]");
+      const controls = [
+        priority,
+        box(head, "[data-ask-head-urgency]"),
+        box(head, "[data-ask-head-status]"),
+        box(head, "[data-inbox-snooze]"),
+        box(head, "[data-ask-more]"),
+      ];
+      const issue = issueInStrip
+        ? box(readingSurface, "[data-inbox-reading-title]")
+        : head.querySelector("[data-ask-head-issue]")?.getBoundingClientRect();
+      const beside =
+        issue !== undefined && issue.top < priority.bottom && priority.top < issue.bottom;
+      const issueLine = issueInStrip || issue === undefined || beside ? 0 : priority.top - issue.top;
+      return {
+        cardSpace: body.getBoundingClientRect().top - frame.getBoundingClientRect().top,
+        controlsHeight:
+          Math.max(...controls.map((control) => control.bottom)) -
+          Math.min(...controls.map((control) => control.top)),
+        issueLine,
+        kindHeight: box(head, "[data-ask-kind]").height,
+        surfaceSpace: body.getBoundingClientRect().top - readingSurface.getBoundingClientRect().top,
+      };
+    },
+    { host, issueInStrip }
   );
 }
 
-async function cardHeadSpace(card_: Locator, named: string): Promise<number> {
-  const frame = await box(card_, `${named}: frame`);
-  const body = await box(card_.locator("[data-ask-body]").first(), `${named}: body`);
-  return body.y - frame.y;
-}
 async function priorityAndUrgency(page: Page, scene: LayoutScene, surfaces: readonly Surface[]) {
   for (const width of WIDTHS)
     for (const surface of surfaces) {
@@ -306,14 +351,14 @@ async function priorityAndUrgency(page: Page, scene: LayoutScene, surfaces: read
       const named = `row 3 ${surface} at ${width}px`;
       const current = await openSurface(page, seed, surface, width);
       const h = head(current);
-      const priority = await box(
-        h.locator("[data-ask-head-priority]").first(),
-        `${named}: priority`
-      );
-      const urgency = await box(h.locator("[data-ask-head-urgency]").first(), `${named}: urgency`);
-      const status = await box(h.locator("[data-ask-head-status]").first(), `${named}: status`);
+      const frame = surface === "inbox" && width < INBOX_SPLIT_WIDTH ? readingView(page) : h;
       await expect(h.locator("[data-ask-head-priority]").first(), named).toContainText("P1");
       await expect(h.locator("[data-ask-head-urgency]").first(), named).toContainText("High");
+      await expect(h.locator("[data-ask-head-status]").first(), named).toBeVisible();
+      if (surface !== "threads") {
+        await expect(issuePlace(page, current, width, surface), named).toBeVisible();
+      }
+      const { issue, priority, status, urgency } = await headOrderBoxes(frame);
       expect(
         Math.abs(priority.y + priority.height / 2 - urgency.y - urgency.height / 2),
         `${named}: same line`
@@ -328,8 +373,9 @@ async function priorityAndUrgency(page: Page, scene: LayoutScene, surfaces: read
           `${named}: issue is in the page head`
         ).toHaveCount(0);
       } else {
-        const issue = await box(issuePlace(page, current, width, surface), `${named}: issue`);
-        expect(isBefore(issue, priority), `${named}: issue before priority`).toBe(true);
+        expect(issue !== null && isBefore(issue, priority), `${named}: issue before priority`).toBe(
+          true
+        );
       }
     }
 }
@@ -491,80 +537,47 @@ export function cardHeadLayoutChecks() {
       for (const width of WIDTHS) {
         const named = `row 1 at ${width}px`;
         const inboxCard = await openInbox(page, scene.baseline, width);
-        const body = await box(
-          inboxCard.locator("[data-ask-body]").first(),
-          `${named}: inbox body`
+        const phone = width < INBOX_SPLIT_WIDTH;
+        await expect(issuePlace(page, inboxCard, width, "inbox"), `${named}: issue`).toBeVisible();
+        const inbox = await readHeadSpace(
+          inboxCard,
+          phone ? '[data-testid="inbox-reading-view"]' : '[data-testid="inbox-pane"]',
+          phone
         );
-        const surface = await box(
-          width < INBOX_SPLIT_WIDTH ? readingView(page) : inboxPane(page),
-          `${named}: reading surface`
-        );
-        const space = body.y - surface.y;
         if (width === 390)
-          expect(space, `${named}: strip and head`).toBeLessThanOrEqual(PHONE_BOUND);
+          expect(inbox.surfaceSpace, `${named}: strip and head`).toBeLessThanOrEqual(PHONE_BOUND);
         else
-          expect(space, `${named}: main surface-to-body distance`).toBeLessThan(MAIN_HEAD[width]);
-        expect(space, `${named}: at least one control height`).toBeGreaterThanOrEqual(
+          expect(inbox.surfaceSpace, `${named}: main surface-to-body distance`).toBeLessThan(
+            MAIN_HEAD[width]
+          );
+        expect(inbox.surfaceSpace, `${named}: at least one control height`).toBeGreaterThanOrEqual(
           width < 768 ? 36 : 28
         );
-        const inboxSpace = await cardHeadSpace(inboxCard, named);
-        const inboxLine = await controlLine(inboxCard, named);
-        const inboxKind = await box(
-          head(inboxCard).locator("[data-ask-kind]").first(),
-          `${named}: Inbox kind`
-        );
-        const controls = await box(
-          head(inboxCard).locator("[data-ask-head-priority]").first(),
-          `${named}: priority`
-        );
-        const issue = await box(issuePlace(page, inboxCard, width, "inbox"), `${named}: issue`);
-        // The phone issue is in the strip, outside the card; a shared wide line costs no extra line.
-        const sameLine =
-          issue.y < controls.y + controls.height && controls.y < issue.y + issue.height;
-        const issueLine = width < INBOX_SPLIT_WIDTH || sameLine ? 0 : controls.y - issue.y;
-        info.annotations.push({
-          type: `row 1 Inbox measurements at ${width}px`,
-          description: JSON.stringify({
-            body,
-            surface,
-            space,
-            inboxSpace,
-            inboxLine,
-            inboxKind,
-            controls,
-            issue,
-            sameLine,
-            issueLine,
-          }),
-        });
         const threadCard = await openSurface(page, scene.baseline, "threads", width);
-        const record = page.locator(`[data-thread-record="${scene.baseline.askId}"]`).first();
-        const threadBody = await box(
-          threadCard.locator("[data-ask-body]").first(),
-          `${named}: Threads body`
+        const threads = await readHeadSpace(
+          threadCard,
+          `[data-thread-record="${scene.baseline.askId}"]`
         );
-        const recordBox = await box(record, `${named}: Threads record`);
+        info.annotations.push({
+          type: `row 1 measurements at ${width}px`,
+          description: JSON.stringify({ inbox, threads }),
+        });
         if (width !== 390) {
-          expect(threadBody.y - recordBox.y, `${named}: Threads below Inbox base`).toBeLessThan(
+          expect(threads.surfaceSpace, `${named}: Threads below Inbox base`).toBeLessThan(
             MAIN_HEAD[width]
           );
         }
         expect(
-          Math.abs((await controlLine(threadCard, named)) - inboxLine),
+          Math.abs(threads.controlsHeight - inbox.controlsHeight),
           `${named}: matching controls line`
         ).toBeLessThanOrEqual(1);
-        const threadKind = await box(
-          head(threadCard).locator("[data-ask-kind]"),
-          `${named}: Threads kind`
-        );
         expect(
-          Math.abs(threadKind.height - inboxKind.height),
+          Math.abs(threads.kindHeight - inbox.kindHeight),
           `${named}: matching kind height`
         ).toBeLessThanOrEqual(1);
-        const threadSpace = await cardHeadSpace(threadCard, named);
         expect(
-          Math.abs(threadSpace - (inboxSpace - issueLine)),
-          `${named}: Threads head equals Inbox head less issue line`
+          Math.abs(threads.cardSpace - (inbox.cardSpace - inbox.issueLine)),
+          `${named}: Threads head equals Inbox head less issue line (${JSON.stringify({ inbox, threads })})`
         ).toBeLessThanOrEqual(1);
         await expect(
           head(threadCard).locator("[data-ask-head-issue]"),
@@ -696,7 +709,17 @@ export function cardHeadLayoutChecks() {
       for (const width of WIDTHS)
         for (const surface of STUB_HEAD_SURFACES)
           for (const [seed, word] of kinds) {
-            await readKindOnce(page, surface, seed, word, width);
+            if (surface === "decisions" && seed.kind === "approval") {
+              // The reasoning tree excludes document approvals, not their cards in the other hosts.
+              await page.goto(`/issues/${seed.issueKey}/decisions?issue_page=new`);
+              const view = page.getByRole("region", { name: "Decisions", exact: true });
+              await expect(
+                view.getByText(EMPTY_STATE_LINES.decisions, { exact: true })
+              ).toBeVisible();
+              await expect(view.locator(`[data-row-ask-card="${seed.askId}"]`)).toHaveCount(0);
+            } else {
+              await readKindOnce(page, surface, seed, word, width);
+            }
           }
     },
     async startsAtContentEdge({ page, scene }: LayoutArgs, info: TestInfo) {
