@@ -638,6 +638,7 @@ filegroup(
         "//packages/daemon/internal/agentsession/modelcall:all_files",
         "//packages/daemon/internal/agentsession/reqctx:all_files",
         "//packages/daemon/internal/agentsession/sessionlog:all_files",
+        "//packages/daemon/internal/agentsession/sim:all_files",
         "//packages/daemon/internal/agentsession/tools:all_files",
         "//packages/daemon/internal/agentsession/toolwrap:all_files",
         "//packages/daemon/internal/alertline:all_files",
