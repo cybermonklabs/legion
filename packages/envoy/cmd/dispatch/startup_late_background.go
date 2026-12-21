@@ -49,7 +49,8 @@ func (state *startupState) startLateBackgroundLoops() {
 		api.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.SettleDeliveries)
 	})
 	runner.startJob(jobKeptCounts, func() {
-		(&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
+		_ = refs.KeptCounts{Pool: database.Pool}
+		<-wakes.keptCounts
 	})
 	if !boot.MigrateStep {
 		state.startEventStoreMigrations()
