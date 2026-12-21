@@ -67,8 +67,8 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/handlers.go", 84, "the function literal at internal/dispatch/api/handlers.go:83 in api.server.goingSearch", "a bare write: insert into search_records (q) values ($1)"),
 		at("api/mentions.go", 47, "api.server.sendCommentMention", "a bare write: update mention_attempts set sent = true"),
 		at("api/server.go", 46, "the function literal at internal/dispatch/api/server.go:44 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
-		at("api/server.go", 105, "the function literal at internal/dispatch/api/server.go:103 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
-		at("api/server.go", 112, "the function literal at internal/dispatch/api/server.go:110 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
+		at("api/server.go", 103, "the function literal at internal/dispatch/api/server.go:101 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
+		at("api/server.go", 110, "the function literal at internal/dispatch/api/server.go:108 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)

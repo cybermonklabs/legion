@@ -93,8 +93,6 @@ func (s *server) writeComment(ctx context.Context) {
 	_ = tx.Commit(ctx)
 }
 
-// routeOwnHandler is the route's own handler in a layer of its own, which routeLayers hands to
-// reportsContextEnd, whose layer it hands to withinSeenDocument, rather than storing either.
 func (s *server) routeOwnHandler(route routeRow) http.HandlerFunc {
 	return s.timesHandler(route.Handler)
 }

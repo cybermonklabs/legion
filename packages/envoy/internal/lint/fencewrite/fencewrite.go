@@ -338,9 +338,10 @@ func replays(p *program.Program, api *program.Package, declaration *routes.Decla
 // call whose result such a call is handed as an argument of a function type (program.Call's
 // Returning), and so on down, taken by the handler it returns alone: its body can hand a layer the
 // route's own handler, which the walk takes from the route table, where each route's refusals hold.
-// The handler variable a stored layer is handed is not followed: it holds the layers before it,
-// each taken on its own. A layer runs for every route it wraps, so the walk judges it once for all
-// of them, in any order. None where routeLayers or its call of fenceDaemonWrites is gone.
+// The handler variable a stored layer is handed is not followed: in the program the walk reads, it
+// holds every handler routeLayers stores in it, the fence's check and the layers outside it among
+// them; each layer inside is taken on its own. A layer runs for every route it wraps, so the walk
+// judges it once for all of them. None where routeLayers or its call of fenceDaemonWrites is gone.
 func innerLayers(p *program.Program) []*program.Func {
 	layers := p.Func(routeLayers.Path, routeLayers.Name)
 	if layers == nil {
