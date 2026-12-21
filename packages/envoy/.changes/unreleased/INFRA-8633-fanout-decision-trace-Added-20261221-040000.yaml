@@ -1,10 +1,12 @@
 kind: Added
 body: |-
-  The fan-out prototype logs each source a partition's core decides, as "fan-out decided a source"
-  with its arm, partition, sequence, subject, family, decision (copied, withheld, held or none),
-  reason, the contexts it copies to and the contexts it withholds with their reasons, through
-  `scan.Config.OnDecided`, which production leaves unset. A held source is logged when the core
-  takes it and again once the read that held it decides it.
+  The fan-out prototype can log each source a partition's core decides, as "fan-out decided a
+  source" with its arm, partition, sequence, subject, family, decision (copied, withheld, held or
+  none), reason, the contexts it copies to and the contexts it withholds with their reasons, through
+  `scan.Config.OnDecided`, which production leaves unset. A held source is logged when the core takes
+  it and again once the read that held it decides it. The trace is off unless
+  `ENVOY_FANOUT_DECISION_TRACE` is `on`; SIGUSR1 turns it on and SIGUSR2 off while the program runs,
+  and each start and each signal logs "fan-out decision trace" with its state.
 time: 2026-12-21T04:00:00Z
 custom:
     Issue: INFRA-8633

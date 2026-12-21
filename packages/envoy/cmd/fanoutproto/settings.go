@@ -50,8 +50,17 @@ const (
 	// batchSetting is each partition's most decided sources above its committed checkpoint at once
 	// (scan.Config.Batch).
 	batchSetting = "ENVOY_FANOUT_BATCH"
+	// decisionTraceSetting is whether the replica logs each source its owners decide
+	// (decisionTrace) from its start.
+	decisionTraceSetting = "ENVOY_FANOUT_DECISION_TRACE"
 	// drainLimitSetting is how long a stop may take.
 	drainLimitSetting = "ENVOY_FANOUT_DRAIN_LIMIT"
+)
+
+// The values of decisionTraceSetting.
+const (
+	traceOff = "off"
+	traceOn  = "on"
 )
 
 // The layouts the table names.
@@ -81,6 +90,7 @@ func settings() []serviceboot.Setting {
 		{Name: cipherTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file", Required: "always", Description: "the projected token the authority writer presents to Cipher"},
 		{Name: agentInputAfterSetting, Type: "position", Default: "unset, no agent-input source is routed", RuleText: "<source stream id>:<sequence>", Description: "the agent-input cut, above which the daemon's agent-input family is routed"},
 		{Name: batchSetting, Type: "integer", Default: strconv.Itoa(scan.DefaultBatch), RuleText: "whole number, at least 1", Description: "the most decided sources each partition holds above its committed checkpoint at once"},
+		{Name: decisionTraceSetting, Type: "word", Default: traceOff, RuleText: traceOff + " or " + traceOn, Description: "whether the replica logs each source its owners decide from its start; SIGUSR1 turns that on and SIGUSR2 off while it runs"},
 		{Name: drainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: fmt.Sprintf("Go duration such as 30s, at least %s", minDrainLimit), Description: "how long a stop may take"},
 	}
 }
@@ -97,6 +107,7 @@ type values struct {
 	cipherURL, cipherTokenFile string
 	agentInputAfter            *protocol.Position
 	batch                      int
+	decisionTrace              bool
 	drainLimit                 time.Duration
 }
 
@@ -186,6 +197,15 @@ func readSettings(environ []string) (values, error) {
 	if raw, ok := set[batchSetting]; ok {
 		if v.batch, err = readWhole(raw); err != nil || v.batch < 1 {
 			return values{}, fmt.Errorf("invalid %s %q: want a whole number of at least 1", batchSetting, raw)
+		}
+	}
+	if raw, ok := set[decisionTraceSetting]; ok {
+		switch raw {
+		case traceOn:
+			v.decisionTrace = true
+		case traceOff:
+		default:
+			return values{}, fmt.Errorf("invalid %s %q: want %s or %s", decisionTraceSetting, raw, traceOff, traceOn)
 		}
 	}
 	if raw, ok := set[drainLimitSetting]; ok {

@@ -50,7 +50,7 @@ func TestTheBatchSettingBoundsEachPartitionsUnsettledSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := armConfig(v, nil, nil, nil).Batch; got != 256 {
+	if got := armConfig(v, nil, nil, nil, nil).Batch; got != 256 {
 		t.Fatalf("the arm's Batch with %s unset is %d, want 256", batchSetting, got)
 	}
 	for _, value := range []string{"1", "3", "4096"} {
@@ -58,13 +58,32 @@ func TestTheBatchSettingBoundsEachPartitionsUnsettledSources(t *testing.T) {
 		if err != nil {
 			t.Fatalf("readSettings with %s=%s: %v", batchSetting, value, err)
 		}
-		if got := armConfig(v, nil, nil, nil).Batch; strconv.Itoa(got) != value {
+		if got := armConfig(v, nil, nil, nil, nil).Batch; strconv.Itoa(got) != value {
 			t.Fatalf("the arm's Batch with %s=%s is %d", batchSetting, value, got)
 		}
 	}
 	for _, value := range []string{"", "0", "-1", "1.5", "many", " 4", "4 "} {
 		if _, err := readSettings(append(prototypeEnvironment(t), batchSetting+"="+value)); err == nil || !strings.Contains(err.Error(), batchSetting) {
 			t.Fatalf("readSettings with %s=%q: %v; want an error naming that setting", batchSetting, value, err)
+		}
+	}
+}
+
+// ENVOY_FANOUT_DECISION_TRACE is off or on as written: any other value is refused at start, exit 2,
+// naming the setting. Its context has ended before it starts, so a program that took the value
+// would drain at once and exit 0.
+func TestTheDecisionTraceSettingRefusesAValueOtherThanOffOrOn(t *testing.T) {
+	for _, value := range []string{"", "ON", "Off", "true", "1", " on", "on "} {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var stdout, stderr bytes.Buffer
+		code := run(ctx, nil, append(prototypeEnvironment(t), decisionTraceSetting+"="+value), &stdout, &stderr)
+		refused, ok := logtest.LineWhere(logtest.JSONLines(t, stderr.String()), func(line map[string]any) bool {
+			return line["msg"] == "fan-out prototype settings refused"
+		})
+		message, _ := refused["error"].(string)
+		if code != 2 || !ok || !strings.Contains(message, decisionTraceSetting) {
+			t.Fatalf("the program with %s=%q exited %d, logging:\n%s\nwant exit 2 and a refusal naming that setting", decisionTraceSetting, value, code, stderr.String())
 		}
 	}
 }
