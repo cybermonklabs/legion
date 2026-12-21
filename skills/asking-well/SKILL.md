@@ -25,46 +25,38 @@ Ask when the remaining question needs the person's authority, taste, risk judgme
 
 ## 2. Draft an answerable question
 
-Write at the person's decision level: the outcome, cost or risk they control.
-Open with the facts the decision rests on: what is to be decided, and what each choice causes.
-Ask the question after those facts, not as the first sentence.
-Say what you searched, what the sources establish and what remains unknown.
-Measure claims that need measurements.
-Do not call an approach unavailable without evidence that its precondition fails.
-
-Put the relevant content and examples inline.
-Link each record you name, such as a repository, an issue, a commit, a run or a comment, with words that describe it, as `skill://plain-words` explains.
-
-Describe real choices and their costs when choices exist.
-A recommendation is useful when it adds judgment the person needs.
-Neither a recommendation nor a fixed number of options is required, unless your role prompt asks for them.
-Do not manufacture bad choices to fill a form.
-Do not recommend approval merely because you wrote the document.
-For an act only the person can perform, explain the act, its effect and how they can perform it.
+- **Keep it short.** Use a few sentences to ask for one decision or act. For a standalone ask, keep the submitted question text at or below 1,000 UTF-16 code units, counting raw Markdown and line breaks but not options.
+- **Put facts before the question.** Start with the decision and the facts it rests on: the outcome, cost or risk the person controls. Keep enough facts in the ask to answer without opening a link. Link to examples and evidence that the reader does not need inline.
+- **Check the facts.** State only findings and unknowns that affect the decision. Link to searches and evidence instead of recounting them. Measure claims that need measurements. Do not call an approach unavailable without evidence that its precondition fails.
+- **Link each record you name** with words that describe it, as `skill://plain-words` explains.
+- **Make each real choice selectable.** Give each offered answer its own option. Say what happens and what it costs. Do not invent options. Use no fixed count unless your role prompt requires one. Leave open-ended questions and requests for one act without options when there is no choice.
+- **Explain a requested act.** Say what only the person can do, its effect and how to do it.
+- **Make recommendations useful.** Say which trade-off makes an option preferable. Do not recommend approval merely because you wrote the document. A recommendation is optional unless your role prompt requires one.
 
 ## 3. Get a fresh reading of the draft
 
 1. Apply `skill://asd-ste100` in strict mode.
 2. Give a fresh subagent the draft and its inline content, without your working context.
-3. Ask it to check each point of step 2: it can name the decision, the facts come before the question, it needs no other reading, each record the draft names has a working link, and the draft does not introduce its writer.
-4. Read its answer with `wait`.
-5. Fix each valid finding, such as missing context or an unsupported claim.
+3. Ask it to name the decision or act and check the draft against step 2. Have it cut what the reader does not need. The edited ask must still be answerable without opening a link and must not introduce the writer.
+4. Ask it to check claims against the cited sources and confirm that each named record has a working link.
+5. Read its answer with `wait`. Fix each valid finding, such as missing context or an unsupported claim.
 
 ## 4. Put the checked draft where the person can answer
 
 Put a spec question in an ask block at the relevant decision in that spec.
-The question then appears with the design it concerns.
-An ask block takes this form:
+Put facts the reader needs in prose inside the block. Put supporting lists of facts next to it or behind a link. Reserve the final bullet list inside the block for real options only; omit it when there are none.
 
 ```md
 :::ask{urgency="med"}
 The facts the decision rests on, then the question, in one or more paragraphs.
 
-- Options, if any: one bullet list, last.
+- Label A: consequence of the first choice.
+- Label B: consequence of the second choice.
 :::
 ```
 
 For a question with no relevant document, use a standalone ask.
+Use `dispatch ask` and repeat `--option 'Label: consequence'` for each real choice, for example `--option 'Keep: no downtime' --option 'Replace: one restart'`. Do not list the choices in the question instead of setting options.
 An answered ask stays fixed. A new decision needs a new ask.
 Read the command's help for editing, approval and reply operations.
 
