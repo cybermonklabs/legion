@@ -11,48 +11,61 @@
 #
 # Usage: pg-connection-ceiling.sh <container>
 #   container  the service container id (${{ job.services.postgres.id }})
-# or:    pg-connection-ceiling.sh --suite
-#   prints the lane's number alone
+# or:    pg-connection-ceiling.sh --room
+#   prints the room alone
 #
-# The lane's number is `suite` below, testlimits.FullSizeServerConnections, and this script adds
-# only the server's own superuser_reserved_connections. //.github/scripts:pg_connection_ceiling_test
-# holds `suite` to what //packages/envoy/internal/dispatch/store/cmd/connections prints, so a change
-# that moves the number fails that test, which names this line; the remote cache serves its result
-# to every run whose inputs match. A leg used to build and run that program here (`bazel run
-# --config=ci`), the first Bazel analysis of a test-x86_64 leg: 26 s at the median of the 14
-# test-x86_64 legs of pull request run 50698644117, and 15 s of its 12 test-arm64 legs, for a
-# number only a change to the code moves. The server's max_connections is on its command line,
-# which .github/scripts/postgres-service-settings.sh writes for every CI Postgres service, so this
-# script changes nothing: it reads `show max_connections` and fails, naming both numbers, when the
-# server allows less than the lane needs. A command-line setting outranks `alter system`, so an
-# alter and a restart here could not raise it; the fix for that failure is the command line.
+# The room is what the settings promise beyond the reserve: the max_connections of
+# .github/scripts/postgres-service-settings.sh's command line, which every CI Postgres service
+# carries, less Postgres's default superuser_reserved_connections of 3, which no command line
+# sets. //.github/scripts:pg_connection_ceiling_test holds testlimits.FullSizeServerConnections,
+# as //packages/envoy/internal/dispatch/store/cmd/connections prints it, at or below the room, so a
+# change to the pools that outgrows it fails that test, which names both numbers; the remote cache
+# serves its result to every run whose inputs match. No file holds the lane's number. A leg used to
+# build and run that program here (`bazel run --config=ci`), the first Bazel analysis of a
+# test-x86_64 leg: 26 s at the median of the 14 test-x86_64 legs of pull request run 50698644117,
+# and 15 s of its 12 test-arm64 legs, for a number only a change to the code moves.
+# On the leg this script reads the server's own max_connections and superuser_reserved_connections
+# and fails, naming each number, when the server allows less than the room beyond its own reserve.
+# It changes nothing: a command-line setting outranks `alter system`, so an alter and a restart here
+# could not raise it; the fix for that failure is the command line.
 set -euo pipefail
 
-# testlimits.FullSizeServerConnections; pg_connection_ceiling_test holds it to the code.
-suite=1052
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Postgres's default superuser_reserved_connections, which postgres-service-settings.sh leaves unset.
+default_reserve=3
 
-if [ "${1:-}" = --suite ]; then
+# number <what> <value>: fails unless value is a whole number.
+number() {
+  case $2 in
+    '' | *[!0-9]*)
+      echo "::error::pg-connection-ceiling: $1 is '$2', which is no number"
+      exit 1
+      ;;
+  esac
+}
+
+line=$(bash "$script_dir/postgres-service-settings.sh" --command)
+ceiling=$(sed -n 's/.* -c max_connections=\([^ ]*\).*/\1/p' <<<"$line")
+number "the max_connections of postgres-service-settings.sh's command line ($line)" "$ceiling"
+room=$((ceiling - default_reserve))
+
+if [ "${1:-}" = --room ]; then
   [ "$#" -eq 1 ] || {
-    echo "usage: pg-connection-ceiling.sh <container> | --suite" >&2
+    echo "usage: pg-connection-ceiling.sh <container> | --room" >&2
     exit 2
   }
-  echo "$suite"
+  echo "$room"
   exit 0
 fi
 container=${1:?the service container id}
 
 reserved=$(docker exec "$container" psql -U postgres -Atc "select current_setting('superuser_reserved_connections')")
-want=$((suite + reserved))
+number "the service's superuser_reserved_connections" "$reserved"
 allowed=$(docker exec "$container" psql -U postgres -Atc "show max_connections")
-case $allowed in
-  '' | *[!0-9]*)
-    echo "::error::pg-connection-ceiling: the service answered '${allowed}' for max_connections, which is no number"
-    exit 1
-    ;;
-esac
+number "the service's max_connections" "$allowed"
 
-echo "pg-connection-ceiling: ${suite} connections the suite needs (testlimits.FullSizeServerConnections) + ${reserved} reserved for superusers = ${want}; the service allows ${allowed}"
-[ "$allowed" -ge "$want" ] || {
-  echo "::error::pg-connection-ceiling: the service allows ${allowed} connections, and this lane needs ${want}. Raise max_connections in .github/scripts/postgres-service-settings.sh to at least ${want}, and every Postgres service's command: line with it (check-workflow-files.sh names each one)."
+echo "pg-connection-ceiling: the service allows ${allowed} with ${reserved} reserved for superusers, $((allowed - reserved)) beyond the reserve; the settings' room is ${ceiling} less the default reserve of ${default_reserve} = ${room}, which pg_connection_ceiling_test holds at or above testlimits.FullSizeServerConnections"
+[ $((allowed - reserved)) -ge "$room" ] || {
+  echo "::error::pg-connection-ceiling: the service allows $((allowed - reserved)) connections beyond its reserve (${allowed} with ${reserved} reserved), and the lane needs the settings' room of ${room}. Start the service with postgres-service-settings.sh's command line (check-workflow-files.sh names each service that does not), with no larger superuser_reserved_connections."
   exit 1
 }

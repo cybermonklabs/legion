@@ -116,12 +116,13 @@ def ci_run_targets():
     )
 
     # Job test-arm64: the check that a leg's Postgres service allows the connections a Dispatch
-    # test lane needs, and the number it holds held to what the connections program prints.
+    # test lane needs, and the settings' room held at or above what the connections program prints.
     harness_test(
         name = "pg_connection_ceiling_test",
         src = "pg-connection-ceiling.test.sh",
         data = [
             "pg-connection-ceiling.sh",
+            "postgres-service-settings.sh",
             "test-lib.sh",
             "//packages/envoy/internal/dispatch/store/cmd/connections",
         ],

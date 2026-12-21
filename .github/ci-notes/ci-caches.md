@@ -308,10 +308,11 @@ go-envoy-race holds the race test binaries of the packages its readers build und
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
 ci.yaml's test-arm64 legs restore it for the host go's race builds of the forced-order targets.
 Bazel's own caches hold the objects of the targets Bazel builds. The connection sizing program
-whose number every leg's `.github/scripts/pg-connection-ceiling.sh` checks is one of them, but no
-leg builds it: the script holds the number, and `//.github/scripts:pg_connection_ceiling_test`
-builds the program and holds the script's number to what it prints, a result the remote cache
-serves to every run whose inputs match. A leg ran `bazel run --config=ci` of the program until
+whose number bounds every leg's `.github/scripts/pg-connection-ceiling.sh` is one of them, but no
+leg builds it: `//.github/scripts:pg_connection_ceiling_test` builds the program and holds its
+number at or below the room postgres-service-settings.sh's command line gives, a result the remote
+cache serves to every run whose inputs match, and the leg holds its server to that room. A leg ran
+`bazel run --config=ci` of the program until
 INFRA-6469's setup cut, its first Bazel analysis on test-x86_64: 26 s at the median of the 14
 test-x86_64 legs of pull request run 50698644117 and 15 s of its 12 test-arm64 legs. Before that
 it ran `go run`, so the fill built the program too, and on a test-x86_64 leg, which restores no
