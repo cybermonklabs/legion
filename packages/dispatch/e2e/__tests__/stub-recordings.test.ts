@@ -438,7 +438,8 @@ function isEventReasonCode(event: RecordedEvent, at: string): boolean {
   if (at !== "payload.reason") return false;
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
-  if (event.type === "check.state_changed") return checkStateReason.safeParse(payload.reason).success;
+  if (event.type === "check.state_changed")
+    return checkStateReason.safeParse(payload.reason).success;
   return (
     (event.type === "issue.claimed" || event.type === "issue.released") &&
     typeof payload.reason === "string" &&
@@ -647,7 +648,9 @@ describe("every committed recording answers what the generated contract declares
         "payload.reason"
       )
     ).toBe(false);
-    expect(isEventReasonCode({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+    expect(isEventReasonCode({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(
+      false
+    );
   });
 
   // A layout row reads what the page draws, and an answer whose body the recording never read
