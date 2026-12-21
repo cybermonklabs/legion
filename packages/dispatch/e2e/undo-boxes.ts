@@ -3,6 +3,7 @@
  *  row's document editor, a box Quote reply writes into, a list item selected for its Tab, a
  *  trigger typed before text, and a decision block's answer beside its Other. */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   createAsk,
@@ -77,10 +78,10 @@ export async function refusedIssueComposer(page: Page): Promise<Locator> {
   const form = composerForm(page);
   const send = form.getByRole("button", { exact: true, name: "Send" });
   await send.click({ force: true });
-  const line = form.getByText("Type a message first.", { exact: true });
+  const line = form.getByText(COMPOSER_WORDS.refusals.empty, { exact: true });
   await expect(line).toBeVisible();
   await expect(line).not.toHaveClass(/\bsr-only\b/);
-  await expect(send).toHaveAccessibleDescription("Type a message first.");
+  await expect(send).toHaveAccessibleDescription(COMPOSER_WORDS.refusals.empty);
   return field;
 }
 
@@ -385,9 +386,10 @@ export async function pressQuote(page: Page, field: Locator, value: string): Pro
 /** The text of the list a list Tab row indents an item of: two items, `- one` and `- two`. */
 export const TWO_ITEMS = "- one\n- two";
 
-/** The issue's comment box, holding `TWO_ITEMS` typed a key at a time with Enter between the two
- *  lines, and the second item's word `two` selected by the keyboard in `direction`: forward by
- *  Shift+ArrowRight from its start, backward by Shift+ArrowLeft from its end. */
+/** The issue's comment box, holding `TWO_ITEMS` typed a key at a time: `- one`, the newline key,
+ *  which continues the list with the second item's marker, then `two`; and the second item's word
+ *  `two` selected by the keyboard in `direction`: forward by Shift+ArrowRight from its start,
+ *  backward by Shift+ArrowLeft from its end. */
 export async function selectedListItem(
   page: Page,
   direction: "backward" | "forward"
@@ -396,7 +398,7 @@ export async function selectedListItem(
   await field.focus();
   await field.pressSequentially("- one");
   await page.keyboard.press("Enter");
-  await field.pressSequentially("- two");
+  await field.pressSequentially("two");
   await expect(field).toHaveValue(TWO_ITEMS);
   if (direction === "backward") {
     for (let key = 0; key < 3; key += 1) await page.keyboard.press("Shift+ArrowLeft");

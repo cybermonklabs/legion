@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -108,8 +109,59 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s.RunningAgentsKnown = true
 	for _, step := range running {
-		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+		occupant := workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
+			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)}
+		// A task at its merge whose stale step runs again holds that step's agent, and a merge
+		// reserves none; while that step waits for its agent the task holds none (S3; the S3 note's
+		// running snapshot, CHECK's runner contract: the rerun's start remembers its agent).
+		if l, ok := lineOfRun(lines, step.Task); ok && rerunAt(l) != 0 {
+			if rerunWait(l) {
+				continue
+			}
+			at := rerunAt(l)
+			ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
+			if ti < 0 || at > int64(len(s.Tasks[ti].Line)) {
+				continue
+			}
+			line := s.Tasks[ti].Line[at-1]
+			claimed, err := claimAt(*issue, l, line)
+			if err != nil {
+				return workflow.State{}, err
+			}
+			occupant.Place, occupant.Agent, occupant.ClaimAgent = at, line.Agent, cmp.Or(line.ClaimAgent, claimed)
+			occupant.ChildrenHeld = record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])
+		}
+		s.RunningAgents = append(s.RunningAgents, occupant)
+	}
+	// A task that waits at its merge for its attestation or its join is in no running row
+	// (RunningColumn reads only a step that waits for nothing), yet a stale step of it that runs
+	// again in place holds its agent: the rerun's start remembers that agent, and an agent read free
+	// here would be given out a second time after a restart (CHECK's S3OnMain finding A2).
+	listed := len(s.RunningAgents)
+	for _, l := range lines {
+		at := rerunAt(l)
+		if at == 0 || rerunWait(l) || l.task.StepWait == record.StepWaitNone ||
+			slices.ContainsFunc(s.RunningAgents, func(o workflow.AgentOccupant) bool { return o.Task == l.task.Task }) {
+			continue
+		}
+		ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
+		if ti < 0 || at > int64(len(s.Tasks[ti].Line)) || s.Tasks[ti].State != workflow.TaskRunning && s.Tasks[ti].State != workflow.TaskHeld {
+			continue
+		}
+		line := s.Tasks[ti].Line[at-1]
+		claimed, err := claimAt(*issue, l, line)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: l.task.Task, Place: at, Agent: line.Agent,
+			ClaimAgent: cmp.Or(line.ClaimAgent, claimed), ChildrenHeld: record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])})
+	}
+	// The running column's order is the task id's bytes, then the place (RunningColumn), which the
+	// copy reads its running agents in; a waiting task's rerun keeps that order.
+	if len(s.RunningAgents) > listed {
+		slices.SortStableFunc(s.RunningAgents, func(x, y workflow.AgentOccupant) int {
+			return cmp.Or(strings.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place))
+		})
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
@@ -149,17 +201,26 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	switch e.Kind {
 	case workflow.EventReport:
-		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
+		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), nil, &s)
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 	case workflow.EventPullRequest:
-		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s); err == nil {
-			s.PullRequest = c.spelledAs(s.PullRequest, e.PullRequest.PullRequest)
+		var reviewFallback *record.PullRequest
+		if e.PullRequest.Cause == workflow.CauseReview || e.PullRequest.Cause == workflow.CauseDeferredReviewExpired {
+			reviewFallback, _ = ctx.Value(reviewRoundPullKey{}).(*record.PullRequest)
+		}
+		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, reviewFallback, &s); err == nil {
+			// The handler wrote the head it moved the pull request to before this event: the state
+			// reads the task's own pull request at the head it stood at before (Events.PullRequest's
+			// before), as the copy's state stands before its event, so the core sees the move.
+			if head, ok := priorHead(ctx); ok && s.OwnsPullRequest(e.PullRequest.PullRequest) {
+				s.PullRequest.Head = head
+			}
 		}
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s.Tasks); ok {
-			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, task, nil, &s)
 		}
 	}
 	if err != nil {
@@ -218,19 +279,6 @@ func occupantPlace(lines []line, step record.RunningStep) int64 {
 	return l.place(place)
 }
 
-// spelledAs is own, the pull request read for a pull request event's task, with its repository
-// spelled as event, the event's pull request, spells it where the two are one pull request under the
-// configured renames (the engine's samePullRequest): the record keeps the issue's spelling (the
-// engine's issueSpelling) while a fact names the repository as GitHub does, and the core's Own
-// (workflow's ownPullRequest) is identity. Save writes no State.PullRequest, so the spelling stays
-// in the step.
-func (c Core) spelledAs(own, event workflow.PullRequest) workflow.PullRequest {
-	if own.State != "" && own.Number == event.Number && c.flow.RepositoryRenames().Same(own.Repo, event.Repo) {
-		own.Repo = event.Repo
-	}
-	return own
-}
-
 // reportTask is the task r is of, as the core scopes a report: the task it names; else the task of
 // its claim's run of the highest entry (the engine's completionScope reads the claim's run); else,
 // for the role's own claim, the first task whose line holds the merge; else the plan's one task.
@@ -279,8 +327,18 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
-	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
+	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
+	t.JoinedInputs, _, _ = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
+	if len(l.task.Reruns) > 0 {
+		t.Reruns = slices.Clone(l.task.Reruns)
+	}
+	// The record's wait of a task at its merge whose first rerun waits for its agent is that rerun's
+	// wait (rerunWait, agentWaiters): the task itself waits for nothing (CHECK's runner contract:
+	// the task stays at its merge, running, wait "").
+	if rerunWait(l) {
+		t.Wait = ""
+	}
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
 		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
@@ -359,11 +417,16 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the
-// issue's linked pull requests beside it, and the claim of its implementer.
-func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
+// issue's linked pull requests beside it, and the claim of its implementer. Only a review round
+// can take its observed, non-linked pull request when no own row was read for the task. The
+// completion and implementing gate need the run's explicit absence, not a substitute row.
+func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, reviewFallback *record.PullRequest, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
 		return err
+	}
+	if pr == nil {
+		pr = reviewFallback
 	}
 	if pr != nil {
 		s.PullRequest = c.pullRequestOf(issue, *pr)
@@ -426,18 +489,37 @@ func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 	return evidence
 }
 
+// LoadedRead is what the loader reads of a task's joined inputs joined, as the record holds them for
+// task: every input in key order (Task.JoinedInputs), and the inputs the read of the task's own head
+// compared, in key order and known, where the record names them under the read's digest
+// (record.ReadCompared): those beside the digest, or, for a digest-only read, the inputs its answer
+// found, where their digest is the read's. Either is known whatever the inputs the task needs when it
+// loads. Otherwise compared is nil and known false, and the loader reads the read by its digest at
+// load (readCompared).
+func LoadedRead(joined map[string]string, task string) (inputs, compared []workflow.Input, known bool) {
+	inputs = inputsOf(joined)
+	if c, ok := record.ReadCompared(joined, task); ok {
+		return inputs, inputsOf(c), true
+	}
+	return inputs, nil, false
+}
+
 // readCompared sets each task's ReadCompared and ReadComparedKnown from the record (the loader's
-// contract of the core's readStands): where the task's read:<task> is main's digest of the inputs an
-// ancestry read of its own head compares at load (record.ReadInputsDigest of
-// record.StoredPlan.ReadInputs over the generation's evidence), the read compared exactly those
-// inputs, so ReadCompared holds them in key order and ReadComparedKnown is true; otherwise, as for a
-// read that compared other inputs or a record with no such key, they are none and false. The record
-// keeps only the digest (record/attestations.go), so the loader compares it here, and the core
-// compares ReadCompared with the inputs the task needs at each point of the step.
+// contract of the core's readStands). A read whose compared inputs the record names under its digest
+// (LoadedRead) is known with them, so the core compares them with the inputs the task needs at each
+// point of the step, a pass of the settle that moved one of those inputs among them. Any other read
+// is known only where its digest is that of the inputs an ancestry read of its head compares at load
+// (record.ReadInputsDigest of record.StoredPlan.ReadInputs over the generation's evidence): the read
+// compared exactly those inputs. Otherwise, as for a read that compared other inputs or a record with
+// no read, they are none and false.
 func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
 	for i := range tasks {
 		row, ok := stored.TaskOf(tasks[i].ID)
 		if !ok {
+			continue
+		}
+		if _, compared, known := LoadedRead(row.JoinedInputs, row.Task); known {
+			tasks[i].ReadCompared, tasks[i].ReadComparedKnown = compared, true
 			continue
 		}
 		inputs, ready := stored.ReadInputs(row.Task, evidence)
@@ -660,7 +742,8 @@ func (c Core) entries(ctx context.Context, tx pgx.Tx, issue string) ([]workflow.
 // Phase, the phase its start recorded (record.Run.Phase); Given says its entry holds the task its
 // start wrote (record.RunEntry.Task); Reviewed is the head it proves a review read
 // (Engine.ProvenReview); ReviewType that its start kept a step of the type review; BeforeWait that
-// it started before the issue began to wait on its children (issues.children_waited_at).
+// it started before the issue began to wait on its children (issues.children_waited_at). The run's
+// pull request can differ from the task's preferred pull request, which is not evidence of what ran.
 func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.Run, bool) {
 	if run.Ref.Generation() != issue.Generation {
 		return workflow.Run{}, false
@@ -670,10 +753,25 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 		return workflow.Run{}, false
 	}
 	ran, _ := run.Phase()
+	var pull int64
+	if run.PullRequest != nil {
+		pull = int64(run.PullRequest.Number)
+	}
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
+		RaisedAt:   raisedAt(run), PullRequest: pull}, true
+}
+
+// raisedAt is when run's entry was raised: its start moment where its start raised an entry
+// (record.RunEntry: "The run's start moment is when the entry was raised"), 0 where it raised none
+// or the record holds no moment.
+func raisedAt(run record.Run) core.Time {
+	if run.Entry.Entry == 0 {
+		return 0
+	}
+	return TimeOf(run.StartedAt)
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the
@@ -697,14 +795,19 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
 // branch, the working copy a task names for it, whether it merged into another issue's branch, its
 // merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
-// the check runs on its head, and the review decision it holds of its own.
+// the check runs on its head, the review decision it holds of its own, the project's
+// review_on_github, and since S3 its base, the newest deciding review it consumed
+// (record.PullRequest.ReviewSeen) and its approval, with why it last reset and the merger's mark
+// (R13 v117).
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
 		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
-		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision)}
+		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision),
+		Base: pr.Base, SeenAt: TimeOf(pr.ReviewSeen.SubmittedAt), SeenID: pr.ReviewSeen.ID, CommentReviews: c.flow.CommentReviews()}
+	read.Approval, read.ResetWhy, read.MergerTold = approvalOf(pr.Approval)
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
 	}
@@ -735,7 +838,8 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 		return workflow.ReviewDecision{}
 	}
 	read := workflow.ReviewDecision{State: d.State, Head: d.Head, Body: d.Body, Person: d.Person, Refused: d.Refused,
-		ToldHead: d.ToldStuckHead, ToldState: string(d.ToldStuckState)}
+		ToldHead: d.ToldStuckHead, ToldState: string(d.ToldStuckState), Review: d.Review, Entry: d.Entry, Base: d.Base,
+		Stuck: slices.Clone(d.Stuck)}
 	if deferred := d.DeferredStuck; deferred != nil {
 		read.Deferred = workflow.DeferredStuck{Repo: deferred.Repo, Number: int64(deferred.Number), Head: deferred.Head,
 			Record: deferred.HandoffRecord, Version: int64(deferred.HandoffVersion)}
@@ -744,6 +848,15 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 		read.Told = append(read.Told, workflow.StuckTold{State: string(told.State), Hold: string(told.Hold)})
 	}
 	return read
+}
+
+// approvalOf is a as the core reads the approval of a task's own pull request (R13 v117): yes or no,
+// why it last reset and the merger's mark; the zero approval for none.
+func approvalOf(a *record.Approval) (approval workflow.Approval, resetWhy, mergerTold string) {
+	if a == nil {
+		return workflow.Approval{}, "", ""
+	}
+	return workflow.Approval{Yes: a.Yes, Head: a.Head}, a.ResetWhy, a.MergerTold
 }
 
 // reviewsOf is each claim's review read of a phases row, by claim; nil for none.

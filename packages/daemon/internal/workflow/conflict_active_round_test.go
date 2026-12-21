@@ -231,6 +231,57 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 	}
 }
 
+// A deferred technical read at the conflicting head waits through reads of GitHub's merge state
+// that name `dirty` beside a `mergeable` GitHub has not computed: such a read confirms no conflict,
+// so the wait stands and nobody is told, and the daemon's readers read the head again
+// (classify.MergeAnswerIncomplete; CoreDeletions gap 9). The read that confirms the conflict, with
+// the head's checks concluded and the base's required check green, ends the wait and tells the
+// architect once (R27, "A report at a conflicting head"). The `dirty` reads carry no rollup of the
+// head's checks, as the ladder's REST read of the pull request carries none.
+func TestADeferredTechnicalReadWaitsThroughADirtyAnswerWithMergeableNull(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pr := settledGreen("ci")
+	pr.ConflictingHead = conflictHead
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
+	engine := readsAfter(time.Minute)
+	engine.cfg.ReadMergeState = func(PullRequestKey) {}
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
+		Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead,
+		HandoffRecord: "review-1", HandoffVersion: 1})
+	if got := reviewerDecision(t, pool); got == nil || got.DeferredStuck == nil {
+		t.Fatalf("the technical handoff at the conflicting head left the decision %+v, want its read deferred", got)
+	}
+	confirming := conflictingRead(&record.BaseRules{Required: []string{"ci"}})
+	dirtyNull := confirming
+	dirtyNull.Mergeable, dirtyNull.HeadChecks = record.MergeabilityUnknown, record.HeadChecksUnread
+	for _, elapsed := range []time.Duration{2 * time.Minute, 3 * time.Minute} {
+		applyRefusingNothing(t, pool, readsAfter(elapsed), dirtyNull)
+	}
+	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
+		t.Fatalf("review-stuck notices after two dirty reads with mergeable null = %d, want none", got)
+	}
+	if got := reviewerDecision(t, pool); got == nil || got.DeferredStuck == nil {
+		t.Fatalf("two dirty reads with mergeable null left the decision %+v, want the read still deferred", got)
+	}
+	if pr := recordedPR(t, pool, key); pr.ConflictingHead != conflictHead {
+		t.Fatalf("the record holds %q conflicting after the dirty reads, want the conflict of %s kept", pr.ConflictingHead, conflictHead)
+	}
+	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), confirming)
+	if got := noticeCount(t, pool, "review-stuck"); got != 1 {
+		t.Fatalf("review-stuck notices after the confirming read = %d, want one", got)
+	}
+	if got := reviewerDecision(t, pool); got != nil && got.DeferredStuck != nil {
+		t.Fatalf("the confirming read left the decision %+v, want the deferred read ended", got)
+	}
+	if got := issuePhase(t, pool); got != phase.Reviewing {
+		t.Errorf("phase after the reads = %s, want reviewing", got)
+	}
+	if messages := mergeForwardMessages(t, pool); len(messages) != 0 {
+		t.Errorf("merge-forward messages = %+v, want none: the base's required check is green", messages)
+	}
+}
+
 func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -254,8 +305,22 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Summary != "the wait for a merge-state answer expired" {
 		t.Fatalf("review-stuck notices after two sweeps = %+v, want one at the deadline", got)
 	}
-	if got := reviewerDecision(t, pool); got != nil {
-		t.Errorf("the deadline left a decision = %+v, want none", got)
+	if got := reviewerDecision(t, pool); got != nil && (got.DeferredStuck != nil || got.State != "") {
+		t.Fatalf("the deadline left a decision = %+v, want no deferral or verdict", got)
+	}
+	// A fresh answer on the same head settles the round again. It removes the
+	// conflict, not the reason already told: the reviewer still gave no verdict.
+	after := bound + 2*time.Minute
+	readAt := firstConflictRead.Add(after)
+	applyRefusingNothing(t, pool, readsAfter(after), intake.PullRequestMergeability{
+		Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: conflictHead,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: readAt,
+	})
+	if pr := recordedPR(t, pool, key); !pr.StateReadAt.Equal(readAt) || pr.ConflictingHead != "" {
+		t.Fatalf("the later GitHub fact did not apply: read at %v, conflicting head %q", pr.StateReadAt, pr.ConflictingHead)
+	}
+	if got := reviewStuckNotices(t, pool); len(got) != 1 {
+		t.Fatalf("the later GitHub fact left notices %+v, want only the one sent at expiry", got)
 	}
 }
 

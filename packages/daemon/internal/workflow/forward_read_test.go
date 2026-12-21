@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -122,26 +121,23 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 				pushedInMerging(t, pool, 3*time.Minute, conflictHead, forwardHead)
 
 				pr := recordedPR(t, pool, "LEGION-208")
-				if pr.ForwardRead == nil || pr.ForwardRead.ID == "" {
-					t.Fatalf("forward read after push = %+v, want a pending forward-merge read", pr.ForwardRead)
+				if pr.ForwardRead != nil {
+					t.Fatalf("a synchronize after upgrade recorded a forward read: %+v", pr.ForwardRead)
 				}
-				pending := pr.ForwardRead.ForwardMergeRead
-				// seedConflictIssue stands its issue on today's plan, whose one task is
-				// plan.DefaultTask, so its pull request's row and the read name that task.
-				wantPending := record.ForwardMergeRead{
-					ID: pending.ID, Generation: 1, Task: plan.DefaultTask, Repo: "sjawhar/legion",
-					Number: 42, BaseBranch: "main", From: approvedHead, Head: forwardHead,
+				queued := payloadsSince(t, pool, mark)
+				if len(tc.before) > 0 && (len(queued) < len(tc.before) || !reflect.DeepEqual(queued[:len(tc.before)], tc.before)) {
+					t.Fatalf("push queued %#v, want the existing rows %#v first", queued, tc.before)
 				}
-				if pending != wantPending || pr.ForwardRead.Answer != nil || pr.ForwardRead.Clean {
-					t.Fatalf("pending read = %+v, want %+v with nil answer and clean=false", pr.ForwardRead, wantPending)
-				}
-				if got, want := payloadsSince(t, pool, mark), append(slices.Clone(tc.before), pending); !reflect.DeepEqual(got, want) {
-					t.Fatalf("push queued %#v, want existing rows plus one read %#v", got, want)
+				for _, payload := range queued {
+					if _, ok := payload.(record.ForwardMergeRead); ok {
+						t.Fatalf("a synchronize after upgrade queued a forward read: %#v", queued)
+					}
 				}
 				if (pr.MergeForward != nil) != tc.asks || mergedForwardHead(pr) != tc.asks {
 					t.Fatalf("merge forward %+v landed=%t, want ask=%t: the read must not create an ask",
 						pr.MergeForward, mergedForwardHead(pr), tc.asks)
 				}
+				pending := seedPendingForwardRead(t, pool, 3*time.Minute, approvedHead)
 				if !forwardReadOwed(t, pool, pending) {
 					t.Fatal("pending forward-merge read is not owed by ForwardMergeReadAt")
 				}
@@ -199,42 +195,40 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 		}
 	}
 
-	t.Run("a newer push supersedes the pending read and rejects old answers including ABA head returns", func(t *testing.T) {
+	t.Run("a pre-upgrade read stays retired when its head returns", func(t *testing.T) {
 		t.Parallel()
 		pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 		seedApproved(t, pool)
 
 		pushedInMerging(t, pool, 3*time.Minute, conflictHead, forwardHead)
-		first := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
+		pending := seedPendingForwardRead(t, pool, 3*time.Minute, approvedHead)
+		if !forwardReadOwed(t, pool, pending) {
+			t.Fatal("the pre-upgrade read is not owed before the head moves")
+		}
 
 		pushedInMerging(t, pool, 4*time.Minute, forwardHead, newestHead)
-		second := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
+		if got, owed := recordedPR(t, pool, "LEGION-208"), forwardReadOwed(t, pool, pending); got.HeadSHA != newestHead || owed {
+			t.Fatalf("moving away from %s left head %s and read owed=%t, want %s and no read", forwardHead,
+				got.HeadSHA, owed, newestHead)
+		}
+
+		pushedInMerging(t, pool, 5*time.Minute, newestHead, forwardHead)
+		if got, owed := recordedPR(t, pool, "LEGION-208"), forwardReadOwed(t, pool, pending); got.HeadSHA != forwardHead || owed {
+			t.Fatalf("returning to %s left head %s and read owed=%t, want that head with no read", forwardHead,
+				got.HeadSHA, owed)
+		}
 
 		mark := lastOutboxID(t, pool)
-		pushedInMerging(t, pool, 5*time.Minute, newestHead, forwardHead)
-		third := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
-		if third.ID == first.ID || third.Head != first.Head {
-			t.Fatalf("ABA return produced %+v from first %+v, want distinct ID at same head", third, first)
-		}
-		if got := payloadsSince(t, pool, mark); !reflect.DeepEqual(got, []record.OutboxPayload{third}) {
-			t.Fatalf("third push queued %#v, want %#v", got, []record.OutboxPayload{third})
-		}
-		if forwardReadOwed(t, pool, first) || forwardReadOwed(t, pool, second) || !forwardReadOwed(t, pool, third) {
-			t.Fatalf("owed flags: first=%t second=%t third=%t, want false, false, true",
-				forwardReadOwed(t, pool, first), forwardReadOwed(t, pool, second), forwardReadOwed(t, pool, third))
-		}
-
-		mark = lastOutboxID(t, pool)
 		stale := intake.ForwardMergeComputed{
-			Issue: "LEGION-208", Read: first,
+			Issue: "LEGION-208", Read: pending,
 			Answer: dispatch.ForwardMergeAnswer{Read: true, Base: baseSHA, From: approvedHead, To: forwardHead, ForwardMergeOnly: true, ConflictMerges: []string{}},
 		}
 		applyRefusingNothing(t, pool, readsAfter(6*time.Minute), stale)
 		if got := payloadsSince(t, pool, mark); len(got) != 0 {
 			t.Fatalf("stale answer queued %#v, want no row", got)
 		}
-		if got := recordedPR(t, pool, "LEGION-208").ForwardRead; got == nil || got.ForwardMergeRead != third || got.Answer != nil {
-			t.Fatalf("stale answer modified read to %+v, want third read %+v still pending", got, third)
+		if got := recordedPR(t, pool, "LEGION-208").ForwardRead; got != nil {
+			t.Fatalf("stale answer restored the retired read: %+v", got)
 		}
 	})
 
@@ -244,7 +238,7 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 		seedApproved(t, pool)
 		pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
 		pushedInMerging(t, pool, 2*time.Minute, forwardHead, conflictHead)
-		pending := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
+		pending := seedPendingForwardRead(t, pool, 2*time.Minute, approvedHead)
 		rules := &record.BaseRules{Required: []string{"ci"}}
 		applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(rules))
 		applyRefusingNothing(t, pool, readsAfter(3*time.Minute+conflictConfirmWait), conflictingRead(rules))
@@ -270,20 +264,11 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 		}
 	})
 
-	t.Run("no authoritative approved head records empty From and closed PR rejects computed fact", func(t *testing.T) {
+	t.Run("a closed pull request rejects the answer to a pre-upgrade read without an approved head", func(t *testing.T) {
 		t.Parallel()
 		pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
-		// Uncompleted person approval is not authoritative.
-		seedPhase(t, pool, record.PhaseRow{
-			Issue: "LEGION-208", Role: claim.RoleReviewer,
-			Claim: seededClaim(t, claim.RoleReviewer), Entry: 1,
-			Decision: &record.ReviewDecision{State: "approved", Head: approvedHead, Person: true},
-		})
 		pushedInMerging(t, pool, 3*time.Minute, conflictHead, forwardHead)
-		pending := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
-		if pending.From != "" {
-			t.Fatalf("pending.From = %q without authoritative approval, want empty", pending.From)
-		}
+		pending := seedPendingForwardRead(t, pool, 3*time.Minute, "")
 
 		applyRefusingNothing(t, pool, readsAfter(4*time.Minute), closedAt(forwardHead, firstConflictRead.Add(4*time.Minute)))
 		if forwardReadOwed(t, pool, pending) {
@@ -303,7 +288,7 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 	})
 }
 
-func TestAForwardReadIsClearedOnlyWhenItsStretchOfWorkEnds(t *testing.T) {
+func TestLeavingTheWorkClearsAPreUpgradeForwardReadWithOrWithoutAnAsk(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -317,8 +302,8 @@ func TestAForwardReadIsClearedOnlyWhenItsStretchOfWorkEnds(t *testing.T) {
 				t.Parallel()
 				pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 				pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
+				pending := seedPendingForwardRead(t, pool, time.Minute, "")
 				pr := recordedPR(t, pool, "LEGION-208")
-				pending := pr.ForwardRead.ForwardMergeRead
 				if withAsk {
 					pr.MergeForward = &record.MergeForward{Head: forwardHead, Base: "main", Role: claim.RoleMerger,
 						Phase: phase.Merging, Why: record.ConflictMergeNext, AskedAt: firstConflictRead}
@@ -358,8 +343,15 @@ func TestASameHeadReopenKeepsTheForwardReadWithoutAnAsk(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 	pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
+	pending := seedPendingForwardRead(t, pool, time.Minute, "")
+	if !forwardReadOwed(t, pool, pending) {
+		t.Fatal("the pre-upgrade read is not owed before the same-head reopen")
+	}
 	before := recordedPR(t, pool, "LEGION-208")
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), closedAt(forwardHead, firstConflictRead.Add(2*time.Minute)))
+	if got := recordedPR(t, pool, "LEGION-208"); got.State != record.PullRequestClosed || forwardReadOwed(t, pool, pending) {
+		t.Fatalf("after closing, state = %q, want closed with no read owed", got.State)
+	}
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), reopensAt(forwardHead, 3*time.Minute))
 	got := recordedPR(t, pool, "LEGION-208")
 	if got.MergeForward != nil || !reflect.DeepEqual(got.ForwardRead, before.ForwardRead) {
@@ -370,12 +362,30 @@ func TestASameHeadReopenKeepsTheForwardReadWithoutAnAsk(t *testing.T) {
 	}
 }
 
+// pushedInMerging applies the synchronize without inserting an observation of its own.
 func pushedInMerging(t *testing.T, pool *pgxpool.Pool, d time.Duration, before, head string) {
 	t.Helper()
 	applyRefusingNothing(t, pool, readsAfter(d), intake.PullRequestSynchronized{
 		Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
-		HeadSHA: head, Before: before, Sender: "legion-merger[bot]",
+		HeadSHA: head, Before: before, Sender: "legion-merger[bot]", UpdatedAt: firstConflictRead.Add(d),
 	})
+}
+
+// seedPendingForwardRead represents the pull request and outbox rows already written at upgrade.
+func seedPendingForwardRead(t *testing.T, pool *pgxpool.Pool, d time.Duration, from string) record.ForwardMergeRead {
+	t.Helper()
+	pr := recordedPR(t, pool, "LEGION-208")
+	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: 1, Task: pr.Task, Repo: pr.Repo, Number: pr.Number,
+		BaseBranch: pr.Base, From: from, Head: pr.HeadSHA}
+	engine := readsAfter(d)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
+		if err := engine.putPullRequest(ctx, tx, pr); err != nil {
+			return err
+		}
+		return engine.enqueue(ctx, tx, "LEGION-208", read)
+	})
+	return read
 }
 
 func payloadsSince(t *testing.T, pool *pgxpool.Pool, mark int64) []record.OutboxPayload {

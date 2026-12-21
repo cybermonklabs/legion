@@ -8,16 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The doors below are the engine's writes and reads the workflow core's adapter
-// (internal/corerun/workflowcore) carries the core's effects through and loads its state with. They
-// take and answer record types alone, since the adapter reaches the engine through an interface of
-// its own and imports no internal/workflow: the engine's own tests build that adapter over their
-// engine.
+// These doors carry the core's effects and supply its record reads. The adapter reaches the
+// engine through its own interface, so it does not import this package.
 
 // StartStep starts role's step of task on issue, the step the task stands at as the record holds it
 // once its move is written, as a move's start does (start): the task its worker is told is composed
@@ -42,6 +40,43 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	marks := owedStartMarks(owed, obligationGeneration)
 	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
+}
+
+// StartRerunStep starts role's step of task at place again in place, the step whose pass went
+// stale with the approval of the task's own pull request, while the task stands at its merge
+// (INFRA-3570 S3; R13, R24: "That step runs again at the new head while the task stays at its
+// merge"; LEGION 2026-12-17 23:31Z, points 1-3; the core's oweRerun, or agentAvailable's release of
+// its held start): the task keeps its place and its state, and the step's run at place opens with a
+// new entry, its task composed from where the work stands and reason, the words the core tells a
+// stale step, with no report, since no step reported it; the start carries owed and its opening
+// generation, as StartStep's does. A wait for an agent the task's row holds is the rerun's own,
+// which the task at its merge holds for it (the adapter's rerunWait): the start ends it, and the
+// task waits for nothing. agentWaitSince is the moment the core's await_agent holds the start from
+// where owed is that await's start obligation, as StartStep's is. It answers whether it started the
+// step: a step whose role or model the deployment no longer defines starts nothing
+// (refuseLostStart), and its obligation stays open.
+func (e *Engine) StartRerunStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, role claim.Role,
+	reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
+) (bool, error) {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return false, err
+	}
+	if why, named, lost := s.walk.lostWork(place, e.cfg.Deployment); lost {
+		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
+	}
+	if s.walk.Wait == record.StepWaitAgent {
+		if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, task, record.StepWaitNone, nil); err != nil {
+			return false, err
+		}
+	}
+	// The start reads the step at its own place, not the merge the task stands at. An await_agent
+	// (owed names a start obligation) keeps the start on the task's row for the start after the wait
+	// (keepStart), which is the rerun's wait the task's row holds.
+	s.walk.Place, s.walk.Wait, s.walk.WaitSince = place, record.StepWaitNone, nil
+	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReason: reason, StepWaitFrom: phase.Merging, AgentWaitEffect: agentWaitEffectOf(owed),
+		AgentWaitSince: agentWaitSince},
+		owedStartMarks(owed, obligationGeneration), taskPull{})
 }
 
 // refuseLostStart refuses the start of s's step at the place its task stands, whose role or model
@@ -208,6 +243,16 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.tellHolds(ctx, tx, issue, holds)
 }
 
+// BindApproval owes the slot for the pull request the core approved. The pull request named
+// by the review run can differ from the task's currently preferred pull request.
+func (e *Engine) BindApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, binding coreworkflow.ApprovalBinding) error {
+	if binding.PullRequest <= 0 || binding.Head == "" || !e.cfg.SlotRule.OrMain().BindsPastReview {
+		return nil
+	}
+	return e.oweSlot(ctx, tx, &issue, record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: binding.Task,
+		PullRequest: int(binding.PullRequest), ReviewEntry: binding.Entry, Head: binding.Head, ApprovedAt: e.now()})
+}
+
 // EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
 // to, through the engine's own move (arrive, then startMove), which every mover shares: the task's
 // move, the Dispatch status, the issue's write and its marks; the waits the move ends, the clear of
@@ -216,8 +261,8 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // take of a merge already made. It enters place and no other: the move's own place is the core's.
 // The end of the run the task left is the core's too (its end_step): arrive's naming of that end
 // is put back as the core left it. handoff is the report of the step that ended, movedBack whether
-// the move went back and reason its reason; agentWaitSince is StartStep's. The core tells the move's
-// notices itself, so the move tells none. It answers whether it started the step: where the
+// the move went back and reason its reason; agentWaitSince is StartStep's. The core tells the
+// move's notices itself, so the move tells none. It answers whether it started the step: where the
 // deployment no longer defines the role or model of the step at place, the move stands and nothing
 // of the step's start runs (refuseLostStart), so its obligation stays open.
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
@@ -261,6 +306,27 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
 			AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
 	return true, e.startMove(ctx, tx, s, pr, move)
+}
+
+// TakeMergeInPlace carries the core's take after the last stale step passed again. Entering the
+// merge a second time would create another merge entry and redo its opening work.
+func (e *Engine) TakeMergeInPlace(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, merge coreworkflow.PullRequestKey) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	if s.walk.Place != place || !s.awaitsMerge() {
+		return fmt.Errorf("take the merge of task %s of %s at %v: it stands at %v in %s", task, issue.Key, place, s.walk.Place, s.standsAt())
+	}
+	pr, err := e.pullRequestRow(ctx, tx, merge.Repo, int(merge.Number))
+	if err != nil {
+		return err
+	}
+	if !record.IssueMerged(pr) || pr.Issue != issue.Key {
+		return fmt.Errorf("take the merge of task %s of %s: %s#%d is not recorded as a merge of the issue", task, issue.Key, merge.Repo, merge.Number)
+	}
+	_, err = e.takeMerge(ctx, tx, s, pr, nil)
+	return err
 }
 
 // coreTrigger is the trigger of the engine's table a completion of handoff's role would be, which a
@@ -325,14 +391,31 @@ func (e *Engine) FactOpen(ctx context.Context) bool {
 
 // PutTaskStanding writes issue where its tasks put it once the core moved task (putScope): the copy
 // of its phase and hold, and, where that phase is another than the copy names, the phase's
-// Dispatch status, its write queued, and the run's mark, as a move's write of the issue does.
+// Dispatch status, its write queued, and the run's mark, as a move's write of the issue does. Where
+// the write puts the issue in held - a parent the core holds for its children before its retro or
+// beside its merge (INFRA-3570 S3: the core's round now makes that move) - the hold begins now
+// (holdBegan), unless the issue stood held already, as the engine's own move into held dates it
+// (arrive).
 func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	_, err = e.putScope(ctx, tx, &s)
-	return err
+	stood, err := e.store.Issue(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	if stood == nil {
+		return fmt.Errorf("write the standing of task %s of %s: the record holds no such issue", task, issue.Key)
+	}
+	written, err := e.putScope(ctx, tx, &s)
+	if err != nil {
+		return err
+	}
+	if heldAsWritten(written) {
+		return e.holdBegan(ctx, tx, issue.Key, stood.Phase)
+	}
+	return nil
 }
 
 // StartReady starts each task of issue's plan that waits and whose needs are done (startReady),
@@ -396,15 +479,17 @@ func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record
 	return pulls.scoped, err
 }
 
-// PutLinkedDecision writes decision, nil for none, as the review decision the linked pull request
-// repo#number holds of its own, as the reviewer's start clears it (clearLinkedDecisions) and a stuck
-// round's told mark writes it.
-func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error {
+// PutPullRequestReview writes the review record the workflow core keeps of the pull request
+// repo#number (INFRA-3570 S3, LEGION's Q5): decision, nil for none, as the review decision it holds
+// of its own, seen as the newest deciding review it consumed, and approval, nil for none, as its
+// approval as the task's own. The core alone writes these; no fact handler does.
+func (e *Engine) PutPullRequestReview(ctx context.Context, tx pgx.Tx, repo string, number int, seen record.ReviewOrder,
+	decision *record.ReviewDecision, approval *record.Approval) error {
 	pr, err := e.pullRequest(ctx, tx, repo, number)
 	if err != nil || pr == nil {
 		return err
 	}
-	pr.ReviewDecision = decision
+	pr.ReviewDecision, pr.ReviewSeen, pr.Approval = decision, seen, approval
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
@@ -435,10 +520,12 @@ func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // the task that start would have given, built on the report of the step that ended, handoff, at
 // the standing of the work there, with the start's pull request and the fact's re-admission; the
 // issue is written where its tasks put it, the pod's backstops cancelled and the merge forward
-// dropped as awaitChildren does (holdChildrenWait). from is the phase the move left and movedBack
-// whether it went back. The core tells the awaiting-children notice itself, so this tells none.
+// dropped as awaitChildren does (holdChildrenWait). from is the phase the move left, movedBack
+// whether it went back and reason the move's reason, which names a review's request for changes
+// (heldCause), as the engine's own move on a rejected round named it. The core tells the
+// awaiting-children notice itself, so this tells none.
 func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
-	movedBack bool,
+	movedBack bool, reason string,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -464,7 +551,7 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 	}
 	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start, Task: task(s.issue, at, handoff, ""), TaskPull: pull.snapshot(),
-		Cause: heldCause(trigger, from, handoff.Role, record.Notice{}, ""), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
+		Cause: heldCause(trigger, from, handoff.Role, record.Notice{}, reason), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
 		Readmission: readmissionIn(ctx, issue.Key)}, false)
 }
 

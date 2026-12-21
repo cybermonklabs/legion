@@ -59,9 +59,7 @@
 //     reads: the Role asked ("" the implementer's), the Phase it was asked in, Own (asked at the
 //     task's implementation step), Landed (the head the merge left, "" until it lands), Earlier
 //     (each merge forward of the same stretch of work that landed before it, oldest first) and
-//     Withdrawn. A MergeForward whose Head is "" is no ask. Where the configured repository renames
-//     name PullRequest and a pull request event's pull request one pull request, the loader spells
-//     PullRequest's Repo as the event's pull request spells it.
+//     Withdrawn. A MergeForward whose Head is "" is no ask.
 //   - Implementer: the claim the implementer of that task works under, whose topic a notice names:
 //     the claim of the task's first open run of the implementer (record.Store.OpenRuns), where it is
 //     a claim of the project, else the implementer's own claim (workflow's taskWorkerOf).
@@ -100,9 +98,11 @@
 //     model a registered plan uses. AgentHeldByChildren says the issue's children
 //     wait holds the task's current start (record.StartHeldByChildren). ReadCompared, where
 //     ReadComparedKnown, is the inputs the read of the task's own head compared, in key order: the
-//     loader sets them where the record's read:<task> is the digest of the inputs that read compares
-//     at load (record.ReadInputsDigest of record.StoredPlan.ReadInputs), and to none, not known,
-//     otherwise. Steps stand first on a line;
+//     loader sets them where the record names them under that read's digest (record.ReadCompared:
+//     read:<task>.compared beside read:<task>, or, for a digest-only read, the inputs its answer
+//     found, where their digest is the read's), else where that digest is of the inputs the read
+//     compares at load (record.ReadInputsDigest of record.StoredPlan.ReadInputs), and to none, not
+//     known, otherwise. Steps stand first on a line;
 //     the retro and the merge, where a line holds them, stand
 //     after its last step. A place whose phase is neither retro nor merging is a step place. A step
 //     place and a retro place each wait for their own agent while it is busy, never for another
@@ -259,14 +259,16 @@
 //     the core did not owe, busy or free, AgentStart, an Owe: its Claim, Role, Task, Place and
 //     Phase, MovedBack, the Report it carries, its Reason and the input it is Failed for (its Entry,
 //     Resent and FromAgentWait are not read). The core decides; the engine writes no wait of its own.
-//   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request of the
-//     task, wherever the task stands (workflow's pullRequestOpened and pullRequestSynchronized:
-//     the core alone judges where it stands), applied after that handler's write of the record.
-//     Task, the task whose branch it is on (workflow's pullRequestScope); PullRequest, the pull
-//     request as that write left it, every field as State's; Tells, whether a pull request open at
-//     another head than a held completion's commit is told: true for an opened or a reopen other
-//     than the one the completion route applies for its own read
-//     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head.
+//   - PullRequest (NewPullRequest): an opened, a reopen, a synchronize, a merge or a close of a pull
+//     request of the task, wherever the task stands (workflow's pullRequestOpened,
+//     pullRequestSynchronized, merged and closed: the core alone judges where it stands), applied
+//     after that handler's write of the record. Task, the task whose branch it is on (workflow's
+//     pullRequestScope); PullRequest, the row the record holds for the pull request
+//     (workflowcore's Events.PullRequest), every field as State's; Tells, whether a pull request
+//     open at another head than a held completion's commit is told: true for an opened or a reopen
+//     other than the one the completion route applies for its own read
+//     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head; false
+//     for a merge and a close.
 //
 // # Effects
 //
@@ -308,14 +310,6 @@
 //     on the task's pull requests, telling the role it was asked of where it was the open ask.
 //   - post: Message.Body is posted on the issue (record.MessagePost).
 //   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
-//   - round: asks for the obligation of a review round that answered nothing and does not wait on
-//     GitHub's merge state, sending nothing at once: Owe names the reviewer's Claim, Role reviewer,
-//     the Task, its Place, Phase reviewing and the reviewer run's Entry; Message.Body is what the
-//     obligation's work point tells the reviewer later. The composed route opens the obligation
-//     (kind round, subject issue/task/role/round, episode the effect's id, kept as Task.Round) and
-//     closes it on the next report of that task by that role it takes; the architect is told at its
-//     deadline where nothing ended it. A round that waits on GitHub holds no obligation (INFRA-6532
-//     spec R7, revised 2026-12-19).
 //   - tell: Tell.Why is told, kept, to the claim Tell.Claim of an agent of Tell.Role on Tell.Task
 //     (record.CapPrompt): to the worker of a step of another task than the report's, the head at
 //     which an input of its work passed or failed its attestation.
@@ -323,16 +317,20 @@
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
 //     WorkLimit core.DeliverBound; or Kind "start" for a busy agent's held start, Subject
 //     "<issue>/<task>/<place>/<role>/agent-wait", Episode the await_agent effect's id, WorkLimit
-//     core.StartBound. Owner is the issue's Owner; Until is 0. Each new owe and held start is
+//     core.StartBound; or Kind "round" for an unanswered review that does not wait on GitHub,
+//     Subject "<issue>/<task>/reviewer/round", Episode the open effect's own id, WorkLimit
+//     core.StartBound. Owner is the issue's Owner; Until is 0. Each new owe or held start is
 //     followed by its open, but an owe_entry of a task Owed still holds (rule 8c).
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first); or a
-//     held start's wait ended in "started" when its agent became free and its entry was raised.
+//     held start's wait ended in "started" when its agent became free and its entry was raised; or
+//     an accepted reviewer report answered the prior review round. The round's "answered" close
+//     follows the report's other effects, including any open of the next round.
 //   - moot: Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
 //     TaskWithdrawn, NoLongerWanted and RunEnd. A Moot of kind round, NoLongerWanted, ends the open
 //     round obligation (Task.Round) where the round comes to wait on GitHub's merge state or a
-//     decision at the head moves the task out of its round: the shared leaf has no Close outcome for
-//     kind round (INFRA-6532 spec R7, revised 2026-12-19).
+//     decision at the head moves the task out of its round; the composed route gives it the table
+//     as every Moot (INFRA-6532 spec R7, revised 2026-12-19).
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.
@@ -554,14 +552,14 @@
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
-//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry, attempt, head or inputs; the
-//     inputs of a task that implements are its JoinedInputs but the keys of what was read of them,
-//     attestation:, head: and read:, as record.StoredPlan.CompletionInputs leaves them out) and
-//     ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no read
-//     proves it).
-//     Else the evidence is one attestation of each input at r's entry and T's join attempt, from
-//     the input's passed head to r.Commit: fail where failed names it, read where r.Role is the
-//     reviewer and does not fail, else pass.
+//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry than entry's, attempt, head
+//     or inputs, r.Entry being rule 8's alone; the inputs of a task that implements are its
+//     JoinedInputs but the keys of what was read of them, attestation:, head: and read:, as
+//     record.StoredPlan.CompletionInputs leaves them out) and ATTESTATION_OLD_HEAD (r.Commit is not
+//     an input's head, is not T's join holding it, and no read proves it).
+//     Else the evidence is one attestation of each input at entry's Entry and T's join attempt,
+//     from the input's passed head to r.Commit: fail where failed names it, read where r.Role is
+//     the reviewer and does not fail, else pass.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
@@ -751,13 +749,16 @@
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
 // only on an approval of its pull request's head, and on a person's approval only where the row
 // holds a report (a Commit or a Record), unless its work is on main: the wait of a task whose work
-// is on main is not held for its review.
+// is on main is not held for its review. The whole of this, from the first made done, is one pass,
+// and the attestations settle by repeating the pass until a pass emits no effect and makes no task
+// done, at most one pass more than the tasks: a task one pass's moves made finishable, rejoinable or
+// releasable is settled in the same settle, so one more settle with nothing between moves nothing.
 //
 // A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request
 // is the task's own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull
-// request has its Repo and its Number). Otherwise PullRequest becomes p's, the write its handler
-// made, and T, the task p.Task names, is judged where it stands in implementing, its steps not passed
-// or its work not on main (a passed task whose work is on main stands there, and its event moves
+// request has its Repo and its Number). Otherwise PullRequest becomes p's, the row the record holds
+// after its handler's write, and T, the task p.Task names, is judged where it stands in implementing,
+// its steps not passed (a passed task holds no completion, on main or not, and its event moves
 // nothing), and row, the implementer's row at rolePlace(T, implementer), holds a completion (a
 // Commit or a Record): where PullRequest is closed without merging (a reopen is a new pull request),
 // or merged (into any branch) at another head than row's Commit, and the tree does not linger, the
@@ -909,8 +910,9 @@
 // "linked-rejection-undecided" where a linked pull request rejected the round, T implements nothing,
 // its step attests inputs, and T's own row holds no decision.
 //
-// The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
-// (enter), each naming the episode of an owe effect the core emitted before and still holds in Owed.
+// An accepted reviewer report clears the task's episode before settling and closes the prior
+// episode as answered after all other effects. If the task instead stops running free at review,
+// waits on GitHub, or rejoins its inputs, its open episode is mooted as NoLongerWanted.
 //
 // # Words
 //

@@ -63,8 +63,7 @@ func r9RoutedReach(seen map[string]bool, delivered map[core.EffectID]bool, befor
 		}
 		switch e.Workflow.Kind {
 		case workflow.EventPullRequest:
-			if p := e.Workflow.PullRequest.PullRequest; is.PullRequest.State != "" && p.Repo == is.PullRequest.Repo &&
-				p.Number == is.PullRequest.Number && p.State == workflow.PullRequestMerged {
+			if p := e.Workflow.PullRequest.PullRequest; is.OwnsPullRequest(p) && p.State == workflow.PullRequestMerged {
 				seen["pull request event of a merged pull request"] = true
 			}
 		case workflow.EventDelivered:

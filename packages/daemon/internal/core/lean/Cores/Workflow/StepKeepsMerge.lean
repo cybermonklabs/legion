@@ -1057,11 +1057,11 @@ theorem loop_step {x : Stepping} {L : List Task} (hL : L = (finishAttested x).s.
     | with_reducible exact loop_rejoin h
     | (refine loop_move h hyl hNy hid ?_ ?_ <;> simp_all)
 
-/-- The attestations' settle keeps the walk: its loop moves a task only where the task does not stand at its merge
-owing a rerun (Step.lean's skip, LEGION's 16:27Z rule). The task ids are distinct. -/
-theorem Stays.settleAttestations {x : Stepping} (h : Stays id x) (hN : (x.s.tasks.map (·.id)).Nodup) :
-    Stays id (settleAttestations x) := by
-  rw [SettleAttest.settleAttestations_eq]
+/-- One pass of the attestations' settle keeps the walk: its loop moves a task only where the task does not stand at
+its merge owing a rerun (Step.lean's skip, LEGION's 16:27Z rule). The task ids are distinct. -/
+theorem Stays.settlePass {x : Stepping} (h : Stays id x) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    Stays id (settlePass x) := by
+  rw [SettleAttest.settlePass_eq]
   split
   · exact h
   · have hW := SettleFrame.whole_finishAttested x
@@ -1079,6 +1079,14 @@ theorem Stays.settleAttestations {x : Stepping} (h : Stays id x) (hN : (x.s.task
     have := (key _ (Nat.le_refl _)).1
     unfold SettleAttest.settleAt at this
     rwa [List.take_length] at this
+
+/-- The attestations' settle keeps the walk: its pass, again until a pass is quiet. Each pass keeps the task ids
+(`SettleFrame.settled_pass`), so they stay distinct for the next. -/
+theorem Stays.settleAttestations {x : Stepping} (h : Stays id x) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    Stays id (settleAttestations x) :=
+  (SettleRepeat.settle_inv (fun y => Stays id y ∧ (y.s.tasks.map (·.id)).Nodup)
+    (fun y hy => ⟨Stays.settlePass hy.1 hy.2, by rw [(SettleFrame.settled_pass y hy.2).2.2.1]; exact hy.2⟩)
+    x ⟨h, hN⟩).1
 
 /-! ## The settled round -/
 
@@ -1691,6 +1699,8 @@ theorem step_keeps_merge : StepKeepsMerge step := by
 #guard_msgs in #print axioms MergeStep.Stays.returnLacking
 /-- info: 'Workflow.MergeStep.loop_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms MergeStep.loop_move
+/-- info: 'Workflow.MergeStep.Stays.settlePass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MergeStep.Stays.settlePass
 /-- info: 'Workflow.MergeStep.Stays.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms MergeStep.Stays.settleAttestations
 /-- info: 'Workflow.MergeStep.free_round' depends on axioms: [propext, Classical.choice, Quot.sound] -/

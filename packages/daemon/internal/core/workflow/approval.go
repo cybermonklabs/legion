@@ -1,0 +1,655 @@
+package workflow
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
+
+// rerunWaits keeps the agent wait on the stale step, not on the merge that the task stands at.
+func rerunWaits(t Task, place int64) bool {
+	step, _ := stepAt(t, t.At)
+	return t.State == TaskRunning && t.Wait == "" && step.Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == place
+}
+
+// placesFrom is the places of line whose step keep takes, in line order.
+func placesFrom(keep func(LineStep) bool, line []LineStep) []int64 {
+	var places []int64
+	for i, step := range line {
+		if keep(step) {
+			places = append(places, int64(i+1))
+		}
+	}
+	return places
+}
+
+// mergePlace is the place of t's merge, 0 where its line holds none.
+func mergePlace(t Task) int64 {
+	if places := placesFrom(func(step LineStep) bool { return step.Phase == Merging }, t.Line); len(places) > 0 {
+		return places[0]
+	}
+	return 0
+}
+
+// beforeMerge is the places of places before t's merge.
+func beforeMerge(t Task, places []int64) []int64 {
+	merge := mergePlace(t)
+	var kept []int64
+	for _, p := range places {
+		if p < merge {
+			kept = append(kept, p)
+		}
+	}
+	return kept
+}
+
+// typedStalePlaces is the steps of t's line before its merge, selected by type: the steps of the
+// type review, the owner's acceptance aside, and with testing the steps of the type testing too.
+func typedStalePlaces(t Task, testing bool) []int64 {
+	return beforeMerge(t, placesFrom(func(step LineStep) bool {
+		return !step.Owner && step.Phase != Accepting &&
+			(step.Phase == Reviewing || step.Type == TypeReview || testing && (step.Phase == Testing || step.Type == TypeTesting))
+	}, t.Line))
+}
+
+// A task with input attestations needs fresh passes from the steps the merge gate reads.
+// The reviewer is also required because only its round can restore the approval.
+func gateStalePlaces(s State, t Task, testing bool) []int64 {
+	var places []int64
+	merge := mergePlace(t)
+	for i := range t.Line {
+		p := int64(i + 1)
+		step, _ := stepAt(t, p)
+		if p < merge && isStepPlace(t, p) &&
+			(p == rolePlace(t, Reviewer) || len(attestedInputs(s, t, p)) > 0 && (testing || step.Type == TypeReview)) {
+			places = append(places, p)
+		}
+	}
+	return places
+}
+
+// A non-forward head move also makes testing passes stale; a dismissal leaves the code unchanged.
+func stalePlaces(s State, t Task, testing bool) []int64 {
+	if s.Attests {
+		return gateStalePlaces(s, t, testing)
+	}
+	return typedStalePlaces(t, testing)
+}
+
+// joinReruns is t's reruns joined with stale, each place once, in line order.
+func joinReruns(t Task, stale []int64) []int64 {
+	var places []int64
+	for i := range t.Line {
+		if p := int64(i + 1); slices.Contains(t.Reruns, p) || slices.Contains(stale, p) {
+			places = append(places, p)
+		}
+	}
+	return places
+}
+
+// The held start belongs to the stale step's place, not the merge.
+func (st *stepping) holdRerun(view Task, step LineStep, claim, reason string) {
+	if row, entered := enteredRow(st.s, view, step); entered {
+		st.s.Rows = putRow(st.s.Rows, row)
+	}
+	st.mootOwed(func(o Owed) bool { return o.Task == view.ID && o.Place == view.At && o.Role == step.Role }, core.EntrySuperseded)
+	st.waitAgent(view, step, Owe{Claim: claim, Reason: reason}, st.at)
+}
+
+// rerunStart uses the same agent wait and entry checks as a new step.
+func (st *stepping) rerunStart(view Task, step LineStep, claim, reason string) {
+	if agentBusy(st.s, view, step, claim) {
+		st.holdRerun(view, step, claim, reason)
+		return
+	}
+	st.enterReady(view, step, claim, false, Handoff{}, reason, Notice{}, false, FailedInput{})
+}
+
+// Only the rerun's start uses the stale step's place. The task stays at the merge
+// and no longer reserves the agent of the previous rerun.
+func (st *stepping) oweRerun(ti int, why string) {
+	t := st.s.Tasks[ti]
+	if len(t.Reruns) == 0 {
+		return
+	}
+	place := t.Reruns[0]
+	step, ok := stepAt(t, place)
+	if !ok || standing(t) != Merging {
+		return
+	}
+	st.forgetRunningAgent(t.ID)
+	tasks := slices.Clone(st.s.Tasks)
+	view := t
+	view.At = place
+	st.rerunStart(view, step, claimOf(st.s, t, place), rerunWords(t, why))
+	st.s.Tasks = tasks
+}
+
+// An approval can be missing without ever having been reset, so the reason is optional.
+func holdWhy(pr PullRequest, t Task) string {
+	switch {
+	case rolePlace(t, Reviewer) != 0 && !pr.Approval.Yes:
+		why := ""
+		if pr.ResetWhy != "" {
+			why = " (" + pr.ResetWhy + ")"
+		}
+		return "its approval reads no" + why + "; a review that approves the head sets it to yes"
+	case len(t.Reruns) > 0:
+		return "a step whose pass went stale runs again"
+	}
+	return fmt.Sprintf("the approval reads yes at head %s", pr.Head)
+}
+
+func (st *stepping) tellMerger(ti int) {
+	t := st.s.Tasks[ti]
+	pr := st.s.PullRequest
+	if standing(t) != Merging || pr.State != PullRequestOpen {
+		return
+	}
+	needsReview := rolePlace(t, Reviewer) != 0
+	// A pre-upgrade task already at this head has no saved approval. A fact
+	// that leaves no rerun owed must not give its merger a hold it cannot lift.
+	if needsReview && !pr.Approval.Yes && pr.ResetWhy == "" && len(t.Reruns) == 0 {
+		return
+	}
+	merges := len(t.Reruns) == 0 && (!needsReview || pr.Approval.Yes)
+	status := "hold"
+	if merges {
+		status = "merge"
+	}
+	told := status + "@" + pr.Head
+	if pr.MergerTold == told {
+		return
+	}
+	st.s.PullRequest.MergerTold = told
+	merger := claimOf(st.s, t, t.At)
+	if merger == "" {
+		return
+	}
+	words := mergeHoldWords(pr, holdWhy(pr, t))
+	if merges {
+		if needsReview {
+			words = mergeMayWords(pr, pr.Head)
+		} else {
+			words = fmt.Sprintf("No stale step remains for pull request %s: merge head %s only.", prName(pr.Repo, pr.Number), pr.Head)
+		}
+	}
+	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: merger, Role: Merger, Body: words}})
+}
+
+// A pass can go stale before a task enters its merge.
+func (st *stepping) afterEntry(t Task, step LineStep) {
+	if step.Phase != Merging || len(t.Reruns) == 0 {
+		return
+	}
+	ti, _ := taskIndex(st.s.Tasks, t.ID)
+	st.oweRerun(ti, st.s.PullRequest.ResetWhy)
+	st.tellMerger(ti)
+}
+
+// Returning from the merge runs the steps again in line, so their in-place starts no longer apply.
+func (st *stepping) clearReruns(ti int) {
+	t := st.s.Tasks[ti]
+	t.Reruns = nil
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+}
+
+// The next stale step can use the agent the previous rerun released. If the pull request
+// merged while stale steps ran, the last pass must take that merge without a new entry.
+func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
+	t := st.s.Tasks[ti]
+	if len(t.Reruns) == 0 || t.Reruns[0] != place {
+		return
+	}
+	t.Reruns = slices.Clone(t.Reruns[1:])
+	if len(t.Reruns) == 0 {
+		t.Reruns = nil
+	}
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.forgetRunningAgent(t.ID)
+	worked.Result = ResultPassed
+	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+	if step, ok := stepAt(t, t.At); ok && takesMergeNow(st.s, t) {
+		st.takeMerge(t, step, claimOf(st.s, t, t.At), Notice{})
+		return
+	}
+	st.oweRerun(ti, st.s.PullRequest.ResetWhy)
+	st.tellMerger(ti)
+}
+
+// ownEvent carries either a review from a live round or a pull request head move.
+type ownEvent struct {
+	review   *Review
+	old, new PullRequest
+	work     bool
+}
+
+// ReviewDismissed identifies a GitHub review dismissal.
+const ReviewDismissed = "dismissed"
+
+// resetBy gives the reason to reset an approval and whether testing passes also go stale.
+// Changing the base alone resets nothing. Returning to the exact approved head does not
+// require a forward merge from the current head.
+func resetBy(e ownEvent) (why string, testing bool, ok bool) {
+	if e.review != nil {
+		switch e.review.State {
+		case ReviewDismissed:
+			return "a review was dismissed", false, true
+		case DecisionChangesRequested:
+			return "a request for changes", false, true
+		}
+		return "", false, false
+	}
+	if e.work && e.new.Head != e.old.Head &&
+		!(e.old.Approval.Yes && e.old.Approval.Head != "" && e.new.Head == e.old.Approval.Head) {
+		return "the head changed without a forward merge of main", true, true
+	}
+	return "", false, false
+}
+
+// Keep a delivered start only if it can report on the head that still stands.
+// Read whether it was delivered before withdrawing any owed or held start; otherwise
+// the earlier run could be mistaken for the replacement.
+func (st *stepping) rerunAgain(ti int, why string, stale []int64, newCommit bool) {
+	before := st.s.Tasks[ti]
+	joined := joinReruns(before, stale)
+	delivered := len(joined) > 0 && slices.Contains(before.Reruns, joined[0]) && rerunDelivered(st.s, before, joined[0])
+	st.supersedeReruns(before)
+	t := before
+	t.Reruns = joined
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	if newCommit || !delivered {
+		st.oweRerun(ti, why)
+	}
+	st.tellMerger(ti)
+}
+
+// A later owe or a held start means the latest run is not the start that stands.
+// Holding a start does not raise an entry until the agent is free.
+func rerunDelivered(s State, t Task, place int64) bool {
+	step, ok := stepAt(t, place)
+	if !ok || slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == t.ID && w.Place == place }) {
+		return false
+	}
+	run, ok := entryRun(s.Runs, t.ID, place, step.Role)
+	return ok && run.Given && !slices.ContainsFunc(s.Owed, func(o Owed) bool {
+		return o.Task == t.ID && o.Place == place && o.Role == step.Role && o.Entry >= run.Entry
+	})
+}
+
+// Withdraw only starts that were not delivered. rerunAgain decides whether the
+// first delivered run still stands; reports from later places cannot pass that step.
+func (st *stepping) supersedeReruns(t Task) {
+	for _, place := range t.Reruns {
+		step, ok := stepAt(t, place)
+		if !ok {
+			continue
+		}
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == place && o.Role == step.Role }, core.EntrySuperseded)
+	}
+	st.withdrawAgentWaits(func(w AgentWaiter) bool {
+		return w.Task == t.ID && slices.Contains(t.Reruns, w.Place) && w.Place != t.At
+	}, core.EntrySuperseded)
+}
+
+// A non-forward change at the merge makes the old passes stale even if they
+// already lack an approval. A dismissal without an approval has nothing to reset.
+func (st *stepping) resetOn(ti int, e ownEvent) {
+	why, testing, ok := resetBy(e)
+	if !ok {
+		return
+	}
+	t := st.s.Tasks[ti]
+	atMerge := standing(t) == Merging
+	if st.s.PullRequest.Approval.Yes {
+		st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, why
+	} else if !testing || !atMerge {
+		return
+	} else if st.s.PullRequest.ResetWhy == "" {
+		st.s.PullRequest.ResetWhy = why
+	}
+	if atMerge {
+		st.rerunAgain(ti, st.s.PullRequest.ResetWhy, stalePlaces(st.s, t, testing), testing)
+	}
+}
+
+// takenBack is d taken back: its review is no decision any more; its told marks stay.
+func takenBack(d ReviewDecision) ReviewDecision {
+	return ReviewDecision{ToldHead: d.ToldHead, ToldState: d.ToldState, Told: d.Told, Stuck: d.Stuck}
+}
+
+// withToldOf is d carrying the told marks of kept: the marks stay with the run.
+func withToldOf(d, kept ReviewDecision) ReviewDecision {
+	d.ToldHead, d.ToldState, d.Told, d.Stuck = kept.ToldHead, kept.ToldState, kept.Told, kept.Stuck
+	return d
+}
+
+// linkedIndex is the index in linked of the pull request repo#number.
+func linkedIndex(linked []PullRequest, repo string, number int64) (int, bool) {
+	i := slices.IndexFunc(linked, func(pr PullRequest) bool { return pr.Repo == repo && pr.Number == number })
+	if i < 0 {
+		return 0, false
+	}
+	return i, true
+}
+
+// reviewFresh says whether rv is newer, by GitHub's order, than the newest deciding review pr
+// consumed.
+func reviewFresh(pr PullRequest, rv Review) bool {
+	return rv.ID == 0 || rv.Submitted > pr.SeenAt || rv.Submitted == pr.SeenAt && rv.ID > pr.SeenID
+}
+
+// seenBy is pr having consumed rv.
+func seenBy(pr PullRequest, rv Review) PullRequest {
+	if rv.ID == 0 || !reviewFresh(pr, rv) {
+		return pr
+	}
+	pr.SeenAt, pr.SeenID = rv.Submitted, rv.ID
+	return pr
+}
+
+// A deciding review can approve only the head it read. A rejection removes the
+// approval without starting reruns: the round itself can return the work.
+func (st *stepping) startApproval(d ReviewDecision, rv Review) {
+	pr := st.s.PullRequest
+	if d.State == DecisionApproved {
+		if d.Head != "" && d.Head == pr.Head {
+			st.s.PullRequest.Approval = Approval{Yes: true, Head: d.Head}
+		}
+		return
+	}
+	if why, _, ok := resetBy(ownEvent{review: &rv}); pr.Approval.Yes && ok {
+		st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, why
+	}
+}
+
+// Share a review only among round members at the same head. A linked draft keeps
+// its own decision but cannot share it. Notice marks stay with the run.
+func (st *stepping) decideEach(t Task, rv Review, d ReviewDecision, own bool, li int, linked bool, entry Run) {
+	inRound := own || linked && mergesInRound(st.s.Linked[li], false)
+	shares := func(other PullRequest, member bool) bool {
+		return inRound && member && d.Head != "" && other.State == PullRequestOpen && other.Head == d.Head
+	}
+	if own || shares(st.s.PullRequest, true) {
+		row := rowAt(st.s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
+		row.Decision = withToldOf(d, row.Decision)
+		if own && rv.ByApp && rv.Entry != 0 && rv.Entry == entry.Entry && entry.Given {
+			row.ReviewedHead = rv.Head
+			row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: rv.Claim, Head: rv.Head, Entry: rv.Entry})
+		}
+		st.s.Rows = putRow(st.s.Rows, row)
+	}
+	var decided []PullRequest
+	for i, other := range st.s.Linked {
+		if linked && i == li || shares(other, mergesInRound(other, false)) {
+			if decided == nil {
+				decided = slices.Clone(st.s.Linked)
+			}
+			decided[i].Decision = withToldOf(d, other.Decision)
+		}
+	}
+	if decided != nil {
+		st.s.Linked = decided
+	}
+}
+
+// reviewOn applies a review in a standing or held round. The review must name a pull request
+// of the round; its reviewer and head determine whether it can decide.
+func (st *stepping) reviewOn(ti int, rv Review) {
+	t := st.s.Tasks[ti]
+	own := st.s.PullRequest.State != "" && rv.Repo == st.s.PullRequest.Repo && rv.Number == st.s.PullRequest.Number
+	li, linked := linkedIndex(st.s.Linked, rv.Repo, rv.Number)
+	if !own && !linked {
+		return
+	}
+	place := rolePlace(t, Reviewer)
+	entry, ran := entryRun(st.s.Runs, t.ID, place, Reviewer)
+	// A dismissal takes back only decisions made by the dismissed review. Dismissing any
+	// review on the task's own pull request resets the approval while its round stands.
+	if rv.State == ReviewDismissed {
+		if rv.ID == 0 {
+			return
+		}
+		if row := rowAt(st.s.Rows, t.ID, place, Reviewer); row.Decision.Review == rv.ID {
+			row.Decision = takenBack(row.Decision)
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+		var taken []PullRequest
+		for i, other := range st.s.Linked {
+			if other.Decision.Review == rv.ID {
+				if taken == nil {
+					taken = slices.Clone(st.s.Linked)
+				}
+				taken[i].Decision = takenBack(other.Decision)
+			}
+		}
+		if taken != nil {
+			st.s.Linked = taken
+		}
+		if own {
+			st.resetOn(ti, ownEvent{review: &rv})
+		}
+		return
+	}
+	if rv.State != DecisionApproved && rv.State != DecisionChangesRequested {
+		return
+	}
+	pr := st.s.PullRequest
+	if !own {
+		pr = st.s.Linked[li]
+	}
+	// Consume App reviews during the wait so they cannot decide once a new run starts.
+	consume := func() {
+		if own {
+			st.s.PullRequest = seenBy(st.s.PullRequest, rv)
+			return
+		}
+		st.s.Linked = slices.Clone(st.s.Linked)
+		st.s.Linked[li] = seenBy(pr, rv)
+	}
+	if rv.ByApp && t.Wait == WaitAgent {
+		consume()
+		return
+	}
+	if rv.ByApp && rv.Entry != 0 && ran && rv.Entry != entry.Entry {
+		return
+	}
+	if !rv.ByApp && rv.Submitted != 0 && entry.RaisedAt != 0 && rv.Submitted+answerSkew < entry.RaisedAt {
+		return
+	}
+	if !reviewFresh(pr, rv) {
+		return
+	}
+	// Only the standing reviewer's App submission or a person with write access can decide.
+	// An App submission for an old head is marked so an older review cannot decide after it.
+	if rv.ByApp {
+		// In comment mode the reviewer's completion, not its App submission, decides.
+		if pr.CommentReviews {
+			return
+		}
+		if reviewer := reviewerClaim(st.s, t); reviewer == "" || rv.Claim != reviewer {
+			return
+		}
+		if rv.Head != pr.Head {
+			consume()
+			why := fmt.Sprintf("it was submitted at %s, not the head %s", rv.Head, pr.Head)
+			if own {
+				if row := rowAt(st.s.Rows, t.ID, place, Reviewer); row.Decision.State == "" {
+					row.Decision.Refused = why
+					st.s.Rows = putRow(st.s.Rows, row)
+				}
+			} else if cur := st.s.Linked[li]; cur.Decision.State == "" {
+				// Keep the freshness mark just written by consume.
+				cur.Decision.Refused = why
+				st.s.Linked = slices.Clone(st.s.Linked)
+				st.s.Linked[li] = cur
+			}
+			return
+		}
+	} else if !rv.CanWrite {
+		return
+	}
+	consume()
+	d := ReviewDecision{State: rv.State, Head: rv.Head, Body: rv.Body, Person: !rv.ByApp, Review: rv.ID, Entry: entry.Entry,
+		Base: rv.Base}
+	st.decideEach(t, rv, d, own, li, linked, entry)
+	if own || mergesInRound(pr, own) && d.Head != "" && st.s.PullRequest.State == PullRequestOpen && st.s.PullRequest.Head == d.Head {
+		st.startApproval(d, rv)
+	}
+}
+
+// A GitHub snapshot cannot overwrite the core's approval or review freshness marks.
+// Linked decisions are scoped to the head they read, not to the own pull request's approval.
+func (st *stepping) changeOn(ti int, p PullRequestEvent) {
+	pr := p.PullRequest
+	if st.s.OwnsPullRequest(pr) {
+		old := st.s.PullRequest
+		pr.Approval, pr.ResetWhy, pr.MergerTold, pr.SeenAt, pr.SeenID = old.Approval, old.ResetWhy, old.MergerTold, old.SeenAt, old.SeenID
+		st.s.PullRequest = pr
+		if p.NewWork {
+			st.resetOn(ti, ownEvent{old: old, new: pr, work: true})
+		} else if old.Head != pr.Head {
+			st.carryLegacyApproval(ti, old.Head)
+		}
+		st.tellMerger(ti)
+		return
+	}
+	li, found := linkedIndex(st.s.Linked, pr.Repo, pr.Number)
+	if !found {
+		return
+	}
+	old := st.s.Linked[li]
+	pr.Decision, pr.SeenAt, pr.SeenID = old.Decision, old.SeenAt, old.SeenID
+	if pr.Decision.State != "" && !approvalStands(pr, false, pr.Decision.Head) {
+		pr.Decision = takenBack(pr.Decision)
+	}
+	st.s.Linked = slices.Clone(st.s.Linked)
+	st.s.Linked[li] = pr
+}
+
+// carryLegacyApproval is used only for a forward head move while the task is at its merge.
+// A pre-upgrade decision can prove approval at the starting head, but a decision for any
+// other head proves nothing about this move. Without proof, owe the reviewer rather than
+// leave the merger waiting for a review that has no running round.
+func (st *stepping) carryLegacyApproval(ti int, from string) {
+	t, pr := st.s.Tasks[ti], st.s.PullRequest
+	place := rolePlace(t, Reviewer)
+	if place == 0 || standing(t) != Merging || pr.State != PullRequestOpen || pr.Approval.Yes ||
+		pr.ResetWhy != "" || len(t.Reruns) != 0 {
+		return
+	}
+	d := rowAt(st.s.Rows, t.ID, place, Reviewer).Decision
+	if from != "" && d.State == DecisionApproved && d.Head == from {
+		st.s.PullRequest.Approval = Approval{Yes: true, Head: d.Head}
+		return
+	}
+	const why = "no recorded approval names the prior head"
+	st.s.PullRequest.ResetWhy = why
+	st.rerunAgain(ti, why, []int64{place}, false)
+}
+
+// CauseDeferredReviewExpired is the expiry of a deferred merge-state read, not a new GitHub answer.
+const CauseDeferredReviewExpired = "deferred_review_expired"
+
+// The notice describes the fact; settlement still uses the cause as supplied.
+func summaryOf(by string) string {
+	switch by {
+	case CauseMergeState:
+		return byMergeState
+	case CauseMergeStateUnread:
+		return byMergeStateUnread
+	case CauseDraft:
+		return byDraft
+	case CausePush:
+		return byPush
+	}
+	return by
+}
+
+// RoundOnly reports whether the observation can affect a review round but cannot make
+// passes stale or advance the implementing gate.
+func RoundOnly(cause string) bool {
+	return cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft || cause == CausePush
+}
+
+// Settle the round from the updated record. A decisive answer ends a deferred
+// technical read before deciding what notice to tell. The engine asks for the
+// read itself, so the core does not ask for it here too.
+func (st *stepping) roundAfter(ti int, by string) {
+	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers {
+		place := rolePlace(t, Reviewer)
+		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
+		pr := st.s.PullRequest
+		if by == CauseMergeState && deferredFor(row, pr) &&
+			(pr.Mergeability == MergeabilityMergeable ||
+				conflictRound(pr) && pr.Mergeability == MergeabilityConflicting && pr.HeadChecks == HeadChecksConcluded) {
+			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
+		}
+		row = rowAt(st.s.Rows, t.ID, place, Reviewer)
+		word, writer := handoffOf(Reviewing)
+		if writer != row.Role {
+			word = ""
+		}
+		entry, _ := entryRun(st.s.Runs, t.ID, place, Reviewer)
+		view := t
+		view.At = place
+		ended, worked := endingOf(st.s, view, Reviewing, row, entry)
+		st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
+			Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+	}
+	st.endRound(ti)
+}
+
+// roundEvent applies a pull request observation. Reviews cannot change the record or emit
+// effects unless a round stands or is held from its place. Other head facts still reach the
+// implementing gate and can make passes stale at the merge even when no round stands.
+func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
+	ti, found := taskIndex(s.Tasks, p.Task)
+	if !found {
+		return s, nil
+	}
+	t := s.Tasks[ti]
+	if p.Cause == CauseDeferredReviewExpired {
+		if !s.Lingers && roundStands(t) {
+			st := &stepping{s: s, at: at}
+			st.tellDeferredReviewExpired(t, rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer), at)
+			return st.s, st.effects
+		}
+		return s, nil
+	}
+	if (p.Cause == CauseReview || RoundOnly(p.Cause)) && !roundStands(t) && !roundHeld(t) {
+		return s, nil
+	}
+	if standing(t) == Implementing && p.Cause != CauseReview {
+		return pullRequestEvent(s, at, p)
+	}
+	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
+	// An App review from the standing reviewer after completion answers the notice.
+	answered := p.Cause == CauseReview && p.Review.ByApp && !s.PullRequest.CommentReviews && p.Review.Claim == reviewerClaim(s, t) &&
+		p.Review.Claim != "" && row.Completed != 0 && p.Review.Submitted > row.Completed+answerSkew
+	st := &stepping{s: s, at: at}
+	by := p.Cause
+	if p.Cause == CauseReview {
+		st.reviewOn(ti, p.Review)
+		by = byOtherReview
+		if answered {
+			by = byAnswer
+		}
+	} else {
+		st.changeOn(ti, p)
+	}
+	// Updating the record must not move a passed task whose work is already on main.
+	if onMain(t) && stepsPassed(t) {
+		return st.s, st.effects
+	}
+	st.roundAfter(ti, by)
+	return st.s, st.effects
+}
+
+func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
+	if p.Cause == "" {
+		return pullRequestEvent(s, at, p)
+	}
+	return roundEvent(s, at, p)
+}

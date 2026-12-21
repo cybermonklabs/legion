@@ -83,8 +83,9 @@ func mergeabilityComputed(m record.Mergeability) bool {
 
 // mergeAnswerOwed says whether pr holds no answer about merging its head that the merge-state
 // readers stop at: none read for its head (a head move clears it), `mergeable` null, an answer they
-// read again (classify.MergeAnswerIncomplete: `unknown`, or `blocked` missing part of what the
-// round decides it on), or one read before a push moved its base (BaseMoved).
+// read again (classify.MergeAnswerIncomplete: `unknown`, `mergeable` null beside any merge state, or
+// `blocked` missing part of what the round decides it on), or one read before a push moved its base
+// (BaseMoved).
 func mergeAnswerOwed(pr record.PullRequest) bool {
 	return pr.MergeState == record.MergeStateUnread || !mergeabilityComputed(pr.Mergeability) || classify.MergeAnswerIncomplete(pr) || pr.BaseMoved != ""
 }

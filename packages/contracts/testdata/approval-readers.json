@@ -4,7 +4,7 @@
     {
       "id": "G1",
       "reads": "model.ArtifactReview, the review every route and list answers",
-      "anchors": [["envoy/internal/dispatch/model/model.go", "type ArtifactReview struct {"]],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactReview struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -130,7 +130,7 @@
     {
       "id": "G10",
       "reads": "model.ArtifactApproval, the approval of every document read",
-      "anchors": [["envoy/internal/dispatch/model/model.go", "type ArtifactApproval struct {"]],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactApproval struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -140,9 +140,7 @@
     {
       "id": "G11",
       "reads": "model.ArtifactReviewEventPayload, one type for artifact.approved and changes_requested",
-      "anchors": [
-        ["envoy/internal/dispatch/model/model.go", "type ArtifactReviewEventPayload struct {"]
-      ],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactReviewEventPayload struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -269,8 +267,8 @@
       "anchors": [
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) listMyReviews("],
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) readMyReviews("],
-        ["envoy/internal/dispatch/model/model.go", "type MyReviewRow struct {"],
-        ["envoy/internal/dispatch/model/model.go", "type MyReviewsResponse struct {"],
+        ["envoy/internal/dispatch/model/", "type MyReviewRow struct {"],
+        ["envoy/internal/dispatch/model/", "type MyReviewsResponse struct {"],
         ["envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "\"/api/v1/me/reviews\""],
         [
           "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go",
@@ -606,12 +604,7 @@
         ["contracts/src/dispatch-api-v2.ts", "export type * from \"./dispatch-api-v2.generated\";"]
       ],
       "mode": "types only",
-      "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "generated review and approval types keep old members"
-        ]
-      ],
+      "held": [],
       "later": []
     },
     {

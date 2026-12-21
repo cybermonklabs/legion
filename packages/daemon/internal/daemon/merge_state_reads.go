@@ -51,13 +51,14 @@ import (
 // GitHub answers `unknown`. An issue can hold several pull requests, and each of these reads is of
 // one pull request (pullRead, its repository and its number): its ladder, its place in its base's
 // batch and its log lines, which name the issue the record holds it for. `unknown` is no answer
-// about the head, so nobody is told of it, and a `blocked` answer missing part of what the round
-// decides it on - `mergeable` null, no rollup of the head's checks, no count of its review requests
-// (classify.MergeAnswerIncomplete) - is read again as `unknown` is. Every other answer the ladder
-// gets is recorded, and what it comes to for an approved round - it ends the round, waits quietly,
-// or waits and tells the architect that owns the issue and the reviewer once for that head and
-// state - is classify.MergeOutcomeOf, the one place that rule is written (workflow's reviewRound,
-// stuckMergeState).
+// about the head, so nobody is told of it; an answer whose `mergeable` is null, whatever merge state
+// GitHub names beside it (a `dirty` GitHub computed no conflict for), and a `blocked` answer missing
+// part of what the round decides it on - no rollup of the head's checks, no count of its review
+// requests (classify.MergeAnswerIncomplete) - are read again as `unknown` is. Every other answer
+// the ladder gets is recorded, and what it comes to for an approved round - it ends the round,
+// waits quietly, or waits and tells the architect that owns the issue and the reviewer once for
+// that head and state - is classify.MergeOutcomeOf, the one place that rule is written (workflow's
+// reviewRound, stuckMergeState).
 //
 // mergeStateLadderReads and mergeStateLadderWait have two more users, the outbox's reads of one
 // pull request: the merge-queue read (merge_queue_removal.go's mergeQueueRead), which reads a pull
@@ -253,11 +254,12 @@ func (w *workflowRuntime) mergeStateEnds(ctx context.Context, read pullRead) boo
 // climbMergeState reads GitHub's merge state for read's pull request, the open pull request read
 // names, until GitHub answers with one the round can decide on, at most mergeStateLadderReads
 // times, mergeStateLadderWait apart.
-// GitHub's `unknown` says it is still computing the state, and a `blocked` answer missing part of
-// what the round decides it on - mergeability not computed, no rollup of the head's checks, no
-// count of its review requests (classify.MergeAnswerIncomplete) - is no more of an answer, so the
-// climb asks again for each; every other answer, the read finding no open pull request among
-// them, is an answer, and the climb ends on it and answers nil. Below, `unknown` stands for both.
+// GitHub's `unknown` says it is still computing the state; an answer whose mergeability GitHub has
+// not computed, whatever merge state it names, and a `blocked` answer missing part of what the round
+// decides it on - no rollup of the head's checks, no count of its review requests
+// (classify.MergeAnswerIncomplete) - are no more of an answer, so the climb asks again for each;
+// every other answer, the read finding no open pull request among them, is an answer, and the climb
+// ends on it and answers nil. Below, `unknown` stands for all three.
 // After the last `unknown` it ends too, and answers the pull request that read was made of, as
 // readMergeState holds it, which the ladder then hands to its base's reads (followOnBase) with no
 // read of the record between the two. A read that fails - the record's read, or GitHub's, which

@@ -165,15 +165,18 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				if err != nil || from != phase.Reviewing {
 					return err
 				}
-				pulls, err := r.engine.roundPullsOn(ctx, tx, s, pr)
+				// The merged own pull request still needs the reviewer's approval.
+				if pr != nil && pr.State != record.PullRequestClosed {
+					reviewPulls = append(reviewPulls, *pr)
+				}
+				if !worksLinks(s) {
+					return nil
+				}
+				linked, err := r.engine.LinkedPullRequests(ctx, tx, s.issue, pr)
 				if err != nil {
 					return err
 				}
-				// An own PR's merge does not replace its exact-head approval (pullRound).
-				if pulls.own != nil && pulls.own.State != record.PullRequestClosed {
-					reviewPulls = append(reviewPulls, *pulls.own)
-				}
-				for _, pull := range pulls.others {
+				for _, pull := range linked {
 					if pull.State == record.PullRequestOpen {
 						reviewPulls = append(reviewPulls, pull)
 					}
@@ -199,7 +202,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", "", session)
 				for _, pull := range reviewPulls {
 					id := run.Kept.ID + ":" + prName(pull.Repo, pull.Number)
-					// Only open PRs wait on GitHub's merge state (pullRound, mergeStateOwed).
+					// Only open pull requests need a merge-state read.
 					if pull.State == record.PullRequestOpen {
 						mustTake(t, "the reviewed head's mergeability", r.apply("retro-walk-mergeable:"+id,
 							intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: pull.HeadSHA,
@@ -1195,7 +1198,9 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			r.closeOnChecks(t, "LEGION-209", 3)
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
-			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 0, 0)
+			// The production check's close in verifying queues the suspension while the tree
+			// lingers (checkClosed); the member's close on its checks queues none.
+			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 0, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
 		}},
 		row{"c26 an issue in merging with an open pull request, a person's done", func(t *testing.T) {

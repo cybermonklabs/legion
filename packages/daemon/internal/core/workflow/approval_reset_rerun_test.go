@@ -1,0 +1,338 @@
+package workflow
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
+
+// rrStep applies e to s and fails the test where the step refused it.
+func rrStep(t *testing.T, s State, e Event) (State, []Effect) {
+	t.Helper()
+	next, effects := Step(s, e)
+	if refused := refusalOf(effects); refused != "" {
+		t.Fatalf("event %s was refused: %s", e.Kind, refused)
+	}
+	return next, effects
+}
+
+// rrOwed is the id of the owe_task effect among effects of role at place, 0 where none.
+func rrOwed(effects []Effect, role string, place int64) core.EffectID {
+	for _, f := range effects {
+		if f.Kind == EffectOweTask && f.Owe.Role == role && f.Owe.Place == place {
+			return f.ID
+		}
+	}
+	return 0
+}
+
+// rrOwedAt is each start s owes task a at place for role.
+func rrOwedAt(s State, role string, place int64) []Owed {
+	var owed []Owed
+	for _, o := range s.Owed {
+		if o.Task == "a" && o.Role == role && o.Place == place {
+			owed = append(owed, o)
+		}
+	}
+	return owed
+}
+
+// rrEndsAt says whether effects end the run at place passed.
+func rrEndsAt(effects []Effect, place int64) bool {
+	return slices.ContainsFunc(effects, func(f Effect) bool {
+		return f.Kind == EffectEndStep && f.Step.Place == place && f.Step.Result == ResultPassed
+	})
+}
+
+// rrSpent says whether s took or spent the report key.
+func rrSpent(s State, key string) bool {
+	return slices.ContainsFunc(s.Applied, func(a Applied) bool { return a.Key == key })
+}
+
+// When a new head makes the tester stale while the reviewer reruns, the tester becomes first.
+// The reviewer's earlier report is spent as not current and cannot finish either rerun.
+func TestAResetWhileARerunRunsOwesTheNewHeadOfTheReruns(t *testing.T) {
+	t.Parallel()
+	s, effects := rrReviewerAfterHeadMove(t, abAtMerge(abYes("h2")))
+	owe := rrOwed(effects, Reviewer, 4)
+	if owe == 0 {
+		t.Fatalf("the tester's rerun pass owed no reviewer's start at place 4: %v", effectKinds(effects))
+	}
+	s, _ = rrStep(t, s, NewDelivered(260, owe))
+	s, _ = rrStep(t, s, abReview(s, abPerson(23, DecisionApproved, "h3")))
+	if !s.PullRequest.Approval.Yes {
+		t.Fatal("the person's approval did not decide the standing review rerun")
+	}
+	s, effects = rrStep(t, s, abChange(abGitHub("h4"), "synchronize", true))
+	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{3, 4}) || rrOwed(effects, Tester, 3) == 0 {
+		t.Fatalf("after the reset the reruns are %v and the tester's start at place 3 owed %v; want reruns [3 4] and that start owed: %v",
+			a.Reruns, rrOwed(effects, Tester, 3) != 0, effectKinds(effects))
+	}
+	old := reviewerReport()
+	old.Key, old.Entry, old.Commit, old.Body = "reviewer-rerun-old", 2, "h3", `{"head":"h3"}`
+	next, effects := Step(s, NewReport(400, old))
+	a := next.Tasks[0]
+	if refusalOf(effects) != "" || !rrSpent(next, old.Key) || rrEndsAt(effects, 4) || endsFailed(effects) ||
+		!slices.Equal(a.Reruns, []int64{3, 4}) || a.At != 6 || next.PullRequest.Approval.Yes {
+		t.Fatalf("the reviewer's report of its earlier run: refused %q, key spent %v, ended %v, reruns %v, task at %d, approval %v; want taken as not current: unrefused, spent, nothing ended, reruns [3 4], at its merge, approval no",
+			refusalOf(effects), rrSpent(next, old.Key), rrEndsAt(effects, 4) || endsFailed(effects), a.Reruns, a.At, next.PullRequest.Approval.Yes)
+	}
+}
+
+// A second head move supersedes a delivered tester rerun even though the approval is already no.
+// Its old report must be refused and remain unspent.
+func TestANewCommitDuringARerunSupersedesTheRunOfTheOldCommit(t *testing.T) {
+	t.Parallel()
+	start := abAtMerge(abYes("h2"))
+	s, effects := rrStep(t, start, abChange(abGitHub("h3"), "synchronize", true))
+	owe := rrOwed(effects, Tester, 3)
+	if owe == 0 {
+		t.Fatalf("the first new commit owed no tester's start at place 3: %v", effectKinds(effects))
+	}
+	s, _ = rrStep(t, s, NewDelivered(260, owe))
+	assertReviewChangesNothing(t, s, abPerson(23, DecisionApproved, "h3"))
+	s, effects = rrStep(t, s, abChange(abGitHub("h4"), "synchronize", true))
+	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{3, 4}) || rrOwed(effects, Tester, 3) == 0 {
+		t.Fatalf("after the second new commit the reruns are %v and the tester's start at place 3 owed again %v; want reruns [3 4] and that start owed: %v",
+			a.Reruns, rrOwed(effects, Tester, 3) != 0, effectKinds(effects))
+	}
+	old := testerPass()
+	old.Key, old.Entry, old.Commit, old.Body = "tester-rerun-h3", 2, "h3", `{"head":"h3","verdict":"pass"}`
+	next, effects := Step(s, NewReport(400, old))
+	if refusalOf(effects) == "" || rrSpent(next, old.Key) || rrEndsAt(effects, 3) || endsFailed(effects) {
+		t.Fatalf("the report of the run that reviewed h3: refused %q, key spent %v, ended %v; want refused, unspent, nothing ended",
+			refusalOf(effects), rrSpent(next, old.Key), rrEndsAt(effects, 3) || endsFailed(effects))
+	}
+}
+
+// In a standing review rerun a dismissal resets approval without changing the head.
+// The delivered run already read this head and its report must still count.
+func TestAResetWithNoNewCommitKeepsTheRunInFlight(t *testing.T) {
+	t.Parallel()
+	s, effects := rrReviewerAfterHeadMove(t, abAtMerge(abYes("h2")))
+	owe := rrOwed(effects, Reviewer, 4)
+	if owe == 0 {
+		t.Fatalf("the tester's rerun pass owed no reviewer's start at place 4: %v", effectKinds(effects))
+	}
+	s, _ = rrStep(t, s, NewDelivered(260, owe))
+	s, _ = rrStep(t, s, abReview(s, abPerson(23, DecisionApproved, "h3")))
+	if !s.PullRequest.Approval.Yes {
+		t.Fatalf("the person's approval during the reviewer's rerun left the approval no; this case needs a reset")
+	}
+	s, effects = rrStep(t, s, abReview(s, abPerson(23, ReviewDismissed, "h3")))
+	mooted := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectMoot })
+	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{4}) || rrOwed(effects, Reviewer, 4) != 0 || mooted || s.PullRequest.Approval.Yes {
+		t.Fatalf("after the dismissal the reruns are %v, a second reviewer's start owed %v, a start withdrawn %v, approval %v; want reruns [4], no second start, nothing withdrawn, approval no: %v",
+			a.Reruns, rrOwed(effects, Reviewer, 4) != 0, mooted, s.PullRequest.Approval.Yes, effectKinds(effects))
+	}
+	run := reviewerReport()
+	run.Key, run.Entry, run.Commit, run.Body = "reviewer-rerun", 2, "h3", `{"head":"h3"}`
+	next, effects := Step(s, NewReport(400, run))
+	if refusalOf(effects) != "" || !rrSpent(next, run.Key) {
+		t.Fatalf("the reviewer's report of the run in flight: refused %q, taken %v; want it taken", refusalOf(effects), rrSpent(next, run.Key))
+	}
+}
+
+// An owed start is not a delivered run. A dismissal during the review rerun
+// replaces that start, leaving one start owed and ending no run.
+func TestAResetWhileTheHeadIsOwedOwesItAgain(t *testing.T) {
+	t.Parallel()
+	s, effects := rrReviewerAfterHeadMove(t, abAtMerge(abYes("h2")))
+	old := rrOwed(effects, Reviewer, 4)
+	if old == 0 {
+		t.Fatalf("the tester's rerun pass owed no reviewer's start at place 4: %v", effectKinds(effects))
+	}
+	s, _ = rrStep(t, s, abReview(s, abPerson(23, DecisionApproved, "h3")))
+	if !s.PullRequest.Approval.Yes {
+		t.Fatalf("the person's approval during the reviewer's rerun left the approval no; this control needs a reset")
+	}
+	s, effects = rrStep(t, s, abReview(s, abPerson(23, ReviewDismissed, "h3")))
+	newStart := rrOwed(effects, Reviewer, 4)
+	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{4}) || newStart == 0 || newStart == old ||
+		len(rrOwedAt(s, Reviewer, 4)) != 1 || s.PullRequest.Approval.Yes || rrEndsAt(effects, 4) || endsFailed(effects) {
+		t.Fatalf("after the dismissal: reruns %v, approval %+v, starts owed at place 4 %+v, effects %v; want reruns [4], approval no, one replacement start and nothing ended",
+			a.Reruns, s.PullRequest.Approval, rrOwedAt(s, Reviewer, 4), effectKinds(effects))
+	}
+}
+
+// A start held for a busy reviewer must also be replaced, not mistaken for work already delivered.
+func TestAResetWhileTheHeadIsHeldHoldsItAgain(t *testing.T) {
+	t.Parallel()
+	start := with(abAtMerge(abYes("h2")), func(s *State) {
+		s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}})
+	})
+	heldAt := func(s State) int {
+		n := 0
+		for _, w := range s.AgentWaiters {
+			if w.Task == "a" && w.Place == 4 && w.Role == Reviewer {
+				n++
+			}
+		}
+		return n
+	}
+	s, effects := rrReviewerAfterHeadMove(t, start)
+	if heldAt(s) != 1 {
+		t.Fatalf("the tester's rerun pass did not hold the reviewer's start at place 4 for its busy agent: %v", effectKinds(effects))
+	}
+	s, _ = rrStep(t, s, abReview(s, abPerson(23, DecisionApproved, "h3")))
+	if !s.PullRequest.Approval.Yes {
+		t.Fatalf("the person's approval during the reviewer's held rerun left the approval no; this case needs a reset")
+	}
+	s, effects = rrStep(t, s, abReview(s, abPerson(23, ReviewDismissed, "h3")))
+	if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{4}) || heldAt(s)+len(rrOwedAt(s, Reviewer, 4)) != 1 || s.PullRequest.Approval.Yes {
+		t.Fatalf("after the dismissal: reruns %v, approval %+v, %d reviewer starts held and %d owed at place 4; want reruns [4], approval no and one start: %v",
+			a.Reruns, s.PullRequest.Approval, heldAt(s), len(rrOwedAt(s, Reviewer, 4)), effectKinds(effects))
+	}
+}
+
+// A reset withdraws a held rerun start using the same rule as a task start: a wait with no
+// episode emits no moot; a wait from an earlier generation ends with the run.
+func TestAResetWithdrawsAHeldRerunStartAsTheTaskWithdrawsIt(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		change func(w *AgentWaiter, s State)
+		want   []core.Withdrawal
+	}{
+		{"a held start loaded with no episode is removed with no moot", func(w *AgentWaiter, _ State) { w.Episode = 0 }, nil},
+		{"a held start of an earlier generation is mooted as its run's end", func(w *AgentWaiter, s State) { w.Generation = s.Generation - 1 },
+			[]core.Withdrawal{core.RunEnd}},
+	} {
+		start := with(abAtMerge(abYes("h2")), func(s *State) {
+			s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}})
+		})
+		s, effects := rrReviewerAfterHeadMove(t, start)
+		held := slices.IndexFunc(s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == "a" && w.Place == 4 && w.Role == Reviewer })
+		if held < 0 {
+			t.Fatalf("%s: the tester's rerun pass did not hold the reviewer's start at place 4 for its busy agent: %v", c.name, effectKinds(effects))
+		}
+		s, _ = rrStep(t, s, abReview(s, abPerson(23, DecisionApproved, "h3")))
+		if !s.PullRequest.Approval.Yes {
+			t.Fatalf("%s: the person's approval during the reviewer's held rerun left the approval no; this case needs a reset", c.name)
+		}
+		s.AgentWaiters = slices.Clone(s.AgentWaiters)
+		c.change(&s.AgentWaiters[held], s)
+		subject := agentWaitSubject(s.Issue, s.AgentWaiters[held])
+		_, effects = rrStep(t, s, abReview(s, abPerson(23, ReviewDismissed, "h3")))
+		var got []core.Withdrawal
+		for _, f := range effects {
+			if f.Kind == EffectMoot && f.Moot.Kind == "start" && f.Moot.Subject == subject {
+				got = append(got, f.Moot.By)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: the reset withdrew the held start with moots %v; want %v (as mootAgentTask withdraws it)", c.name, got, c.want)
+		}
+	}
+}
+
+// rrReviewerAfterHeadMove starts stale steps through a real head move. The tester passes
+// first so the review rerun becomes the standing round.
+func rrReviewerAfterHeadMove(t *testing.T, start State) (State, []Effect) {
+	t.Helper()
+	move := abChange(abGitHub("h3"), "synchronize", true)
+	move.At = 200
+	s, effects := rrStep(t, start, move)
+	owe := rrOwed(effects, Tester, 3)
+	if owe == 0 {
+		t.Fatalf("the head move owed no tester's start at place 3: %v", effectKinds(effects))
+	}
+	s, _ = rrStep(t, s, NewDelivered(210, owe))
+	pass := testerPass()
+	pass.Key, pass.Entry, pass.Commit, pass.Body = "tester-rerun-h3", 2, "h3", `{"head":"h3","verdict":"pass"}`
+	return rrStep(t, s, NewReport(220, pass))
+}
+
+// A reset joins the merge's reruns only to a task standing at its merge (CHECK's S3OnMain finding
+// of 2026-12-20 17:21Z, kernel-checked as joining_gains_reruns; its ruling: as resetOn's branch for
+// an approval that already reads no requires). A task that left its merge to wait for its join (the
+// rejoin of an attester, which clears its reruns and keeps the approval yes) and then takes a new
+// commit on its own pull request has its approval reset to no, but no reruns joined: the rejoin
+// already runs its steps again from its first attesting place, so reruns joined there would run the
+// same steps a second time once it is back at its merge. The control: the same new commit to the
+// task standing at its merge joins the reruns and owes the first.
+func TestAResetJoinsNoRerunsToATaskWaitingForItsJoin(t *testing.T) {
+	t.Parallel()
+	waiting := with(abAtMerge(abYes("h2")), func(s *State) {
+		s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].Reruns = 3, WaitJoin, nil
+	})
+	s, effects := rrStep(t, waiting, abChange(abGitHub("h3"), "synchronize", true))
+	if s.PullRequest.Approval.Yes {
+		t.Fatalf("a new commit to a task waiting for its join left the approval yes; want it reset to no")
+	}
+	if a := s.Tasks[0]; len(a.Reruns) != 0 || rrOwed(effects, Tester, 3) != 0 {
+		t.Fatalf("a new commit to a task waiting for its join at place 3 joined the reruns %v (start owed at 3: %v); want none: the rejoin runs its steps again, so these would run a second time at its merge: %v",
+			a.Reruns, rrOwed(effects, Tester, 3) != 0, effectKinds(effects))
+	}
+	atMerge, effects := rrStep(t, abAtMerge(abYes("h2")), abChange(abGitHub("h3"), "synchronize", true))
+	if a := atMerge.Tasks[0]; len(a.Reruns) == 0 || rrOwed(effects, Tester, 3) == 0 || atMerge.PullRequest.Approval.Yes {
+		t.Fatalf("the control: a new commit to the task at its merge joined the reruns %v, owed the tester at 3 %v and left the approval %v; want reruns joined, that start owed and the approval no",
+			a.Reruns, rrOwed(effects, Tester, 3) != 0, atMerge.PullRequest.Approval.Yes)
+	}
+}
+
+// The last rerun passes while the task's own pull request is already merged to main: the merge is
+// taken then (CHECK's S3OnMain stall of 2026-12-20 22:09Z, Main's ruling). A task idle at its merge
+// whose pull request a person merged by hand while its stale step ran again takes that merge where
+// the move into the merge would have (takesMergeNow), since that move ran before the merge: the
+// pass ends the run, drops the rerun and emits take_merge, with the task in verifying. Before the
+// fix nothing moved it: the pass dropped the rerun, oweRerun owed nothing on empty reruns, and
+// tellMerger tells nothing of a pull request no longer open.
+//
+// Its controls: with the pull request still open the same pass tells the merger it may merge and
+// takes nothing, and with the reviewer's step still stale it owes that rerun's start and takes
+// nothing.
+func TestTheLastRerunsPassTakesAMergeAlreadyMade(t *testing.T) {
+	t.Parallel()
+	// tmAtMerge is task a idle at its merge (place 6) with the tester's step at place 3 stale and
+	// its run in flight on entry 2, the approval reset by a new commit, the merger told to hold.
+	tmAtMerge := func(change func(*State)) State {
+		return with(abAtMerge(abYes("h2")), func(s *State) {
+			s.PullRequest.Approval = Approval{}
+			s.PullRequest.ResetWhy, s.PullRequest.MergerTold = abWhyNewWork, "hold@h2"
+			s.Tasks[0].Reruns = []int64{3}
+			s.Runs = append(s.Runs, run(3, Tester, cTester, 2))
+			s.LastEffect = 3
+			change(s)
+		})
+	}
+	byHand := func(s *State) {
+		s.PullRequest.State, s.PullRequest.Repo, s.PullRequest.Number = PullRequestMerged, "o/r", 7
+		s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = PullRequestMerged, "o/r", 7
+	}
+	report := testerPass()
+	report.Key, report.Entry = "tester-rerun", 2
+	for _, c := range []struct {
+		name       string
+		start      State
+		takes      bool
+		toldMerger bool
+		owes       int64
+	}{
+		{name: "the pull request merged by hand while the rerun ran", start: tmAtMerge(byHand), takes: true},
+		{name: "control: the pull request still open", start: tmAtMerge(func(s *State) { s.PullRequest.Approval = Approval{Yes: true, Head: "h2"} }), toldMerger: true},
+		{name: "control: the reviewer's step still stale", start: tmAtMerge(func(s *State) {
+			byHand(s)
+			s.Tasks[0].Reruns = []int64{3, 4}
+		}), owes: 4},
+	} {
+		got, effects := rrStep(t, c.start, NewReport(400, report))
+		takes := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectTakeMerge })
+		told := slices.ContainsFunc(effects, func(f Effect) bool {
+			return f.Kind == EffectRoleMessage && f.Message.Role == Merger && strings.HasPrefix(f.Message.Body, abMergeWords)
+		})
+		owed := c.owes != 0 && rrOwed(effects, Reviewer, c.owes) != 0
+		want := TaskRunning
+		if c.takes {
+			want = TaskVerifying
+		}
+		a := got.Tasks[0]
+		if takes != c.takes || told != c.toldMerger || owed != (c.owes != 0) || !rrEndsAt(effects, 3) || a.State != want {
+			t.Errorf("%s: took the merge %v, told the merger it may merge %v, owed place %d %v, ended the rerun %v, task %s; want taken %v, told %v, owed %v, ended, task %s: %v",
+				c.name, takes, told, c.owes, owed, rrEndsAt(effects, 3), a.State, c.takes, c.toldMerger, c.owes != 0, want,
+				effectKinds(effects))
+		}
+	}
+}

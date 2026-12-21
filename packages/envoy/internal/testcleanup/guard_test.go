@@ -25,6 +25,7 @@ var guarded = []string{
 	"internal/dispatch/api",
 	"internal/dispatch/docs",
 	"internal/dispatch/store/storetest",
+	"internal/dispatch/xidwindowtest",
 }
 
 // The API and document tests and their helpers use no Cleanup method: they register a cleanup with

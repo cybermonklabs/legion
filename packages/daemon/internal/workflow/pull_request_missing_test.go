@@ -218,6 +218,8 @@ func TestAPullRequestEventPastImplementingMovesAndTellsNothing(t *testing.T) {
 			Base: "main", Before: later, HeadSHA: handoff, UpdatedAt: opened.Add(2 * time.Minute)}},
 		{"a reopen at the completion's commit", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
 			HeadSHA: handoff, UpdatedAt: opened.Add(3 * time.Minute), Reopened: true}},
+		{"a close", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: handoff, UpdatedAt: opened.Add(4 * time.Minute),
+			ClosedAt: opened.Add(4 * time.Minute)}},
 	} {
 		applyRefusingNothing(t, pool, engine, step.fact)
 		assertPhase(t, pool, phase.Testing)
@@ -230,9 +232,10 @@ func TestAPullRequestEventPastImplementingMovesAndTellsNothing(t *testing.T) {
 // A pull request opened under the name a transfer moved the issue's repository to is the task's own:
 // the issue's record keeps sjawhar/legion, the record stores the pull request's row in that spelling
 // (issueSpelling), and the opened fact names cybermonklabs/legion, the other name of a configured pair.
-// The workflow core decides Own by identity against the pull request its State holds, so the loader
-// spells that pull request as the event spells it where the renames make the two one; at the
-// completion's commit the held implementation then moves on to testing.
+// The event carries the row the record holds, found under the pair's other name (workflowcore's
+// storedPullRequest), and the loader reads the same row, so both name the repository as the record
+// does and the core's identity holds; at the completion's commit the held implementation then moves
+// on to testing.
 func TestAPullRequestOpenedUnderTheRenamedRepositoryMovesTheHeldCompletionOn(t *testing.T) {
 	t.Parallel()
 	const handoff = "handoff"
@@ -248,6 +251,61 @@ func TestAPullRequestOpenedUnderTheRenamedRepositoryMovesTheHeldCompletionOn(t *
 	applyRefusingNothing(t, pool, engine, intake.PullRequestOpened{Repo: "cybermonklabs/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
 		HeadSHA: handoff, UpdatedAt: time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)})
 	assertPhase(t, pool, phase.Testing)
+}
+
+// passedB is heldChildAwaitingAttestation with task b's implementer's row holding head-b, the
+// commit its one step passed at: b stands passed at place 1, and its own pull request #45 is open at
+// head-b.
+func passedB(t *testing.T) *waitRig {
+	t.Helper()
+	rig := heldChildAwaitingAttestation(t, true)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitChild, Role: claim.RoleImplementer, Claim: agentClaim(t, waitChild, "implementer-2"),
+		HandoffCommit: "head-b", StepTask: "b", StepPlace: 1})
+	return rig
+}
+
+// waitTreeNotices is each notice of kind in the outbox of the wait rig's tree, as issue: reason.
+func waitTreeNotices(t *testing.T, rig *waitRig, kind string) []string {
+	t.Helper()
+	return outboxStrings(t, rig.pool, "select issue || ': ' || coalesce(payload->>'reason', '') from outbox where kind = 'notice' "+
+		"and payload->>'kind' = '"+kind+"' and issue like $1 order by id", "LEGION-20%")
+}
+
+// A task whose steps passed holds no completion, so its own pull request's event moves and tells
+// nothing, wherever its head goes: a synchronize to another head tells the architect no
+// pull-request-missing, and a reopen at the passed head, or a merge there into another issue's
+// branch, tells no phase-finished again and leaves the task passed. On main the engine raised the
+// core's pull_request event only where TaskScope.at reads implementing, and it reads a passed task
+// as done (record.PhaseAt). The workflow core now raises it in every phase and judges a passed task
+// itself (State's stepsPassed guard in pullRequestEvent).
+func TestAPassedTasksOwnPullRequestMovesAndTellsNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kind string
+		fact intake.Fact
+	}{
+		{"a synchronize to another head", "pull-request-missing", intake.PullRequestSynchronized{Repo: waitRepo, Number: 45,
+			Branch: claim.IssueBranch(waitChild), Base: "main", Before: "head-b", HeadSHA: "head-b2", UpdatedAt: waitMergedAt}},
+		{"a reopen at the passed head", "phase-finished", intake.PullRequestOpened{Repo: waitRepo, Number: 45, Branch: claim.IssueBranch(waitChild),
+			Base: "main", HeadSHA: "head-b", UpdatedAt: waitMergedAt.Add(time.Minute), Reopened: true}},
+		{"a merge at the passed head into another issue's branch", "phase-finished", intake.PullRequestMerged{Repo: waitRepo, Number: 45,
+			MergeSHA: "6666666666666666666666666666666666666666", HeadSHA: "head-b", Base: claim.IssueBranch(waitRoot), MergedAt: waitMergedAt.Add(time.Minute)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := passedB(t)
+			before := waitTreeNotices(t, rig, tc.kind)
+			if result := rig.fact(tc.fact); result.Refusal != nil {
+				t.Fatalf("%s was refused: %+v", tc.name, result.Refusal)
+			}
+			assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
+			if after := waitTreeNotices(t, rig, tc.kind); len(after) != len(before) {
+				t.Fatalf("%s of passed task b's own pull request told the architect %s:\n%s", tc.name, tc.kind,
+					strings.Join(after[len(before):], "\n"))
+			}
+		})
+	}
 }
 
 // The notice names the topic of the implementer to tell: the claim that works the implementer's

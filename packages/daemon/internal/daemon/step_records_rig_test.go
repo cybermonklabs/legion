@@ -786,8 +786,8 @@ func (r *stepRecordsRig) approve(reviewer *stepClaimant, number int) {
 
 // approveAt is reviewer, the walk's reviewer, approving pull request number at head with a review
 // of its own, submitted through the daemon as its submit_review does (daemon.submitReview): the
-// daemon posts it as the review App and records it under the reviewer's claim (workflow's
-// byReviewer). It ends the round with no completion, where a person's approval waits for one. The
+// daemon posts it as the review App and records it under the reviewer's claim (the workflow core's
+// reviewOn). It ends the round with no completion, where a person's approval waits for one. The
 // daemon posts at the head its record holds for the pull request, which must be head.
 func (r *stepRecordsRig) approveAt(reviewer *stepClaimant, number int, head string) {
 	r.t.Helper()

@@ -113,11 +113,11 @@ func (g *codecGen) pullRequest() workflow.PullRequest {
 		NullMergeableReads: g.num(), NullMergeableSince: core.Time(g.num()), StateReadAt: core.Time(g.num()),
 		EvidenceReadAt: core.Time(g.num()), ConflictRead: g.text(), ConflictingHead: g.text(),
 		Decision: g.reviewDecision(), Base: g.text(), SeenAt: core.Time(g.num()), SeenID: g.num(), Approval: g.approval(),
-		ResetWhy: g.text(), MergerTold: g.text()}
+		ResetWhy: g.text(), MergerTold: g.text(), CommentReviews: g.flag()}
 }
 
 func (g *codecGen) approval() workflow.Approval {
-	return workflow.Approval{Yes: g.flag()}
+	return workflow.Approval{Yes: g.flag(), Head: g.text()}
 }
 
 func (g *codecGen) mergeForward() workflow.MergeForward {
@@ -187,7 +187,7 @@ func (g *codecGen) lineStep() workflow.LineStep {
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
 		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
-		BeforeWait: g.flag(), RaisedAt: core.Time(g.num())}
+		BeforeWait: g.flag(), RaisedAt: core.Time(g.num()), PullRequest: g.num()}
 }
 
 func (g *codecGen) row() workflow.Row {
@@ -236,7 +236,7 @@ func (g *codecGen) workPoint() workflow.WorkPoint {
 	return workflow.WorkPoint{Kind: g.text(), Subject: g.text(), Episode: g.num()}
 }
 
-// pullRequestEvent leaves Own zero: the copy's wire carries no Own (INFRA-6532 S1).
+// pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest, Tells, Cause, Review and NewWork.
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag(), Cause: g.text(),
 		Review: g.review(), NewWork: g.flag()}
@@ -270,7 +270,8 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
+		Bind: workflow.ApprovalBinding{Task: g.text(), Head: g.text(), Entry: g.num(), PullRequest: g.num()}}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {

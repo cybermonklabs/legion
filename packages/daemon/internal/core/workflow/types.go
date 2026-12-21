@@ -153,6 +153,11 @@ type PullRequest struct {
 	// runs again are told. MergerTold is the merger's mark, `<status>@<head>` (A8).
 	ResetWhy   string
 	MergerTold string
+	// CommentReviews is the project's `review_on_github: comment` (the engine's
+	// Config.CommentReviews), which the loader gives every pull request: no review of the review
+	// App decides its round, so a round stuck on it names the reviewer's verdict at its completion
+	// as what ends it (undecidedWords, setAsideWords, personApprovalUnreadWords).
+	CommentReviews bool
 }
 
 type Task struct {
@@ -196,10 +201,13 @@ type Task struct {
 	// read:<task>, the digest of the inputs that read compared
 	// (record.StoredPlan.ReadInputs: the join's inputs and the heads at which its inputs were
 	// attested), and a read stands only while that digest names the inputs the task needs now
-	// (record.StoredPlan.ReadStands). The record keeps only the digest, so the loader reads it back:
-	// where the record's read:<task> is the digest of the task's ReadInputs at load, it sets these to
-	// those inputs and ReadComparedKnown; otherwise to none and not known. The core compares them
-	// with the inputs the task needs at each point of the step (readStands).
+	// (record.StoredPlan.ReadStands); beside it, read:<task>.compared holds those inputs themselves.
+	// The loader sets these to them and ReadComparedKnown wherever their digest is the read's
+	// (record.ReadCompared), whatever the inputs at load; for a digest-only read, to the inputs its
+	// answer found where their digest is the read's, else only where the digest is of the task's
+	// ReadInputs at load; otherwise to none and not known. The core compares them with the inputs the
+	// task needs at each point of the step (readStands), a pass of the settle that moved one of those
+	// inputs among them.
 	ReadCompared []Input
 	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
 	ReadComparedKnown bool
@@ -238,6 +246,8 @@ type Run struct {
 	// A person's review submitted more than ten seconds before it is of an earlier run (R27, "A
 	// review of an earlier run").
 	RaisedAt core.Time
+	// PullRequest is the number the run names, or zero when it names no pull request.
+	PullRequest int64
 }
 
 type Row struct {
@@ -440,15 +450,16 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 
 const EventPullRequest EventKind = "pull_request"
 
-// PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
-// handler's write of the record. It names no Own: the core derives whether the pull request is the
-// task's own from State.PullRequest (ownPullRequest). S3 widens it to "a pull request of task T
-// changed as the round reads it": Cause names the fact ("" for the implementing gate's own event;
-// CauseReview carries Review; any other word is a change of the pull request the event carries,
-// which names the notice it causes). NewWork (INFRA-3570 spec v117, R13; the owner's answer to D7):
-// the head the event carries holds a new commit that is no merge of main (a rebase and a force-push
-// with new commits are such commits); a merge commit with main among its parents is a merge of main,
-// extra edits included, and the engine reads which from the commits' parents, with no comparison.
+// PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
+// applied after its handler's write of the record. Whether the pull request is the task's own is
+// the core's judgement, from State.PullRequest (State.OwnsPullRequest). S3 widens it to "a pull
+// request of task T changed as the round reads it": Cause names the fact ("" for the implementing
+// gate's own event; CauseReview carries Review; any other word is a change of the pull request the
+// event carries, which names the notice it causes). NewWork (INFRA-3570 spec v117, R13; the owner's
+// answer to D7): the head the event carries holds a new commit that is no merge of main (a rebase and
+// a force-push with new commits are such commits); a merge commit with main among its parents is a
+// merge of main, extra edits included, and the engine reads which from the commits' parents, with no
+// comparison.
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
@@ -506,24 +517,20 @@ const (
 // EffectJudgeClose has the close of the issue judged again; it carries no payload.
 const EffectJudgeClose EffectKind = "judge_close"
 
-// EffectRound asks for the obligation of a review round the reviewer's completion left moving
-// nothing, where the round does not wait on GitHub's merge state (openRound): Owe names the
-// reviewer's claim, the task, its place and phase and the run's entry, and Message.Body is what the
-// obligation's work point tells the reviewer later. It sends nothing at once: the composed route
-// opens the obligation on it (kind round, subject <issue>/<task>/reviewer/round, episode the
-// effect's id, which the core keeps as Task.Round) and closes it on the reviewer's next report of
-// that task. The core moots it (EffectMoot, kind round, NoLongerWanted) when the round comes to wait
-// on GitHub or a decision at the head moves the task out of its round (INFRA-6532 spec R7, revised
-// 2026-12-19); the architect is told at its deadline only where nothing ended it first.
-const EffectRound EffectKind = "round"
-
 const EffectReadMergeState EffectKind = "read_merge_state"
+const EffectBindApproval EffectKind = "bind_approval"
 
-// The causes of a widened pull_request event the round reads by name (S3): a review event and a
-// merge-state read. Any other cause is a change of the pull request.
+// The causes of a widened pull_request event the round reads by name (S3): a review event, a
+// merge-state read, a failed merge-state read, a change of the draft flag alone and a push to the
+// branch. Only the review round reads the last four: where no round stands they change nothing, so
+// at implementing none is the gate's event (roundEvent, roundOnly). Any other cause is a change of
+// the pull request, which names the notice it causes.
 const (
-	CauseReview     = "review"
-	CauseMergeState = "merge_state"
+	CauseReview           = "review"
+	CauseMergeState       = "merge_state"
+	CauseMergeStateUnread = "merge_state_unread"
+	CauseDraft            = "draft"
+	CausePush             = "push"
 )
 
 // HeadChecksConcluded is the head checks' word for checks that concluded (S3: a confirmed conflict
@@ -565,6 +572,15 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Bind    ApprovalBinding
+}
+
+// ApprovalBinding identifies the pull request and review entry that let a task move on.
+type ApprovalBinding struct {
+	Task        string
+	Head        string
+	Entry       int64
+	PullRequest int64
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -660,8 +676,8 @@ type Refusal struct {
 // (agent_wait.go). Outcomes and withdrawals come from the shared leaf.
 const ObligationStep = "step"
 
-// OpenedKinds is every obligation kind this core opens: the step obligation of an owed task and the
-// start obligation of a busy agent's held start. The composed step holds each until the core closes
-// or withdraws it, so each needs a production event that ends it (the adapter's closing-event check,
-// corerun/workflowcore TestEveryKindTheCoreOpensHasAProductionCloser).
-var OpenedKinds = []string{ObligationStep, "start"}
+// ObligationRound is the table kind for an unanswered review round.
+const ObligationRound = "round"
+
+// OpenedKinds lists the kinds the workflow core can open. Each must have a production closer.
+var OpenedKinds = []string{ObligationStep, "start", ObligationRound}

@@ -618,9 +618,8 @@ func (g *wfGen) event() daemon.WorkflowEvent {
 
 // pullRequest is a pull request event of a task of is: most often at the commit its implementer's
 // held completion reports, so that it moves the task on, else at another head, open, merged or
-// closed, of the issue's own or not (another number). The workflow core's Lean copy derives Own from
-// is.PullRequest by Repo and Number (INFRA-6532 S1); the Go core still reads the event's Own, set to
-// that derivation.
+// closed, of the issue's own or not (another number). The core derives whether it is the task's own
+// from is.PullRequest, by Repo and Number (State.OwnsPullRequest).
 func (g *wfGen) pullRequest(is workflow.State) workflow.Event {
 	r := g.r
 	task := is.Tasks[r.IntN(len(is.Tasks))].ID

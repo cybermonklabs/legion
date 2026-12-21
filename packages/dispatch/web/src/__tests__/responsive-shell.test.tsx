@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
 import type { Agent, IssueDetails, UserAgentState } from "../api/types";
@@ -25,6 +25,7 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
+import { ISSUE_PAGE_DRAWN_ATTRIBUTE } from "../features/issue-page/issue-page-drawn";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
@@ -222,10 +223,19 @@ function renderShellAt(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[at]}>
         <AuthGate />
+        <Steer />
       </MemoryRouter>
     </QueryClientProvider>
   );
   return queryClient;
+}
+
+/** The router's own navigation, for a row that moves the shell to another address as a link
+ *  followed does. */
+const steer: { navigate?: NavigateFunction } = {};
+function Steer(): null {
+  steer.navigate = useNavigate();
+  return null;
 }
 
 afterEach(() => {
@@ -531,7 +541,9 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   });
   try {
     await screen.findByText("Loading issue…");
-    expect(reads, "the issue read was not held").toBeGreaterThan(0);
+    // The query starts its read when its observer subscribes, which can come after the commit
+    // that draws the loading line, so the row waits for the read rather than reading the count.
+    await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
     expect(screen.queryByTestId("issue-column")).toBeNull();
     const drawer = screen.getByTestId("desktop-margin-shell");
     expect(drawer).toHaveAttribute("hidden");
@@ -560,5 +572,36 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     client.clear();
     collaborators.mockRestore();
     for (const read of outlineReads) read.mockRestore();
+  }
+});
+
+// The new issue page marks the document element (`issue-page-drawn.ts`) for the rules of
+// `styles.css` that reach past the page's own element. The row checks that the mark is on while the
+// page stands at its loading line, stays on through a move from one issue to another, and is taken
+// away by a move to a page that is not the issue's. The issue read is held throughout.
+test("the new issue page marks the document element while it is drawn, from one issue to another, and leaving it takes the mark away", async () => {
+  const held = Promise.withResolvers<IssueDetails>();
+  renderShellAt(1440, 0, 0, [], "/issues/CORE-1?issue_page=new", () => held.promise);
+  const root = document.documentElement;
+  try {
+    await screen.findByText("Loading issue…");
+    expect(document.querySelector("[data-issue-page]")).not.toBeNull();
+    expect(root.hasAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE)).toBe(true);
+
+    await act(async () => steer.navigate?.("/issues/CORE-2?issue_page=new"));
+    await screen.findByText("Loading issue…");
+    expect(document.querySelector("[data-issue-page]")).not.toBeNull();
+    expect(root.hasAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE)).toBe(true);
+
+    await act(async () => steer.navigate?.("/no-such-page"));
+    await screen.findByText("Page not found");
+    expect(document.querySelector("[data-issue-page]")).toBeNull();
+    expect(root.hasAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE)).toBe(false);
+  } finally {
+    // The page is taken down before the held reads are answered, so an answer draws no slot that
+    // reads more, and none of them is still out when the row ends.
+    cleanup();
+    await act(async () => held.resolve(issue));
+    root.removeAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE);
   }
 });

@@ -48,7 +48,7 @@ type permissionKey struct{ repository, login string }
 // the type `User`: an account of another type is an App, whose tokens agents can hold.
 //
 // GitHub is not asked about the review App's own reviews, which decide by the daemon's record of
-// submitting them (workflow's DecidesRound), nor about a review on a pull request the
+// submitting them (the workflow core's reviewOn), nor about a review on a pull request the
 // daemon does not record, which the workflow drops; both are answered false. An account answered
 // no write access stands so for reviewPermissionTTL; write access is never kept
 // (reviewPermissionTTL's comment).
@@ -188,7 +188,7 @@ const tokenRefusedWait = 5 * time.Second
 // reason is returned as is.
 func (w *workflowRuntime) reviewAppClient(ctx context.Context, repository ghrepo.Repository) (githubrest.Client, appauth.Lease, ghrepo.Repository, error) {
 	serving := w.repositories.serving(repository)
-	lease, err := w.tokens.Token(ctx, appauth.Review, serving.Owner(), []string{serving.Name()})
+	lease, err := w.tokens.Token(ctx, appauth.Review, serving.Owner())
 	if err != nil {
 		if appauth.Pending(err) {
 			return githubrest.Client{}, appauth.Lease{}, serving, &intake.RetryLater{After: time.Minute,

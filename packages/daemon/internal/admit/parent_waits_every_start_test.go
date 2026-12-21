@@ -197,7 +197,7 @@ func pwReviewed(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // pwReview is a review of head-42 submitted by a maintainer with write access to the repository,
-// delivered by its webhook: a review that decides the round (workflow's DecidesRound).
+// delivered by its webhook: a review that decides the round (the workflow core's reviewOn).
 func pwReview(state, body string) intake.PullRequestReview {
 	return intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, SubmittedAt: fixedNow.Add(-time.Minute), State: state,
 		CommitID: "head-42", HeadSHA: "head-42", Author: "a-maintainer", AuthorCanWrite: true, Body: body}

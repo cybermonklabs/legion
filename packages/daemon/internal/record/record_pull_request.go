@@ -152,7 +152,11 @@ type PullRequest struct {
 	// the jsonb of pull_requests.review_decision (migration 20261204192929), and a new generation
 	// clears it (Store.ClearGeneration), as it clears the reviewer's decision.
 	ReviewDecision *ReviewDecision
-	State          PullRequestState
+	// Approval is the approval of this pull request as the task's own, which the workflow core
+	// writes (record.Approval; INFRA-3570 S3), nil for none. The core alone writes it, through
+	// Store.SetPullRequestReview; a fact handler's PutPullRequest writes it back as it read it.
+	Approval *Approval
+	State    PullRequestState
 	// Mergeability is GitHub's lazily computed verdict for whether this head can be merged into
 	// its base branch without a conflict, as the daemon's own read of
 	// GitHub's /pulls/{number} last found it (daemon.readIssuePullRequest), decoding GitHub's
@@ -329,11 +333,8 @@ type PullRequest struct {
 	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
 	// and recording a read or its answer never changes the ask.
 	//
-	// Who writes it: Engine.readForwardMerge, after a synchronize or changed-head reopen in
-	// merging, which replaces the observation with a new identity even at a previously observed
-	// head; and Engine.forwardMergeComputed, which records its answer and frozen Clean verdict
-	// once, only while its generation, task, repository, number, base, head and identity still
-	// match and the issue still stands in merging in a tree that does not linger.
+	// A daemon from before the approval cutover could queue one of these reads with the observation
+	// on the pull request. The executor lets such queued rows finish; no current writer queues them.
 	// What clears it: any transition into implementing (dropMergeForward), a move into
 	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
 	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.

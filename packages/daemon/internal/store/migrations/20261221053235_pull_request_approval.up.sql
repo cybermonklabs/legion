@@ -1,0 +1,47 @@
+-- 20261221053235_pull_request_approval.up.sql — the workflow core's approval and a task's reruns.
+--
+-- The approval column is null on existing rows. A prior review can supply approval only
+-- when it recorded an approval at the head from which a forward merge started.
+--
+-- Way back, with every daemon sharing this database stopped: the preceding release reads
+-- neither column and cannot end a round obligation. Retire round points and table entries
+-- before the way back that drops the obligation tables (20261217084904).
+-- If rounds are the last members of an outage, queue its end on its original issue.
+-- Keep pending joins: Dispatch must open the item before it accepts the end.
+--
+-- begin;
+-- alter table if exists pull_requests drop column if exists approval;
+-- alter table if exists plan_tasks drop column if exists reruns;
+-- delete from outbox where kind = 'core_point'
+--   and payload @> '{"core":"workflow","obligation":{"kind":"round"}}';
+-- delete from core_live_obligations where core = 'workflow' and kind = 'round';
+-- with round_only_outages as (
+--   select t.core, t.project, (t.state->'Table'->>'Outage')::bigint as item
+--   from core_obligation_tables t
+--   where t.core = 'workflow' and (t.state->'Table'->>'Outage')::bigint > 0
+--     and (select bool_and(e->'ID'->>'Kind' is not distinct from 'round')
+--       from jsonb_array_elements(nullif(t.state->'Table'->'Entries', 'null'::jsonb)) e
+--       where e->'Outage' = t.state->'Table'->'Outage')
+-- ), ended as (
+--   update core_obligation_tables t set state = jsonb_set(jsonb_set(t.state, '{Table,Outage}', '0'),
+--     '{Table,LastEffect}', to_jsonb((t.state->'Table'->>'LastEffect')::bigint + 1))
+--   from round_only_outages o where t.core = o.core and t.project = o.project
+--   returning t.core, t.project, o.item, (t.state->'Table'->>'LastEffect')::bigint as effect
+-- )
+-- insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+-- select 'core_outage', (select issue from core_outage_origins o
+--   where o.core = e.core and o.project = e.project and o.item = e.item),
+--   jsonb_build_object('project', e.project, 'action', 'end', 'item', e.item, 'effect', e.effect), 0, now(), ''
+-- from ended e;
+-- update core_obligation_tables t set state = jsonb_set(t.state, '{Table,Entries}', coalesce((
+--   select jsonb_agg(entry order by ord) from jsonb_array_elements(t.state->'Table'->'Entries')
+--     with ordinality as e(entry, ord) where entry->'ID'->>'Kind' is distinct from 'round'), 'null'::jsonb))
+--   where t.core = 'workflow' and t.state @> '{"Table":{"Entries":[{"ID":{"Kind":"round"}}]}}';
+-- update core_obligation_tables t set state = jsonb_set(t.state, '{Table,Highest}', coalesce((
+--   select jsonb_agg(highest order by ord) from jsonb_array_elements(t.state->'Table'->'Highest')
+--     with ordinality as h(highest, ord) where highest->>'Kind' is distinct from 'round'), 'null'::jsonb))
+--   where t.core = 'workflow' and t.state @> '{"Table":{"Highest":[{"Kind":"round"}]}}';
+-- delete from schema_version where version = 20261221053235;
+-- commit;
+alter table pull_requests add column approval jsonb;
+alter table plan_tasks add column reruns bigint[] not null default '{}';

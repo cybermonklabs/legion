@@ -12,6 +12,7 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -19,6 +20,7 @@ import (
 // it: an apply in the transaction they hold open (corerun.Runner.ApplyIn).
 type EventsRunner interface {
 	ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
+	StateIn(ctx context.Context, tx pgx.Tx, subject string, e composed.WorkflowEvent) (composed.WorkflowState, error)
 }
 
 // Events is the workflow core's runner as the engine reaches it (the engine's CoreEvents): each
@@ -35,22 +37,122 @@ func NewEvents(runner EventsRunner, c Core) Events {
 	return Events{runner: runner, core: c}
 }
 
-// PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
-// it, opened, reopened or moved, wherever task stands; the core alone judges where it stands and
-// whether pr is the task's own pull request. tells says that a head other than the commit of the
-// implementer's held completion is told to the architect. at is GitHub's clock of the fact that
-// observed pr, the event's source time.
-func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error {
+// PullRequest applies the core's pull_request event under key to issue: the pull request the record
+// holds under pr's repository and number, which the handler wrote before it raised the event,
+// opened, reopened, moved, merged or closed, wherever task stands; the core alone judges where it
+// stands and whether that pull request is the task's own. The event carries the stored row, as the
+// record names its repository, and not the handler's own record, so the state and merge base the
+// core reads are the record's even where the handler's write changed nothing (a write onto a merged
+// row writes nothing: record.PutPullRequest), and the loader reads the same row as the task's own.
+// A pull request the record does not hold is an error. tells says that a head other than the
+// commit of the implementer's held completion is told to the architect.
+// before is the head the record held before the handler's write. The core loads the state at
+// that head so it can see the move. at is the observation's source time, not its delivery time.
+func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	read := e.core.pullRequestOf(stood, pr)
+	stored, err := e.core.storedPullRequest(ctx, tx, pr)
+	if err != nil {
+		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
+	}
+	read := e.core.pullRequestOf(stood, stored)
+	if before != "" && before != stored.HeadSHA {
+		ctx = context.WithValue(ctx, priorHeadKey{}, before)
+	}
+	if cause == workflow.CauseDeferredReviewExpired && !pr.Linked {
+		ctx = context.WithValue(ctx, reviewRoundPullKey{}, &stored)
+	}
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
-		Tells: tells}))); err != nil {
+		Tells: tells, Cause: cause, NewWork: newWork}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
 	return nil
+}
+
+// storedPullRequest is the row the record holds for pr, read in the order a read keyed by a
+// repository takes (ghrepo.Under): under pr's repository, then under the other name of the
+// configured rename that names it. A pull request the record holds under neither is an error.
+func (c Core) storedPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (record.PullRequest, error) {
+	stored, err := ghrepo.Under(c.flow.RepositoryRenames(), pr.Repo, func(name string) (*record.PullRequest, error) {
+		return c.store.PullRequestRowByNumber(ctx, tx, name, pr.Number)
+	})
+	if err != nil {
+		return record.PullRequest{}, err
+	}
+	if stored == nil {
+		return record.PullRequest{}, fmt.Errorf("the record holds no pull request %s#%d", pr.Repo, pr.Number)
+	}
+	return *stored, nil
+}
+
+// priorHeadKey carries, for the one pull_request event Events.PullRequest applies, the head the
+// record held for the event's pull request before the engine's fact moved it (Load reads the state's
+// own pull request at it).
+type priorHeadKey struct{}
+
+// priorHead is the head ctx carries for the pull_request event it applies (priorHeadKey), false for
+// none.
+func priorHead(ctx context.Context) (string, bool) {
+	head, ok := ctx.Value(priorHeadKey{}).(string)
+	return head, ok
+}
+
+// reviewRoundPullKey carries the non-linked pull request observed by a review or an expired
+// review read. It can supply the round's own pull request when the task's run names none.
+type reviewRoundPullKey struct{}
+
+// Review applies the core's widened pull_request event of a review of pr under key to issue (cause
+// review, INFRA-3570 S3): review is the review as the engine decoded it, task the task of the
+// scope pr is read on. The event carries the row the record holds for pr (storedPullRequest), as
+// PullRequest's does. The core alone judges who decides, of which run, and what (LEGION's Q5). Its
+// source time is the engine's clock (Engine.Now); the review's own submission time rides in review.
+func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, review workflow.Review) error {
+	stood, err := e.core.issue(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	stored, err := e.core.storedPullRequest(ctx, tx, pr)
+	if err != nil {
+		return fmt.Errorf("apply the review %d of %s#%d to %s: %w", review.ID, pr.Repo, pr.Number, issue, err)
+	}
+	if !pr.Linked {
+		ctx = context.WithValue(ctx, reviewRoundPullKey{}, &stored)
+	}
+	event := workflow.PullRequestEvent{Task: task, PullRequest: e.core.pullRequestOf(stood, stored), Cause: workflow.CauseReview, Review: review}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(e.core.flow.Now()), event))); err != nil {
+		return fmt.Errorf("apply the review %d of %s#%d to %s: %w", review.ID, pr.Repo, pr.Number, issue, err)
+	}
+	return nil
+}
+
+// StuckReason is the workflow core's reason the review round of task of issue stands stuck, on the
+// state the record holds now at the engine's clock (workflow.StuckReason), "" for none: the state as
+// an apply would load it, with the runner's kept effects (corerun.Runner.StateIn), and the task's own
+// pull request and its links among it, as a pull-request event of task loads them (subjectOf). It
+// applies no event and writes nothing.
+func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error) {
+	project, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.Event{}))
+	if err != nil {
+		return "", err
+	}
+	if len(project.Issues) != 1 {
+		return "", fmt.Errorf("read why the round of task %s of %s is stuck: the state holds %d issues, want 1", task, issue, len(project.Issues))
+	}
+	s := project.Issues[0]
+	stood, err := e.core.issue(ctx, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return "", err
+	}
+	if err := e.core.subjectOf(ctx, tx, stood, stored, task, nil, &s); err != nil {
+		return "", err
+	}
+	return workflow.StuckReason(s, task, TimeOf(e.core.flow.Now())), nil
 }
 
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's

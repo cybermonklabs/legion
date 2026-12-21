@@ -382,9 +382,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// The run and the phase entry this completion is of are what the claim serves, or, for a claim
-	// that has retired no run and holds the issue's own current task unconfirmed, that task's
-	// (claimServes), at the phase the task stands at, for the role of the run the claim works
-	// (role). For a merger's completion in verifying, that task may also be the merging task of
+	// that has retired no run and holds the issue's own current task unconfirmed, that task's.
+	// claimServes reads the claim's work phase, which can be a rerun while its task stays at its
+	// merge. For a merger's completion in verifying, that task may also be the merging task of
 	// the entry the merger's run stands on, whose merge moved the task on before the completion
 	// came, so the function reads the entry of the completing role's run (roleEntry). The owed
 	// route reads the same function (owedBy), so it never tells a claim it owes a completion of a
@@ -545,7 +545,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	githubUnread := false
 	if works {
 		var goesOn bool
-		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, entry, role); !goesOn {
+		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
 		}
 		// A completion the route could not read GitHub for says so on its fact
@@ -770,20 +770,24 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 // it, and the session the handoff record is written under, the implementer's pull-request check
 // and the idempotency key, whose run is the issue's generation, are untouched.
 func (p completionPosition) claimServes(c supervise.Claim, role claim.Role, runEntry int64) (serving uint64, entry int64, notCurrent string) {
-	issue, at := p.issue, p.phase
+	issue, at := p.issue, p.workPhase()
 	if held := c.Pending; c.ServingGeneration == 0 && held != nil && held.ConfirmedAt.IsZero() && held.DeliveredAt.IsZero() &&
 		supervise.HoldsTaskOf(held, issue.Generation, at) && at == phase.Step {
-		step, found := record.StepOfPlace(p.steps, p.at)
+		place := p.at
+		if p.rerun {
+			place = p.run.Ref.Place().TaskPlace()
+		}
+		step, found := record.StepOfPlace(p.steps, place)
 		if !found {
 			return 0, 0, fmt.Sprintf("the task this claim holds (%s) is the step phase's, and task %q of %s has no step at its current place",
 				held.ID, p.task, issue.Key)
 		}
 		if claim.Role(step.Role) != role {
 			return 0, 0, fmt.Sprintf("the task this claim holds (%s) is the step phase's, and step %d of task %q of %s is the %s's, not this claim's %s",
-				held.ID, p.at.Position, p.task, issue.Key, step.Role, role)
+				held.ID, place.Position, p.task, issue.Key, step.Role, role)
 		}
 	}
-	serving, entry = c.ServingAt(issue.Generation, at, role)
+	serving, entry = p.servingWork(c, role)
 	if serving == 0 {
 		if role == claim.RoleMerger && at == phase.Verifying {
 			// With the first ServingAt answering 0, a nonzero answer here can only be its
@@ -943,7 +947,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	// installation covering the repository is the owner it moved to's. The log line above and the
 	// fact applied below go on naming issue.GitHubRepo, the name the record is held under.
 	repository := s.serving(recordedRepo)
-	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner(), []string{repository.Name()})
+	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
 		return goesOnUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
 	}

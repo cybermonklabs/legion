@@ -21,10 +21,13 @@ import { stubProjectNames, stubSpecs } from "../configurations";
 import { sourceFiles } from "../source-files";
 
 type StackChoice = "real" | "stub";
-type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
+export type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
 
 /** Read the stack choice and its text from the spec's opening JSDoc, or explain its fault. */
-function stackDeclaration(file: string, source: string): StackDeclaration | { fault: string } {
+export function stackDeclaration(
+  file: string,
+  source: string
+): StackDeclaration | { readonly fault: string } {
   const header = /^\/\*\*([\s\S]*?)\*\//.exec(source);
   if (header === null) {
     return { fault: "Start the file with a /** JSDoc comment at the first byte." };
