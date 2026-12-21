@@ -540,11 +540,11 @@ go_test_part(
         anchored(DISPATCH_PLAN_DAEMON),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    data = ["//packages/daemon/internal/api:rig_binary"],
+    data = ["//packages/daemon:dispatch_plan_api_test_binary"],
     deadline = 480,
     env = dict(
         _API_ENV,
-        LEGION_TEST_PLAN_DAEMON_BINARY = "$(rootpath //packages/daemon/internal/api:rig_binary)",
+        LEGION_TEST_PLAN_DAEMON_BINARY = "$(rootpath //packages/daemon:dispatch_plan_api_test_binary)/api.test",
     ),
     shared = True,
     tags = [

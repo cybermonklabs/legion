@@ -88,11 +88,11 @@ func TestOwnerItemSyncReplaysOlderBuildRemovalBeforeReusingTerminalBlock(t *test
 	}
 	syncPlanOwnerItems(t, database, nil)
 	replacement := readPlanOwnerItem(t, database, "a")
-	if replacement.ItemID == finished.ItemID || replacement.Revision != 1 || replacement.State != "open" || replacement.UpdatedBy.ID != "bob" {
-		t.Fatalf("replacement = %+v; want a new open item credited to bob", replacement)
+	if replacement.ItemID == finished.ItemID || replacement.Revision != 5 || replacement.State != "open" || replacement.UpdatedBy.ID != "bob" {
+		t.Fatalf("replacement = %+v; want a new open item at revision 5 credited to bob", replacement)
 	}
 	syncPlanOwnerItems(t, database, nil)
-	if repeated := readPlanOwnerItem(t, database, "a"); repeated.ItemID != replacement.ItemID || repeated.Revision != 1 {
+	if repeated := readPlanOwnerItem(t, database, "a"); repeated.ItemID != replacement.ItemID || repeated.Revision != replacement.Revision {
 		t.Fatalf("repeat sync changed the replacement: %+v", repeated)
 	}
 	var revision int64

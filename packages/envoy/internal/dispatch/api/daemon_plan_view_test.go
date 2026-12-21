@@ -39,8 +39,8 @@ func planViewD(issue string, needs ...string) string {
 	return ":::plan_task{#d needs=\"" + strings.Join(needs, " ") + "\" steps=\"implementer reviewer\"}\nBuild D.\n:::\n"
 }
 
-// Serial: enabling staged block creation changes the process-wide document schema's write rules.
 func TestDaemonPlanViewProjectsEveryDocumentRead(t *testing.T) {
+	// Not parallel: pmdoc.CreateStagedForTest changes the process-wide document schema.
 	defer pmdoc.CreateStagedForTest()()
 	rig := newBrokerTokenRig(t)
 	project := seedProject(t, rig, brokerTestProject, "Plan view")
@@ -229,8 +229,8 @@ func checkProjectedPlanSpans(t *testing.T, markdown string, blocks []model.Artif
 	}
 }
 
-// Serial: enabling staged block creation changes the process-wide document schema's write rules.
 func TestDaemonRegistersProjectedDispatchPlan(t *testing.T) {
+	// Not parallel: pmdoc.CreateStagedForTest changes the process-wide document schema.
 	binary := os.Getenv("LEGION_TEST_PLAN_DAEMON_BINARY")
 	if binary == "" {
 		t.Skip("set LEGION_TEST_PLAN_DAEMON_BINARY to the compiled daemon API test")

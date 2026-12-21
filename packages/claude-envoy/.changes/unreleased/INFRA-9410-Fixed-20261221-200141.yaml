@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Codex can run `dispatch items` and `dispatch plan-update` through its Dispatch tool as the calling session.
+time: 2026-12-21T20:01:41Z
+custom:
+  Issue: INFRA-9410

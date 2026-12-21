@@ -325,8 +325,8 @@ const JOB_RESULT_REASON =
   "it records a CI job result outside the calling session; omit --project to record an issue check result as this session"
 
 /**
- * Every subcommand of the bundled `dispatch.js`, classed under the three host-boundary rules. The
- * tool runs a subcommand only when it is listed here with all three rules `null` (so an unknown or
+ * Every subcommand of the bundled `dispatch.js`, classed under the four host-boundary rules. The
+ * tool runs a subcommand only when it is listed here with all four rules `null` (so an unknown or
  * newly added subcommand is refused by default). `tests/codex-dispatch-tool.test.ts` holds this
  * table to every subcommand `dispatch.js --help` lists.
  */
@@ -380,6 +380,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "issue blocker remove": SESSION_COMMAND,
   "issue-update": SESSION_COMMAND,
   issues: SESSION_COMMAND,
+  items: SESSION_COMMAND,
   lens: SESSION_COMMAND,
   lenses: SESSION_COMMAND,
   limits: SESSION_COMMAND,
@@ -397,6 +398,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "next-issue": SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
   "plan-approve": SESSION_COMMAND,
+  "plan-update": SESSION_COMMAND,
   plans: SESSION_COMMAND,
   pointer: SESSION_COMMAND,
   "premortem-convert": SESSION_COMMAND,

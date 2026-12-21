@@ -24,6 +24,13 @@ rig_binaries(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
+rig_binaries(
+    name = "dispatch_plan_api_test_binary",
+    testonly = True,
+    binaries = {"//packages/daemon/internal/api:rig_binary": "api.test"},
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
 rig_binaries_guard_test(name = "rig_binaries_guard_test")
 
 # Job test-x86_64: the worker image's image target. It runs the build that the step "Build and
