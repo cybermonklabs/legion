@@ -1,6 +1,7 @@
 /** @stack real facet counts come from the server; a reconcile error must arrive from the server
  *  mid-gesture; the title says it: the server narrows */
 import { CONTROL } from "../web/src/components/control-names";
+import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import { mintAgentToken } from "./api";
 import {
   FIXTURE_WINDOW as MEASURES_WINDOW,
@@ -14,6 +15,7 @@ import { control, listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { expectColumnFills } from "./layout-check";
 import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
 import { pressFinger } from "./touch";
 import { watchTableChunk } from "./traffic";
@@ -653,8 +655,7 @@ test("an unfetchable pull request shows on the freshness row by count", async ({
   await context.close();
 });
 
-// @pr: Live delivery: the Delivery page from nothing - the setup form saved against the GitHub App's own read, then the timeline it draws.
-test("an unconfigured Delivery page sets itself up from its form and then shows the timeline @pr", async ({
+test("an unconfigured Delivery page sets itself up from its form and then shows the timeline", async ({
   browser,
 }, testInfo) => {
   // The save proves the GitHub App can read the deploy repository (the installation with
@@ -893,6 +894,60 @@ test("the PR list box makes no unnamed Tab stop @firefox", async ({ browser }) =
 
     const stops = await walkTabStops(page, { bound: 400 });
     expectNoUnnamedScrollStop({ "Delivery PR list at 1280": stops });
+  } finally {
+    await context.close();
+  }
+});
+
+// From `xl` the Delivery section scrolls the page, and a float over its foot gives it end room
+// (`web/src/hooks/useFootInset.ts`), which a spacer draws after the section's last child's box.
+// The row gives the section 140px of room as the hook marks a scroller, scrolls it to its end and
+// reads the chart: it ends above that room, at four desktop sizes, two of them too short for the
+// header and the chart, where the section scrolls.
+// SLOW(>=2s): the seeded timeline painted at four sizes.
+test("end room in the Delivery section lies below its chart at the end of the section's scroll, at every desktop size", async ({
+  browser,
+}) => {
+  await seedDeliveryFixture();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const problems: string[] = [];
+    for (const size of [
+      { height: 720, width: 1280 },
+      { height: 800, width: 1280 },
+      { height: 1000, width: 1600 },
+      { height: 1080, width: 1920 },
+    ]) {
+      await page.setViewportSize(size);
+      await openTimeline(page);
+      const reading = await settledValue(`the chart's end and its room at ${size.width}px`, () =>
+        page.evaluate(
+          ({ mark, property, room }) => {
+            const chart = document.querySelector("[data-testid=delivery-chart]");
+            const section = chart?.closest("section");
+            if (chart == null || section == null) return null;
+            section.setAttribute(mark, "after");
+            section.style.setProperty(property, `${room}px`);
+            section.scrollTop = section.scrollHeight;
+            const bottom = Math.round(chart.getBoundingClientRect().bottom);
+            const roomTop = Math.round(section.getBoundingClientRect().bottom - room);
+            section.removeAttribute(mark);
+            section.style.removeProperty(property);
+            return { bottom, roomTop };
+          },
+          { mark: MARK_ATTRIBUTE, property: CLEARANCE_PROPERTY, room: 140 }
+        )
+      );
+      const at = `${size.width}x${size.height}`;
+      if (reading === null) problems.push(`${at}: no chart in a section`);
+      else if (reading.bottom > reading.roomTop + 1) {
+        problems.push(
+          `${at}: the chart ends at y ${reading.bottom}, in the room from y ${reading.roomTop}`
+        );
+      }
+    }
+    expect(problems).toEqual([]);
   } finally {
     await context.close();
   }
