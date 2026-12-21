@@ -944,11 +944,9 @@ def quality_kind(job, step):
             return "base"
         if action == "actions/setup-go":
             return "setup-go"
-        # The two lint steps that decide on a ready pull request.
+        # The lint step that decides on a ready pull request.
         if "check-biome-tree.sh" in command:
             return "biome"
-        if "shellcheck-changed.sh" in command:
-            return "shellcheck"
     return None
 
 
@@ -986,9 +984,9 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False, variables=
 class QualityReport(unittest.TestCase):
     REPORT = ["base", "setup-go", "restore", "setup-bun", "dependencies",
               "producer", "wait", "provenance", "upload"]
-    # The two lint steps, which run among the report's steps on a ready pull request alone, and
-    # alone of them fail the job.
-    LINT = ["biome", "shellcheck"]
+    # The lint step, which runs among the report's steps on a ready pull request alone, and alone of
+    # them fails the job. ShellCheck decides in the legs (//.github/scripts:shellcheck_tree).
+    LINT = ["biome"]
     READY = ["base", "setup-go", "restore", "setup-bun", "dependencies", *LINT,
              "producer", "wait", "provenance", "upload"]
 
@@ -1083,11 +1081,10 @@ class QualityReport(unittest.TestCase):
         self.assertNotIn(None, kinds, "a pr-title step after the text check that quality_kind does not name")
         return [kind for kind in kinds if walked_steps(document, case, "pr-title", failed={kind})[1]]
 
-    def test_the_lint_steps_alone_decide_after_the_text_check(self):
+    def test_the_lint_step_alone_decides_after_the_text_check(self):
         # Every pr-title step after the text check is the quality report's, which decides nothing,
-        # but Biome over the whole tree and ShellCheck over the changed shell files: on a ready pull
-        # request each fails the job, after a failed text check too, and a draft's run starts
-        # neither.
+        # but Biome over the whole tree: on a ready pull request it fails the job, after a failed
+        # text check too, and a draft's run does not start it.
         document = load(CI_TEXT)
         pull = next(case for case in CASES if case.name == "pull request")
         draft = next(case for case in CASES if case.name == "draft pull request")
@@ -1100,13 +1097,13 @@ class QualityReport(unittest.TestCase):
             broken = load(CI_TEXT)
             change(next(step for step in broken["jobs"]["pr-title"]["steps"] if quality_kind("pr-title", step) == kind))
             return broken
-        # The controls: Biome under continue-on-error decides nothing; ShellCheck without its draft
+        # The controls: Biome under continue-on-error decides nothing; Biome without its draft
         # clause decides a draft's run; Biome without !cancelled() skips after a failed text check.
         self.assertEqual(self.deciding(planted("biome", lambda step: step.update({"continue-on-error": True})), pull),
-                         ["shellcheck"])
-        undrafted = planted("shellcheck", lambda step: step.update(
+                         [])
+        undrafted = planted("biome", lambda step: step.update(
             {"if": step["if"].replace(" && !github.event.pull_request.draft", "")}))
-        self.assertEqual(self.deciding(undrafted, draft), ["shellcheck"])
+        self.assertEqual(self.deciding(undrafted, draft), ["biome"])
         uncancelled = planted("biome", lambda step: step.update({"if": step["if"].replace("!cancelled() && ", "")}))
         self.assertNotIn("biome", self.trace(uncancelled, pull, failed={"title"}))
 
