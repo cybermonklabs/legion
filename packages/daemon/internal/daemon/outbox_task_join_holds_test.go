@@ -129,7 +129,7 @@ func TestAJoinHoldsOnlyItsOwnTask(t *testing.T) {
 
 	failing.Store(false)
 	told := "architect: task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. " +
-		"Push that branch again, or move the issue to backlog."
+		"Push that branch again, or ask the project controller to move the issue to backlog."
 	for attempt := 1; attempt <= 2; attempt++ {
 		if err := rig.attemptAt(t, id, queued.Add(time.Duration(attempt)*time.Hour)); err == nil || !strings.Contains(err.Error(), "legion/LEGION-208.c") {
 			t.Fatalf("try %d of d's row while GitHub lacks c's branch answered %v, want a failure naming c's branch", attempt, err)
