@@ -109,31 +109,115 @@ type NATSRouteRTT struct {
 	OverMS float64   `json:"over_ms"`
 }
 
-// AdmissionRecord is what the launcher writes once the run's Job is admitted and its pod Ready, or
-// once its bound has passed: when it submitted it, the bound, and the Job's. WithinBound says the
-// pod was Ready within the bound of the submission.
+// AdmissionRecord is what the launcher writes once the run's Job is admitted and its pod Ready,
+// once Kueue has evicted its Workload, or once its bound has passed: when it submitted it, the
+// bound, how the launch ended (End: launchReady, launchEvicted or launchTimedOut), the Job's
+// compute class as read at that end, and the Job's. WithinBound says the pod was Ready within the
+// bound of the submission.
 type AdmissionRecord struct {
-	SubmittedAt time.Time      `json:"submitted_at"`
-	BoundS      float64        `json:"bound_s"`
-	ReadAt      time.Time      `json:"read_at"`
-	WithinBound bool           `json:"within_bound"`
-	Jobs        []JobAdmission `json:"jobs"`
+	SubmittedAt  time.Time           `json:"submitted_at"`
+	BoundS       float64             `json:"bound_s"`
+	ReadAt       time.Time           `json:"read_at"`
+	WithinBound  bool                `json:"within_bound"`
+	End          string              `json:"end"`
+	ComputeClass *LaunchComputeClass `json:"compute_class"`
+	Jobs         []JobAdmission      `json:"jobs"`
 }
+
+// The ways a launch ends: its pod Ready, its Workload evicted by Kueue before that, or neither
+// within the bound.
+const (
+	launchReady    = "ready"
+	launchEvicted  = "evicted"
+	launchTimedOut = "timed_out"
+)
 
 // JobAdmission is one Job's: its name and role, when the manager created it, when Kueue admitted
 // its Workload, and when its first pod was Ready, each null where it has not been, and that pod's
-// node with the node's zone, the compute class that made it and its machine type.
+// node, or where no pod was Ready the node of one the scheduler placed, with the node's zone, the
+// compute class that made it, its machine type and when it was created. Workload is its Kueue
+// Workload as the launcher read it on the manager, and Events each event of its pods, its
+// Workload and itself as kubectl answered them at the launch's end, each null where not read.
 type JobAdmission struct {
-	Name         string     `json:"name"`
-	Role         string     `json:"role"`
-	CreatedAt    *time.Time `json:"created_at"`
-	AdmittedAt   *time.Time `json:"admitted_at"`
-	ReadyAt      *time.Time `json:"ready_at"`
-	Pod          string     `json:"pod"`
-	Node         string     `json:"node"`
-	Zone         string     `json:"zone"`
-	ComputeClass string     `json:"compute_class"`
-	MachineType  string     `json:"machine_type"`
+	Name          string          `json:"name"`
+	Role          string          `json:"role"`
+	CreatedAt     *time.Time      `json:"created_at"`
+	AdmittedAt    *time.Time      `json:"admitted_at"`
+	ReadyAt       *time.Time      `json:"ready_at"`
+	Pod           string          `json:"pod"`
+	Node          string          `json:"node"`
+	Zone          string          `json:"zone"`
+	ComputeClass  string          `json:"compute_class"`
+	MachineType   string          `json:"machine_type"`
+	NodeCreatedAt *time.Time      `json:"node_created_at"`
+	Workload      *LaunchWorkload `json:"workload"`
+	Events        []LaunchEvent   `json:"events"`
+}
+
+// LaunchWorkload is a Job's Kueue Workload as the launcher read it on the manager at each poll: its
+// name, the worker MultiKueue placed it on ("" where none), each state of its conditions that a
+// read answered, in the order first read, so that a condition that changed during the launch keeps
+// each transition, and its requeue state and evictions as the last read answered them.
+type LaunchWorkload struct {
+	Name       string             `json:"name"`
+	Cluster    string             `json:"cluster"`
+	Conditions []LaunchCondition  `json:"conditions"`
+	Requeue    *WorkloadRequeue   `json:"requeue"`
+	Evictions  []WorkloadEviction `json:"evictions"`
+}
+
+// LaunchCondition is one Kubernetes condition as read: its type, status, reason and message, and
+// its last transition.
+type LaunchCondition struct {
+	Type    string    `json:"type"`
+	Status  string    `json:"status"`
+	Reason  string    `json:"reason"`
+	Message string    `json:"message"`
+	At      time.Time `json:"at"`
+}
+
+// WorkloadRequeue is a Workload's requeue state: how many times Kueue requeued it, and when it
+// next admits it again, null where it names no time.
+type WorkloadRequeue struct {
+	Count     int        `json:"count"`
+	RequeueAt *time.Time `json:"requeue_at"`
+}
+
+// WorkloadEviction is a Workload's count of evictions for one reason and underlying cause.
+type WorkloadEviction struct {
+	Reason          string `json:"reason"`
+	UnderlyingCause string `json:"underlying_cause"`
+	Count           int    `json:"count"`
+}
+
+// LaunchEvent is one Kubernetes event as kubectl answered it: the object it is of (kind/name), its
+// type, reason, message and the component that reported it, and how many times it happened from
+// its first time to its last.
+type LaunchEvent struct {
+	Object  string     `json:"object"`
+	Type    string     `json:"type"`
+	Reason  string     `json:"reason"`
+	Message string     `json:"message"`
+	Source  string     `json:"source"`
+	Count   int        `json:"count"`
+	FirstAt *time.Time `json:"first_at"`
+	LastAt  *time.Time `json:"last_at"`
+}
+
+// LaunchComputeClass is the compute class the Job's pod selects as read at the launch's end: its
+// conditions, and each priority's conditions, where GKE says why it scales up no machine of that
+// priority, such as an active capacity cooldown.
+type LaunchComputeClass struct {
+	Name       string                 `json:"name"`
+	ReadAt     time.Time              `json:"read_at"`
+	Conditions []LaunchCondition      `json:"conditions"`
+	Priorities []ComputeClassPriority `json:"priorities"`
+}
+
+// ComputeClassPriority is one priority's status of a compute class: its identifier and conditions.
+type ComputeClassPriority struct {
+	Identifier string            `json:"identifier"`
+	Conditions []LaunchCondition `json:"conditions"`
 }
 
 // timingMachineFamily is the prefix of the machine types of C4D, the one family a timing run
