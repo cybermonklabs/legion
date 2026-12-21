@@ -1816,24 +1816,35 @@ step_test(
     ],
 )
 
-# Job test-x86_64: the check that no migration a database may have run is edited without its
-# replaces line, run from the root: the edited-migrations command with `--base`, the commit
-# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
-# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# Job test-x86_64: the checks before merge of the migrations a change edits and adds, run from the
+# root by scripts/edited-migrations-step.sh, which runs the second whatever the first returned and
+# exits with the first failure. The edited-migrations command with `--base`, the commit the change
+# lands onto (LEGION_BASE_SHA), reads the migrations at that commit and in the tree through git.
+# The store's release-order command with `--previous-release`, the newest legion-envoy-v* release
+# in the base's history (LEGION_PREVIOUS_RELEASE_SHA, which the targets job resolves since this step
+# has no network), reads that release's list of indexes no longer owed through git. The script gets
+# each command by its runfiles path, which checkout.sh expands.
 # keep
 step_test(
     name = "edited_migrations",
     command = [
-        "env",
+        "bash",
+        "packages/envoy/scripts/edited-migrations-step.sh",
         "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
-        "--base",
         "$${LEGION_BASE_SHA}",
+        "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/dispatch/store/cmd/release-order)",
+        "$${LEGION_PREVIOUS_RELEASE_SHA}",
     ],
     data = [
         ":tree",
+        "//packages/envoy/internal/dispatch/store/cmd/release-order",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+        "//packages/envoy/scripts:edited-migrations-step.sh",
     ],
-    env_inherit = ["LEGION_BASE_SHA"],
+    env_inherit = [
+        "LEGION_BASE_SHA",
+        "LEGION_PREVIOUS_RELEASE_SHA",
+    ],
     tags = [
         "no-sandbox",
         "x86_64",

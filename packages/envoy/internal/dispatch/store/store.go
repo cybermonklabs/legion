@@ -474,7 +474,8 @@ func extendedMigrations(extra fs.FS) ([]pgmigrate.Migration, error) {
 }
 
 // EmbeddedMigrations is a copy of the embedded set as Migrate applies it (embeddedMigrations), for
-// a test that reads what the runner records of a file (pgmigrate.Migration.AppliedChecksum).
+// a test that reads what the runner records of a file (pgmigrate.Migration.AppliedChecksum) and for
+// the release-order command, which judges the set's later migrations of a marked build's index.
 func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
 	set, err := embeddedMigrations()
 	return slices.Clone(set), err

@@ -184,6 +184,15 @@
 // (UnclassifiedAlter) is the store's TestEveryAlterTableSubcommandOfTheEmbeddedSetIsClassified's to
 // refuse, in any migration of the embedded set.
 //
+// The same target then runs Dispatch's store's release-order command
+// (./internal/dispatch/store/cmd/release-order) with --previous-release <commit>, the newest
+// legion-envoy-v* release in the base's history, whatever edited-migrations returned
+// (packages/envoy/scripts/edited-migrations-step.sh), and fails where either command fails. It
+// refuses a retirement of a marked build's index, a rename or schema move of its table, a rename or
+// drop of a column the index names and a table made again under its dropped table's name, unless
+// that release lists the index as no longer owed (internal/dispatch/store/README.md, "Retired
+// indexes"). It is the store's command, so this package imports nothing of Dispatch.
+//
 // .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
 // parent of the commit the run tests. In the merge queue it is the merge base of the group's head
 // with main, not the head of the entry ahead, so the comparison covers every entry included
