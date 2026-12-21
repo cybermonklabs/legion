@@ -34,6 +34,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-4b-in-flight", wtobV3TestWB4bInFlight)
 	t.Run("WB-4b-reread-replay", wtobV3TestWB4bRereadReplay)
 	t.Run("WB-5-direct-reply-replay", wtobV3TestWB5DirectReplyReplay)
+	t.Run("WB-5-issue-reply-replay", wtobV3TestWB5IssueReplyReplay)
 	t.Run("WB-6a-amendment", wtobV3TestWB6a)
 	t.Run("WB-9d", wtobV3TestWB9d)
 	t.Run("WB-10a-amendment", wtobV3TestWB10a)
@@ -60,6 +61,9 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-48", wtobV3TestWB48)
 	t.Run("WB-49", wtobV3TestWB49)
 	t.Run("WB-50", wtobV3TestWB50)
+	t.Run("WB-51", wtobV3TestWB51)
+	t.Run("WB-52", wtobV3TestWB52)
+	t.Run("WB-53", wtobV3TestWB53)
 }
 
 // wtobV3TestWB1DirectReply holds WB-1's person-inbox read (2) as 03c2c5a9f2 (#11330) changed it to
