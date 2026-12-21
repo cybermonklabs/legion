@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "errortext",
+    srcs = [
+        "allow.go",
+        "errortext.go",
+        "flow.go",
+        "writers.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/lint/errortext",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/errorbody",
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/ssa",
+        "@org_golang_x_tools//go/types/typeutil",
+    ],
+)
+
+go_analysis_test(
+    name = "errortext_test",
+    srcs = [
+        "errortext_test.go",
+        "packages_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        # The census test walks every package directory under internal/dispatch, which the
+        # analyzer reads (internal/lint/internal/linttest).
+        "//packages/envoy/internal/dispatch:tree",  # keep
+    ],
+    embed = [":errortext"],
+    deps = [
+        "//packages/envoy/internal/lint/errorbody",
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)
