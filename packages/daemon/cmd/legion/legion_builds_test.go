@@ -41,7 +41,7 @@ func legionBuildCandidate(src []byte) bool {
 	return bytes.Contains(src, []byte("build")) || bytes.ContainsRune(src, '\\')
 }
 
-// legionBuildsReachingNoGuardRead are the places a test of this module builds `legion` from
+// legionBuildsNeedingNoLink are the places a test of this module builds `legion` from
 // ./cmd/legion that link no leakguardtest.NoNetworkLinked in the declaration that makes the build,
 // each with why the legion it builds needs no such link there. Three commands build a leak
 // guard that the link reaches and that reads GitHub: `legion gh` (runGh, answerVisibilityRead),
@@ -52,7 +52,7 @@ func legionBuildCandidate(src []byte) bool {
 // does not cover that guard: it holds the `legion` binaries that tests build, and that guard runs in
 // the daemon and in tests that run the daemon's code in their own process, where no -X link reaches
 // it. The shim only reads the check's install (internal/shim, leakguard.Installed).
-var legionBuildsReachingNoGuardRead = map[string]string{
+var legionBuildsNeedingNoLink = map[string]string{
 	"cmd/legion/cli_test.go#legionBuildCommand": "it links the ldflags its caller names: legionBuild and " +
 		"startLegionBuild name legionLinkFlags, which composes leakguardtest.LegionLinkFlags and which the " +
 		"built-legion cases of TestNoGuardOfTheseTestsReachesTheNetwork hold, and goBuildLegion's callers, " +
@@ -86,7 +86,7 @@ var legionBuildsReachingNoGuardRead = map[string]string{
 
 // Every place a test of this module builds `legion` from ./cmd/legion either links
 // leakguardtest.NoNetworkLinked, alone or through leakguardtest.LegionLinkFlags, in the declaration
-// that makes the build, or says in legionBuildsReachingNoGuardRead why the legion it builds needs
+// that makes the build, or says in legionBuildsNeedingNoLink why the legion it builds needs
 // no link there. A legion a test builds has no other way to learn of an origin a test names
 // (NoGitHub), so a build that runs `legion gh` without the link asks github.com from the test
 // whenever its guard reads with ls-remote, and the network decides the test. The module's test
@@ -106,17 +106,17 @@ func TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead(t *testing.T) 
 	found := map[string]bool{}
 	for _, site := range sites {
 		found[site.at] = true
-		_, says := legionBuildsReachingNoGuardRead[site.at]
+		_, says := legionBuildsNeedingNoLink[site.at]
 		switch {
 		case site.links && says:
-			t.Errorf("%s links leakguardtest.NoNetworkLinked, and legionBuildsReachingNoGuardRead says why it needs no link: remove it from legionBuildsReachingNoGuardRead", site.at)
+			t.Errorf("%s links leakguardtest.NoNetworkLinked, and legionBuildsNeedingNoLink says why it needs no link: remove it from legionBuildsNeedingNoLink", site.at)
 		case !site.links && !says:
-			t.Errorf("%s builds legion and links no leakguardtest.NoNetworkLinked: link it into the build, or add to legionBuildsReachingNoGuardRead why the legion it builds reaches no read of the leak guard", site.at)
+			t.Errorf("%s builds legion and links no leakguardtest.NoNetworkLinked: link it into the build, or add to legionBuildsNeedingNoLink why the legion it builds needs no link there", site.at)
 		}
 	}
-	for _, at := range slices.Sorted(maps.Keys(legionBuildsReachingNoGuardRead)) {
+	for _, at := range slices.Sorted(maps.Keys(legionBuildsNeedingNoLink)) {
 		if !found[at] {
-			t.Errorf("%s is in legionBuildsReachingNoGuardRead, and the walk finds no build of legion there: remove it, or name the place the build moved to", at)
+			t.Errorf("%s is in legionBuildsNeedingNoLink, and the walk finds no build of legion there: remove it, or name the place the build moved to", at)
 		}
 	}
 }
@@ -126,13 +126,16 @@ func TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead(t *testing.T) 
 // directory built as ".", an import path in gathered arguments, a method's call and an e2e file.
 // In cmd/legion, a "." build of another directory is left out only where its command's own
 // receiver takes that directory, so neither an unrelated command's Dir nor a shadowed receiver
-// hides a build of legion, also one that a function literal the go/types check never reached, as a
-// map value after a key it cannot resolve, declares for itself, while a name such a literal does
-// not declare is still the enclosing function's. A "." that the walk cannot tie to one receiver
-// keeps the build in: a receiver passed to a call or returned is one, as an alias is. A variable
-// that a var declaration binds to the package's own checkout, in a function or the file, names
-// that checkout as one an assignment binds does. A CommandContext build of another directory is left
-// out as a Command build is, its context argument read as no argument of the command.
+// hides a build of legion. That holds in a function literal the go/types check never reached, as a
+// map value after a key it cannot resolve, and in such a literal nested in one: a name the literal
+// declares, by :=, as a parameter or a result, by var, const or type, or in a range, is its own,
+// a := that redeclares it assigns that receiver again, and a name it does not declare, even one
+// the universe declares too, is still the enclosing function's. A "." that the walk cannot tie to
+// one receiver keeps the build in: a receiver passed to a call or returned is one, as an alias
+// is, and so is one assigned twice. A variable that a var declaration binds to the package's own
+// checkout, in a function or the file, names that checkout as one an assignment binds does. A
+// CommandContext build of another directory is left out as a Command build is, its context
+// argument read as no argument of the command.
 // Noncandidate files need not parse, but a malformed candidate must refuse the walk.
 func TestTheLegionBuildWalkFindsEachShapeOfABuild(t *testing.T) {
 	t.Parallel()
@@ -302,7 +305,6 @@ func mapShadow(src string) {
 		exec.ErrNotFound.Error(): func() {
 			build := exec.Command("git", "status")
 			build.Dir = src
-			build.Run()
 		},
 	}
 	_ = steps
@@ -313,6 +315,113 @@ func mapForeign(src string) {
 	steps := map[string]func(){
 		exec.ErrNotFound.Error(): func() {
 			build.Dir = src
+		},
+	}
+	_ = steps
+	build.Run()
+}
+func redeclared(src string) {
+	steps := map[string]func() error{
+		exec.ErrNotFound.Error(): func() error {
+			build := exec.Command("go", "build", "-o", "git", ".")
+			build.Dir = src
+			build, err := exec.Command("git", "status"), error(nil)
+			return err
+		},
+	}
+	_ = steps
+}
+func paramShadow(src string) {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	steps := map[string]func(*exec.Cmd){
+		exec.ErrNotFound.Error(): func(build *exec.Cmd) {
+			build.Dir = src
+		},
+	}
+	_ = steps
+	build.Run()
+}
+func resultShadow(src string) {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	steps := map[string]func() *exec.Cmd{
+		exec.ErrNotFound.Error(): func() (build *exec.Cmd) {
+			build.Dir = src
+			return
+		},
+	}
+	_ = steps
+	build.Run()
+}
+func varShadow(src string) {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	steps := map[string]func(){
+		exec.ErrNotFound.Error(): func() {
+			var build = exec.Command("git", "status")
+			build.Dir = src
+		},
+	}
+	_ = steps
+	build.Run()
+}
+const verb = "build"
+func constShadow() {
+	steps := map[string]func(){
+		exec.ErrNotFound.Error(): func() {
+			const verb = "version"
+			exec.Command("go", verb, "./cmd/legion").Run()
+		},
+	}
+	_ = steps
+}
+func typeShadow(src string) {
+	build := exec.Command("go", "build", "-o", "git", ".")
+	build.Dir = src
+	steps := map[string]func(){
+		exec.ErrNotFound.Error(): func() {
+			type build struct{}
+			_ = new(build)
+		},
+	}
+	_ = steps
+	build.Run()
+}
+func rangeShadow(src string, cmds []*exec.Cmd) {
+	build := exec.Command("go", "build", "-o", "git", ".")
+	build.Dir = src
+	steps := map[string]func(){
+		exec.ErrNotFound.Error(): func() {
+			for _, build := range cmds {
+				run(build)
+			}
+		},
+	}
+	_ = steps
+	build.Run()
+}
+func universeForeign(src string) {
+	copy := exec.Command("go", "build", "-o", "git", ".")
+	steps := map[string]func(){
+		exec.ErrNotFound.Error(): func() {
+			copy.Dir = src
+		},
+	}
+	_ = steps
+	copy.Run()
+}
+func nestedForeign(src string) {
+	build := exec.Command("go", "build", "-o", "git", ".")
+	build.Dir = src
+	steps := map[string]func(){
+		exec.ErrNotFound.Error(): func() {
+			build := exec.Command("go", "build", "-o", "git", ".")
+			build.Dir = src
+			inner := map[string]func(){
+				exec.ErrDot.Error(): func() {
+					build := exec.Command("git", "status")
+					build.Dir = src
+				},
+			}
+			_ = inner
 		},
 	}
 	_ = steps
@@ -394,8 +503,10 @@ func cyclicConst() { const (a = b; b = a); exec.Command("go", a, "./cmd/legion")
 	} {
 		want = append(want, legionBuildSite{at: "cmd/legion/receivers_test.go#" + name})
 	}
+	for _, name := range []string{"mapShadow", "redeclared", "paramShadow", "resultShadow", "varShadow"} {
+		want = append(want, legionBuildSite{at: "cmd/legion/skipped_test.go#" + name})
+	}
 	want = append(want, []legionBuildSite{
-		{at: "cmd/legion/skipped_test.go#mapShadow"},
 		{at: "internal/rig/encoded_test.go#encoded"},
 		{at: "internal/rig/encoded_test.go#constant"},
 		{at: "internal/rig/live_test.go#buildProofLegion"},
@@ -482,245 +593,16 @@ func legionBuildSites(root string) ([]legionBuildSite, error) {
 	return sites, err
 }
 
-// legionObjects resolves each identifier of file to the object it denotes, by a go/types check of
-// file alone in which each import is a package that declares nothing (legionNoImports), since the
-// walk runs no go command and builds nothing a file imports. So a name that another file of the
-// package or an import declares resolves to no object. The check takes an error handler that drops
-// each error, because without one it stops at its first, and each such name is one. It evaluates
-// no expression past one it gives up on, such as a map literal's value after a key it cannot
-// resolve, so a function literal there gets no scope: legionSkippedNames resolves the names such a
-// literal declares within the literal. Any other name the check did not reach is looked up in the
-// scope it stands in where it is a use. Where it declares something, as a definition, a spec, a
-// parameter, a field or a label does, or is a selector's name, it resolves to nothing: the object
-// it would denote is unknown.
-func legionObjects(fset *token.FileSet, file *ast.File) func(*ast.Ident) types.Object {
-	info := &types.Info{
-		Defs:   map[*ast.Ident]types.Object{},
-		Uses:   map[*ast.Ident]types.Object{},
-		Scopes: map[ast.Node]*types.Scope{},
-	}
-	config := types.Config{Importer: legionNoImports{}, Error: func(error) {}}
-	pkg, _ := config.Check(file.Name.Name, fset, []*ast.File{file}, info)
-	notUses := map[*ast.Ident]bool{}
-	mark := func(exprs ...ast.Expr) {
-		for _, expr := range exprs {
-			if id, ok := expr.(*ast.Ident); ok && id != nil {
-				notUses[id] = true
-			}
-		}
-	}
-	ast.Inspect(file, func(node ast.Node) bool {
-		switch n := node.(type) {
-		case *ast.SelectorExpr:
-			mark(n.Sel)
-		case *ast.AssignStmt:
-			if n.Tok == token.DEFINE {
-				mark(n.Lhs...)
-			}
-		case *ast.RangeStmt:
-			if n.Tok == token.DEFINE {
-				mark(n.Key, n.Value)
-			}
-		case *ast.ValueSpec:
-			for _, name := range n.Names {
-				mark(name)
-			}
-		case *ast.Field:
-			for _, name := range n.Names {
-				mark(name)
-			}
-		case *ast.TypeSpec:
-			mark(n.Name)
-		case *ast.LabeledStmt:
-			mark(n.Label)
-		case *ast.BranchStmt:
-			mark(n.Label)
-		}
-		return true
-	})
-	skipped := legionSkippedNames(file, info.Scopes, pkg, notUses)
-	return func(id *ast.Ident) types.Object {
-		if obj, declared := info.Defs[id]; declared {
-			return obj
-		}
-		if obj, ok := skipped[id]; ok {
-			return obj
-		}
-		if obj := info.Uses[id]; obj != nil || notUses[id] {
-			return obj
-		}
-		_, obj := pkg.Scope().Innermost(id.Pos()).LookupParent(id.Name, id.Pos())
-		return obj
-	}
-}
-
-// legionSkippedNames resolves the names that each function literal the check never reached, one
-// with no scope in scopes, declares for itself: its parameters and results, and each name a
-// statement of its body declares. Each such declaration is an object of its own in the block that
-// holds it, from the end of its declaration on, as Go scopes it, so within the literal it shadows
-// the enclosing function's name, and a := of a name its block already declares assigns that one.
-// The result maps each identifier that names one of these declarations, the declaring one
-// included; a name the literal does not declare is the enclosing scope's to resolve. notUses are
-// the identifiers that name no declaration in scope, such as a selector's name or a label.
-func legionSkippedNames(file *ast.File, scopes map[ast.Node]*types.Scope, pkg *types.Package, notUses map[*ast.Ident]bool) map[*ast.Ident]types.Object {
-	type declared struct {
-		block ast.Node
-		from  token.Pos
-		obj   types.Object
-	}
-	decls := map[string][]declared{}
-	names := map[*ast.Ident]types.Object{}
-	var stack []ast.Node
-	block := func() ast.Node {
-		for i := len(stack) - 1; i >= 0; i-- {
-			switch stack[i].(type) {
-			case *ast.BlockStmt, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt,
-				*ast.TypeSwitchStmt, *ast.SelectStmt, *ast.CaseClause, *ast.CommClause:
-				return stack[i]
-			}
-		}
-		return nil
-	}
-	declare := func(expr ast.Expr, in ast.Node, from token.Pos) {
-		id, ok := expr.(*ast.Ident)
-		if !ok || id == nil || id.Name == "_" {
-			return
-		}
-		for _, d := range decls[id.Name] {
-			if d.block == in {
-				names[id] = d.obj
-				return
-			}
-		}
-		obj := types.NewVar(id.Pos(), pkg, id.Name, nil)
-		decls[id.Name] = append(decls[id.Name], declared{block: in, from: from, obj: obj})
-		names[id] = obj
-	}
-	unchecked := func(node ast.Node) bool {
-		lit, ok := node.(*ast.FuncLit)
-		return ok && scopes[lit.Type] == nil
-	}
-	depth := 0
-	ast.Inspect(file, func(node ast.Node) bool {
-		if node == nil {
-			if unchecked(stack[len(stack)-1]) {
-				depth--
-			}
-			stack = stack[:len(stack)-1]
-			return true
-		}
-		if unchecked(node) {
-			depth++
-			lit := node.(*ast.FuncLit)
-			for _, list := range []*ast.FieldList{lit.Type.Params, lit.Type.Results} {
-				if list == nil {
-					continue
-				}
-				for _, field := range list.List {
-					for _, name := range field.Names {
-						declare(name, lit.Body, lit.Body.Lbrace)
-					}
-				}
-			}
-		}
-		if depth > 0 {
-			switch n := node.(type) {
-			case *ast.AssignStmt:
-				if n.Tok == token.DEFINE {
-					for _, lhs := range n.Lhs {
-						declare(lhs, block(), n.End())
-					}
-				}
-			case *ast.RangeStmt:
-				if n.Tok == token.DEFINE {
-					declare(n.Key, n, n.X.End())
-					declare(n.Value, n, n.X.End())
-				}
-			case *ast.ValueSpec:
-				for _, name := range n.Names {
-					declare(name, block(), n.End())
-				}
-			case *ast.TypeSpec:
-				declare(n.Name, block(), n.Name.Pos())
-			case *ast.Ident:
-				if _, done := names[n]; done || notUses[n] {
-					break
-				}
-				innermost := -1
-				for _, d := range decls[n.Name] {
-					if at := slices.Index(stack, d.block); at >= 0 && at >= innermost && d.from <= n.Pos() {
-						innermost, names[n] = at, d.obj
-					}
-				}
-			}
-		}
-		stack = append(stack, node)
-		return true
-	})
-	return names
-}
-
-// legionNoImports imports each path as a complete package that declares nothing, named for the
-// path's last element.
-type legionNoImports struct{}
-
-func (legionNoImports) Import(importPath string) (*types.Package, error) {
-	imported := types.NewPackage(importPath, path.Base(importPath))
-	imported.MarkComplete()
-	return imported, nil
-}
-
 // legionBuildsIn are the declarations of file, at rel from the module root, that hold the string
 // "build" and the package, as ./cmd/legion or an import path ending in /daemon/cmd/legion, or, in
 // cmd/legion itself, as "." unless every "." builds another directory (legionDotBuildsAreForeign).
 // It reads literals and scoped const references wherever they stand, since arguments can be
-// gathered before the call (standins). The package's own checkout is a call of testcheckout's Dir
-// or Find, or a variable of the file that such a call binds, by an assignment or a var
-// declaration, in a function or at the file's top. A name is the object objectOf resolves it to
+// gathered before the call (standins). A name is the object objectOf resolves it to
 // (legionObjects).
 func legionBuildsIn(file *ast.File, objectOf func(*ast.Ident) types.Object, rel string) []legionBuildSite {
 	ofLegion := path.Dir(rel) == "cmd/legion"
 	leakguardtest := importName(file, leakguardtestPath)
-	testcheckout := importName(file, testcheckoutPath)
-	isOwnCheckoutCall := func(expr ast.Expr) bool {
-		if testcheckout == "" {
-			return false
-		}
-		call, ok := expr.(*ast.CallExpr)
-		if !ok {
-			return false
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return false
-		}
-		x, ok := sel.X.(*ast.Ident)
-		return ok && x.Name == testcheckout && (sel.Sel.Name == "Dir" || sel.Sel.Name == "Find")
-	}
-	ownDirs := map[types.Object]bool{}
-	ast.Inspect(file, func(node ast.Node) bool {
-		var bound ast.Expr
-		switch n := node.(type) {
-		case *ast.AssignStmt:
-			if len(n.Rhs) == 1 && isOwnCheckoutCall(n.Rhs[0]) {
-				bound = n.Lhs[0]
-			}
-		case *ast.ValueSpec:
-			if len(n.Values) == 1 && isOwnCheckoutCall(n.Values[0]) {
-				bound = n.Names[0]
-			}
-		}
-		if id, ok := bound.(*ast.Ident); ok {
-			if obj := objectOf(id); obj != nil {
-				ownDirs[obj] = true
-			}
-		}
-		return true
-	})
-	isOwnCheckout := func(expr ast.Expr) bool {
-		id, named := expr.(*ast.Ident)
-		return isOwnCheckoutCall(expr) || named && ownDirs[objectOf(id)]
-	}
+	ownCheckout := legionOwnCheckout(file, objectOf)
 	stringValue := legionConstStrings(file, objectOf)
 	var sites []legionBuildSite
 	read := func(name string, decl ast.Node) {
@@ -740,7 +622,7 @@ func legionBuildsIn(file *ast.File, objectOf func(*ast.Ident) types.Object, rel 
 			}
 			return true
 		})
-		if build && (legion || ofLegion && dot && !legionDotBuildsAreForeign(decl, objectOf, stringValue, isOwnCheckout)) {
+		if build && (legion || ofLegion && dot && !legionDotBuildsAreForeign(decl, objectOf, stringValue, ownCheckout)) {
 			sites = append(sites, legionBuildSite{at: rel + "#" + name, links: links})
 		}
 	}
@@ -1029,6 +911,53 @@ func legionConstStrings(file *ast.File, objectOf func(*ast.Ident) types.Object) 
 		return "", false
 	}
 	return resolve
+}
+
+// legionOwnCheckout reports whether an expression names the package's own checkout: a call of
+// testcheckout's Dir or Find, or a variable of file that such a call binds, by an assignment or a
+// var declaration, in a function or at the file's top, following each name to the object objectOf
+// resolves it to.
+func legionOwnCheckout(file *ast.File, objectOf func(*ast.Ident) types.Object) func(ast.Expr) bool {
+	testcheckout := importName(file, testcheckoutPath)
+	isOwnCheckoutCall := func(expr ast.Expr) bool {
+		if testcheckout == "" {
+			return false
+		}
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		x, ok := sel.X.(*ast.Ident)
+		return ok && x.Name == testcheckout && (sel.Sel.Name == "Dir" || sel.Sel.Name == "Find")
+	}
+	ownDirs := map[types.Object]bool{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		var bound ast.Expr
+		switch n := node.(type) {
+		case *ast.AssignStmt:
+			if len(n.Rhs) == 1 && isOwnCheckoutCall(n.Rhs[0]) {
+				bound = n.Lhs[0]
+			}
+		case *ast.ValueSpec:
+			if len(n.Values) == 1 && isOwnCheckoutCall(n.Values[0]) {
+				bound = n.Names[0]
+			}
+		}
+		if id, ok := bound.(*ast.Ident); ok {
+			if obj := objectOf(id); obj != nil {
+				ownDirs[obj] = true
+			}
+		}
+		return true
+	})
+	return func(expr ast.Expr) bool {
+		id, named := expr.(*ast.Ident)
+		return isOwnCheckoutCall(expr) || named && ownDirs[objectOf(id)]
+	}
 }
 
 // importName is the name file imports importPath under: its own name where it renames it, the
