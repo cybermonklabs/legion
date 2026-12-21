@@ -7186,8 +7186,15 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 
 // outboxStartStands applies the run fence to an outbox operation. Only a start with no work may
 // bring back a joined worker that has already reported; a start carrying work must not replay it.
+// A row that names a plan task stands only where its claim's run is of that task (startRunOfTask),
+// the rule the supervisor reads under the machine's lock (workflowRuntime's stepStands): two tasks
+// of one role each run on a claim of their own, and a row of one task that names the other's claim
+// must not start that claim before StartedBy, whatever the supervisor would drop later.
 func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
 	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase)
+	if err == nil && stands {
+		stands, err = startRunOfTask(ctx, tx, records, issue, token, payload)
+	}
 	if err != nil || stands || payload.Op != "start" || payload.Task != "" ||
 		payload.Entry != 0 || payload.News || payload.ResumeTask {
 		return stands, err
@@ -7199,6 +7206,21 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 	return reportedJoinedStartStands(ctx, tx, records, *current, payload.Generation,
 		supervise.Claim{Issue: issue, Role: payload.Role, Token: token},
 		supervise.Delivery{Phase: payload.Phase, Generation: payload.Generation, PlanTask: payload.PlanTask})
+}
+
+// startRunOfTask says whether payload, a supervise row of a step whose run stands
+// (stepStandsIn), is of the task the run of token's claim is: true for a row that names no plan
+// task, and otherwise only where the run the claim runs or last ran at the row's generation
+// (record.Store.RunOfClaim) is of the task the row names (record.SuperviseRequest.PlanTask).
+func startRunOfTask(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
+	if payload.PlanTask == "" {
+		return true, nil
+	}
+	run, found, err := records.RunOfClaim(ctx, tx, issue, payload.Generation, token)
+	if err != nil {
+		return false, err
+	}
+	return found && run.Ref.Task().String() == payload.PlanTask, nil
 }
 
 // startNewsOf is what a start carries of news of the approved design, or that the start finishes
