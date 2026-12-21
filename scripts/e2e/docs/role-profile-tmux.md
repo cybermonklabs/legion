@@ -65,7 +65,7 @@ The clone that each workspace runs contains none of these stand-in files.
 | `<leg>-each-role-holds-its-repository-role-file` | A role file appears at the correct layer without its front matter, and an absent file adds nothing. |
 | `<leg>-each-repository-role-file-follows-the-precedence-line` | The repository guidance has its heading and precedence rule before the file. |
 | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` | The controller sees both repository skills and reads each marked reference. |
-| `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | Author checks, CI-lane policy and architecture rules appear in the repository layer, not the generic role text. |
+| `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | Author checks, CI test policy and architecture rules appear in the repository layer, not the generic role text. |
 | `<leg>-each-role-lists-its-selected-skills` | Visible Legion and community skills match the role's row. |
 | `<leg>-each-role-offers-its-selected-task-agents` | OMP and Claude offer every canonical ID and description from pi-legion's unchanged source catalog, and generated omissions cannot reduce the required Claude set. |
 | `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | No request offers `ask` or `AskUserQuestion` or holds community start text, and each has dispatch-first text. |

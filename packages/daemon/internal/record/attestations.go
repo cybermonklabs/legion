@@ -154,13 +154,68 @@ func HeadReadKey(task string) string { return headReadPrefix + task }
 // one a later pass or attestation added, is unanswered rather than missing.
 func ReadInputsKey(task string) string { return readInputsPrefix + task }
 
+// ReadComparedKey is the key of a task's joined inputs whose value is the inputs the read named by
+// ReadInputsKey compared, as ReadComparedValue encodes them, so the loader can name them whatever
+// the inputs are when it loads (ReadCompared). It holds the read's prefix and a dot, which no task's
+// slug holds, so it is the read key of no task, and every reader of joined inputs that leaves out
+// the read's keys by that prefix (CompletionInputs, and a daemon that reads only the digest) leaves
+// it out too.
+func ReadComparedKey(task string) string { return readInputsPrefix + task + ".compared" }
+
 // ReadInputsDigest names a read's compared inputs, the expected inputs of its task at its head, so
 // the engine that keeps the read's answer and the outbox that makes the read agree on whether a
 // standing read answers for the inputs the task needs now.
 func ReadInputsDigest(inputs map[string]string) string {
-	// A map of strings always encodes, with its keys sorted, so equal inputs give one digest.
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(ReadComparedValue(inputs))))
+}
+
+// ReadComparedValue is a read's compared inputs as ReadComparedKey holds them: their JSON, whose
+// sha256 is their digest (ReadInputsDigest).
+func ReadComparedValue(inputs map[string]string) string {
+	// A map of strings always encodes, with its keys sorted, so equal inputs give one value.
 	encoded, _ := json.Marshal(inputs)
-	return fmt.Sprintf("%x", sha256.Sum256(encoded))
+	return string(encoded)
+}
+
+// ReadCompared is the inputs the read of task's own head that joined holds compared, known only
+// where their digest is the read's (ReadInputsKey). A read with compared inputs beside its digest
+// names them (ReadComparedKey). A digest-only read, whose answer holds the inputs the read found
+// beside its own head and the digest, names the joined inputs without the keys of the own-head and
+// read prefixes, where their digest is the read's: for a read that found every input it compared,
+// those are exactly the inputs compared, and a set whose digest differs names none.
+func ReadCompared(joined map[string]string, task string) (map[string]string, bool) {
+	digest, ok := joined[ReadInputsKey(task)]
+	if !ok {
+		return nil, false
+	}
+	if value, ok := joined[ReadComparedKey(task)]; ok {
+		var inputs map[string]string
+		if err := json.Unmarshal([]byte(value), &inputs); err == nil && ReadInputsDigest(inputs) == digest {
+			return inputs, true
+		}
+	}
+	found := make(map[string]string, len(joined))
+	for key, head := range joined {
+		if !strings.HasPrefix(key, headReadPrefix) && !strings.HasPrefix(key, readInputsPrefix) {
+			found[key] = head
+		}
+	}
+	if ReadInputsDigest(found) == digest {
+		return found, true
+	}
+	return nil, false
+}
+
+// ReadAnswered is the joined inputs the engine writes for the answer of task's own-head read: the
+// answer's inputs, with beside them the digest of the inputs the read compared (ReadInputsKey) and
+// those inputs themselves (ReadComparedKey). The Lean copy's answeredTask (Fact.lean) writes the same
+// keys, which leancopy's TestReadAnswerAgreesWithTheCopy checks.
+func ReadAnswered(answer map[string]string, task string, compared map[string]string) map[string]string {
+	joined := make(map[string]string, len(answer)+2)
+	maps.Copy(joined, answer)
+	joined[ReadInputsKey(task)] = ReadInputsDigest(compared)
+	joined[ReadComparedKey(task)] = ReadComparedValue(compared)
+	return joined
 }
 
 // ReadInputs is what an ancestry read of task's own head compares with it: the inputs its join

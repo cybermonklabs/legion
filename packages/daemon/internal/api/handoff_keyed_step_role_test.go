@@ -138,7 +138,7 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 	h, _, keyed := retiredKeyedReviewer(t)
 	c := h.stored(keyed.token)
 	s := &server{pool: h.store.Pool(), records: record.NewStore(), project: testProject}
-	position, err := s.handoffPosition(h.ctx, keyed.issue, c.Role, c.Token, nil, nil)
+	position, err := s.handoffPosition(h.ctx, keyed.issue, c.Role, c.Token, nil, nil, true)
 	if err != nil {
 		t.Fatalf("read the retired keyed claim's completion position: %v", err)
 	}

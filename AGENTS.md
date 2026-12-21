@@ -41,7 +41,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `skills/` (guide): the skills Legion's agents load.
 
-- `scripts/e2e/`: the end-to-end tests; `scripts/e2e/README.md` indexes the document for each one.
+- `scripts/e2e/`: the end-to-end tests; each script and shared helper has a document in `scripts/e2e/docs/`.
 
 - `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
   `tools/moves/README.md` says how to make a move and how to carry a branch.

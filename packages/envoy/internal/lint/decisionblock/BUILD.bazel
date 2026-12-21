@@ -17,6 +17,9 @@ go_analysis_test(
     srcs = ["decisionblock_test.go"],
     data = glob(["testdata/**"]),
     embed = [":decisionblock"],
+    # resources:memory: its processes held 1,380 MB at once (run 50592398535's test-arm64 (9), its
+    # leg's `ci-leg: machine` line at 06:51:49Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1600"],  # keep
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",

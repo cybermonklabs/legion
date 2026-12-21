@@ -166,9 +166,11 @@ go_test(
         "@com_github_zricethezav_gitleaks_v8//regexp",
     ] + select({
         "@rules_go//go/platform:android": [
+            "//packages/envoy/hosttool",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/hosttool",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],

@@ -46,10 +46,10 @@ var processDSN string
 // TestMain takes out of the process every variable that could lead the tests' real git and jj to
 // a workspace, remote or credential not their own (fixtureenv.MustGuard), keeping the three the
 // kept-decision property test reads: LEGION_KEPT_PROPERTY_SEED, which replays one run, and
-// LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI's pull-request
-// legs reduce the runs (the test jobs of .github/workflows/ci.yaml) and leave the steps at the
-// test's own default; the guard keeps all three, so a developer may set any of them by hand. It
-// keeps the news record's model test's four the same way (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
+// LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI sets none of them,
+// so it runs the test's own defaults; the guard keeps all three, so a developer may set any of
+// them by hand. It keeps the news record's model test's four the same way
+// (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
 // LEGION_NEWS_MODEL_SEED, LEGION_NEWS_MODEL_RUNS, LEGION_NEWS_MODEL_STEPS and
 // LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It also keeps LEGION_CLAIMS_MEASURE,
 // which selects the claim-index build proofs' large seed and scan row, so a builds Job cannot

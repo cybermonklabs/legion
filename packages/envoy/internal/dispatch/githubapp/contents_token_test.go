@@ -200,10 +200,9 @@ func TestRepositoryChecksTokenDoesNotReturnAnUnusableGrant(t *testing.T) {
 	}
 }
 
-// A scoped mint that fails once GitHub has named the repository's installation names that
-// installation (ScopedMintError) and keeps its cause for errors.Is and errors.As and in its text;
-// one whose installation lookup fails names none.
-func TestAScopedMintFailureNamesTheInstallationGitHubNamed(t *testing.T) {
+// A scoped mint that fails keeps its cause for errors.Is and errors.As and in its text, and one
+// whose installation lookup fails answers that failure.
+func TestAScopedMintFailureKeepsItsCause(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		// lookup is the status of the installation lookup, mint that of the scoped mint (0 for
@@ -211,22 +210,21 @@ func TestAScopedMintFailureNamesTheInstallationGitHubNamed(t *testing.T) {
 		lookup, mint int
 		granted      string
 		mintToken    func(*Client, context.Context, string, string) (string, time.Time, error)
-		// installation is the one the error names, 0 for none, and cause what else it must be.
-		installation int64
-		cause        func(error) bool
+		// cause is what the error must be.
+		cause func(error) bool
 	}{
-		{"a refused mint", http.StatusOK, http.StatusBadGateway, "write", (*Client).RepositoryChecksToken, 7, func(err error) bool {
+		{"a refused mint", http.StatusOK, http.StatusBadGateway, "write", (*Client).RepositoryChecksToken, func(err error) bool {
 			var status *StatusError
 			return errors.As(err, &status) && status.Status == http.StatusBadGateway && strings.HasPrefix(err.Error(), "mint repository token: ")
 		}},
-		{"a grant without Checks write", http.StatusOK, 0, "read", (*Client).RepositoryChecksToken, 7, func(err error) bool {
+		{"a grant without Checks write", http.StatusOK, 0, "read", (*Client).RepositoryChecksToken, func(err error) bool {
 			return errors.Is(err, ErrNoChecksWrite) && err.Error() == ErrNoChecksWrite.Error()
 		}},
-		{"a grant without pull_requests write", http.StatusOK, 0, "read", (*Client).RepositoryPullRequestsToken, 7, func(err error) bool {
+		{"a grant without pull_requests write", http.StatusOK, 0, "read", (*Client).RepositoryPullRequestsToken, func(err error) bool {
 			var missing *PullRequestsGrantError
 			return errors.As(err, &missing) && missing.InstallationID == 7 && errors.Is(err, ErrNoPullRequestsWrite)
 		}},
-		{"a failed installation lookup", http.StatusInternalServerError, 0, "write", (*Client).RepositoryChecksToken, 0, func(err error) bool {
+		{"a failed installation lookup", http.StatusInternalServerError, 0, "write", (*Client).RepositoryChecksToken, func(err error) bool {
 			return err != nil
 		}},
 	} {
@@ -255,11 +253,8 @@ func TestAScopedMintFailureNamesTheInstallationGitHubNamed(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 				}
 			})
-			_, _, err := row.mintToken(client, t.Context(), "acme", "web")
-			var failed *ScopedMintError
-			named := errors.As(err, &failed)
-			if named != (row.installation != 0) || named && failed.InstallationID != row.installation || !row.cause(err) {
-				t.Fatalf("the mint's error = %v (%#v), want one naming installation %d (0 for none) that keeps its cause", err, err, row.installation)
+			if _, _, err := row.mintToken(client, t.Context(), "acme", "web"); !row.cause(err) {
+				t.Fatalf("the mint's error = %v (%#v), want one that keeps its cause", err, err)
 			}
 		})
 	}

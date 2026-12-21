@@ -103,6 +103,11 @@ filegroup(
 # (900 s): on the test-arm64 leg of CI run 50456071127 (job 155685838104) the twelve store tests
 # took 4 min 50 s one after another, 18 to 36 s each, and TestOneRecord, which takes about 2 min
 # more, was killed 4 s in by the moderate size's 300 s.
+# resources:memory: its ClickHouse containers held 1,341 MB at once (676 and 665 MB in run
+# 50601219288's test-arm64 (11), its leg's `ci-leg: machine` line at 08:47:04Z, while it was the
+# leg's only test; 1,337 MB in run 50592398535's test-arm64 (9) at 07:04:28Z), a lower bound, since
+# the line lists three processes and its NATS and Redpanda Connect containers were not among them;
+# with a tenth more (INFRA-6469). Bazel would otherwise count a medium test's 100 MB.
 # keep
 go_test_part(
     name = "telemetry_containers_test",
@@ -127,5 +132,8 @@ go_test_part(
         "//bazel/images:ci_nats_2_15_4_alpine",
         "//bazel/images:ci_redpanda_connect",
     ],
-    tags = ["requires-docker"],
+    tags = [
+        "requires-docker",
+        "resources:memory:1500",
+    ],
 )

@@ -14,8 +14,8 @@ The fixture: a plan that attests; `a` implements and is done at `head-a`; `c` im
 `head-c`, its pass carrying its join's input `a@head-a` to `head-c` (`carried`); `c`'s implementer ran at place 1, so its
 read can be asked. A read's answer is what #9982's engine writes for it: the read's inputs alone, `head:c` naming the
 head it read (`attestationJoined` in `workflow/attestation.go`, `daemon/outbox_task_attestations.go:103`), and beside it
-`read:c`, the digest of the inputs it compared, which the loader reads back as `readCompared` (`a@head-a`, the inputs
-`c` needs now, so the read stands for them; main's 22fa0ba1).
+`read:c`, the digest of the inputs it compared, with those inputs beside it (`read:c.compared`), which the loader reads
+back as `readCompared` (`a@head-a`, the inputs `c` needs now, so the read stands for them; main's 22fa0ba1).
 
 - `merged_head_is_read`: `c`'s pull request merged at `head-c`, no read of `head-c`: `c` stays passed, and the read of
   `head-c` is asked.

@@ -96,7 +96,7 @@ go_test(
     job_services = ["postgres"],
     services = ["nats_jetstream"],
     tags = [
-        "slow",
+        "exclusive",
         "x86_64",
     ],
 )
@@ -112,7 +112,7 @@ go_test_part(
         "postgres",
     ],
     tags = [
-        "slow",
+        "exclusive",
         "x86_64",
     ],
 )

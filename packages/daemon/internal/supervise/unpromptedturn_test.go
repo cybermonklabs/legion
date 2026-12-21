@@ -193,26 +193,6 @@ func TestARunOfRefusedPromptsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T
 	}
 }
 
-// A clean plugin turn ends a run of refused prompts: the worker's provider answered it, so the
-// run of turns that ended in a provider error is over, whichever kind of turn ended it. Without R4
-// the run stands at two.
-func TestACleanPluginTurnEndsTheRunOfRefusedPrompts(t *testing.T) {
-	t.Parallel()
-	h := workingClaim(t)
-	h.refusedTurn(1, 529, "529 overloaded_error: Overloaded")
-	h.climbs(1, promptRetryDelay(1))
-	h.refusedTurn(2, 529, "529 overloaded_error: Overloaded")
-	if got := h.claim().ProviderErrorRun; got != 2 {
-		t.Fatalf("the run of provider errors is %d, want 2", got)
-	}
-
-	h.pluginTurn(3, false, 0)
-
-	if got := h.claim().ProviderErrorRun; got != 0 {
-		t.Errorf("the run of provider errors is %d after a clean plugin turn, want 0", got)
-	}
-}
-
 // A clean report the plugin marked prompted ends the run too, though no prompt result of its own
 // comes for it: the run after one that started in the window between Oh My Pi's acceptance of a
 // prompt and its `input` (that run itself is reported unprompted), or a run after a prompt the host

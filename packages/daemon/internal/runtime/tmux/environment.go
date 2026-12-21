@@ -202,59 +202,39 @@ func theRuntimeSets(name string, account paneuser.Account) bool {
 	return account != (paneuser.Account{}) && slices.Contains(paneUserAccountNames, name)
 }
 
-// removedClass is one class of the daemon's own environment that reaches no pane: rows, the
-// first cell of each row of the deployment guide's `runtime.tmux` table the class answers for —
-// a name, a pattern for a class of names (`LEGION_*`), or, for a class that is a shape rather
-// than a set of names, that shape in words — and owns, whether name, which the daemon's own
-// environment sets to value, belongs to the class.
-type removedClass struct {
-	rows []string
-	owns func(name, value string) bool
-}
-
 // variablesTheRuntimeRemoves is every class of the daemon's own environment that reaches no pane,
-// whether or not the deployment names a pane user, and that the runtime does not set itself.
-// legionOwns reads it, and so does the test that holds the guide's table to the runtime
-// (TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves), so a class added here gains
-// its rows in the guide and a class the guide has no row for fails that test.
+// whether or not the deployment names a pane user, and that the runtime does not set itself: each
+// says whether name, which the daemon's own environment sets to value, belongs to the class.
+// legionOwns reads it.
 //
-// The names a runtime tells a pane itself are no class here: their rows are the ones
-// VariablesTheRuntimeSets and EmptiedGHVariables name, and legionOwns reads those lists of its
-// own after these classes. That test reads the other rows of a variable a pane is told from where
-// each is set: PATH from the export in the pane's own command (shimShellCommand), every other name
-// a launch spec carries and each launch secret's pointer from the list internal/daemon holds to the
-// daemon's builders (testdata/launch_spec_names.txt), and, under a pane user, HOME, USER and
-// LOGNAME (paneUserAccountNames) and the SUDO_* the sudo of the pane's own command sets.
+// The names a runtime tells a pane itself are no class here: VariablesTheRuntimeSets and
+// EmptiedGHVariables name them, and legionOwns reads those lists of its own after these classes.
 //
 // The names of the daemon's own account that PaneUserEnvironment removes under a pane user
 // (daemonAccountNames, and every name xdgPrefix begins) are no class here either, since a pane of
-// a deployment with no pane user keeps them; that test reads each as a row of its own.
-var variablesTheRuntimeRemoves = []removedClass{
+// a deployment with no pane user keeps them.
+var variablesTheRuntimeRemoves = []func(name, value string) bool{
 	// A credential-shaped name, a `_FILE` pointer of one included, so a provider key the operator
 	// exported in the daemon's shell reaches no pane by inheritance.
-	{[]string{"a credential-shaped name"}, func(name, _ string) bool { return runtime.IsSecretLikeName(name) }},
-	{[]string{legionPrefix + "*"}, func(name, _ string) bool { return strings.HasPrefix(name, legionPrefix) }},
+	func(name, _ string) bool { return runtime.IsSecretLikeName(name) },
+	func(name, _ string) bool { return strings.HasPrefix(name, legionPrefix) },
 	// The PG* names the daemon's database connection reads.
-	{runtime.PostgresNames, named(runtime.PostgresNames)},
+	named(runtime.PostgresNames),
 	// The names of another agent's session, and git's environment configuration, which would make
 	// a pane register as that session or commit under that configuration.
-	{runtime.SessionIdentityNames, named(runtime.SessionIdentityNames)},
+	named(runtime.SessionIdentityNames),
 	// The machine identity a process trades at the secrets broker (cipherclient.MachineIdentity;
 	// its token file is a credential-shaped name): under dispatch_token_broker the daemon's own,
 	// which it trades for a token of the session legion-daemon:<project>, so a pane told it could
 	// trade it for that token.
-	{machineIdentityNames, named(machineIdentityNames)},
-	{runtime.GitConfigurationNames, named(runtime.GitConfigurationNames)},
-	{gitConfigurationPatterns(), prefixed(runtime.GitConfigurationPrefixes)},
+	named(machineIdentityNames),
+	named(runtime.GitConfigurationNames),
+	prefixed(runtime.GitConfigurationPrefixes),
 	// The private server the daemon's own tmux client talks to, and the pane it runs in.
-	{tmuxServerVariables, named(tmuxServerVariables)},
+	named(tmuxServerVariables),
 	// Every name an operator may not write into a pane either, read with the value: the names
-	// that place a session and a value carrying a URL with a password are its rows, and the rest
-	// of what it refuses has its row elsewhere — the Claude Code names, a resumed pane's
-	// OMP_SESSION_EXCLUSIVE and the role identities are the runtime's own sets, and a launch
-	// secret's pointer is a credential-shaped name.
-	{append(slices.Clone(runtime.SessionPlacingNames), "a value holding a URL with a password"),
-		func(name, value string) bool { return runtime.PaneVariableRefusal(name, value) != "" }},
+	// that place a session, and a value carrying a URL with a password.
+	func(name, value string) bool { return runtime.PaneVariableRefusal(name, value) != "" },
 }
 
 // machineIdentityNames are the variables that name the machine identity a process proves at the
@@ -286,8 +266,8 @@ func prefixed(prefixes []string) func(name, value string) bool {
 // (runtimeOwned, controllerOwned, composed), or part of the git identity each launch sets for
 // its role (gitIdentityNames), since the launch sets its own.
 func legionOwns(name, value string) bool {
-	for _, class := range variablesTheRuntimeRemoves {
-		if class.owns(name, value) {
+	for _, owns := range variablesTheRuntimeRemoves {
+		if owns(name, value) {
 			return true
 		}
 	}
@@ -463,20 +443,19 @@ func daemonClientEnvironment(paneEnv map[string]string, environ []string) []stri
 }
 
 // VariablesTheRuntimeSets is the variables the tmux runtime gives a pane a value of its own from
-// its own sets, one row of the `runtime.tmux` table of docs/deployment.md each
-// (TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves). It is the runtime's own sets
-// read here rather than written out a second time: the names of a tree pane (runtimeOwned), of the
-// controller's (controllerOwned), the one the operator begins and the runtime finishes (composed),
-// the git identity each launch sets for its role (gitIdentityNames), the shared public leak check
-// the daemon resolves for each launch (leakguard.CheckVar), the configuration directory and
-// turned-off features of a Claude Code pane and the variable that holds a resumed Oh My Pi pane to
-// its session — each less the gh names it sets to the empty value, which are their own rows
-// (EmptiedGHVariables). The table's other rows of a variable a pane is told are not here, and
-// that test reads each from where it is set: PATH from the export in the pane's own command
-// (shimShellCommand), every other name a launch spec carries and each launch secret's `<NAME>_FILE`
-// pointer from the list internal/daemon holds to the daemon's builders
-// (testdata/launch_spec_names.txt), and, under a pane user, HOME, USER and LOGNAME
-// (paneUserAccountNames) and the SUDO_* the sudo of the pane's own command sets.
+// its own sets, one row of the `runtime.tmux` table of docs/deployment.md each. It is the runtime's
+// own sets read here rather than written out a second time: the names of a tree pane
+// (runtimeOwned), of the controller's (controllerOwned), the one the operator begins and the
+// runtime finishes (composed), the git identity each launch sets for its role (gitIdentityNames),
+// the shared public leak check the daemon resolves for each launch (leakguard.CheckVar), the
+// configuration directory and turned-off features of a Claude Code pane and the variable that
+// holds a resumed Oh My Pi pane to its session — each less the gh names it sets to the empty
+// value, which are their own rows (EmptiedGHVariables). The table's other rows of a variable a
+// pane is told are not here: PATH, which the pane's own command exports (shimShellCommand), every
+// other name a launch spec carries and each launch secret's `<NAME>_FILE` pointer, which the list
+// internal/daemon holds to the daemon's builders names (testdata/launch_spec_names.txt), and,
+// under a pane user, HOME, USER and LOGNAME (paneUserAccountNames) and the SUDO_* the sudo of the
+// pane's own command sets.
 var VariablesTheRuntimeSets = func() []string {
 	names := map[string]bool{leakguard.CheckVar: true, runtime.ClaudeConfigDirVariable: true, runtime.SessionExclusiveVariable: true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {
@@ -493,16 +472,6 @@ var VariablesTheRuntimeSets = func() []string {
 	}
 	return slices.Sorted(maps.Keys(names))
 }()
-
-// gitConfigurationPatterns names the numbered git configuration keys and values as the guide's
-// table lists them, one pattern per prefix (runtime.GitConfigurationPrefixes).
-func gitConfigurationPatterns() []string {
-	patterns := make([]string, 0, len(runtime.GitConfigurationPrefixes))
-	for _, prefix := range runtime.GitConfigurationPrefixes {
-		patterns = append(patterns, prefix+"*")
-	}
-	return patterns
-}
 
 // cStyleEscapes are the letters vis writes after a backslash for the control bytes it names
 // (VIS_CSTYLE), in the order of the bytes in cStyleBytes: carriage return, backspace, bell,

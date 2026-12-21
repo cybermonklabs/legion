@@ -1,8 +1,9 @@
 // results_ci_ok_test.go holds the results read to the end of ci-ok's evidence
-// (contracts.CIOKEvidenceEnd): from that instant a pull request's run of ci.yaml runs no test job,
-// so a ci-ok check run that started at or after it derives no result for a check CI proves, one
-// that started before it derives as before, and the newest of those decides at a head whatever
-// later ci-ok runs the head holds.
+// (contracts.CIOKEvidenceEnd): from that instant a ci-ok check run proves no check, since a check
+// names the job or the test target that proves it and ci-ok, which judges every job of its run,
+// names neither. So a ci-ok check run that started at or after it derives no result for a check CI
+// proves, one that started before it derives as before, and the newest of those decides at a head
+// whatever later ci-ok runs the head holds.
 package api
 
 import (
