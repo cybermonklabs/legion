@@ -302,7 +302,7 @@ test("Change answer leaves loose focus alone after the reader's later control go
 
 // SLOW(>=2s): Two people need two contexts: alice's Done view and bob's empty one are the same
 // route with different recorded answers, each read after a save.
-test("Done lists a person's answers and replies, opens each ask, and changes an answer @pr", async ({
+test("Done lists a person's answers and replies, opens each ask, and changes an answer", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

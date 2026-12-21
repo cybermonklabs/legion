@@ -347,7 +347,7 @@ Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-pa
 The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
 `bun web/scripts/today-chunks.ts dist` checks that boundary on a build made with `bun run build:web -- --manifest`.
 
-The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
+The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
 
 A person runs these tools by hand:
 
@@ -532,7 +532,7 @@ Each direct child of a `data-layout-group` element is one entry, except the one 
 which is marked `data-layout-more`; so each child must be one chip, since a child that draws
 several chips still counts as one and its group can show more chips than its cap and pass. The
 rows are
-`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers are
+`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer in every merge group: their HTTP answers are
 recorded as every stubbed row's are, and the document and live sockets beside the HAR
 (`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
 a change to the stress layer. Before the next width, the row moves the pointer to the viewport
