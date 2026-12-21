@@ -1725,6 +1725,28 @@ func answerRead(t *testing.T, p *peer) runtime.WorkspaceWork {
 	return runtime.WorkspaceWork{Head: head, Changed: true, Commits: []string{commit}, Count: 1}
 }
 
+// A legacy shim can answer a workspace read while omitting side heads. Its clean answer cannot
+// release the pod, but a current shim's affirmed answer can still be read on the same connection.
+func TestWorkspaceReadRejectsALegacyCleanAnswer(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	conn := h.conn()
+	const head = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
+	result, _ := readWorkspace(context.Background(), conn, time.Minute)
+	request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+	p.send(shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: head})
+	if err := awaitResult(t, result); !errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) {
+		t.Fatalf("legacy clean answer = %v, want ErrWorkspaceSideHeadsNotRead", err)
+	}
+
+	result, work := readWorkspace(context.Background(), conn, time.Minute)
+	request = p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+	p.send(shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: head, SideHeads: true})
+	if err := awaitResult(t, result); err != nil || work.Head != head || work.HoldsWork() {
+		t.Fatalf("affirmed clean answer = %+v, %v", *work, err)
+	}
+}
+
 // A shim built before the workspace read sends the frame on to Oh My Pi, which refuses it in a
 // `response` frame. That frame says the shim cannot read: the error is
 // runtime.ErrShimCannotReadWorkspace, and also a *RefusedError that carries Oh My Pi's words. It is
@@ -2028,7 +2050,6 @@ func TestTheFrameDecidesNotTheText(t *testing.T) {
 		answer     func(id string) shimwire.Frame
 		cannotRead bool
 	}{
-		{"a response frame with Oh My Pi's words", func(id string) shimwire.Frame { return olderShimRefusal(id) }, true},
 		{"a result frame with Oh My Pi's words", func(id string) shimwire.Frame {
 			return shimwire.WorkspaceWorkResult{ID: id, OK: false, Error: "Unknown command: workspace-work"}
 		}, false},
