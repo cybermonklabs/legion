@@ -901,7 +901,7 @@ func ciRepoScope(check displaymodel.CheckBlock) string {
 // scopes to "", which is every repository (R4). Every key of a scope's heads and comparison is made
 // here, so a check is read at the heads its comparison names.
 func ciRepoScopeOf(repo string) string {
-	return refs.RepoKey(repo)
+	return "" // MUTANT: ci_repo scopes to every repository
 }
 
 // readCIRuns reads every page of the check runs of head's commit, in head's own repository,
