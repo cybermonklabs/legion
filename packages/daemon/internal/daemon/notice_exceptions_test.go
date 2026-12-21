@@ -57,7 +57,7 @@ func (r laneReport) envelope(t *testing.T) []byte {
 // architectClaimOn creates issue's architect claim in state, registered as session.
 func architectClaimOn(t *testing.T, sup *supervisor, issue string, state supervise.ClaimState, session string) {
 	t.Helper()
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, issue, claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect, State: state, Session: session,
 	}, ""); err != nil {
 		t.Fatalf("create the architect claim of %s: %v", issue, err)
@@ -1155,7 +1155,7 @@ func TestAReheldCatchUpNeverFollowsANewerOne(t *testing.T) {
 			root := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-1", Title: "Root", Phase: phase.Implementing, Generation: tc.generation, Status: "in_progress"}
 			putOutboxIssue(t, pool, records, root)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			if _, _, err := sup.Create(context.Background(), supervise.Claim{
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 				Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
 				State: tc.state, Session: "ses_new", Generation: tc.launch,
 			}, ""); err != nil {
@@ -1191,7 +1191,7 @@ func TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished(t *testing.T) {
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
 		State: supervise.StateReady, Session: "ses_arch", Generation: 3,
 	}, ""); err != nil {
@@ -1345,7 +1345,7 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: root.Key,
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: root.Key,
 		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), State: supervise.StateFailed}, ""); err != nil {
 		t.Fatalf("make the architect's failed claim: %v", err)
 	}
@@ -1424,7 +1424,7 @@ func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 		t.Fatalf("queue the architect's start: %v", err)
 	}
 	landing := &startBetweenReads{Store: records, land: func() {
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: root.Key,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: root.Key,
 			Role: claim.RoleArchitect, State: supervise.StateQueued}, ""); err != nil {
 			t.Errorf("make the architect's claim: %v", err)
 		}

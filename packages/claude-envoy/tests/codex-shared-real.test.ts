@@ -21,6 +21,7 @@ import {
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { hostTool } from "@legion/test-fixtures/host-tools"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun"
 import { connect, type NatsConnection, StringCodec } from "nats"
@@ -47,6 +48,9 @@ const {
   PATH = "",
 } = process.env
 const packageRoot = source ?? resolve(import.meta.dir, "..")
+// Each Codex home's tmux runs under that home's HOME, where a version manager's shim of tmux
+// exits 1, so tmux goes by its own path.
+const tmux = hostTool("tmux") ?? "tmux"
 const work = temporaryDirectory("codex-shared")
 const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
@@ -2243,7 +2247,7 @@ scenario("stopped-together-held", () => viaDaemon(stoppedTogether))
 
 async function screen(home: Home, target: string) {
   const result = await command(
-    ["tmux", "-S", home.tmux, "capture-pane", "-p", "-J", "-t", target],
+    [tmux, "-S", home.tmux, "capture-pane", "-p", "-J", "-t", target],
     home,
   )
   if (result.code !== 0) throw new Error(`Codex terminal ${target} closed: ${result.stderr}`)
@@ -2251,22 +2255,13 @@ async function screen(home: Home, target: string) {
 }
 
 async function keys(home: Home, target: string, ...key: string[]) {
-  await checked(["tmux", "-S", home.tmux, "send-keys", "-t", target, ...key], home)
+  await checked([tmux, "-S", home.tmux, "send-keys", "-t", target, ...key], home)
 }
 
 async function composer(home: Home, target: string) {
   const [cursor, row] = (
     await checked(
-      [
-        "tmux",
-        "-S",
-        home.tmux,
-        "display-message",
-        "-p",
-        "-t",
-        target,
-        "#{cursor_flag} #{cursor_y}",
-      ],
+      [tmux, "-S", home.tmux, "display-message", "-p", "-t", target, "#{cursor_flag} #{cursor_y}"],
       home,
     )
   )
@@ -2274,7 +2269,7 @@ async function composer(home: Home, target: string) {
     .split(" ")
   if (cursor !== "1" || row === undefined) return undefined
   const line = await checked(
-    ["tmux", "-S", home.tmux, "capture-pane", "-p", "-t", target, "-S", row, "-E", row],
+    [tmux, "-S", home.tmux, "capture-pane", "-p", "-t", target, "-S", row, "-E", row],
     home,
   )
   // The split Command Center of 0.174.0 draws the composer right of a `│` divider.
@@ -2313,10 +2308,10 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
   const beforeHooks = hookCalls().length
   const target = `codex:${label}`
   const newServer =
-    (await command(["tmux", "-S", home.tmux, "has-session", "-t", "codex"], home)).code !== 0
+    (await command([tmux, "-S", home.tmux, "has-session", "-t", "codex"], home)).code !== 0
   await checked(
     [
-      "tmux",
+      tmux,
       "-S",
       home.tmux,
       "-f",
@@ -2375,7 +2370,7 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
         // Paste one input event only after the conversation composer owns the visible cursor.
         await checked(
           [
-            "tmux",
+            tmux,
             "-S",
             home.tmux,
             "set-buffer",
@@ -2533,7 +2528,7 @@ scenario("own-process", async () => {
     if (process !== undefined) {
       expect(await process.exited).toBe(0)
     } else if (opened !== undefined) {
-      await checked(["tmux", "-S", home.tmux, "kill-window", "-t", opened.target], home)
+      await checked([tmux, "-S", home.tmux, "kill-window", "-t", opened.target], home)
     }
     await absent(record.session_id, Date.now())
     console.log(`${label} ran under "${commandLine}" as thread ${record.session_id}`)
@@ -2558,7 +2553,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
       }
       for (const home of homes) {
         try {
-          if (existsSync(home.tmux)) await command(["tmux", "-S", home.tmux, "kill-server"], home)
+          if (existsSync(home.tmux)) await command([tmux, "-S", home.tmux, "kill-server"], home)
           if (existsSync(join(home.codexHome, "app-server-control"))) await stopDaemon(home)
         } catch (error) {
           failures.push(error)

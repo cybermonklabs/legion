@@ -66,19 +66,16 @@ func OriginWithToken(url string, token func() (string, error), credentialDir str
 // OriginWithHelper uses the role's GitHub credential without reading workspace configuration.
 func OriginWithHelper(url string) ReviewOrigin {
 	return ReviewOrigin{URL: url, credential: func() (remote, error) {
-		return remote{env: []string{
+		return remote{env: appendGitConfig([]string{
 			"GIT_ASKPASS=",
 			"GIT_TERMINAL_PROMPT=0",
-			"GIT_CONFIG_COUNT=4",
-			"GIT_CONFIG_KEY_0=credential.helper",
-			"GIT_CONFIG_VALUE_0=",
-			"GIT_CONFIG_KEY_1=credential.https://github.com.helper",
-			"GIT_CONFIG_VALUE_1=" + GitHubCredentialHelper,
-			"GIT_CONFIG_KEY_2=credential.useHttpPath",
-			"GIT_CONFIG_VALUE_2=true",
-			"GIT_CONFIG_KEY_3=credential.interactive",
-			"GIT_CONFIG_VALUE_3=false",
-		}}, nil
+		}, 0, [][2]string{
+			{"credential.helper", ""},
+			{"credential.https://github.com.helper", ""},
+			{"credential.https://github.com.helper", GitHubCredentialHelper},
+			{"credential.useHttpPath", "true"},
+			{"credential.interactive", "false"},
+		})}, nil
 	}}
 }
 
