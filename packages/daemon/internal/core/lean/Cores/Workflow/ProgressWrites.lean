@@ -1025,9 +1025,9 @@ theorem Moves.congr {s x y : State} (h : Moves s x) (hf : Frame x y) (ht : y.tas
 /-- A write that branches, each branch kept. -/
 theorem moves_ite {s : State} {c : Prop} {d : Decidable c} {a b : Stepping} (ha : c → Moves s a.s)
     (hb : ¬c → Moves s b.s) : Moves s (if c then a else b).s := by
-  by_cases hc : c
-  · rw [if_pos hc]; exact ha hc
-  · rw [if_neg hc]; exact hb hc
+  cases d with
+  | isTrue hc => exact ha hc
+  | isFalse hc => exact hb hc
 
 /-- A write of one task, `v` at index `i`, and of no field of `Frame`. -/
 theorem Moves.put {s x y : State} {i : Nat} {v : Task} (h : Moves s x) (hf : Frame x y)
@@ -1942,6 +1942,8 @@ theorem writeKeeps : WriteKeeps := by
 #guard_msgs in #print axioms Writes.ledger_reviewHandler
 /-- info: 'Workflow.Progress.Writes.ledger_roundSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.ledger_roundSettle
+/-- info: 'Workflow.Progress.Writes.moves_ite' does not depend on any axioms -/
+#guard_msgs in #print axioms Writes.moves_ite
 
 end Progress
 end Workflow
