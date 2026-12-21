@@ -139,22 +139,29 @@ func (r *Runner) serverPIDFile(c client) string {
 // ends both processes and the record, so the command starts c cold: Bazel's client takes the
 // process its output base's files name, and the staging's code writes those files and can start
 // a process of its own there, which the runner never adopts.
-func (r *Runner) takeServer(c client) error {
-	named, ok := pidIn(r.serverPIDFile(c))
+//
+// It answers the process the pid file named, which recordServer never takes for the command's
+// server: endServer leaves a process that is not the staging user's, or, where the staging user
+// is the server's own, one that does not run on c's output base when it reads it, and a process
+// the staging's code started can exec the server's own executable after that read.
+func (r *Runner) takeServer(c client) (server, error) {
+	pid, ok := pidIn(r.serverPIDFile(c))
 	r.mu.Lock()
 	recorded, held := r.servers[c]
 	r.mu.Unlock()
-	if held && ok && named == recorded.pid && recorded.alive() {
-		return nil
+	if held && ok && pid == recorded.pid && recorded.alive() {
+		return recorded, nil
 	}
 	uid := -1
 	if r.user.other() {
 		uid = r.user.uid
 	}
 	ob := r.archDir("ob", string(c))
+	var named server
 	var err error
 	if ok {
-		err = endServer(named, ob, uid)
+		named = processOf(pid)
+		err = endServer(pid, ob, uid)
 	}
 	if held && recorded.alive() {
 		err = errors.Join(err, endServer(recorded.pid, ob, uid))
@@ -162,13 +169,13 @@ func (r *Runner) takeServer(c client) error {
 	r.mu.Lock()
 	delete(r.servers, c)
 	r.mu.Unlock()
-	return err
+	return named, err
 }
 
 // recordServer records the server of c after a Bazel command of the runner's own, where it
-// records none: takeServer left none running before the command, so the server c's pid file
-// names now is the one the command started.
-func (r *Runner) recordServer(c client) {
+// records none and c's pid file names a server other than named, the process it named before the
+// command (takeServer): the server the command started.
+func (r *Runner) recordServer(c client, named server) {
 	r.mu.Lock()
 	_, held := r.servers[c]
 	r.mu.Unlock()
@@ -176,7 +183,7 @@ func (r *Runner) recordServer(c client) {
 		return
 	}
 	s, ok := serverOf(r.serverPIDFile(c), r.archDir("ob", string(c)), r.outputUserRoot())
-	if !ok {
+	if !ok || s == named {
 		return
 	}
 	r.mu.Lock()

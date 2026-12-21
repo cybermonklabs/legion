@@ -545,7 +545,7 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 	// of the runner's started ends now, not at the next command that reaches it. A process that
 	// cannot be ended leaves the run no step to run.
 	for _, c := range p.clients() {
-		if err := r.takeServer(c); err != nil {
+		if _, err := r.takeServer(c); err != nil {
 			p.unavailable(runner.ReasonRunnerSetup, "the "+string(c)+" client's server: "+err.Error())
 		}
 	}
@@ -955,7 +955,8 @@ func (p *pass) bazel(ctx context.Context, c client, step, bep string, args ...st
 	}
 	argv := append([]string{p.r.s.Bazel}, p.r.startup(c)...)
 	argv = append(append(argv, args[0], "--build_event_json_file="+bep, "--nobuild_event_json_file_path_conversion"), args[1:]...)
-	if err := p.r.takeServer(c); err != nil {
+	named, err := p.r.takeServer(c)
+	if err != nil {
 		detail := "the " + string(c) + " client's server: " + err.Error()
 		p.unavailable(runner.ReasonRunnerSetup+":"+step, detail)
 		p.exits[key], p.commands[key] = -1, bazelRun{Exit: -1, BEP: bep, Stderr: detail}
@@ -963,7 +964,7 @@ func (p *pass) bazel(ctx context.Context, c client, step, bep string, args ...st
 	}
 	p.signal.bazelStarts()
 	exit, stdout, detail := p.command(ctx, step, p.checkout.dir, nil, argv...)
-	p.r.recordServer(c)
+	p.r.recordServer(c, named)
 	p.exits[key], p.commands[key] = exit, bazelRun{Exit: exit, BEP: bep, Stderr: detail}
 	return exit, stdout, detail
 }
@@ -1396,12 +1397,13 @@ func (p *pass) graphChecks(ctx context.Context) {
 		p.record("graph-checks", runner.NotOwed, "")
 		return
 	}
-	if err := p.r.takeServer(clientGraph); err != nil {
+	named, err := p.r.takeServer(clientGraph)
+	if err != nil {
 		p.unavailable(runner.ReasonRunnerSetup+":graph-checks", "the graph client's server: "+err.Error())
 		return
 	}
 	p.command(ctx, "graph-server", p.checkout.dir, nil, append(append([]string{p.r.s.Bazel}, p.r.startup(clientGraph)...), "info", "release")...)
-	p.r.recordServer(clientGraph)
+	p.r.recordServer(clientGraph, named)
 	exit, _, detail := p.command(ctx, "graph-checks", p.checkout.dir, nil, ".github/scripts/graph-checks.sh", "--execution", filepath.Join(p.temp, "ci-targets", "ci-executed.json"))
 	if exit != 0 {
 		p.record("graph-checks", runner.Failed, fmt.Sprintf("graph-checks.sh exited %d: %s", exit, detail))

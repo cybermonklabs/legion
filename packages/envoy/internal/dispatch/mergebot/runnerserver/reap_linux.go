@@ -176,6 +176,16 @@ func (s server) alive() bool {
 	return ok && start == s.start && state != 'Z'
 }
 
+// processOf is process pid as a record holds it, its pid and start time, and no process where it
+// runs no more.
+func processOf(pid int) server {
+	start, state, ok := startOf(pid)
+	if !ok || state == 'Z' {
+		return server{}
+	}
+	return server{pid: pid, start: start}
+}
+
 // serverOf is the Bazel server the pid file at pidFile names, where it is one: a running process
 // of a file of the server's under the install directory of outputUserRoot, where Bazel extracts
 // the JDK its server runs on, with outputBase on its command line.

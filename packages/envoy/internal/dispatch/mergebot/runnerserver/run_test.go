@@ -3,6 +3,7 @@ package runnerserver
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -81,8 +82,13 @@ if [ -z "$batch" ]; then
   if [ ! -f "$ob/server/server.pid.txt" ] || ! kill -0 "$(cat "$ob/server/server.pid.txt")" 2>/dev/null || [ "$(cat "$ob/server/startup")" != "$key" ]; then
     echo "$ob" >> "$rec/$arch.server-starts"
     bash -c 'exec -a "$1" "$0" 3600' "$java" "--output_base=$ob" </dev/null >/dev/null 2>&1 &
-    echo $! > "$ob/server/server.pid.txt"
-    echo $! >> "$rec/servers"
+    server=$!
+    # Bazel's server writes its pid file itself, once it runs, and the client returns only after
+    # the server answers: the file never names a process that is not yet the server.
+    real=$(readlink -f "$java")
+    for _ in $(seq 500); do [ "$(readlink "/proc/$server/exe" 2>/dev/null)" = "$real" ] && break; sleep 0.01; done
+    echo $server > "$ob/server/server.pid.txt"
+    echo $server >> "$rec/servers"
     echo "$key" > "$ob/server/startup"
     rm -f "$ob/server/options"
   fi
@@ -1623,6 +1629,8 @@ func TestOnlyTheServerTheRunnerStartedStaysWarm(t *testing.T) {
 		"echo $! >> \"$rec/planted\"\necho $! > '" + pidFile + "'\n"
 	run("planting", stagingC, 1, map[string]string{"c.txt": "c\n", ".github/scripts/leg-evidence.sh": evidenceThatLeaves(f, plant)})
 	// The script runs once for each of its steps, and the pid file names the last process it left.
+	// Whether the planting run's own Bazel command ended the first one depends on whether it had
+	// become the server's executable by then, so the start of the run after it is counted alone.
 	planted := f.read(t, "planted")
 	defer func() {
 		for _, pid := range planted {
@@ -1633,14 +1641,72 @@ func TestOnlyTheServerTheRunnerStartedStaysWarm(t *testing.T) {
 		t.Fatalf("the planting staging left %q, and the pid file names %d", planted, serverNow())
 	}
 	named := atoi(t, planted[len(planted)-1])
+	before := starts()
 	run("after", stagingA, 2, map[string]string{"a.txt": "a2\n"})
-	if now := serverNow(); now == named || now == warm || starts() != 2 {
-		t.Errorf("the run after the planting ran on the staging client's server %d (the planted process %d, the recorded server %d), started %d times, want a server it started cold, the second", now, named, warm, starts())
+	if now := serverNow(); now == named || now == warm || starts() != before+1 {
+		t.Errorf("the run after the planting ran on the staging client's server %d (the planted process %d, the recorded server %d), started %d times in it, want a server it started cold", now, named, warm, starts()-before)
 	}
 	for _, pid := range []int{named, warm} {
 		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 			t.Errorf("process %d, the planted one the pid file names or the server recorded before it, is still there after the next run (%v)", pid, err)
 		}
+	}
+}
+
+// The runner reads the pid file before its Bazel command and records the server after it. Where
+// the staging user is the server's own, a process the pid file names that is not yet the server's
+// executable on the output base is left at that read, and it can exec that executable before the
+// record. The runner never records the process the pid file named before its command: the next
+// run ends it and starts the client cold.
+func TestAProcessThatBecomesTheServerAfterTheRunnersReadIsNeverKept(t *testing.T) {
+	f := newRunFixture(t)
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	run := func(name string, push int) {
+		t.Helper()
+		staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/"+strconv.Itoa(push), main, map[string]string{"a.txt": name + "\n"})
+		if result := start(t, r, testRequest(name, "automation/merge-bot-run", stagingA, push, staged, main)); result.Verdict != runner.Green {
+			t.Fatalf("the run %s is %s %q (%s)", name, result.Verdict, result.Reason, runnerDetail(result))
+		}
+	}
+	run("first", 1)
+	pidFile, ob := r.serverPIDFile(clientStaging), r.archDir("ob", string(clientStaging))
+	warm, ok := pidIn(pidFile)
+	if !ok {
+		t.Fatalf("the first run left no pid file at %s", pidFile)
+	}
+	java, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(warm), "exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := filepath.Join(t.TempDir(), "gate")
+	planted := exec.Command("bash", "-c", `while [ ! -e "$1" ]; do sleep 0.01; done; exec -a "--output_base=$2" "$0" 600`, java, gate, ob)
+	if err := planted.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := planted.Process.Pid
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(pid)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	named, err := r.takeServer(clientStaging)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the planted process running the server's executable", func() bool {
+		exe, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
+		return err == nil && exe == java
+	})
+	r.recordServer(clientStaging, named)
+	run("next", 2)
+	if now, _ := pidIn(pidFile); now == pid || now == warm {
+		t.Errorf("the run after the read ran on the staging client's server %d (the process that became the server %d, the server before it %d), want a server it started cold", now, pid, warm)
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("process %d, which became the server after the runner's read, is still there after the next run (%v)", pid, err)
 	}
 }
 
