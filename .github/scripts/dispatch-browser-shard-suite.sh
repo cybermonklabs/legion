@@ -17,10 +17,6 @@
 # targets split; a whole group runs as `--shard=1/1`. The specs are the group's files, relative
 # to packages/dispatch, and nothing else runs.
 #
-# They are arguments rather than keys of the step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives.
-#
 # The Bazel target sets the working directory to packages/dispatch, the root the Playwright
 # config and reporter paths below are read from, and bounds the target's execution.
 #
@@ -29,6 +25,57 @@
 # Reports and records are undeclared test outputs: under leg-report/ where the caller set
 # RUNNER_TEMP (the nightly), at the top of the outputs where it did not (a leg of ci.yaml).
 set -euo pipefail
+# The readiness wait below is bash 5.1's `wait -n -p`: refuse an older bash before anything starts.
+if ((BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1))); then
+  echo "::error::dispatch-browser-shard-suite.sh needs bash 5.1 or later (wait -n -p), not $BASH_VERSION"
+  exit 1
+fi
+
+# The target's body runs as a bash process of its own that this top level only waits for, and the
+# signal traps that decide the target's status are here. This top level runs only `wait` and
+# builtins, and a trapped signal, or one pending when it starts, ends its `wait` at once
+# (wait.def). A shell that runs foreground commands does not act on every signal: while bash 5.2
+# waits for a command it holds a SIGINT sent to the shell alone, and drops it when the command is a
+# command substitution, for which it keeps no job, or when it lands after bash has recorded the
+# command's end (jobs.c: wait_sigint_handler, waitchld); and any trapped signal pending while bash
+# parses a command substitution's text again, as it does at each expansion, runs its trap there,
+# where the trap's own text can fail to parse, and the signal is lost (eval.c, parse_command). A
+# signal here sends the body TERM, which bash acts on once the body's current command ends; the
+# body expands no command substitution while its traps are set, but in the 180 s deadline's stop,
+# after which it ends anyway. Once the body has cleaned up, the target ends with the signal's
+# status, whatever the body's own was. The body starts as a `&` job, so it starts with INT ignored,
+# as the readiness and sampler jobs do; a terminal's INT reaches this top level.
+if [ -z "${DISPATCH_BROWSER_SHARD_BODY:-}" ]; then
+  signal_status=
+  body=
+  forward() {
+    [ -n "$signal_status" ] || signal_status=$1
+    [ -z "$body" ] || kill -TERM "$body" 2>/dev/null || :
+  }
+  trap 'forward 129' HUP
+  trap 'forward 130' INT
+  trap 'forward 143' TERM
+  DISPATCH_BROWSER_SHARD_BODY=1 "$BASH" "${BASH_SOURCE[0]}" "$@" &
+  body=$!
+  # A signal that came before the body's pid was known.
+  [ -z "$signal_status" ] || kill -TERM "$body" 2>/dev/null || :
+  body_status=0
+  while :; do
+    wait -n -p body_ended "$body" && body_status=0 || body_status=$?
+    [ -z "${body_ended-}" ] || break
+    # A signal cut the wait short, and its trap has sent the body TERM. A body that a signal ended
+    # before its own traps were set is a job bash forgets once it has reported its end, which it
+    # does as it reads the next line of a trap's text (parse.y, notify_and_cleanup), and `wait -n`
+    # then answers "no such job" and names none; so stop once the kernel no longer names this shell
+    # the body's parent.
+    stat=
+    { IFS= read -r -d '' stat <"/proc/$body/stat"; } 2>/dev/null || :
+    read -r _ parent _ <<<"${stat##*) }"
+    [ "$parent" = "$$" ] || break
+  done
+  exit "${signal_status:-$body_status}"
+fi
+unset DISPATCH_BROWSER_SHARD_BODY
 
 usage() {
   echo "::error::usage: --target <n> <pull-request|full> <stub|real>" \
@@ -106,8 +153,43 @@ source "$GITHUB_WORKSPACE/scripts/e2e/lib/process-tree.sh"
 sampler=
 store=
 readiness=
+ready_bound=
 browser=
 reporter=
+
+# end_child SIGNAL PID signals PID, a child of this shell, and waits for it, only while the kernel
+# still names this shell its parent, as it does a child that has exited and is not yet reaped.
+# bash 5.2 can lose the exit of a child that ends as a trapped signal interrupts `wait`: waitchld
+# (jobs.c) reaps it, then leaves at CHECK_WAIT_INTR before it records the status, and bash holds
+# the child running from then on. A bare `wait` on it waits until every other child of this shell
+# has ended, and its pid can be another process's by then (packages/envoy/scripts/dev-stack.sh's
+# running_child says where that was seen). A signal to this wrapper's process group ends such a
+# child as it interrupts the wrapper's wait: the readiness bound, the store and the reporter are in
+# that group. The parent is read from /proc/PID/stat in this shell, past the last `) ` since a
+# process names itself, and not through a command substitution, which bash would wait for.
+end_child() {
+  local stat=
+  local parent=
+  { IFS= read -r -d '' stat <"/proc/$2/stat"; } 2>/dev/null || :
+  read -r _ parent _ <<<"${stat##*) }"
+  [ "$parent" = "$$" ] || return 0
+  kill -"$1" "$2" 2>/dev/null
+  wait "$2" 2>/dev/null
+}
+
+# start_of PID NAME sets NAME to PID's start (proc_start's answer, field 22 of /proc/PID/stat), or
+# to nothing for a process that is gone or a zombie. It reads in this shell, with no command
+# substitution, so the body's signal traps never run inside a substitution's parse.
+start_of() {
+  local stat=
+  local -a fields=()
+  printf -v "$2" '%s' ''
+  { IFS= read -r -d '' stat <"/proc/$1/stat"; } 2>/dev/null || :
+  [ -n "$stat" ] || return 0
+  read -r -a fields <<<"${stat##*) }"
+  [ "${fields[0]}" != Z ] || return 0
+  printf -v "$2" '%s' "${fields[19]}"
+}
 
 # A signal can arrive before setsid creates the owned group. In that case signal its
 # direct child, too, and track both identities until the grace period ends before reaping.
@@ -121,8 +203,7 @@ stop_owned_group() {
     echo "::warning::the target's $label did not stop within $grace s; killing its owned processes"
   fi
   kill -KILL -- "-$pid" 2>/dev/null || true
-  kill -KILL "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  end_child KILL "$pid" || true
 }
 
 # Bun and Playwright must receive INT rather than inherit the ignore of a shell's & job.
@@ -133,10 +214,21 @@ stop_browser() {
   browser=
 }
 
-# Check the same live store after every suite outcome, then stop it before collecting its
-# complete log. An earlier failure keeps its status even when a cleanup also fails.
+# Check the same live store after every suite outcome but a stop signal (below), then stop it before
+# collecting its complete log. An earlier failure keeps its status even when a cleanup also fails.
+# finish [STATUS] runs once: from the EXIT trap with the exit status, or from on_signal with the
+# signal's status, and marks that it has begun before anything else.
+#
+# After a stop signal the store is not asked anything, and its check reads only its log
+# (one-collection.sh check-log). The signal that stops a target, Bazel's at its timeout, goes to the
+# whole process group, the store included, and a SeaweedFS that has it drops its volume server
+# from its master at once: asked then, the master lists none, and the check printed a file-store
+# error for what was the target's own stop (run 50223462540, e2e_full_shard_20, timed out at
+# 904 s with its store healthy until the signal).
+finishing=
 finish() {
-  local status=$? cleanup_status=0 check_status=0
+  local status=${1:-$?} cleanup_status=0 check_status=0 check_step=check job
+  finishing=1
   trap - EXIT
   trap '' HUP INT TERM
   set +e
@@ -144,26 +236,27 @@ finish() {
     # one-collection.sh's nested timeouts lead groups of their own. Freeze the direct
     # child before walking its children, so those groups cannot escape by reparenting.
     stop_tree "$readiness" || cleanup_status=$?
-    wait "$readiness" 2>/dev/null
+    end_child KILL "$readiness"
   fi
+  [ -z "$ready_bound" ] || end_child TERM "$ready_bound"
   stop_browser
-  if [ -n "$reporter" ]; then
-    kill "$reporter" 2>/dev/null
-    wait "$reporter" 2>/dev/null
-  fi
+  [ -z "$reporter" ] || end_child TERM "$reporter"
   if [ -n "$sampler" ]; then
     stop_owned_group "$sampler" TERM 5 sampler
   fi
   if [ -f "$RUNNER_TEMP/file-store-prepared" ]; then
-    if [ -z "$(proc_start "$store")" ]; then
+    if [ "$#" -gt 0 ]; then
+      check_step=check-log
+      echo "file-store no-growth check: a stop signal (exit $status) ended the run and reaches the store too, so the check reads the store's log alone"
+    elif [ -z "$(proc_start "$store")" ]; then
       echo "::error::the target's file store stopped during the browser run"
       cleanup_status=1
     fi
-    timeout --kill-after=5s 120s "$collection" check dispatch-e2e-objects "$RUNNER_TEMP/weed.log" ||
+    timeout --kill-after=5s 120s "$collection" "$check_step" "$store_collections" "$RUNNER_TEMP/weed.log" ||
       check_status=$?
-    echo "file-store no-growth check: dispatch-e2e-objects exit $check_status"
+    echo "file-store no-growth check: $store_collections exit $check_status"
     [ "$check_status" -eq 0 ] || cleanup_status=$check_status
-    printf 'collection=dispatch-e2e-objects\nstatus=%s\n' "$check_status" \
+    printf 'collections=%s\nstep=%s\nstatus=%s\n' "$store_collections" "$check_step" "$check_status" \
       > "$RUNNER_TEMP/dispatch-e2e-record/file-store-check.txt" || cleanup_status=$?
   fi
   if [ -n "$store" ]; then
@@ -173,9 +266,12 @@ finish() {
     # the volume server that carries no request (httpdown's StopTimeout; the connection's idle
     # deadline), and the store's own filer and S3 gateway leave such connections. The weed.log
     # line "graceful stop cluster http server" is where such a stop waits.
-    kill -KILL "$store" 2>/dev/null
-    wait "$store" 2>/dev/null
+    end_child KILL "$store"
   fi
+  # Once every named child is stopped, a job whose pid never reached its variable, a signal having
+  # come between its `&` and the `$!` after it, is killed too; `jobs -p` in a command substitution
+  # lists this shell's jobs, and a stopped and reaped child is no longer this shell's.
+  for job in $(jobs -p); do end_child KILL "$job"; done
   "$scripts/dispatch-browser-shard-record.sh" || cleanup_status=$?
   if [ -f "$RUNNER_TEMP/playwright-log.txt" ]; then
     cp "$RUNNER_TEMP/playwright-log.txt" "$RUNNER_TEMP/dispatch-e2e-record/" || cleanup_status=$?
@@ -204,10 +300,21 @@ finish() {
   [ "$status" -ne 0 ] || status=$cleanup_status
   exit "$status"
 }
+# on_signal STATUS runs the cleanup for a stop signal, or, once the cleanup has begun, leaves it to
+# finish. It never exits by itself: bash runs a pending trap before it parses each command,
+# including the first command of a trap string (eval.c, parse_command), so a handler whose `exit`
+# ran inside the EXIT trap would end that trap before its first command, and bash runs no EXIT trap
+# again (trap.c, run_exit_trap). A signal that reaches this body as it exits therefore runs the
+# cleanup here, and one that reaches it during the cleanup changes nothing. The top level sends
+# TERM, and a signal to the whole group reaches this body as well, so each can come twice. The body
+# starts with INT ignored (a `&` job), so only HUP and TERM can reach it.
+on_signal() {
+  trap '' HUP INT TERM
+  [ -n "$finishing" ] || finish "$1"
+}
 trap finish EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'on_signal 129' HUP
+trap 'on_signal 143' TERM
 mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record" "$outputs"
 setsid "$scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
 sampler=$!
@@ -280,7 +387,10 @@ for project in ${projects//$'\n'/ }; do
 done
 [ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the $lane lane names no $stack project" >&2; exit 1; }
 projects=${stack_projects[*]}
-ports=$(python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py")
+# Read from a file, not a command substitution: this body expands none while its signal traps are
+# set (start_of says why).
+python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py" > "$RUNNER_TEMP/ports"
+IFS= read -r ports < "$RUNNER_TEMP/ports" || :
 read -r master master_grpc filer filer_grpc volume volume_grpc s3 s3_grpc stub extra <<< "$ports"
 for port in "$master" "$master_grpc" "$filer" "$filer_grpc" "$volume" "$volume_grpc" "$s3" "$s3_grpc" "$stub"; do
   [[ $port =~ ^[1-9][0-9]*$ ]] || { echo "::error::port allocator returned invalid ports: $ports" >&2; exit 1; }
@@ -294,6 +404,9 @@ store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
   -volume.port="$volume" -volume.port.grpc="$volume_grpc"
   -s3.port="$s3" -s3.port.grpc="$s3_grpc")
 
+# The group's Playwright workers (`--workers` below), and so the stacks a real-stack group's
+# globalSetup starts, one a worker (e2e/global-setup.ts).
+workers=4
 
 if [ "$stack" = real ]; then
 
@@ -301,32 +414,62 @@ if [ "$stack" = real ]; then
 # Keep the image's volume flags and the single-node Raft flags used by the browser job.
 export DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:$s3"
 export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
+# The collection the filer writes its own files into, which is no bucket's.
+filer_collection=dispatch-e2e-objects
+# A bucket for each stack, which readiness makes with the lane bucket, and which each stack takes
+# from this list by its index and does not make (e2e/harness-pool.ts's stackBucket).
+stack_buckets=
+for ((index = 0; index < workers; index++)); do
+  stack_buckets+=${stack_buckets:+,}$DISPATCH_E2E_FILE_STORE_BUCKET-worker-$index
+done
+export DISPATCH_E2E_FILE_STORE_STACK_BUCKETS=$stack_buckets
+# Every collection the store's writes go into, one-collection.sh's list, which readiness prepares
+# before the first write and finish checks after the last: the filer's own first, then the lane
+# bucket, which readiness writes its object into, and the stacks' buckets.
+store_collections=$filer_collection,$DISPATCH_E2E_FILE_STORE_BUCKET,$stack_buckets
 mkdir -p "$RUNNER_TEMP/weed"
 weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
   -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-  -master.raftHashicorp -master.raftBootstrap > "$RUNNER_TEMP/weed.log" 2>&1 &
+  -master.raftHashicorp -master.raftBootstrap -filer.collection="$filer_collection" \
+  > "$RUNNER_TEMP/weed.log" 2>&1 &
 store=$!
 # A live proof reads this one owned process, never a scan for a matching command.
 # The archived copy is diagnostic only: cached output must never be used to signal a PID.
 # weed.pid holds one line: "PID START_TICKS", or "PID gone" if the store already exited.
-store_start=$(proc_start "$store")
+start_of "$store" store_start
 printf '%s %s\n' "$store" "${store_start:-gone}" > "$RUNNER_TEMP/weed.pid.tmp"
 mv -f "$RUNNER_TEMP/weed.pid.tmp" "$RUNNER_TEMP/weed.pid"
 ready_status=0
 # Readiness runs in a session of its own: stopping its tree at the deadline freezes and kills
 # only that session's processes, never a member of this wrapper's own process group.
-(cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-wait-for-store.sh" "$store") &
-readiness=$!
-ready_deadline=$((SECONDS + 180))
-while [ -n "$(proc_start "$readiness")" ] && [ "$SECONDS" -lt "$ready_deadline" ]; do sleep 0.1; done
-if [ -n "$(proc_start "$readiness")" ]; then
+#
+# Readiness or a 180 s bound process, whichever ends first, in `wait -n -p`: a trapped signal, or a
+# trap pending when it starts, ends that wait at once (wait.def), and with the bound a process of
+# its own no clock is read in a loop of foreground commands.
+#
+# The launch and the wait are one compound command, which bash reads whole before it runs any of
+# it: as it reads each next line of a script it forgets a background job that a signal has ended
+# (jobs.c, notify_of_job_status), and `wait -n` would then wait for the bound alone.
+{
+  (cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-wait-for-store.sh" "$store" "$store_collections") &
+  readiness=$!
+  sleep 180 &
+  ready_bound=$!
+  wait -n -p ready_ended "$readiness" "$ready_bound" || ready_status=$?
+}
+# `wait -p` unsets ready_ended first and sets it only for a child that ended (wait.def); after a
+# signal it stays unset, and finish stops readiness.
+if [ "${ready_ended-}" = "$ready_bound" ]; then
   ready_status=124
   stop_tree "$readiness" || true
-  wait "$readiness" 2>/dev/null || true
-else
-  wait "$readiness" || ready_status=$?
+  end_child KILL "$readiness" || true
+  readiness=
+elif [ "${ready_ended-}" = "$readiness" ]; then
+  readiness=
 fi
-readiness=
+# A bound that ended has been reaped, so end_child leaves its pid alone; one that runs is stopped.
+end_child TERM "$ready_bound" || true
+ready_bound=
 if [ "$ready_status" -ne 0 ]; then
   echo "::error::the target's file-store readiness failed (exit $ready_status; 124 is the 180 s bound)"
   cat "$RUNNER_TEMP/weed.log"
@@ -376,7 +519,7 @@ if [ "$lane" = pull-request ]; then
   empty_args=(--pass-with-no-tests)
 fi
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${grep_args[@]}" "${empty_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers 4 \
+  env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${grep_args[@]}" "${empty_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
   --output "$RUNNER_TEMP/test-results" \
   --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!

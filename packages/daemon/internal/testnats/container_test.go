@@ -15,7 +15,7 @@ import (
 // helper's image table would hand a test a server of one release under the name of another.
 func TestEachReleaseRunsAsItself(t *testing.T) {
 	t.Parallel()
-	for _, release := range []string{SkippingRelease, VMHubRelease, Release} {
+	for _, release := range []string{SkippingRelease, Release} {
 		t.Run(release, func(t *testing.T) {
 			t.Parallel()
 			_, address := StartContainer(t, release)
@@ -31,7 +31,7 @@ func TestEachReleaseRunsAsItself(t *testing.T) {
 	}
 }
 
-// A release no image is declared for is refused, naming the three that are: the helper's table is
+// A release no image is declared for is refused, naming the two that are: the helper's table is
 // what a test may ask for.
 func TestAnUndeclaredReleaseIsRefused(t *testing.T) {
 	t.Parallel()
@@ -40,7 +40,7 @@ func TestAnUndeclaredReleaseIsRefused(t *testing.T) {
 		t.Errorf("remove the server the start did not refuse: %v", server.stop())
 		t.Fatal("a start of nats-server 2.99.0 was not refused")
 	}
-	if want := "the releases are 2.10.29, 2.15.1 and 2.15.3"; !strings.Contains(err.Error(), want) {
+	if want := "the releases are 2.10.29 and 2.15.4"; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the start refused with %q, want it to say %q", err, want)
 	}
 }

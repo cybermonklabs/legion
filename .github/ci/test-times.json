@@ -1,14 +1,25 @@
 {
   "head": "61b3bdad9f8fbb7a1b7ec275b0651d1fa9c52825",
   "runs": {
-    "pack": ["49384048764", "49384059347", "49384068897", "49422519350", "49603570972"],
-    "ordinary": []
+    "pack": [
+      "49384048764",
+      "49384059347",
+      "49384068897",
+      "49422519350",
+      "49603570972",
+      "49622495694"
+    ],
+    "ordinary": [],
+    "pair": ["49384048764", "49384059347", "49384068897"]
   },
   "supplemental_heads": {
     "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a",
     "49499205604": "6e2682fe33d2e734c5dcfaeb7e2eca0f68bf3157",
     "49525277435": "aa397c0b9c1056f06edeef3bd9f5371771f25dab",
-    "49603570972": "c217f8f691b43f7e58c7253cbdcf01cf8bca4892"
+    "49603570972": "c217f8f691b43f7e58c7253cbdcf01cf8bca4892",
+    "49622495694": "ffcf1c6adee6baee2280ce36b2a52b6fc6f8b278",
+    "50108911372": "06f0e5898d0033ae678e777d5651579444154520",
+    "50473943718": "8cf909bd23e5c43edf3e28e3de27d443eecbd673"
   },
   "targets": {
     "//.github/actions/architecture-check:check_test": {
@@ -247,10 +258,6 @@
       "uncached_seconds": 0.6,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:ci_results_private_forms_test": {
-      "uncached_seconds": 1.3,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:ci_route_test": {
       "uncached_seconds": 4.1,
       "uncached_runs": ["49384048764"]
@@ -299,10 +306,6 @@
       "uncached_seconds": 10.3,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:dispatch_browser_shard_record_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:dispatch_modules_mode_test": {
       "uncached_seconds": 2.9,
       "uncached_runs": ["49384048764"]
@@ -313,10 +316,6 @@
     },
     "//.github/scripts:edited_migrations_base_test": {
       "uncached_seconds": 1.7,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:fetch_depth_if_shallow_test": {
-      "uncached_seconds": 1,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:fetch_main_history_test": {
@@ -436,8 +435,8 @@
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:shellcheck_changed": {
-      "uncached_seconds": 730.7,
-      "uncached_runs": ["49384048764"]
+      "uncached_seconds": 209,
+      "uncached_runs": ["49622495694"]
     },
     "//.github/scripts:squawk_migrations_test": {
       "uncached_seconds": 1.9,
@@ -1139,6 +1138,10 @@
       "uncached_seconds": 43.6,
       "uncached_runs": ["49384068897"]
     },
+    "//packages/dispatch:e2e_layout": {
+      "uncached_seconds": 681.3,
+      "uncached_runs": ["50108911372"]
+    },
     "//packages/dispatch:e2e_multiprocess": {
       "uncached_seconds": 260.7,
       "uncached_runs": ["49384059347"]
@@ -1651,10 +1654,6 @@
       "uncached_seconds": 23.1,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test": {
-      "uncached_seconds": 93.1,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/envoy/internal/dispatch/store/storetest:storetest_test": {
       "uncached_seconds": 123.1,
       "uncached_runs": ["49384048764"]
@@ -1670,6 +1669,10 @@
     "//packages/envoy/internal/dispatch/textversions:textversions_alone_test": {
       "uncached_seconds": 7.7,
       "uncached_runs": ["49384048764"]
+    },
+    "//packages/envoy/internal/forcedorder:forcedorder_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["50473943718"]
     },
     "//packages/envoy/internal/integration:integration_test": {
       "uncached_seconds": 7.9,
@@ -1895,10 +1898,6 @@
       "uncached_seconds": 40.9,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/envoy/scripts:forced_order_daemon_v2_15_3_test": {
-      "uncached_seconds": 30.8,
-      "uncached_runs": ["49384059347"]
-    },
     "//packages/envoy/scripts:forced_order_linked_test": {
       "uncached_seconds": 274.8,
       "uncached_runs": ["49384048764"]
@@ -1909,10 +1908,6 @@
     },
     "//packages/envoy/scripts:forced_order_v2_10_29_test": {
       "uncached_seconds": 150.2,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/envoy/scripts:forced_order_v2_15_3_test": {
-      "uncached_seconds": 318.2,
       "uncached_runs": ["49384048764"]
     },
     "//packages/envoy/scripts:judge_check_test": {
@@ -2335,10 +2330,6 @@
       "uncached_seconds": 37.4,
       "uncached_runs": ["49384048764"]
     },
-    "//tools/quality/internal/busy:busy_test": {
-      "uncached_seconds": 0,
-      "uncached_runs": ["49384048764"]
-    },
     "//tools/quality/internal/census:census_test": {
       "uncached_seconds": 0.1,
       "uncached_runs": ["49384048764"]
@@ -2349,6 +2340,10 @@
     },
     "//tools/quality/internal/gitx:gitx_test": {
       "uncached_seconds": 1.2,
+      "uncached_runs": ["49384048764"]
+    },
+    "//tools/quality/internal/jobstart:jobstart_test": {
+      "uncached_seconds": 0,
       "uncached_runs": ["49384048764"]
     },
     "//tools/quality/internal/plant:plant_test": {
@@ -2395,14 +2390,17 @@
   "limits": {
     "test-arm64": {
       "ordinary_minutes": null,
+      "pair_minutes": 180,
       "setup_minutes": null
     },
     "test-browser": {
       "ordinary_minutes": null,
+      "pair_minutes": 160,
       "setup_minutes": null
     },
     "test-x86_64": {
       "ordinary_minutes": null,
+      "pair_minutes": 145,
       "setup_minutes": null
     }
   }

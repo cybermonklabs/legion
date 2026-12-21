@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# ci-caches.yaml's envoy-race fill, step "Build the sizing program", run from packages/envoy: what
-# the host go of ci.yaml's test-arm64 legs builds, the connection sizing program
-# pg-connection-ceiling.sh runs. The family's race builds had two readers, the forced-order targets
-# and session_stale_bound_ten_runs_then_package_test: the first run the declared Go SDK with caches
-# of their own, and the second is a part of session_test's Bazel-built race binary.
+# ci-caches.yaml's envoy-race fill, step "Build the race test binaries", run from packages/envoy:
+# what the host go of ci.yaml's test-arm64 legs builds under -race. The race test binaries of the
+# packages the envoy module's forced-order targets name to forced-order.sh (which builds them under
+# -tags odatrace against a hooked copy of nats-server, so their odatrace files and every package
+# that imports nats-server compile in each run; hooktest's tests are odatrace files alone, so it has
+# no test binary here).
 set -e
-go run ./internal/dispatch/store/cmd/connections
+
+go test -count=1 -race -run '^$' ./internal/bus/ ./consumernames/ ./cmd/listener/ ./internal/dispatch/legion/ ./internal/topology/

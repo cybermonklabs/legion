@@ -42,9 +42,11 @@ func (Backend) ServiceSDKs() []string {
 
 func (Backend) Development() bool             { return false }
 func (Backend) RereadBudget() ratelimit.Limit { return RereadBudget }
-func (Backend) Variables() []string {
-	return []string{vaultVariable, tokenFileVariable, dailyRequestsVariable}
-}
+
+// Variables is the vault, the store's one policy setting; OpenVariables are the token file and the
+// daily request count, which ParseOpen reads.
+func (Backend) Variables() []string     { return []string{vaultVariable} }
+func (Backend) OpenVariables() []string { return []string{tokenFileVariable, dailyRequestsVariable} }
 
 // OpenStore reads the service account token from the file cfg names, once, and opens the vault
 // through the 1Password SDK signed in with it, spending from the deployment's daily budget of

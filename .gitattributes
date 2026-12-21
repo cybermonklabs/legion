@@ -19,13 +19,10 @@ go.mod         quality-class=go-module
 go.sum         quality-class=go-module
 go.work        quality-class=go-module
 go.work.sum    quality-class=go-module
-# Module manifests with no package, read by @go_module_proxy and //bazel/tools's builds of upstream
-# commands alone (bazel/go/module_proxy.bzl, bazel/go/module_command.bzl): no Go tool has a package
-# to read in them.
+# Module manifests with no package, read by @go_module_proxy or @go_module_proxy_served alone
+# (bazel/go/module_proxy.bzl): no Go tool has a package to read in them.
 bazel/tools/nats-server-modules/** quality-class=config
-bazel/tools/nats-server-config-reloader/** quality-class=config
-bazel/tools/go-licenses-module/** quality-class=config
-bazel/tools/golangci-lint-module/** quality-class=config
+bazel/tools/served-modules/** quality-class=config
 *.ts           quality-class=typescript
 *.tsx          quality-class=typescript
 *.mts          quality-class=typescript
@@ -51,6 +48,7 @@ bazel/tools/golangci-lint-module/** quality-class=config
 lean-toolchain quality-class=lean
 *.qnt          quality-class=quint
 *.jq           quality-class=jq
+*.grit         quality-class=gritql
 *.toml         quality-class=toml
 Dockerfile     quality-class=dockerfile
 *.Dockerfile   quality-class=dockerfile
@@ -85,6 +83,7 @@ Dockerfile     quality-class=dockerfile
 *.in           quality-class=config
 *.example      quality-class=config
 *.tmpl         quality-class=config
+*.xml          quality-class=config
 .gitignore     quality-class=config
 .dockerignore  quality-class=config
 *.dockerignore quality-class=config
@@ -117,10 +116,12 @@ scripts/e2e/lib/*.go                               quality-class=go-script
 .github/changelog-packages                         quality-class=config
 docs/site/media/broker/agent/bashrc                quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell
+packages/daemon/docker/kubectl/in-cluster.kubeconfig quality-class=yaml
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell
 packages/envoy/scripts/scrub-github-fixture        quality-class=shell
 packages/claude-envoy/skills/*                     quality-class=link
 packages/envoy/loadtest/cluster/manifests/nats.yaml quality-class=generated
+packages/envoy/internal/dispatch/telemetry/schema/*.sql quality-class=clickhouse-sql
 **/CHANGELOG.md                                    quality-class=generated
 
 # Areas whose files no tool reads, whatever their kind.

@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # dispatch-modules-mode prints the check that "Dispatch reaches Envoy through public packages"
 # (dispatch-boundary.sh, which //.github/scripts:dispatch_boundary runs) runs first: `check --exact`
-# or `check`, the arguments of dispatch-modules in packages/envoy. ci-leg.sh's prepare runs it in
-# the leg's checkout, which holds the change's history, and hands its answer to that target as
-# DISPATCH_MODULES_MODE (exact or check), whose tree holds no history.
+# or `check`, the arguments of `go run ./cmd/dispatch-modules` in packages/envoy.
 #
 # check holds the committed lint rules, the lint's package list and the baseline to what the module
 # notes decide. check --exact also holds them to the bytes `write` makes. The choice:
@@ -23,12 +21,15 @@
 # to the map, and a pull request that adds a manifest would skip check --exact.
 #
 # On a pull request the commit the run checked out is GitHub's merge commit, whose first parent is
-# the base it merges onto. actions/checkout leaves the run's tree one commit deep, so the script
-# fetches that commit with its parents through fetch-depth-if-shallow.sh --depth=2, as
-# edited-migrations-base.sh does. When it cannot fetch or read the first parent, it prints an
-# ::error and exits 2, a choice that could not be made: it never falls back to check, which would
-# let a change to an output pass on its decisions alone. Any other command that fails exits with
-# that command's status, so the check fails closed.
+# the base it merges onto. The script fetches nothing: it reads the first parent from the
+# repository it runs in, which holds HEAD's whole history. In CI that repository is the job's
+# checkout after the step that runs .github/scripts/fetch-main-history.sh, the one fetch of that
+# history, without file contents, that every job of .github/workflows/ci.yaml that reads history
+# makes after actions/checkout; a developer's whole clone holds it too. A repository with no first
+# parent to read, a checkout one commit deep as actions/checkout leaves it among them, makes the
+# script print an ::error and exit 2, a choice that could not be made: it never falls back to
+# check, which would let a change to an output pass on its decisions alone. Any other command that
+# fails exits with that command's status, so the check fails closed.
 #
 # Its inputs: CI_COMPARISON_KIND, the no-base fact, of which any value but none exits 2; and
 # GITHUB_EVENT_NAME, the event, as Actions sets it. Stdout holds `check --exact` or `check` and
@@ -40,7 +41,6 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 if [ -n "${CI_COMPARISON_KIND+set}" ]; then
   if [ "$CI_COMPARISON_KIND" != none ]; then
     echo "::error file=.github/scripts/dispatch-modules-mode.sh::CI_COMPARISON_KIND is '$CI_COMPARISON_KIND': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND" >&2
@@ -66,12 +66,8 @@ registry_test=tools/moves/registry/registry_test.go
 
 head=$(git rev-parse --verify 'HEAD^{commit}')
 unknown="so whether the change is a move, or changes $config or $list, is unknown"
-if ! "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$head" >&2; then
-  echo "::error file=.github/scripts/dispatch-modules-mode.sh::the fetch of $head, the commit this pull_request run checked out, with its first parent failed, $unknown" >&2
-  exit 2
-fi
 if ! parent=$(git rev-parse --verify --quiet "$head^1^{commit}"); then
-  echo "::error file=.github/scripts/dispatch-modules-mode.sh::$head, the commit this pull_request run checked out, has no first parent this checkout can read, $unknown" >&2
+  echo "::error file=.github/scripts/dispatch-modules-mode.sh::$head, the commit this pull_request run checked out, has no first parent this checkout can read, $unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's whole history" >&2
   exit 2
 fi
 

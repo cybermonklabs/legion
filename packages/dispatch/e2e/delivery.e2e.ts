@@ -11,6 +11,7 @@ import {
 } from "./delivery-seed";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { control, listTrigger, openFilterPanel, pickFromList } from "./filters";
+import { expectColumnFills } from "./layout-check";
 import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { expect, type Page, test } from "./test";
@@ -648,6 +649,20 @@ test("an unconfigured Delivery page sets itself up from its form and then shows 
     await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toBeVisible();
     await expect(page.getByLabel("Deploy repository")).toHaveValue("");
     await expect(page.getByLabel("Deploy repository")).toHaveAttribute("placeholder", "owner/repo");
+    // The setup form draws only here, before a setting is saved, so the layout rows' recordings,
+    // whose stress seed saves one, never draw it.
+    await expectColumnFills(page);
+    // PR checks workflow, one line, stands beside Population authors, a list, in the form's two
+    // columns: it keeps the height of every other one-line field rather than the list's.
+    const heightOf = async (label: string) => {
+      const box = await page.getByLabel(label, { exact: true }).boundingBox();
+      expect(box, `the ${label} field draws a box`).not.toBeNull();
+      return Math.round(box?.height ?? 0);
+    };
+    // Retried until the form has laid out: a one-line field's height settles with the form's.
+    await expect
+      .poll(() => heightOf("PR checks workflow"))
+      .toBe(await heightOf("Deploy repository"));
 
     // A repository the App cannot read is refused with the server's own reason, and nothing is
     // stored: the page still offers the setup form.

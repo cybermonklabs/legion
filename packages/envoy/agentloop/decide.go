@@ -152,15 +152,17 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	if err != nil {
 		return DecideResult{}, fmt.Errorf("agentloop: the request's state and questions: %w", err)
 	}
-	// A decision carries no schema, so its transport never warns and is given no logger. Its
-	// time bound and its retry's wait run on one clock, and the retry reads the call's end on it,
-	// as a run's does (Run), since a context a clock other than the wall clock made need not
-	// report its deadline.
+	// A decision carries no schema, so inFinalOrder never warns for it, and it is given no
+	// logger; rateLimited logs a 429 on the default logger, as it does for a run. Its time bound
+	// and its retry's wait run on one clock, and the retry reads the call's end on it, as a run's
+	// does (Run), since a context a clock other than the wall clock made need not report its
+	// deadline.
 	c := cmp.Or[Clock](req.clock, clock.Real())
 	transport := newModelTransport(req.Model.Endpoint, nil, nil, c, c.Now().Add(req.Bounds.Time))
 	if req.base != nil {
 		transport.base = req.base
 	}
+	transport.deployment = deploymentOf(req.Model)
 	callCtx, cancel := c.WithTimeout(ctx, req.Bounds.Time)
 	defer cancel()
 	url := strings.TrimSuffix(req.Model.Endpoint.BaseURL, "/") + decidePath
@@ -180,7 +182,7 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 			err = fmt.Errorf("reading the answer: %w", shownFailure(req.Model.Endpoint.BaseURL, err))
 		}
 	} else {
-		err = shownFailure(req.Model.Endpoint.BaseURL, err)
+		err = transport.failure(err)
 	}
 	var result DecideResult
 	switch {

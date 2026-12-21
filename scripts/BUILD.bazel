@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_inventory_test", "ts_control_test")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -59,6 +60,17 @@ harness_test(
         "daemon-contract-order.sh",
         "//bazel/go:contract-order-status.sh",
     ],
+)
+
+# Job test-arm64.
+harness_test(
+    name = "convert_uncached_tests_test",
+    src = "convert-uncached-tests.test.sh",
+    data = [
+        "convert-uncached-tests.py",
+        "@com_github_bazelbuild_buildtools//buildozer",
+    ] + glob(["testdata/convert-uncached-tests/**"]),
+    env = {"CONVERT_TEST_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)"},
 )
 
 # Job test-arm64: the leak-guard image Job harness's test (`bash
@@ -144,6 +156,21 @@ bun_test(
     script = None,
 )
 
+# Job test-arm64: the comment-only diff checker's test (`bun test scripts/same-code.test.ts` from
+# the root), which also runs the checker on commits of a scratch git repository, with the git that
+# @legion/test-fixtures/version-control-tools gives (packages/test-fixtures' sources are data).
+bun_test(
+    name = "bun_test_same_code",
+    srcs = ["same-code.test.ts"],
+    bun_args = ["scripts/same-code.test.ts"],
+    data = [
+        "same-code.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
 # Job test-arm64: the guides' semantic line breaks (`bun test
 # scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
 bun_test(
@@ -155,6 +182,7 @@ bun_test(
         "semantic-line-breaks.ts",
         ":e2e_files",
         "//:reads_scripts_guides",
+        "//docs/site:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
     ],
@@ -225,6 +253,12 @@ exports_files(
     ],
 )
 
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
 # The merge-order script, for the wrapper of //packages/daemon:worker_image, which runs it to set
 # LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and for that wrapper's harness.
 exports_files(
@@ -250,6 +284,172 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
     ],
+)
+
+# The control patches of the live proofs and the drivers that apply them, for the control test of
+# each beside the package the patch mutates (scripts/e2e/docs/control-patches.md).
+exports_files(
+    glob([
+        "e2e/controls/**/*.patch",
+        "e2e/testdata/**/*.patch",
+    ]) + [
+        "e2e/composed-workflows.sh",
+        "e2e/issue-create-clients.sh",
+        "e2e/issue-create-receiver.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
+)
+
+# Job test-arm64: issue-create-clients.sh's settings-drops control, applied to a copy of the tree
+# and the dashboard's app program type-checked, as the driver type-checks it before it builds the
+# bundle (scripts/e2e/docs/control-patches.md). It stands here, not in packages/dispatch, whose
+# typecheck targets the program census holds to one for each program
+# (//packages/dispatch:check_programs).
+ts_control_test(
+    name = "control_issue_create_clients_settings_drops",
+    # The command's own words, as //packages/dispatch:typecheck_app runs it: Bazel splits each word
+    # of command as a shell would, so a `bash -c` script in one word would lose all but its first.
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+    ],
+    data = ["//packages/dispatch:typecheck_web_files"],
+    directory = "packages/dispatch",
+    driver = "e2e/issue-create-clients.sh",
+    patch = "e2e/testdata/issue-create-clients-settings-drops.patch",
+)
+
+# Job test-arm64: issue-create-clients.sh's signin-scopes control, applied to a copy of the tree
+# and type-checked as the driver type-checks it: contracts, cipher-client and the dashboard's app
+# program (scripts/e2e/docs/control-patches.md).
+ts_control_test(
+    name = "control_issue_create_clients_signin_scopes",
+    checks = """
+(cd packages/contracts && bun x --bun tsc --noEmit) ||
+  { echo 'control issue-create-clients-signin-scopes: the mutant contracts do not type-check' >&2; exit 1; }
+(cd packages/cipher-client && bun x --bun tsc --noEmit) ||
+  { echo 'control issue-create-clients-signin-scopes: the mutant cipher-client does not type-check' >&2; exit 1; }
+""",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+    ],
+    data = [
+        "//packages/cipher-client:typecheck_files",
+        "//packages/contracts:typecheck_files",
+        "//packages/dispatch:typecheck_web_files",
+    ],
+    directory = "packages/dispatch",
+    driver = "e2e/issue-create-clients.sh",
+    patch = "e2e/testdata/issue-create-clients-signin-scopes.patch",
+)
+
+# Job test-arm64: live-conversation.ts's send-order controls, each applied to a copy of the tree and
+# the dashboard's app program type-checked, the program of the web build a person makes from the
+# patched tree for --web-dist (scripts/e2e/docs/live-conversation.md, scripts/e2e/docs/
+# control-patches.md).
+ts_control_test(
+    name = "control_live_conversation_send_order_case1",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+    ],
+    data = ["//packages/dispatch:typecheck_web_files"],
+    directory = "packages/dispatch",
+    driver = "e2e/live-conversation.ts",
+    patch = "e2e/testdata/send-order-case1-press-place.patch",
+)
+
+ts_control_test(
+    name = "control_live_conversation_send_order_case3",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+    ],
+    data = ["//packages/dispatch:typecheck_web_files"],
+    directory = "packages/dispatch",
+    driver = "e2e/live-conversation.ts",
+    patch = "e2e/testdata/send-order-case3-stored-time.patch",
+)
+
+# Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls, at any
+# depth, has one control test, which applies it to a copy of the package it mutates and builds the
+# copy, or a reason here that it has none (scripts/e2e/docs/control-patches.md).
+control_inventory_test(
+    name = "e2e_control_patches",
+    size = "small",
+    controls = [
+        ":control_issue_create_clients_settings_drops_patch",
+        ":control_issue_create_clients_signin_scopes_patch",
+        ":control_live_conversation_send_order_case1_patch",
+        ":control_live_conversation_send_order_case3_patch",
+        "//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue",
+        "//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_clients_edit_drops",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_clients_mint_authority",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_clients_p0",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_clients_read_beside",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_clients_read_only",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_no_person",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_owner",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_v1_only",
+        "//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue",
+        "//packages/envoy/internal/dispatch/store:control_issue_create_clients_old_constraint",
+        "//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill",
+    ],
+    excluded = {
+        "scripts/e2e/testdata/daemon-go-job-planted.patch": "daemon-go-job.sh's planted failure, which a person passes with --patch: it only adds two test files, so only a new file of one of those names stops it applying, and go_control_test refuses a patch that adds files",
+        "scripts/e2e/testdata/hook-prompt-two-builds-legacy.patch": "hook-prompt-two-builds.sh applies it to the archived base tree, never to this tree",
+    },
+    patches = glob([
+        "e2e/controls/**/*.patch",
+        "e2e/testdata/**/*.patch",
+    ]),
+    roots = [
+        "scripts/e2e/controls/",
+        "scripts/e2e/testdata/",
+    ],
+)
+
+# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    [
+        "e2e/automatic-upgrade-kind.sh",
+        "e2e/broker-boot-recovery.sh",
+        "e2e/issue-pod-start-kind.sh",
+        "e2e/role-profile-kind.sh",
+        "e2e/stage1-skeleton.sh",
+        "e2e/tar-pin.sh",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
@@ -287,6 +487,8 @@ filegroup(
         "//scripts/dispatch:all_files",
         "//scripts/e2e/lib:all_files",
         "//scripts/github-apps:all_files",
+        "//scripts/owner-proxy:all_files",
+        "//scripts/owner-proxy-audit:all_files",
         "//scripts/red-at-base:all_files",
         "//scripts/search-measure:all_files",
         "//scripts/sessions:all_files",

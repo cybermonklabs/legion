@@ -88,7 +88,7 @@ func mergerSendsBack(t *testing.T, r *retroRig) {
 // the outbox applies it, under its event (LingerEventID), so the end of a retro of the tree after
 // it reads the linger's end as applied (closeTreeAfterRetros); it answers the fact's error.
 func lingerEndComesDue(r *retroRig) error {
-	_, err := intake.ApplyFact(context.Background(), r.pool, "outbox", LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1},
+	_, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1},
 		r.engine, admissionStub{})
 	return err
 }

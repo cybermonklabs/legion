@@ -24,6 +24,7 @@ import {
   withinFive,
   withPeer,
 } from "./document-pages";
+import { watchDocumentWrites } from "./document-writes";
 import {
   copy,
   documentEditor,
@@ -33,6 +34,8 @@ import {
   placeCaret,
   selectTextIn,
 } from "./editor";
+import { watchWritesUnder } from "./keyed-writes";
+import { requestRoundTrip } from "./round-trips";
 import { answeredPost, holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { GIF, JPEG, PNG_BLUE, PNG_RED, WEBP } from "./tiny-pictures";
@@ -552,6 +555,8 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   page,
 }) => {
   const tail = "\n\nDrop here.\n";
+  // Every frame the page sends its document, from the load on, so the closed spec's can be read.
+  const sent = await watchDocumentWrites(page);
   const { document, path, uploads } = await openPendingSpec(page, `catXhat${tail}`);
   await pastePending(page);
   await expect.poll(uploads.posts).toBe(1);
@@ -570,13 +575,23 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
   await expectSaved(page, document, pending);
 
+  // What the page sent before the files is read first, so what is read after them is theirs.
+  await sent.heard();
+  const before = sent.writes.length;
+  const posted = watchWritesUnder(page, [path]);
   await pasteFiles(editor, [shot]);
   await dropFilesAt(page, await pointInText(paragraph(page, "Drop here."), 4), [photo]);
   await editor.press("/");
   await expect(insertButton(page)).toHaveCount(0);
   await expect(page.getByRole("menu", { name: "Insert" })).toHaveCount(0);
-  // An absence window: an accepted file could start a POST after the event handler returns.
-  await page.waitForTimeout(1_000);
+  // An absence window: an accepted file goes into the document in the event's own handler, whose
+  // transaction sends the document its frame, and starts a POST after the handler returns. Once
+  // every frame the page sent is read, and a read the page made after the files has come back,
+  // both have had every chance to show.
+  await sent.heard();
+  await requestRoundTrip(page);
+  expect(sent.writes.slice(before), "the closed spec sent its document a write").toEqual([]);
+  expect(posted, "the closed spec started an upload").toEqual([]);
   expect(await savedDocument(page, document)).toBe(pending);
   expect(uploads.posts()).toBe(1);
 });

@@ -58,6 +58,7 @@ with_tools_test(
     tools = [
         "go",
         "model_tools",
+        "pyyaml",
         "source_tree",
     ],
 )
@@ -93,6 +94,7 @@ with_tools_test(
     tools = [
         "go",
         "model_tools",
+        "pyyaml",
         "source_tree",
     ],
 )

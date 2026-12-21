@@ -6,6 +6,21 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
+# Every test that reaches loopTestPG (loopseed_write_test.go), directly or through loopTestDB,
+# loopTestDBAt or loopWriteTestSeed: they need a Postgres that no CI configuration gives this
+# package, so loadtest_test skips them and they run only in loadtest_seed_db_test, tagged manual
+# and ci-excluded, so no CI run reports their skip as a pass.
+# keep
+LOOPSEED_DB = [
+    "TestLoopSeedCheckLive",
+    "TestLoopSeedExportCountsWhatItCouldNotFill",
+    "TestLoopSeedExportFromAWrittenSeed",
+    "TestLoopSeedReadsPublicUnderAShadowingUserSchema",
+    "TestLoopSeedWriteLiveResume",
+    "TestLoopSeedWriteLiveResumesAPartWrittenProposal",
+    "TestReplaySeedReadsPublicUnderAShadowingUserSchema",
+]
+
 go_library(
     name = "loadtest_lib",
     srcs = [
@@ -114,6 +129,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
@@ -157,7 +173,9 @@ go_test(
         "delivery_test.go",
         "editors_test.go",
         "events_test.go",
+        "fence_cases_test.go",
         "guard_test.go",
+        "key_cases_test.go",
         "live_test.go",
         "lockprobe_test.go",
         "locksampler_test.go",
@@ -228,13 +246,17 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE),
+        anchored(ALONE + LOOPSEED_DB),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
+        # fence_cases_test.go and key_cases_test.go read the shared fence and key cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server.
+    # It starts no server and skips LOOPSEED_DB, which loadtest_seed_db_test runs by hand; the
+    # variable stays empty so no other row finds a server.
     # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
     # ENVOY_TEST_BINARIES).
     env = {
@@ -256,6 +278,8 @@ go_test(
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/shellword",
@@ -296,6 +320,25 @@ go_test_part(
     tags = ["exclusive"],
 )
 
+# LOOPSEED_DB, by hand only: tagged manual, so no CI selection names it. Run it with
+# LEGION_TEST_PG_DSN naming a server it may make databases on
+# (bazel test --test_env=LEGION_TEST_PG_DSN=<url> :loadtest_seed_db_test); without one its rows skip.
+# keep
+go_test_part(
+    name = "loadtest_seed_db_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(LOOPSEED_DB),
+    ],
+    env = {},
+    env_inherit = ["LEGION_TEST_PG_DSN"],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
+)
+
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
 # are here, not in BUILD files of their own directories:
 # loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
@@ -304,7 +347,7 @@ go_test_part(
 # runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
 
 # common.sh, which each script under test sources, and the stack.sh its functions run, which
-# sources replay.sh.
+# sources replay.sh and scripts/e2e/lib/nats-server.sh.
 # keep
 filegroup(
     name = "common_scripts",
@@ -312,6 +355,7 @@ filegroup(
         "common.sh",
         "replay.sh",
         "stack.sh",
+        "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
 )
 
@@ -334,11 +378,10 @@ harness_test(
 # Job test-x86_64: cluster.sh's thirteen parts (fakes kubectl, gh and curl; no cluster): harness.sh
 # runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
 # deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part units compares
-# nats.yaml with a fresh render by the declared helm (bazel/tools/defs.bzl's helm tool), first on
-# PATH, which answers the version render-nats.sh pins, so the render runs no go and fetches
-# nothing. Part open-docs reads two files of this directory outside cluster/: the reading
-# cluster.sh copies into the drive's pod, and the cgroup sample it parses. It reads only the files
-# declared here and reaches no network, so it runs in the sandbox and Bazel can reuse its result.
+# nats.yaml with a fresh render by the helm on PATH, which here is the declared helm
+# (bazel/tools/defs.bzl), so the render fetches nothing. Part open-docs reads two files of this
+# directory outside cluster/: the reading cluster.sh copies into the drive's pod, and the cgroup
+# sample it parses.
 # keep
 tool_harness_test(
     name = "cluster_test",

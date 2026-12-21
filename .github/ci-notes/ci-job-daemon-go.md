@@ -2,7 +2,7 @@
 
 The daemon-go job and its workflow are gone: the daemon's Go tests are Bazel targets, which the test
 legs of `.github/workflows/ci.yaml` run wherever a change reaches them, most of them in the x86_64
-class, since they run the pinned Oh My Pi, whose release ships linux-x64 alone
+class, since they run the pinned Oh My Pi, whose only Linux build is linux-x64
 ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)).
 The last two sections are the record of the legs the job ran, which the pinned copies of
 go_legs.py under tools/bazelci/cmd/ci-test-results read old runs by, and of the groups of
@@ -134,9 +134,10 @@ Two rules hold the groups:
 - **Each test runs once, in one group, and a new test lands in the last group.** Every
   `test_groups.bzl` name is held to a real test of the package by
   `.github/scripts/go_name_lists.py` (rule 1, which `.github/scripts/graph-checks.sh` runs in
-  leg 1 of `test-arm64`, or in `targets` on the routes with no arm64 leg), and rule 4 holds every
-  `-test.skip` name to another target's `-test.run` in the same package. Each group's regex stays
-  below Linux's 131,072-byte argument cap.
+  leg 1 of `test-arm64`, or in `targets` on the routes with no arm64 leg), rule 4 holds every
+  `-test.skip` name to another target's `-test.run` or a CI model test in the same package, and
+  rule 5 fails a name that two parts of one build both run, or that a part runs and `daemon_test`'s skip leaves out.
+  Each group's regex stays below Linux's 131,072-byte argument cap.
 - **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with
   another's runs in its own target only, and each test's subtests run with it.
 
@@ -148,3 +149,22 @@ first, lists every other test the package declares in `daemon_test`'s list, and 
 group's modelled time and the size of `daemon_test`'s `-test.skip`, refusing a deal that would pass
 Linux's cap. A new eight-slot group needs a shared `go_test_part` in `BUILD.bazel` and its `GROUPS`
 index in `daemon_test`'s skip.
+
+## Why the question pipeline's packages run under the race detector
+
+internal/answer, internal/answerloop and internal/ghtool share state across goroutines, so each
+one's `go_test` sets `race = "on"`, as internal/intake's does:
+
+- **internal/answer:** End and Close reach the engine's map of the answer running on each session
+  and its closed flag (Engine.mu) from the daemon's other goroutines; its configuration writes take
+  Engine.configMu one at a time; and an answer's tool calls run on goroutines of their own and hand
+  their outputs back on the run's done channel.
+- **internal/answerloop:** the loop's workers, one goroutine per conversation being answered, up to
+  answers.bounds.concurrent, share its running, waiting and kept state under Loop.mu.
+- **internal/ghtool:** the calls of one model turn run at once and share the gh help they have read
+  (Answer.helpsMu), and the daemon installs the leak check while those calls read it
+  (LeakCheck.mu).
+
+None of the three has a test that only a plain build runs (a `//go:build !race` file, or a test
+whose body reads raceEnabled), so none needs a plain part beside its race target, as one of
+internal/launcher's does.

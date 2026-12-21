@@ -12,6 +12,7 @@ go_library(
         "clusteredhub_route.go",
         "clusteredhub_tailnet.go",
         "dispatch.go",
+        "dispatch_broker.go",
         "dispatch_cloud.go",
         "dispatch_credentials.go",
         "dispatch_frontdoor.go",
@@ -35,9 +36,11 @@ go_library(
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
@@ -101,14 +104,17 @@ go_test(
         "consumer_names_test.go",
         "data_disk_test.go",
         "dispatch_admission_test.go",
+        "dispatch_broker_test.go",
         "dispatch_cluster_only_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
         "dispatch_conversation_frame_origins_test.go",
+        "dispatch_database_names_test.go",
         "dispatch_drain_test.go",
         "dispatch_entrance_test.go",
         "dispatch_existing_cluster_test.go",
         "dispatch_existing_database_test.go",
+        "dispatch_existing_network_test.go",
         "dispatch_frontdoor_test.go",
         "dispatch_issue_create_scope_test.go",
         "dispatch_merge_bot_sizes_test.go",
@@ -155,8 +161,7 @@ go_test(
     # Its plain build renders the components under Pulumi's mocks and runs their scripts under the
     # runner's tools (LEGION_RUNNER_TOOLS) against stand-ins in its temporary directories, and
     # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
-    # The natslive files, which run the listener and the clustered hub's programs, are
-    # gcp_natslive_test's.
+    # The natslive files, which build the listener, are gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
@@ -179,6 +184,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -208,12 +214,6 @@ go_test(
     ],
 )
 
-# The natslive tests that call the listener over this machine's own address off loopback, which
-# stands for the pod's (clusteredhub_listener_live_test.go, nonLoopbackIPv4): that the rendered
-# listener binds every interface, and so is reached from outside its pod, is what each asserts, and
-# no loopback address can show it, since a listener bound to loopback alone is reached there too.
-# The sandbox's network namespace holds loopback alone and grants no capability to add an address,
-# so gcp_natslive_pod_address_test runs them with the machine's network (requires-network).
 _POD_ADDRESS = [
     "TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken",
     "TestClusteredNatsHubListenerServesItsPodEnvironment",

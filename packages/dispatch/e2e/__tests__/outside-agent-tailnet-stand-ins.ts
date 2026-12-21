@@ -2,10 +2,11 @@
  *  whose commits the pins name, a deployment repository and a workflow behind a stand-in `gh`, an
  *  `agent-secrets` and an `agent-secrets-helper` that act as the broker would, a Dispatch that
  *  names its serving build and answers the full member's browser session, a read sweep and a public
- *  leg. `prepareStandIn` makes one run ready; it starts no leg. The test file runs each leg itself,
- *  through `runBounded`. Each helper that makes a directory takes the test file's own `scratch`,
- *  whose directories that file's hooks remove, and `prepareStandIn` its `blankFree` too, for the
- *  scripts the leg names in a command line it splits on blanks. */
+ *  leg. `prepareStandIn` makes one run ready; it starts no leg. `runPreparedLeg` runs it, a
+ *  bounded child under `legBound`, which is the one place a leg run's bound is named. Each helper
+ *  that makes a directory takes the test file's own `scratch`, whose directories that file's hooks
+ *  remove, and `prepareStandIn` its `blankFree` too, for the scripts the leg names in a command
+ *  line it splits on blanks. */
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -14,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 import { shellQuote } from "../../scripts/shell-quote";
+import { type BoundName, runBounded } from "./bounded-subprocess";
 import {
   type BlankFreeScratch,
   copyLeg,
@@ -472,6 +474,40 @@ export interface PreparedStandIn {
   readonly dispatch: StandInDispatch;
   readonly state: string;
   readonly repo: Checkout;
+}
+
+/** The bound of one leg run against these stand-ins: `tailnetLeg`, whose reading the header of
+ *  `bounded-subprocess.ts` holds. A leg starts a few hundred processes one after another, so it is
+ *  no `short` child, which starts nothing. A row states its limit from this name and
+ *  `runPreparedLeg` stops a leg at it, so the two cannot differ. */
+export const legBound = "tailnetLeg" satisfies BoundName;
+
+/** The prepared leg's one run, `bash <leg> EXAMPLE` in `cwd`, a bounded child under `legBound`
+ *  whose cost line names `from`, the test file. Its stand-in Dispatch stops when it ends. */
+export async function runPreparedLeg(
+  prepared: PreparedStandIn,
+  cwd: string,
+  from: string
+): Promise<StandInRun> {
+  try {
+    const { code, stdout, stderr } = await runBounded({
+      argv: ["bash", prepared.leg, "EXAMPLE"],
+      bound: legBound,
+      cwd,
+      env: prepared.env,
+      from,
+    });
+    return {
+      code,
+      stdout,
+      stderr,
+      seen: prepared.dispatch.seen(),
+      state: prepared.state,
+      repo: prepared.repo,
+    };
+  } finally {
+    prepared.dispatch.stop();
+  }
 }
 
 /** The address row unlisted asks a link for where `BrowserStandIns.unlistedListed` puts it on the

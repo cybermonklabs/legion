@@ -232,10 +232,11 @@ func TestDispatchServiceIdentityRefusals(t *testing.T) {
 // which a cluster's API server takes as an audience, the NATS token would be spendable there and a
 // token minted for that one would be a bearer the auth service admits, so natsAudience equal to
 // agentSecretsAudience (the secrets broker's), the listener's own audience (its Service address,
-// in whichever namespace), oidcAudience, oidcIssuer, azureFederationAudience, or the keyless Azure
-// sign-in's default audience while azureFederationAudience is unset, is refused as a
-// core.InputError naming natsAudience, its message naming the other, and nothing registers. Five
-// distinct audiences and a distinct oidcIssuer resolve.
+// in whichever namespace), oidcAudience, oidcIssuer or any issuer URL of its named entries,
+// azureFederationAudience, or the keyless Azure sign-in's default audience while
+// azureFederationAudience is unset, is refused as a core.InputError naming natsAudience, its
+// message naming the other, and nothing registers. Five distinct audiences and a distinct
+// oidcIssuer resolve.
 func TestDispatchRefusesAnAudienceAnotherAudienceShares(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -255,6 +256,10 @@ func TestDispatchRefusesAnAudienceAnotherAudienceShares(t *testing.T) {
 		{"oidcAudience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = dispatchNatsAudience }},
 		{"oidcIssuer", "oidcIssuer, whose URL a cluster's API server takes as an audience", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, dispatchOidcIssuer
+			a.NatsAudience = dispatchOidcIssuer
+		}},
+		{"an issuer URL of oidcIssuer's named entries", "oidcIssuer, whose URL a cluster's API server takes as an audience", func(a *gcp.DispatchArgs) {
+			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "own="+azureIssuer+",other="+dispatchOidcIssuer
 			a.NatsAudience = dispatchOidcIssuer
 		}},
 		{"azureFederationAudience", "azureFederationAudience", func(a *gcp.DispatchArgs) {

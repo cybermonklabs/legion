@@ -89,23 +89,8 @@ func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 	return msg
 }
 
-// awaitGone waits through testwait.Until for the stream name to be gone from admin, and fails the
-// test naming what, the fact that deletes it, with the stream's last reading. A read that fails but
-// for a not-found fails the test at once (present), so a stream nothing could read never reads as
-// gone.
-func awaitGone(t *testing.T, admin natsgo.JetStreamContext, name, what string) {
-	t.Helper()
-	ctx := testnats.Context(t)
-	testwait.Until(t, what, func() (string, bool) {
-		if present(t, ctx, admin, name) {
-			return name + " present", false
-		}
-		return name + " gone", true
-	})
-}
-
 // The edge's consumer calls reach past its publish list, and this row pins how far, on the
-// clustered hub's image (testnats.HubImage, nats-server 2.15.3): a narrowing of that reach fails
+// clustered hub's image (testnats.HubImage, nats-server 2.15.4): a narrowing of that reach fails
 // it, and so does a widening of the publish list it reads against. On a stream with the production
 // subjects, which a shared listener's user owns:
 //   - a direct publish of the edge's on another project's role subject is refused, and a push
@@ -114,8 +99,11 @@ func awaitGone(t *testing.T, admin natsgo.JetStreamContext, name, what string) {
 //     stored, delivers that event to the edge's own inbox;
 //   - a push consumer whose deliver subject the stream carries is refused as a cycle;
 //   - the edge updates another listener's durable to deliver to its own inbox, and deletes it;
-//   - a subscription to the relay subjects under deliver.> is admitted and delivered a subject of
-//     two tokens past the prefix, where a subscription to that subject itself is refused.
+//   - a subscription to the relay subjects under deliver.> is refused, and so is one to a subject
+//     two tokens past the prefix, while one to a single session's relay subject is admitted and
+//     receives what is published there. nats-server 2.15.4 checks a subscription against the
+//     allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at sublist.go:565-596), and
+//     the entry notifications.envoy.deliver.* covers one token past the prefix, not ">".
 func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
@@ -194,23 +182,29 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 		_, err = ownerJS.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
 		require.ErrorIs(t, err, natsgo.ErrConsumerNotFound, "%s is still there", durable)
 	})
-	t.Run("a subscription under deliver.> is admitted and gets two tokens past the prefix", func(t *testing.T) {
-		const twoTokens = "notifications.envoy.deliver.x.y"
-		wide, err := edgeConn.SubscribeSync(bus.DeliverSubjectPrefix + ">")
+	t.Run("a subscription under deliver.> is refused", func(t *testing.T) {
+		const wide, twoTokens, oneToken = bus.DeliverSubjectPrefix + ">", bus.DeliverSubjectPrefix + "x.y", bus.DeliverSubjectPrefix + "x"
+		_, err := edgeConn.SubscribeSync(wide)
 		require.NoError(t, err)
 		_, err = edgeConn.SubscribeSync(twoTokens)
 		require.NoError(t, err)
 		require.NoError(t, edgeConn.FlushWithContext(ctx))
+		refusedNaming(t, edgeErrs, `Subscription to "`+wide+`"`)
 		refusedNaming(t, edgeErrs, `Subscription to "`+twoTokens+`"`)
-		require.NoError(t, owner.Conn.Publish(twoTokens, []byte("two tokens")))
+		// Control: a subscription to one session's relay subject is admitted and receives a frame
+		// published there.
+		relay, err := edgeConn.SubscribeSync(oneToken)
+		require.NoError(t, err)
+		require.NoError(t, edgeConn.FlushWithContext(ctx))
+		require.NoError(t, owner.Conn.Publish(oneToken, []byte("one token")))
 		require.NoError(t, owner.Conn.FlushWithContext(ctx))
-		msg := nextMsg(t, wide, "a delivery to the edge's subscription under deliver.>")
-		require.Equal(t, twoTokens, msg.Subject)
+		msg := nextMsg(t, relay, "a frame on "+oneToken+" at the edge's subscription to it")
+		require.Equal(t, "one token", string(msg.Data))
 	})
 }
 
 // One edge machine answers another machine's relay frame and reads only its own receipts
-// (natsgrant.EdgeRelayReplyPrefix), on the clustered hub's image (nats-server 2.15.3): edge-a
+// (natsgrant.EdgeRelayReplyPrefix), on the clustered hub's image (nats-server 2.15.4): edge-a
 // publishes a frame on a session's relay subject with a reply subject of its own family, as the
 // machine holding the session's consumer does; edge-b, serving the session's relay socket, reads
 // the frame and answers it, and edge-a receives the answer. edge-b's subscription to edge-a's
@@ -388,7 +382,7 @@ func publishOutcome(t *testing.T, uri, seed string, reader *natsgo.Subscription,
 }
 
 // An edge listener's user, rendered natsgrant.Edge("m", ["PRIV"]) on the clustered hub's image
-// (nats-server 2.15.3), publishes each of its own lanes and is refused every other notification
+// (nats-server 2.15.4), publishes each of its own lanes and is refused every other notification
 // topic named here, each refusal naming its subject. The same publishes as a listener's user
 // (natsgrant.Listener) are each accepted and received, which shows the reader sees an accepted
 // publish on every one of these subjects: a refusal of the edge's is its grant's, not a subject the

@@ -35,7 +35,7 @@ It shares the run around its checks (`liveTasksRun`) with the driver of [`tasks.
   The script starts no database.
 
 - `LEGION_E2E_NATS_BIN`, optional: the `nats-server` that the run starts.
-  Without it, the run installs the pinned one with `go install`.
+  Without it, the run builds the pinned one into a directory of its own.
 
 [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) makes the run around the driver, and says what each of its checks refuses.
 `task-copies.sh` makes that run under the label `task copies`, with the default driver deadline of 20 minutes.

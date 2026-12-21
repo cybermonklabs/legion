@@ -41,7 +41,7 @@ func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(
 			Failing: []string{"unit\x00tests"}}},
 		{"push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "author", Sender: "au\x00thor"}},
 	} {
-		result, err := intake.ApplyFact(ctx, facts, "github", step.id, step.fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, countedFixturePool(facts), "github", step.id, step.fact, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {
 			t.Errorf("apply the %s fact = %+v, %v; want it applied", step.id, result.Refusal, err)
 		}

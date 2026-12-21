@@ -109,15 +109,21 @@ SH
 chmod +x "$work/bin/crane"
 
 # The stand-in for check-ci-images.sh's package reads: 200 for a digest the stand-in package
-# holds, 404 for one it does not, and after a 200 the legion.browser-image.source-sha256 label
-# `labels` pairs with that digest. The label is not decoration: the gate's rule 10 reads it
-# back out of a `built` row's image, and refuses a built row this stand-in answered a status
-# alone for, since a status alone answers for the manifest and not for the label.
+# holds, and after it the legion.browser-image.source-sha256 label `labels` pairs with that
+# digest; 404 for the one row `missing` names until a copy lands it; and 200 for any other digest,
+# a pin no row holds, which the real package keeps after its row moves. The label is not
+# decoration: the gate's rule 10 reads it back out of a `built` row's image, and refuses a built
+# row this stand-in answered a status alone for, since a status alone answers for the manifest
+# and not for the label.
 head_script="$work/head.sh"
 cat > "$head_script" <<'SH'
 #!/usr/bin/env bash
 if ! grep -qxF -- "$1" "${CRANE_STATE:?}/package"; then
-  echo 404
+  if grep -qxF -- "$1" "$CRANE_STATE/missing"; then
+    echo 404
+  else
+    echo 200
+  fi
   exit 0
 fi
 label=$(awk -F'\t' -v digest="$1" '$1 == digest { print $2 }' "$CRANE_STATE/labels")
@@ -353,7 +359,7 @@ state="$work/ordering"
 mkdir -p "$state"
 : > "$state/copied"
 : > "$state/references"
-held_back=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repository/.github/scripts" \
+held_back=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repository/.github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
   python3 - "$repository" "$state" <<'PY'
 import os
 import sys
@@ -394,6 +400,8 @@ with open(f"{state}/tags", "w") as tags, open(f"{state}/package", "w") as packag
         if "built" not in row:
             tags.write(f"{registry}:{row['tag']}\t{row['digest']}\n")
         package.write(f"{row['digest']}\n")
+with open(f"{state}/missing", "w") as missing:
+    missing.write(f"{held_back['digest']}\n")
 # The label the image of a `built` row carries: the sha256 of the build recipe that row's
 # Dockerfile belongs to — every file of its context directory and the workflow that builds it
 # — which that workflow stamps into the image it pushes and the gate's rule 10 reads back out

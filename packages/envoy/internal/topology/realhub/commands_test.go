@@ -1,7 +1,6 @@
 package realhub_test
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -18,13 +17,15 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the five items an initial fixed-mode apply must report, in table order.
+// madeLines are the seven items an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
 	"made stream KV_envoy_listener",
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
+	"made stream ENVOY_CI_EVENTS",
+	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 }
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
@@ -37,7 +38,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		callout: bazelBinary(t, "calloutd", *calloutPath),
 	}
 	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment())
-	version.want(t, 0, "nats-server: v2.15.3")
+	version.want(t, 0, "nats-server: v2.15.4")
 	// The operator-made case and its control exist only where calloutd takes
 	// -streams-operator-made. This test holds neither, so it fails where the calloutd it was given
 	// takes that flag, and the change that brings the flag adds both.
@@ -82,7 +83,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			admin := h.open(t, user("admin"))
 			var stream nats.StreamInfo
 			admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
-				Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Replicas: 3,
+				Name: bus.Stream, Subjects: bus.StreamSubjects(), Storage: nats.FileStorage, Replicas: 3,
 			}, &stream)
 			stream.Config.MaxMsgs = 1
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
@@ -92,7 +93,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4])
+			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5], madeLines[6])
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
 		require.Empty(t, h.consumerNames(t))
@@ -100,6 +101,16 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		invalid.want(t, 2)
 		require.Contains(t, invalid.stderr, "ENVOY_CONSUMER_NAMES")
 		require.Contains(t, invalid.stderr, `"Fresh"`)
+	})
+	// The apply's three-copy creates come right after n2's route pools register again on its
+	// peers, while each holds n2's record with no statistics (internal/topology's IsPeerOffline).
+	// Each peer holds the larger of the two pool sizes (effectivePoolSize, server/route.go:2196 of
+	// v2.15.4), so 4, against nats-server's default of 3 (DEFAULT_ROUTE_POOL_SIZE).
+	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
+		const n2, poolSize = 1, 4
+		h := newHub(t, bin, false)
+		h.reloadPoolSize(t, n2, poolSize)
+		h.topology(t, "apply", user("topology"), "").want(t, 0, madeLines...)
 	})
 
 	for _, control := range []struct {
@@ -124,16 +135,16 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the four streams and the one durable by their
+// stepDeclaredSettings reads, as the jsread service, the five streams and the one durable by their
 // names, and requires their settings. Those settings are literals here, not values read from
 // topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
-// stream's byte limit is the declared value, since it is sized from measured readings in
-// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these four
-// streams and this one durable, so a table that grows or shrinks fails here too.
+// and CI events streams' byte limits are the declared values, since each is sized from the
+// readings in topology/testdata. topology.Declared() must name exactly these five streams and this
+// one durable, so a table that grows or shrinks fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
 	durables := map[string][]string{}
-	var revisionsBytes int64
+	var revisionsBytes, ciEventsBytes int64
 	for _, row := range topology.Declared() {
 		declared = append(declared, row.Name())
 		for _, consumer := range row.Consumers {
@@ -141,6 +152,9 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		}
 		if row.Name() == "ENVOY_CI_REVISIONS" {
 			revisionsBytes = row.Config().MaxBytes
+		}
+		if row.Name() == "ENVOY_CI_EVENTS" {
+			ciEventsBytes = row.Config().MaxBytes
 		}
 	}
 	streams := []struct {
@@ -174,13 +188,21 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
+		{"ENVOY_CI_EVENTS", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"notifications.ci.>"}, got.Subjects, "subjects")
+			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
+			require.Equal(t, nats.DiscardOld, got.Discard, "discard policy")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age limit")
+			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
+			require.Equal(t, ciEventsBytes, got.MaxBytes, "byte limit declared at the head")
+		}},
 	}
 	var names []string
 	for _, stream := range streams {
 		names = append(names, stream.name)
 	}
 	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
-	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}}, durables,
+	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}, "ENVOY_CI_EVENTS": {"clickhouse-ci"}}, durables,
 		"the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))
@@ -251,17 +273,17 @@ func stepRevisions(t *testing.T, h *hub) {
 	seen := make(chan *nats.Msg, 64)
 	_, err := listener.conn.ChanSubscribe("_INBOX.>", seen)
 	require.NoError(t, err)
-	require.NoError(t, listener.conn.Flush())
+	require.NoError(t, listener.conn.FlushWithContext(testnats.Context(t)))
 	admin := h.open(t, user("admin"))
 	admin.publish(t, "_INBOX.realhub-ready", []byte("marker"), "")
-	require.NoError(t, admin.conn.Flush())
+	require.NoError(t, admin.conn.FlushWithContext(testnats.Context(t)))
 	require.Equal(t, "_INBOX.realhub-ready", testwait.Receive(t, "listener's opening marker", seen).Subject)
 
 	inbox := revisionsInbox + ".pull"
 	sub, err := writer.conn.SubscribeSync(inbox)
 	require.NoError(t, err)
 	defer sub.Unsubscribe()
-	require.NoError(t, writer.conn.Flush())
+	require.NoError(t, writer.conn.FlushWithContext(testnats.Context(t)))
 	writer.publish(t, pullSubject, body(t, map[string]any{"batch": 10, "expires": int64(time.Minute)}), inbox)
 	for range 10 {
 		msg, err := sub.NextMsgWithContext(testwait.Context(t))
@@ -275,14 +297,14 @@ func stepRevisions(t *testing.T, h *hub) {
 		writer.publish(t, msg.Reply, nil, "")
 	}
 	require.Empty(t, subjects)
-	require.NoError(t, writer.conn.Flush())
+	require.NoError(t, writer.conn.FlushWithContext(testnats.Context(t)))
 	h.awaitCount(t, 0)
 	pending, _, err := sub.Pending()
 	require.NoError(t, err)
 	require.Zero(t, pending, "exactly ten revisions must be delivered")
 
 	admin.publish(t, "_INBOX.realhub-done", []byte("marker"), "")
-	require.NoError(t, admin.conn.Flush())
+	require.NoError(t, admin.conn.FlushWithContext(testnats.Context(t)))
 	require.Equal(t, "_INBOX.realhub-done", testwait.Receive(t, "listener's closing marker", seen).Subject,
 		"the listener must receive no reply or revision between the markers")
 	require.Empty(t, seen)
@@ -402,12 +424,11 @@ func controlDirectGet(t *testing.T, bin binaries) {
 	admin := h.open(t, user("admin"))
 	seq := admin.publishRevision(t, revisionSubject("direct"), payload)
 	// A copy subscribes the direct-get subject only once it has applied the update.
+	reads := testnats.NewReadLimit()
 	testwait.Until(t, "admin direct get returns the known payload", func() (string, bool) {
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-		defer cancel()
 		data := body(t, map[string]any{"seq": seq})
 		t.Logf("$ NATS request as admin: %s %s", directSubject, data)
-		msg, err := admin.conn.RequestWithContext(ctx, directSubject, data)
+		msg, err := h.request(reads, admin.conn, directSubject, data)
 		if err != nil {
 			t.Logf("direct get error: %v", err)
 			return err.Error(), false
@@ -546,7 +567,8 @@ func (h *hub) awaitCount(t *testing.T, want uint64) {
 	})
 }
 
-// settle waits until each declared stream, and the durable if withConsumer, holds settled copies.
+// settle waits until each declared stream and ClickHouse's durable, which an apply makes in both
+// consumer-name modes, and Dispatch's durable if withConsumer, hold settled copies.
 func (h *hub) settle(t *testing.T, withConsumer bool) {
 	t.Helper()
 	js, err := h.open(t, user("admin")).conn.JetStream()
@@ -554,6 +576,7 @@ func (h *hub) settle(t *testing.T, withConsumer bool) {
 	for _, row := range topology.Declared() {
 		testnats.AwaitSettledStream(t, js, row.Name())
 	}
+	testnats.AwaitConsumerCopies(t, js, topology.CIEventsStream, topology.ClickHouseCIDurable, 3)
 	if withConsumer {
 		testnats.AwaitConsumerCopies(t, js, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, 3)
 	}

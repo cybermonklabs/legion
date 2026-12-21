@@ -1,4 +1,5 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
@@ -43,12 +44,11 @@ _LONG = [
 ]
 
 # Job test-arm64: the test script's first run (`bun run test:main`), with LEGION_E2E on, which turns
-# on the suites that run the NATS image under the runner's Docker (test/nats-server.ts): they talk
-# to the runner's Docker daemon, so the target runs outside the sandbox, as every target that uses
-# Docker does. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
+# on the suites that run the NATS image (test/nats-server.ts) from //bazel/images, so the result is
+# cached. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
 # suites skip here: the two stack variables are unset. test/route-answers.ts, which most suites
 # import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
+# assembles from the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -56,27 +56,30 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _LONG,
     ),
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA + _LONG,
-    env = {"LEGION_E2E": "1"},
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
+    },
+    images = ["//bazel/images:ci_nats_2_10"],
+    overlay = API_GENERATED,
     script = "test:main",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["requires-docker"],
     tmpdir_left_empty = True,
 )
 
 # Job test-arm64: the test script's second run (`bun run test:long`), with the API document
-# assembled as for bun_test (GEN_API). Its two files answer each request from a server they start
+# held as for bun_test (API_GENERATED). Its two files answer each request from a server they start
 # on loopback or from a fetch they pass the client, and start no Docker, so it runs in the
 # sandbox with the network blocked and its result is cached.
 bun_test(
     name = "bun_test_long",
     timeout = "long",
     srcs = _LONG,
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
+    overlay = API_GENERATED,
     script = "test:long",
     tmpdir_left_empty = True,
 )
@@ -163,7 +166,11 @@ bun_test(
 bun_test(
     name = "bun_test_ci_results",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
-    bun_args = ["src/__tests__/ci-results.live.test.ts"],
+    bun_args = [
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "src/__tests__/ci-results.live.test.ts",
+    ],
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
@@ -190,8 +197,8 @@ bun_test(
 
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
 # ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
-# test/route-answers.ts, so the copy assembles the API document first (GEN_API). Its stacks start
-# the binaries of its own runfiles (_RUNFILES_ENV), and its brokers and its Dispatch make their
+# test/route-answers.ts, so the copy holds the API document (API_GENERATED). Its stacks start the
+# binaries of its own runfiles (_RUNFILES_ENV), and its brokers and its Dispatch make their
 # databases on the leg's Postgres service, so it runs outside the sandbox (_STALL_TAGS).
 bun_test(
     name = "bun_test_ci_report",
@@ -199,16 +206,14 @@ bun_test(
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
-    before = GEN_API,
     bun_args = [
-        "--preload",
-        "@legion/test-fixtures/row-deadline",
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
     data = _STALL_DATA,
     deadline = 900,
     env = _RUNFILES_ENV,
+    overlay = API_GENERATED,
     script = None,
     tags = _STALL_TAGS,
 )
@@ -333,13 +338,22 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
+)
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["test/nats-server.ts"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that

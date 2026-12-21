@@ -12,13 +12,14 @@ Each test's `Elapsed` is its own logged duration, while the package terminal's `
 Bazel events have no `Time`: the log is converted after execution, so a timestamp would describe conversion, not the test.
 A cache hit runs nothing, so a reused pass contributes no execution events to this run.
 A run recorded before every Go test ran in the test legs may also hold `go-test-events-<job id>` artifacts, which its standalone Go jobs uploaded: one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.
-A test leg of the graph uploads no such artifact: its Go events are in its `bazel-bep-<job>-<leg>`.
+A test leg of the graph uploads no such artifact: its Go events are in its `bazel-bep-<job>-<leg>`, the ordinary and the fresh run alike.
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
+A benchmark part's `test.xml` (a part whose `args` are `BENCH_ONCE`, as `docs_bench_test`'s are) lists each benchmark and sub-benchmark as an error with `failures="0"`; Bazel's `PASSED` status for the part is its result, not those counts.
 
 The service step of `.github/scripts/ci-leg.sh` uses the Go `runtime-inputs services` writer to record the job's own container (a container job's image and options; a host leg records none) in the frozen runtime rc file.
 The job's services are no input of it: a test that reads one is `external`, so it executes whatever its key holds.
-The ordinary test invocation reads its explicit `test:ci --test_env` values; applicable runner bytes, declared payload/data/tool edges and public-test execution options remain inputs too.
+The ordinary test invocation and the daily pair's run from nothing read its explicit `test:ci --test_env` values; applicable runner bytes, declared payload/data/tool edges and public-test execution options remain inputs too.
 No hash of `.github/ci-images.yaml`, `.github/ci-tools.yaml` or `.bazelrc` reaches a test: Bazel keys what an option line changes in a test's action, and a pinned tool reaches only the tests that run it (through a declared tool, the runner's tool hash, or a `LEGION_TEST_*` path, which only its readers inherit).
 The caller's whole workflow file is not a runtime identity either, so an unrelated comment or job edit changes no otherwise unchanged test key unless that target reads the file as declared data.
 Prove consumed runtime values with the executed test spawn's compact log or the actual test's observed environment, not `bazel aquery`: an analysis query does not expose the executed test environment, and `test:ci` lines do not apply to it.

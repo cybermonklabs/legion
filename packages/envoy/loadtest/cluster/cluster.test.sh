@@ -99,18 +99,18 @@
 # between the before and after reads writes step-failed.json with kind restart; (g) the sampler
 # writes an error line with no number when its exec fails, and a numeric line when it reads; (h)
 # render-nats.sh refuses its vendored chart archive with one byte changed, naming it and both
-# sha256s, before it runs go or writes a render, and, when helm or go is on PATH, re-renders
-# nats.yaml from the unchanged archive on a PATH with no curl and no jq, with no call that bash's
-# search of that PATH could not find, equal to the committed file (else it says it skipped that).
-# That render
-# runs the helm on PATH where it answers the version render-nats.sh's HELM pins, as the declared
-# helm of //packages/envoy/loadtest:cluster_test (bazel/tools/defs.bzl's helm tool) does, and
-# needs no network; otherwise it runs helm through
-# `go run`, so it needs go's module proxy, or offline
-# GOPROXY=file://$(go env GOMODCACHE)/cache/download with helm in the module cache; it
-# fails rather than skips without one, so that a helm pin go cannot fetch fails CI; (i) the run's
-# residual notes are replay-residual.md's lines, then the seed
-# check's anchors by placement rule (with the share on the nearest surviving block) and its
+# sha256s, before it fetches a helm or writes a render, and re-renders nats.yaml from the unchanged
+# archive on a PATH with no curl and no jq, with no call that bash's search of that PATH could not
+# find, equal to the committed file. That render runs the helm on PATH where it answers the
+# version render-nats.sh's HELM pins, as CI's .github/actions/install-helm installs it, and
+# otherwise the helm row of .github/ci-tools.yaml, which this part fetches first with
+# .github/scripts/fetch-ci-tool.sh, so it needs get.helm.sh, or the row's copy in ghcr.io, then;
+# it fails rather than skips where that fetch fails, so that a helm pin no source serves fails CI,
+# and it says it skipped the comparison on a machine the manifest holds no helm row for; and with
+# no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh (a
+# stand-in of a copied tree here, so no network), renders with that helm, and refuses one that
+# answers another version; (i) the run's residual notes are replay-residual.md's lines, then the
+# seed check's anchors by placement rule (with the share on the nearest surviving block) and its
 # sign-flipped versions, a count the check lacks written as "not recorded"; (j) stored-order.json
 # holds the checker's fields and a clean run's and a mismatching run's counts, and nulls (never 0)
 # for a missing summary line, a timeout (exit 124) and a check not run, and renderer_matches false
@@ -220,7 +220,10 @@
 # open-docs-judge with the target, writes REPORT.md and exits with the judge's status, and a step
 # or a replay starts the drive after its reset and before loadgen run and stops it after the load
 # and before the stored-order check, a miss being a step failure of kind open_docs; collect packs
-# the phase open-docs and its curves leave the drive's steps out.
+# the phase open-docs and its curves leave the drive's steps out; (kk) zstd_compress fetches the
+# zstandard wheel in a uv call of its own on /dev/null, then compresses its stream with uv run
+# --offline, and a fetch that fails or outlasts its bound ends it naming the wheel, with no
+# compression run and its stream unread.
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits)
@@ -1353,8 +1356,26 @@ EOF
 
 cat >"$bin/uv" <<'EOF'
 #!/usr/bin/env bash
-# The fake uv: zstd_compress's `uv run ... python3 -c ...` passes its input through.
-cat
+# The fake uv: each call is a line in FAKE_DIR/uv.log, its arguments and then "stdin=null" when its
+# standard input is /dev/null or "stdin=stream" when it is not. A call without --offline fetches
+# first: FAKE_UV_FETCH=fail fails that fetch as uv does, before it reads any input, and
+# FAKE_UV_FETCH=stall holds it for 20 s, far past the stalled case's bound, so a fetch with no bound
+# fails that case in seconds. Then a python3 -c program that compresses (zstd_compress's) passes its
+# input through, and any other program reads nothing.
+if [ /dev/stdin -ef /dev/null ]; then stdin=null; else stdin=stream; fi
+printf '%s stdin=%s\n' "$*" "$stdin" >>"$FAKE_DIR/uv.log"
+if [[ " $* " != *" --offline "* ]]; then
+  case ${FAKE_UV_FETCH:-} in
+    fail)
+      echo 'error: Failed to fetch: https://pypi.org/simple/zstandard/' >&2
+      exit 2
+      ;;
+    stall) exec sleep 20 ;;
+  esac
+fi
+case ${!#} in
+  *copy_stream*) exec cat ;;
+esac
 EOF
 
 cat >"$bin/dispatch" <<'EOF'
@@ -1486,7 +1507,7 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
-  FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT
+  FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH
 # The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -4063,19 +4084,25 @@ pass "two starts of one runner job name get directories of their own, a start ne
 
 # ---- (h) nats.yaml against a fresh render of the vendored chart ---------------------------------
 
-# A copy of render-nats.sh's tree whose vendored chart has its last byte changed. render-nats.sh
-# refuses that archive before it runs go, so this half needs neither go nor the network: it runs on
-# the fakes' PATH, where the fake go records any call.
+# A copy of render-nats.sh's tree, at the repository paths cluster.sh reads, whose vendored chart
+# has its last byte changed. render-nats.sh refuses that archive before it fetches a helm, so this
+# half needs no network: the copy's .github/scripts/fetch-ci-tool.sh is a stand-in that records
+# any call, and the helm first on its PATH answers another version than HELM pins, so a render
+# that went on would fetch one.
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
 (
   version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
   want=$(sed -n 's/^CHART_SHA256=//p' "$here/render-nats.sh")
   tree=$tmp/render-tree
-  mkdir -p "$tree/loadtest/cluster"
+  mkdir -p "$tree/packages/envoy/loadtest/cluster" "$tree/.github/scripts" "$tmp/render-old-helm"
   tree=$(cd -- "$tree" && pwd -P) # Match the directory spelling in render-nats.sh's refusal.
-  chart=$tree/loadtest/cluster/nats-$version.tgz
-  cp -- "$here/../common.sh" "$tree/loadtest/"
-  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$tree/loadtest/cluster/"
+  cluster_dir=$tree/packages/envoy/loadtest/cluster
+  chart=$cluster_dir/nats-$version.tgz
+  cp -- "$here/../common.sh" "$tree/packages/envoy/loadtest/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "$tmp/render-fetch.log" >"$tree/.github/scripts/fetch-ci-tool.sh"
+  printf '#!/bin/sh\necho v0.0.0\n' >"$tmp/render-old-helm/helm"
+  chmod +x "$tree/.github/scripts/fetch-ci-tool.sh" "$tmp/render-old-helm/helm"
   vendored=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$vendored" = "$want" ] || fail "nats-$version.tgz has sha256 $vendored, not render-nats.sh's CHART_SHA256 '$want'"
   size=$(wc -c <"$chart")
@@ -4084,30 +4111,43 @@ pass "two starts of one runner job name get directories of their own, a start ne
   printf '%b' "$byte" | dd of="$chart" bs=1 seek=$((size - 1)) conv=notrunc status=none
   got=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$got" != "$want" ] || fail "the chart with its last byte changed still has sha256 $want"
-  [ -f "$fake/go.log" ] || : >"$fake/go.log"
-  go_calls=$(wc -l <"$fake/go.log")
-  ! bash "$tree/loadtest/cluster/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/refused.yaml" 2>"$tmp/out" ||
+  ! PATH=$tmp/render-old-helm:$PATH bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/refused.yaml" 2>"$tmp/out" ||
     fail "render-nats.sh rendered a chart whose sha256 is $got"
   grep -qxF "render-nats.sh: $chart has sha256 $got, not $want; refusing it" "$tmp/out" ||
     fail "render-nats.sh's refusal of the changed chart does not name it and both sums"
   [ ! -e "$tmp/refused.yaml" ] && [ ! -e "$tmp/refused.yaml.tmp" ] || fail "render-nats.sh wrote a render of the refused chart"
-  [ "$(wc -l <"$fake/go.log")" = "$go_calls" ] || fail "render-nats.sh ran go on the refused chart: $(tail -n1 "$fake/go.log")"
+  [ ! -e "$tmp/render-fetch.log" ] || fail "render-nats.sh fetched a helm for the refused chart: $(cat "$tmp/render-fetch.log")"
 )
-pass "render-nats.sh refuses its vendored chart with one byte changed, naming it and both sums, before it runs go or writes a render"
+pass "render-nats.sh refuses its vendored chart with one byte changed, naming it and both sums, before it fetches a helm or writes a render"
 
 # The render runs on the real PATH with curl and jq taken off it: with --pin-from it reads no
-# registry, so it needs neither, and the one thing it may fetch is helm. Where the helm on PATH
-# answers the version render-nats.sh's HELM pins, as the declared helm of the Bazel target does,
-# it fetches nothing; otherwise go fetches the helm module itself, through its module proxy.
+# registry, so it needs neither. It needs a helm that answers the version render-nats.sh's HELM
+# pins: the one on the real PATH where it answers that version, as CI's
+# .github/actions/install-helm installs it, and otherwise the helm row of .github/ci-tools.yaml,
+# which this part fetches first with .github/scripts/fetch-ci-tool.sh (curl, so before curl leaves
+# the PATH) and puts first on the render's PATH, so the render fetches nothing. A fetch that fails
+# fails this part, so a helm pin no source serves fails CI; on a machine the manifest holds no
+# helm row for, any but x86_64 and arm64, the part says it skipped the comparison.
 # Each directory of the real PATH that holds curl or jq gives way, in its place,
 # to one that links each of its other entries, and every other directory stays as it is, so a
 # wrapper that runs the next command of its name on PATH still finds it. The render's bash, and
 # each bash it starts, runs a command_not_found_handle that logs each command its PATH search
 # could not find, whatever that call's output was sent to, and the log must stay empty.
+helm_version=$(sed -n 's/^HELM=.*@//p' "$here/render-nats.sh")
+render_helm=$(PATH=$real_path command -v helm || true)
+if [ -n "$render_helm" ] && [ "$("$render_helm" version --template '{{.Version}}' 2>/dev/null)" = "$helm_version" ]; then
+  render_helm_dir=''
+elif [[ $(uname -m) =~ ^(x86_64|aarch64|arm64)$ ]]; then
+  render_helm_dir=$tmp/render-helm
+  PATH=$real_path "$here/../../../../.github/scripts/fetch-ci-tool.sh" helm "$render_helm_dir/helm" 2>"$tmp/out" ||
+    fail "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row: $(cat "$tmp/out")"
+else
+  render_helm_dir=skip
+fi
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
-if PATH=$real_path command -v helm >/dev/null || PATH=$real_path command -v go >/dev/null; then
+if [ "$render_helm_dir" != skip ]; then
   (
-    path="" farms=0
+    path=$render_helm_dir farms=0
     IFS=: read -ra dirs <<<"$real_path"
     for dir in "${dirs[@]}"; do
       if [ -e "${dir:-.}/curl" ] || [ -e "${dir:-.}/jq" ]; then
@@ -4146,14 +4186,77 @@ if PATH=$real_path command -v helm >/dev/null || PATH=$real_path command -v go >
     [ ! -s "$RENDER_MISSING" ] ||
       fail "render-nats.sh --pin-from ran $(sort -u -- "$RENDER_MISSING" | paste -sd, -), which its PATH does not hold; curl and jq read a registry"
     [ "$status" = 0 ] ||
-      fail "render-nats.sh --pin-from failed on a PATH with no curl and no jq; if go could not fetch helm with no network, run with GOPROXY=file://$(PATH=$real_path go env GOMODCACHE)/cache/download"
+      fail "render-nats.sh --pin-from failed on a PATH with no curl and no jq: $(cat "$tmp/out")"
     diff -u "$here/manifests/nats.yaml" "$tmp/nats.yaml" >"$tmp/out" ||
       fail "manifests/nats.yaml differs from a fresh render; run render-nats.sh and commit its output"
   )
   pass "manifests/nats.yaml equals a fresh render of the vendored chart with nats-values.yaml, on a PATH with no curl and no jq"
 else
-  printf 'SKIP: neither helm nor go is on PATH, so manifests/nats.yaml was not compared with a fresh render\n'
+  printf 'SKIP: no helm on PATH answers %s, and .github/ci-tools.yaml holds no helm row for a %s machine, so manifests/nats.yaml was not compared with a fresh render\n' "$helm_version" "$(uname -m)"
 fi
+
+# Where no helm on PATH answers HELM's version, render-nats.sh fetches the helm row of
+# .github/ci-tools.yaml with .github/scripts/fetch-ci-tool.sh and renders with that helm, which it
+# refuses where it answers another version. This half runs that path with no network: a copy of
+# render-nats.sh's tree at the repository paths cluster.sh reads, whose
+# .github/scripts/fetch-ci-tool.sh is a stand-in that records its arguments and writes a helm
+# stand-in, which answers `helm version` with the version FALLBACK_HELM_VERSION names, records its
+# other arguments and prints a render of one ConfigMap. The PATH is the real one with each
+# directory that holds helm replaced by links to its other entries, so the render finds no helm.
+# shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
+(
+  version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
+  helm_version=$(sed -n 's/^HELM=.*@//p' "$here/render-nats.sh")
+  repo=$tmp/fallback-repo
+  cluster_dir=$repo/packages/envoy/loadtest/cluster
+  mkdir -p "$cluster_dir/manifests" "$repo/.github/scripts"
+  cp -- "$here/../common.sh" "$repo/packages/envoy/loadtest/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  cat >"$repo/.github/scripts/fetch-ci-tool.sh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >"$tmp/fallback-fetch.args"
+cat >"\$2" <<'HELM'
+#!/bin/sh
+if [ "\$1" = version ]; then echo "\$FALLBACK_HELM_VERSION"; exit 0; fi
+printf '%s\n' "\$*" >"$tmp/fallback-helm.args"
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: nats-config\n'
+HELM
+chmod +x "\$2"
+EOF
+  chmod +x "$repo/.github/scripts/fetch-ci-tool.sh"
+  path='' farms=0
+  IFS=: read -ra dirs <<<"$real_path"
+  for dir in "${dirs[@]}"; do
+    if [ -e "${dir:-.}/helm" ]; then
+      farms=$((farms + 1))
+      mkdir -p "$tmp/no-helm/$farms"
+      dir=$(cd -- "${dir:-.}" && pwd)
+      links=()
+      for entry in "$dir"/*; do
+        if [ "${entry##*/}" != helm ] && [ -e "$entry" ]; then links+=("$entry"); fi
+      done
+      [ ${#links[@]} -eq 0 ] || ln -s -- "${links[@]}" "$tmp/no-helm/$farms/"
+      dir=$tmp/no-helm/$farms
+    fi
+    path+=${path:+:}$dir
+  done
+  ! PATH=$path command -v helm >/dev/null || fail "the PATH built for the helm fallback still finds helm"
+  PATH=$path FALLBACK_HELM_VERSION=$helm_version bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/fallback.yaml" 2>"$tmp/out" ||
+    fail "render-nats.sh with no helm on PATH failed: $(cat "$tmp/out")"
+  read -r fetch_tool fetch_out <"$tmp/fallback-fetch.args" ||
+    fail "render-nats.sh with no helm on PATH did not run .github/scripts/fetch-ci-tool.sh"
+  [ "$fetch_tool" = helm ] || fail "render-nats.sh fetched '$fetch_tool' with .github/scripts/fetch-ci-tool.sh, want helm"
+  [ "${fetch_out##*/}" = helm ] || fail "render-nats.sh fetched helm into $fetch_out"
+  grep -q '^template nats nats.tgz --skip-tests -f ' "$tmp/fallback-helm.args" ||
+    fail "render-nats.sh did not render with the helm it fetched: $(cat "$tmp/fallback-helm.args" 2>/dev/null)"
+  grep -qx 'kind: ConfigMap' "$tmp/fallback.yaml" || fail "render-nats.sh did not write the fetched helm's render to --out"
+  ! PATH=$path FALLBACK_HELM_VERSION=v0.0.0 bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/fallback-other.yaml" 2>"$tmp/out" ||
+    fail "render-nats.sh rendered with a fetched helm that answers v0.0.0, not HELM's $helm_version"
+  grep -qF "gave a helm that answers v0.0.0, and HELM pins $helm_version" "$tmp/out" ||
+    fail "render-nats.sh's refusal of a fetched helm of another version does not name both versions: $(cat "$tmp/out")"
+  [ ! -e "$tmp/fallback-other.yaml" ] || fail "render-nats.sh wrote a render with a fetched helm of another version"
+)
+pass "with no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh, renders with that helm, and refuses one that answers another version than HELM pins"
 
 # ---- (i) the replay residual's seed-check lines -------------------------------------------------
 
@@ -4476,6 +4579,43 @@ pass "the heartbeat stops once no command of its run is alive, so an abandoned r
     fail "stored-order.json of a summary line without unchecked is $(jq -c '{documents, clean, unchecked}' "$tmp/so-plain.json")"
 )
 pass "stored_order_summary reads a summary line that ends with unchecked=N, and one without it"
+
+# ---- (kk) zstd_compress's fetch of the zstandard wheel ----------------------------------------------
+
+# Only the stalled fetch runs under a 1 s bound; the passing and the failing fetch keep cluster.sh's
+# own bound, so a fake uv that starts late cannot fail them.
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  printf 'the tar stream' >"$tmp/zstd-in"
+  : >"$fake/uv.log"
+  got=$(zstd_compress <"$tmp/zstd-in") || fail "zstd_compress failed with a fetch that passed"
+  [ "$got" = 'the tar stream' ] || fail "zstd_compress's compression was not given the stream: it wrote '$got'"
+  mapfile -t uv_calls <"$fake/uv.log"
+  { ((${#uv_calls[@]} == 2)) &&
+    [[ ${uv_calls[0]} == "run "* && ${uv_calls[0]} == *" --with zstandard==0.23.0 "* && ${uv_calls[0]} != *" --offline "* && ${uv_calls[0]} == *" stdin=null" ]] &&
+    [[ ${uv_calls[1]} == "run "* && ${uv_calls[1]} == *" --with zstandard==0.23.0 "* && ${uv_calls[1]} == *" --offline "* && ${uv_calls[1]} == *" stdin=stream" ]]; } ||
+    fail "zstd_compress's uv calls are not the fetch on /dev/null, then the --offline compression of the stream: $(cat "$fake/uv.log")"
+  for how in fail stall; do
+    case $how in
+      fail) bound=$ZSTD_FETCH_SECONDS want="fetching zstandard==0.23.0 into uv's cache failed: uv exited 2 (its words above)" ;;
+      stall) bound=1 want="fetching zstandard==0.23.0 into uv's cache failed: it did not end within 1 s" ;;
+    esac
+    : >"$fake/uv.log"
+    rc=0
+    { ZSTD_FETCH_SECONDS=$bound FAKE_UV_FETCH=$how zstd_compress >"$tmp/zstd-out" 2>"$tmp/zstd-err" || rc=$?; rest=$(cat); } <"$tmp/zstd-in"
+    ((rc != 0)) || fail "zstd_compress whose fetch ${how}s exited 0"
+    grep -qF -- "$want" "$tmp/zstd-err" || fail "zstd_compress whose fetch ${how}s does not say: $want: $(cat "$tmp/zstd-err")"
+    [ ! -s "$tmp/zstd-out" ] || fail "zstd_compress whose fetch ${how}s wrote output: $(cat "$tmp/zstd-out")"
+    [ "$rest" = 'the tar stream' ] || fail "zstd_compress whose fetch ${how}s read its stream: the reader after it got '$rest'"
+    # The bound can end a late-starting fake before it logs its call, so the log holds at most the
+    # fetch; what the case refuses is any other call, such as the compression.
+    mapfile -t uv_calls <"$fake/uv.log"
+    { ((${#uv_calls[@]} <= 1)) && [[ ${uv_calls[0]-" stdin=null"} != *" --offline "* && ${uv_calls[0]-" stdin=null"} == *" stdin=null" ]]; } ||
+      fail "zstd_compress whose fetch ${how}s made a uv call other than the fetch on /dev/null: $(cat "$fake/uv.log")"
+  done
+)
+pass "zstd_compress fetches the zstandard wheel in a uv call of its own on /dev/null, then compresses its stream with uv run --offline; a fetch that fails or outlasts its bound ends it naming the wheel, with no compression run and its stream unread"
 }
 
 part_daemons() {

@@ -13,10 +13,12 @@ import {
   type Unstable_TriggerMatcher,
   unstable_useTriggerPopoverScopeContext,
   useAui,
+  useAuiEvent,
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
+import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
   type ChangeEvent,
   type ComponentPropsWithoutRef,
@@ -71,13 +73,18 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import {
-  appendToDraft,
-  DraftUploadStatus,
-  useDraftUploadWithCounter,
-} from "../artifacts/ArtifactUpload";
+import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
+import {
+  refusesTyping,
+  replaceInTextarea,
+  replaceInTextareaOrNote,
+  spliceText,
+  type TextareaEdit,
+} from "../conversation/textarea-edit";
+import { resetTextareaHistory, useTextareaHistory } from "../conversation/textarea-history";
+import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
@@ -91,9 +98,11 @@ import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
+import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
-import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
+import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
+import { settleDraftAttachment } from "./settle-draft-attachment";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -758,18 +767,53 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
 }
 
 /**
- * A mode pick writes nothing into the message: it is the "Send as" pick made from the list. The
- * popover takes one behaviour child, and that is the directive the session's own commands need,
- * so the mode rows take a selection override instead - which drops the `/name` the person
- * typed, exactly as an action's `removeOnExecute` would, and leaves whatever they had written
- * around it. The span it drops is the open popover's own `/` token, wherever in the message
- * that sits (`triggerOffset`, written by the matcher).
+ * Writes `text` over `[start, end)` of the composer's box as a native edit of the browser's
+ * (`replaceInTextarea`), which fires `input`, so the box's own undo history records it as one
+ * step apart from what was typed before it, settling at `settled`. Only while the box holds the
+ * focus, since the browser edits the box that holds it: a pick made while the focus is on another
+ * element or on none moves no focus to the box, so this answers "unavailable" and the pick keeps
+ * the composer's own write. A box that takes no typing refuses the pick wherever the focus is.
  */
-function ModePicks({
-  onPick,
+function slashEdit(
+  box: HTMLTextAreaElement,
+  start: number,
+  end: number,
+  text: string,
+  settled?: TextRange
+): TextareaEdit {
+  if (box.ownerDocument.activeElement !== box && !refusesTyping(box)) return "unavailable";
+  return replaceInTextarea(box, start, end, text, settled);
+}
+
+/**
+ * A pick from the list, made in the box as a native edit of the browser's where it can be
+ * (`slashEdit`). The popover takes one selection override, so this one serves both kinds of row,
+ * over the open popover's own `/` token, wherever in the message that sits (`triggerOffset`,
+ * written by the matcher). A box that takes no typing takes neither kind of pick.
+ *
+ * A command row writes what the directive's formatter writes over the whole token, with a space
+ * after it unless one follows already, and leaves the caret at the end of the box, as
+ * assistant-ui's own pick does. Where the browser makes no edit, that pick writes the command,
+ * noted as an edit of the box's own (`writeTriggerPick`).
+ *
+ * A mode row writes nothing into the message: it is the "Send as" pick made from the list. The
+ * popover takes one behaviour child, and that is the directive the session's own commands need,
+ * so a mode row is this override's alone: it drops the `/name` the person typed and one space
+ * after it, exactly as an action's `removeOnExecute` would, leaves whatever they had written
+ * around it, and leaves the caret at the end of the box, as the composer's own write does. Where
+ * the browser makes no edit, the composer's text is written instead, the same splice noted as an
+ * edit of the box's own (`replaceInTextareaOrNote`), which the box's history takes as one step.
+ */
+function SlashPicks({
+  formatter,
+  input,
+  onPickMode,
   triggerOffset,
 }: {
-  onPick: (mode: MessageDeliveryMode) => void;
+  formatter: Unstable_DirectiveFormatter;
+  /** The composer's box, which a pick writes into. */
+  input: RefObject<HTMLTextAreaElement | null>;
+  onPickMode: (mode: MessageDeliveryMode) => void;
   triggerOffset: RefObject<number>;
 }): ReactNode {
   const { registerSelectItemOverride, setCursorPosition } =
@@ -778,18 +822,43 @@ function ModePicks({
   useEffect(
     () =>
       registerSelectItemOverride((item) => {
-        const mode = itemMode(item);
-        if (mode === undefined) return false;
+        const box = input.current;
         const text = aui.composer.getState().text;
         const offset = triggerOffset.current;
         const end = commandNameEnd(text, offset, SLASH);
+        const mode = itemMode(item);
+        if (mode === undefined) {
+          if (box === null) return false;
+          return writeTriggerPick(
+            box,
+            offset,
+            end,
+            formatter.serialize(item),
+            text.startsWith(" ", end),
+            slashEdit
+          );
+        }
         const resume = text[end] === " " ? end + 1 : end;
-        aui.composer.setText(text.slice(0, offset) + text.slice(resume));
-        setCursorPosition(offset);
-        onPick(mode);
+        const last = text.length - (resume - offset);
+        const settled = { end: last, start: last };
+        const edit = replaceInTextareaOrNote(box, offset, resume, "", settled, slashEdit);
+        if (edit === "refused") return true;
+        if (edit === "unavailable") {
+          aui.composer.setText(spliceText(text, offset, resume, ""));
+          setCursorPosition(offset);
+        }
+        onPickMode(mode);
         return true;
       }),
-    [aui, onPick, registerSelectItemOverride, setCursorPosition, triggerOffset]
+    [
+      aui,
+      formatter,
+      input,
+      onPickMode,
+      registerSelectItemOverride,
+      setCursorPosition,
+      triggerOffset,
+    ]
   );
   return null;
 }
@@ -797,15 +866,19 @@ function ModePicks({
 /** The delivery modes the session takes and its own slash commands, offered for the `/` token
  *  the caret sits in. A mode pick sets "Send as" and writes nothing; a command pick writes the
  *  command at the start of a message and the bare name inside a sentence (`slashFormatter`),
- *  and sending it is the composer's ordinary Send. A typed `/btw ` or `/aside ` is sent as
- *  typed, not stripped as the mention composer strips it (`deliveryPlan`): the mode belongs to
- *  the delivery picker, so the message goes in the picked mode as written (`pickedDelivery`). */
+ *  and sending it is the composer's ordinary Send. Each pick is one step of the box's own undo
+ *  history (`SlashPicks`). A typed `/btw ` or `/aside ` is sent as typed, not stripped as the
+ *  mention composer strips it (`deliveryPlan`): the mode belongs to the delivery picker, so the
+ *  message goes in the picked mode as written (`pickedDelivery`). */
 function SlashCommands({
   commands,
+  input,
   modes,
   onPickMode,
 }: {
   commands: readonly AgentStreamCommand[];
+  /** The composer's box, which a pick writes into. */
+  input: RefObject<HTMLTextAreaElement | null>;
   modes: readonly MessageDeliveryMode[];
   onPickMode: (mode: MessageDeliveryMode) => void;
 }): ReactNode {
@@ -831,7 +904,12 @@ function SlashCommands({
       matcher={matcher}
     >
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
-      <ModePicks onPick={onPickMode} triggerOffset={triggerOffset} />
+      <SlashPicks
+        formatter={formatter}
+        input={input}
+        onPickMode={onPickMode}
+        triggerOffset={triggerOffset}
+      />
       <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
         {(items) =>
           items.map((item, index) => <CommandItem index={index} item={item} key={item.id} />)
@@ -923,39 +1001,39 @@ function historyRowsKey(
   return rows.join("\n");
 }
 
-export interface StopPresentation {
-  readonly control: { readonly busy: boolean; readonly press: () => void } | undefined;
-  /** A previous press's outcome can still be visible when the next turn offers Stop. */
-  readonly outcome: string | undefined;
-  readonly unavailable: string | undefined;
-}
-
 // `ComponentPropsWithoutRef` keeps the input's `submitMode` / `submitOnEnter` union; an `Omit`
 // over it would merge the two arms into one the input refuses.
-type ComposerBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input> & {
+type LiveMessageBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input> & {
+  box: RefObject<HTMLTextAreaElement | null>;
   /** The thread composer the input's change handler writes, before the store publishes it. */
   composer: ThreadComposerRuntime;
-  inputRef: RefObject<HTMLTextAreaElement | null>;
 };
 
-/** The composer's message box. Its autosize measures the draft's height when the box renders, its
- *  text changes or the window resizes, but not when a DOM write alone changes its width. The
- *  keyboard-up layout widens it that way (`use-keyboard-overlay.ts`), so a draft that wrapped in
- *  the narrower box would keep the taller height and take the thread's room. A width change
- *  renders this box again, and only it, which measures it.
+/**
+ * The live composer's box: assistant-ui's input, with an undo history of its own
+ * (`useTextareaHistory`), which writes an undo back through the input as typing is written, or
+ * through the composer's `setText` where the browser makes no native edit. `box` is the composer's
+ * handle on the box, which its picks and attachments write into.
  *
- *  The input draws the composer text the store last published, and the store publishes a
- *  keystroke's text only when the render that the keystroke started commits. A render of this box
- *  that joins that pass, such as the width change or a parent's render, would draw the text from
- *  before the keystroke and move the caret to the end. So the box draws the reader's own edit
- *  until the store publishes something else, or until the composer holds a text of its own. */
-function ComposerBox({
+ * The box fits its height to the draft each time it renders (`FittedTextarea`), but a DOM write
+ * alone can change its width. The keyboard-up layout widens it that way (`use-keyboard-overlay.ts`),
+ * so a draft that wrapped in the narrower box would keep the taller height and take the thread's
+ * room. A width change renders this box again, and only it, which measures it.
+ *
+ * The input draws the composer text the store last published, and the store publishes a
+ * keystroke's text only when the render that the keystroke started commits. A render of this box
+ * that joins that pass, such as the width change or a parent's render, would draw the text from
+ * before the keystroke and move the caret to the end. So the box draws the reader's own edit, or
+ * the undo or redo its history writes through `setText`, until the store publishes something else,
+ * or until the composer holds a text of its own.
+ */
+function LiveMessageBox({
+  box,
   composer,
-  inputRef,
   onChange,
   onCompositionEnd,
-  ...props
-}: ComposerBoxProps): ReactNode {
+  ...input
+}: LiveMessageBoxProps): ReactNode {
   const aui = useAui();
   const live = useSyncExternalStore(composer.subscribe, () => composer.getState().text);
   const published = useAuiState((state) => state.composer.text);
@@ -963,26 +1041,37 @@ function ComposerBox({
   const [edit, setEdit] = useState<{ text: string; replaced: string } | null>(null);
   const pending = edit !== null && editing && published === edit.replaced && live === edit.text;
   if (edit !== null && !pending) setEdit(null);
+  const hold = (text: string) => {
+    if (aui.composer.getState().isEditing) setEdit({ text, replaced: published });
+  };
   const remember = (
     event: ChangeEvent<HTMLTextAreaElement> | CompositionEvent<HTMLTextAreaElement>
   ) => {
-    if (!event.defaultPrevented && aui.composer.getState().isEditing) {
-      setEdit({ text: event.currentTarget.value, replaced: published });
-    }
+    if (!event.defaultPrevented) hold(event.currentTarget.value);
   };
+  const attachHistory = useTextareaHistory({
+    hostRef: box,
+    value: pending ? edit.text : published,
+    write: (next) => {
+      hold(next);
+      aui.composer.setText(next);
+    },
+  });
+  // assistant-ui empties the box as it sends; that write replaces the whole draft.
+  useAuiEvent("composer.send", () => resetTextareaHistory(box.current, ""));
   const [, setWidth] = useState(0);
   useEffect(() => {
-    const node = inputRef.current;
+    const node = box.current;
     if (node === null) return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry !== undefined) setWidth(Math.round(entry.contentRect.width));
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [inputRef]);
+  }, [box]);
   return (
     <ComposerPrimitive.Input
-      {...props}
+      {...input}
       {...(pending ? { value: edit.text } : {})}
       onChange={(event) => {
         onChange?.(event);
@@ -992,9 +1081,17 @@ function ComposerBox({
         onCompositionEnd?.(event);
         remember(event);
       }}
-      ref={inputRef}
+      ref={attachHistory}
+      render={<FittedTextarea />}
     />
   );
+}
+
+export interface StopPresentation {
+  readonly control: { readonly busy: boolean; readonly press: () => void } | undefined;
+  /** A previous press's outcome can still be visible when the next turn offers Stop. */
+  readonly outcome: string | undefined;
+  readonly unavailable: string | undefined;
 }
 
 /**
@@ -1132,11 +1229,11 @@ export function AgentThread({
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const boxTextEmpty = useAuiState((state) => state.composer.text === "");
   const refusal = boxEmpty && !held ? "Type a message first." : null;
-  // The line under the box reads nothing until a person presses Send and the press is refused
-  // (INFRA-812, R6): an empty box is where this view rests, and a reason printed there before
-  // anybody tries is rule text on the page, which the question mark under the box now holds.
-  // The reason reaches a screen reader all the same, on the button's own hidden line and its
-  // title, and the next thing typed clears the press.
+  // The line under the box reads nothing until a person presses Send and the press is refused:
+  // an empty box is where this view rests, and a reason printed there before anybody tries
+  // is rule text on the page, which the help page explains. The reason reaches a screen
+  // reader all the same, on the button's own hidden line and its title, and the next thing typed
+  // clears the press.
   const [refusedPress, setRefusedPress] = useState(false);
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
@@ -1146,6 +1243,7 @@ export function AgentThread({
   // Each press carries this opening of the view, so a Close in the meantime takes its reference.
   const views = useLiveViews();
   const attachmentTarget = views.attachmentTarget(sessionId);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const attachmentsPending = useSyncExternalStore(views.subscribe, () =>
     views.pendingAttachments(sessionId)
   );
@@ -1156,11 +1254,7 @@ export function AgentThread({
     add: (count, target) => views.startAttachments(sessionId, count, target),
     pending: attachmentsPending,
     settle: (reference, target) =>
-      views.finishAttachment(
-        sessionId,
-        target,
-        reference === undefined ? undefined : (text) => appendToDraft(text, reference)
-      ),
+      settleDraftAttachment(views, sessionId, inputRef.current, front, reference, target),
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
   // A file's reference joins the draft only once the upload succeeds. The Send control says
@@ -1185,7 +1279,6 @@ export function AgentThread({
   // it back, and so does the control while the box holds a draft. Only below `md`, where the box
   // is a phone's.
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const node = inputRef.current;
     return () => cancelListTabExit(node);
@@ -1336,9 +1429,14 @@ export function AgentThread({
           }}
           ref={composerRef}
         >
-          <SlashCommands commands={commands ?? NO_COMMANDS} modes={modes} onPickMode={onPickMode} />
+          <SlashCommands
+            commands={commands ?? NO_COMMANDS}
+            input={inputRef}
+            modes={modes}
+            onPickMode={onPickMode}
+          />
           {/* The three reference doors, beside the `/` above: one input, four triggers. */}
-          <ReferenceTriggers keys={referenceKeys} />
+          <ReferenceTriggers input={inputRef} keys={referenceKeys} />
           <input
             hidden
             multiple
@@ -1356,8 +1454,9 @@ export function AgentThread({
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
             <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
-              <ComposerBox
+              <LiveMessageBox
                 aria-label={placeholder}
+                box={inputRef}
                 className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
                 composer={composer}
                 // The stable browser-row handle stays independent of the session's current hint.
@@ -1365,11 +1464,14 @@ export function AgentThread({
                 // Native textarea placeholders do not reliably draw an ellipsis, so the native
                 // placeholder is empty. The visible hint below truncates as ordinary text, and the
                 // complete hint names this input. Neither can resize an empty box as the pane widens.
-                maxRows={boxTextEmpty ? 1 : undefined}
                 onBlur={() => setTyping(false)}
                 onFocus={() => setTyping(true)}
                 onKeyDownCapture={(event) => {
                   referenceKeys.current?.(event);
+                  // Enter sends here (`submitMode`), so Shift+Enter is the box's newline key. It
+                  // continues a list with a reference or command list open too: assistant-ui leaves
+                  // a modified Enter to the input.
+                  if (textareaListNewline(event, event.currentTarget, "Shift+Enter")) return;
                   if (event.key !== "Tab" && !armsListTabExit(event)) return;
                   // assistant-ui takes Tab in an open reference or command list on its bubble handler.
                   if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
@@ -1377,7 +1479,6 @@ export function AgentThread({
                   }
                 }}
                 placeholder=""
-                inputRef={inputRef}
                 rows={1}
                 // Enter stays the send's key during an upload. The form refuses the send rather
                 // than leaving a stray line break in the draft.
@@ -1479,8 +1580,8 @@ export function AgentThread({
           {/* The Send control's own words, and nothing else: while a switch is pending this line
               says what the box's placeholder says, which the text typed may hide, and once a
               person has pressed Send with nothing typed it says why that press was refused. At
-              rest it reads nothing - how to send is a rule of the page, which the question mark
-              under the box now holds (INFRA-812, R6), not a word about this press. */}
+              rest it reads nothing - the keys that send are listed under Writing in the app's
+              keyboard shortcuts (`?`) and on the docs' Keyboard page, not on this line. */}
           <p
             className={`text-xs ${textMutedOnCanvas}`}
             data-testid="agent-composer-hint"

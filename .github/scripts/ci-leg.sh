@@ -8,9 +8,11 @@
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
 #                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
-#                          dispatch_build_cache, docker, env_inherit: [...]}; env_inherit is
-#                          every variable a test of the part, or a rule its data reaches,
-#                          declares in its env_inherit;
+#                          dispatch_build_cache, docker, env_inherit: [...], daily: [...],
+#                          daily_withheld: {...}, step_minutes}; env_inherit is every variable a
+#                          test of the part, or a rule its data reaches, declares in its
+#                          env_inherit, and step_minutes the test step's limit, which the ordinary
+#                          run's deadline reads;
 #   parts/<job>-<leg>.txt  the leg's labels, one a line, in the manifest's order; empty for a leg
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
@@ -40,15 +42,16 @@
 #             test Docker's canary, a ci-step test in no part, to its class's one empty leg where
 #             the class selects nothing else) sets up, runs the canary's step, and is then passed
 #             by validate, ordinary and verdict as a validated empty part; go-envoy-infra=true
-#             where it holds that entry's one host-go reader,
-#             //packages/envoy/infra/host:host_pulumilive_test (a test-x86_64 test), else
-#             go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
+#             where it holds one of that entry's two host-go readers,
+#             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
+#             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
 #             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
-#             go-envoy-test=true on a test-x86_64
+#             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
+#             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
+#             build cache (about 1 GB, ci.yaml's test-x86_64); go-envoy-test=true on a test-x86_64
 #             leg that holds a label, whose host-go tests build the envoy module's commands, and on
-#             a test-arm64 leg only where it holds
-#             //packages/envoy/cmd/dispatch-readme-guard:readme_guard, that job's one test that
-#             builds them (the base commit's Dispatch server, from git history), else
+#             a test-arm64 leg only where it holds //packages/envoy/infra/core:core_natslive_test,
+#             that job's one test that builds them (its Dispatch server and listener), else
 #             go-envoy-test=false; dispatch-build-cache, the entry's
 #             fact; docker, the entry's fact that the part holds a requires-docker test or that
 #             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
@@ -68,18 +71,20 @@
 #             for this job and leg, which refuses a leg number the manifest does not hold (targets
 #             writes each job's legs 1 to the count its selection needs, and the job's matrix is
 #             those numbers), or a malformed one; no part file; an entry whose labels differ
-#             from the part file's lines; no base.txt, or one that is neither one 40-hex commit id
-#             nor, outside Actions, the no-base fact. A manifest of an earlier
+#             from the part file's lines; a daily set holding a label the part does not, or one
+#             twice; no base.txt, or one that is neither one 40-hex commit id nor, outside
+#             Actions, the no-base fact. A manifest of an earlier
 #             attempt of this run and head is this leg's: a re-run of the run's failed jobs runs the
 #             failed legs again and not targets, so they read the ci-targets that targets uploaded
-#             on the attempt that ran it. Then, in every leg, it makes the checkout hold that base
-#             and points origin/main at it, as the text-checks job did for the tests that read
-#             history (tools/moves/registry's TestRegistryMoves reads origin/main and the merge
-#             base): edited-migrations-base.sh --hold fetches base.txt's commit, fails unless it is
-#             an ancestor of HEAD, and connects a shallow HEAD to it, and refs/remotes/origin/main
-#             is set to it. The leg chooses no base of its own, since main can move after the
-#             targets job chose one. An entry with no label is a validated empty
-#             part: it writes leg/empty-part, the manifest's SHA-256, and the leg runs no test.
+#             on the attempt that ran it. Then, in every leg, it checks that the leg's own
+#             checkout holds that base as an ancestor of the commit the leg tests, and points
+#             origin/main at it for the tests that read history (tools/moves/registry's
+#             TestRegistryMoves reads origin/main and the merge base): a shallow checkout, a base
+#             the checkout does not hold and a base that is no ancestor of HEAD each fail the leg
+#             by name, since the leg's step "Fetch HEAD's and main's history, without their
+#             files" put that history there before any of this. An entry with no label is a
+#             validated empty part: it writes leg/empty-part, the manifest's SHA-256, and the leg
+#             runs no test.
 #             bazel-cache verdict refuses an empty requested set as INCOMPLETE, so the proof that an
 #             empty leg is legitimate is the selection's, never that reader's.
 #   prepare   Prepares the part's tests, before any test runs: first, where the part holds
@@ -107,17 +112,17 @@
 #             no image of the tag, or one whose platform is not linux/amd64, the platform the
 #             readers run (`docker image inspect`, its ID and platform). The images are recorded
 #             with the tests that read them in leg/images, one `<variable>=<tag> <label>...` line
-#             each; every later subcommand exports each recorded variable, so the ordinary run
-#             passes it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
+#             each; every later subcommand exports each recorded variable, so the ordinary and daily
+#             runs pass it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
 #             (the same query), the Go commands the live stacks start, built by Bazel as
 #             //packages/envoy:envoy_stack_binaries and copied once into
 #             $RUNNER_TEMP/envoy-stack-bin before any test runs. Each consumer declares the bundle
 #             as data, so its bytes affect the test key. The build fails the leg by name on error
 #             and is recorded with those tests in leg/envoy-stack, one
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
-#             as it exports leg/images, so the ordinary run passes the directory to the
+#             as it exports leg/images, so the ordinary and daily runs pass the directory to the
 #             tests that inherit it and to no other; in a test-x86_64 leg whose entry's env_inherit
-#             holds LEGION_TEST_OMP (Oh My Pi has a linux-x64 build alone, and no other job
+#             holds LEGION_TEST_OMP (Oh My Pi's only Linux build is linux-x64, and no other job
 #             installed it before), the Oh My Pi build .omp-pin names,
 #             from Bazel's declared repository of it (//bazel/tools:omp, held to the worker image's
 #             ARG OMP_SHA256), which reads the archive from the repository cache setup-bazel
@@ -126,30 +131,22 @@
 #             those bytes in each test that inherits it; no other leg lays it out. A failed build
 #             fails the leg by name, and so does a repository whose row names no sha256. It is
 #             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
-#             subcommand exports as it exports leg/images; where a test of the part inherits
-#             DISPATCH_MODULES_MODE (the same query), the boundary check's choice of check or
-#             check --exact, which only the change's history decides and its sandboxed tree does
-#             not hold: dispatch-modules-mode.sh's answer in this checkout, which validate made
-#             hold the change base, as exact for `check --exact` and check for `check`, a failure
-#             or any other answer failing the leg by name, recorded with those tests in
-#             leg/dispatch-modules-mode, one `DISPATCH_MODULES_MODE=<mode> <label>...` line, which
-#             every later subcommand exports as it exports leg/images, so the ordinary run passes
-#             the mode to the tests that inherit it, in their keys; where a target of the part,
-#             or the inner test of a wrapper it holds, links the daemon API's contract order (x_defs
-#             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
-#             //packages/daemon:worker_image, whose wrapper sets the build's
-#             LEGION_CONTRACT_ORDER, the whole history of HEAD without its files, fetched once and
-#             failing the leg by name when the fetch fails, which scripts/daemon-contract-order.sh
-#             reads (origin/main stays the change base);
-#             and, for the targets that link the order, the stamp daemon-go's merge-order unit gave
+#             subcommand exports as it exports leg/images;
+#             and, where a target of the part, or the inner test of a wrapper it holds, links the
+#             daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER, a bazel
+#             query), the stamp daemon-go's merge-order unit gave
 #             its run: runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
 #             `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`, which the
 #             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
-#             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
-#             leg, dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only
-#             the browser preparations its playwright, dispatch_host and docs_chromium facts name,
+#             evidence step converts to test2json events; for a part with a Go test, the Go
+#             SDK's test2json that conversion runs, so it runs no go command: built by Bazel as
+#             //bazel/go:test2json, copied to $RUNNER_TEMP/test2json and named in leg/test2json
+#             (a failed build is a warning that leaves no leg/test2json, and the evidence step
+#             then fails by name); and, in a test-x86_64 or test-browser leg,
+#             dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only the
+#             browser preparations its playwright, dispatch_host and docs_chromium facts name,
 #             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
@@ -170,7 +167,7 @@
 #             built and run from the checkout's root, which it reads, so they enter the shards'
 #             keys; a failed run, or an output other than the two assignments, fails the leg by
 #             name. In a test-arm64 leg,
-#             GOCACHE at the one fixed path the Go restores fill; then every
+#             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
 #             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
@@ -183,14 +180,25 @@
 #             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
 #             truncates the BEP file and would erase a test that failed before it. It records
-#             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
-#             the run. Before Bazel starts, `leg-evidence.sh ledger` writes the run's pre-execution
+#             Bazel's exit status in leg/ordinary/status, and succeeds unless the run was cut: the
+#             verdict judges the run. It cuts the run itself at the leg's deadline, 60 s
+#             (CI_LEG_DEADLINE_MARGIN_SECONDS) before the step's limit, the entry's step_minutes,
+#             counted from this shell's start: the step runs this script with `exec`, so this shell
+#             is the step's. The runner's signals at the step's limit (SIGINT, then SIGTERM 7.5 s
+#             later) and on the run's cancel reach this shell on a host leg, and none reaches it in
+#             a job container, where they stop only the host's docker exec client. It runs Bazel in
+#             the background and sends the client a SIGINT for each of the first two of those
+#             events, the deadline and the signals together (each only cancels; a third makes the
+#             client kill its server hard), then waits for the client to exit. A cut run writes its
+#             status as `<Bazel's exit> cut: <why>, and Bazel was interrupted` and fails the step,
+#             so the evidence, upload and verdict steps after it run, except on a cancelled run.
+#             An entry with no step_minutes of at least 2 fails the step by name. Before Bazel starts, `leg-evidence.sh ledger` writes the run's pre-execution
 #             Go ledger, which tools/bazelci/cmd/ci-test-results reads from the run's artifact, under
-#             leg/ordinary/go-test-events/bazel/: invocations.jsonl, the one line {"name":
+#             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
-#   evidence  ci-leg.sh evidence <job> <leg>: leg-evidence.sh beside this file, which keeps the
-#             ordinary run's results, testlogs and its Go tests' test2json events (each
+#   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
+#             which keeps the run's results, testlogs and its Go tests' test2json events (each
 #             executed result's file listed in the ledger's executed.jsonl), then the rest of the
 #             run's Go ledger, where the run has one: a copy of its BEP as bep.json, and
 #             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
@@ -198,22 +206,26 @@
 #             service_test does, never a shell service_test. A run that started no bazel test (a
 #             validated empty part) has no ledger, and gets none. It validates no manifest, and
 #             exits with leg-evidence.sh's status.
+#   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
+#             from nothing, then `bazel-cache daily` over the two BEPs.
+#             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
 #             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone
 #             (it exits 0 for PASS, FAIL and INCOMPLETE): the leg passes only on outcome PASS with
 #             complete true overall and for every label of the part, so a FLAKY summary or any
-#             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by
-#             name. The judgment is kept as leg/ordinary/verdict.json.
+#             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by name.
+#             Where a daily pair is owed, it also judges the run from nothing the same way, and
+#             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
 #   failed-targets
 #             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service and ordinary do nothing. Then each exports the variables leg/images, leg/envoy-stack,
-# leg/omp and leg/dispatch-modules-mode record (export_prepared), which a subcommand before prepare
-# finds none of. Bazel records its client's environment in its build events, so the script unsets
-# the token-request variables before any Bazel command.
+# service, ordinary and daily do nothing. Then each exports the variables leg/images, leg/envoy-stack
+# and leg/omp record (export_prepared), which a subcommand before prepare finds none of. Bazel
+# records its client's environment in its build events, so the script unsets the token-request
+# variables before any Bazel command.
 #
 # Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
 # error.
@@ -221,10 +233,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|verdict|failed-targets|evidence <job> <leg>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | verdict:3 | failed-targets:3 | evidence:3) ;;
+  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | evidence:4) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -240,6 +252,10 @@ case "$job" in
 esac
 if ! [[ $leg =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::ci-leg: leg $leg is not a leg number from 1; $usage" >&2
+  exit 2
+fi
+if [ "$command" = evidence ] && [ "$4" != ordinary ] && [ "$4" != fresh ]; then
+  echo "::error::ci-leg: evidence keeps an ordinary or a fresh run, not $4; $usage" >&2
   exit 2
 fi
 
@@ -258,6 +274,10 @@ rc_record=$legdir/runtime.bazelrc.sha256
 # ci-shared-image so that no route selects it and no ordinary run builds it again.
 SMOKE_IMAGE_TARGET=//packages/envoy:smoke_image
 HELD_PORT_IMAGE_TARGET=//packages/envoy/infra/host/heldportwrapper:heldport_image
+# The run from nothing: an output base no other invocation uses, so every action of the set
+# executes, and no convenience symlinks, so bazel-testlogs stays the ordinary run's.
+fresh_base=$RUNNER_TEMP/bazel-from-nothing
+FROM_NOTHING=(--remote_cache= --noremote_accept_cached --noremote_upload_local_results --nocache_test_results --experimental_convenience_symlinks=ignore)
 
 fail() {
   echo "::error::ci-leg: $job leg $leg: $*" >&2
@@ -295,7 +315,7 @@ no_later_attempt() {
 }
 
 # validate_selection: checks the manifest, the part and the base (the header's validate), sets
-# labels, inherited (the entry's env_inherit), bun_checkout, playwright, machine_watch and
+# labels, daily, inherited (the entry's env_inherit), bun_checkout, playwright, machine_watch and
 # manifest_sha from them, and exports LEGION_BASE_SHA.
 validate_selection() {
   [ -f "$manifest" ] || fail "no selection manifest: $manifest is missing (the targets job's artifact ci-targets)"
@@ -313,9 +333,10 @@ validate_selection() {
   entry=$(jq -c --arg job "$job" --arg leg "$leg" '.legs | if type == "object" then .[$job] else null end | if type == "object" then .[$leg] else null end' "$manifest")
   [ "$entry" != null ] || fail "no entry for $job leg $leg in the selection manifest $manifest"
   jq -e '(.labels | type == "array" and all(.[]; type == "string"))
+    and (.daily | type == "array" and all(.[]; type == "string"))
     and (.env_inherit | type == "array" and all(.[]; type == "string"))
     and ([.bun_checkout, .playwright, .machine_watch, .dispatch_build_cache, .docker] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
-    fail "malformed entry for $job leg $leg in the selection manifest: want the label list labels, the variable list env_inherit and the booleans bun_checkout, playwright, machine_watch, dispatch_build_cache and docker, got $entry"
+    fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily, the variable list env_inherit and the booleans bun_checkout, playwright, machine_watch, dispatch_build_cache and docker, got $entry"
   [ -f "$part" ] || fail "no part file: $part is missing (the targets job's artifact ci-targets)"
   local listed parted
   listed=$(jq -r '.labels[]' <<<"$entry")
@@ -324,7 +345,13 @@ validate_selection() {
     diff <(printf '%s\n' "$listed") <(printf '%s\n' "$parted") >&2 || true
     fail "the selection manifest's entry for $job leg $leg differs from its part file $part (above: < the manifest, > the part)"
   fi
+  local strays
+  strays=$(jq -r '(.daily - .labels) | join(" ")' <<<"$entry")
+  [ -z "$strays" ] || fail "the daily set of $job leg $leg names labels its part does not hold: $strays"
+  jq -e '(.daily | length) == (.daily | unique | length)' <<<"$entry" > /dev/null ||
+    fail "the daily set of $job leg $leg names a label twice"
   mapfile -t labels < <(jq -r '.labels[]' <<<"$entry")
+  mapfile -t daily < <(jq -r '.daily[]' <<<"$entry")
   bun_checkout=$(jq -r '.bun_checkout' <<<"$entry")
   playwright=$(jq -r '.playwright' <<<"$entry")
   machine_watch=$(jq -r '.machine_watch' <<<"$entry")
@@ -353,18 +380,24 @@ validate_selection() {
   unset REGISTRY_BASE_SHA
   export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
   # A merge group checks each commit of its merged range, and so does a dispatch of main and the
-  # merge bot's group route (a staging or a merge group's final tree, which merge members as a
-  # group does).
+  # merge bot's staging push on the group route, which merges members as a group does.
   if [ "$GITHUB_EVENT_NAME" = merge_group ] ||
      { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; } ||
-     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$(field route)" = group ] &&
-       [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* || ${GITHUB_REF:-} == refs/heads/gh-readonly-queue/main/* ]]; }; then
+     { [ "$GITHUB_EVENT_NAME" = push ] && [ "$(field route)" = group ] &&
+       [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; }; then
     export REGISTRY_MODE=merged-range
   fi
   if [ -n "${LEGION_BASE_SHA:-}" ]; then
     export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
   fi
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
+  # The external tests that read the job's Postgres inherit this (bazel/go/services.bzl#JOB_URLS).
+  # Those tagged no-sandbox write it from outside the sandbox, so their test binaries share one test
+  # connection budget for that server rather than one each under their own TMPDIR; a sandboxed one
+  # could not, since the sandbox mounts the runner's home, which holds $RUNNER_TEMP, read-only.
+  if [ -n "${DISPATCH_TEST_DATABASE_URL:-}" ]; then
+    export DISPATCH_TEST_SLOTS_DIR="$RUNNER_TEMP/dispatch-test-slots"
+  fi
 }
 
 # frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
@@ -378,17 +411,36 @@ frozen_rc() {
   [ "$actual" = "$recorded" ] || fail "$rc changed since the service step froze it: its SHA-256 was $recorded and is $actual"
 }
 
-# point_origin_main: the checkout holds the change base, and origin/main names it. A run with no
-# base leaves origin/main as it is.
+# point_origin_main: the checkout holds the change base base.txt names, as an ancestor of the
+# commit this leg tests, and origin/main names it. The leg's step "Fetch HEAD's and main's
+# history, without their files" put HEAD's whole history in the checkout, so this reads git and
+# fetches nothing: a shallow checkout, a base the checkout does not hold, and a base that is no
+# ancestor of HEAD each fail the leg by name rather than being fetched past, since each of them
+# means this leg tests another history than the one targets measured. The reads run with
+# GIT_NO_LAZY_FETCH=1: the history step makes the checkout a partial clone of origin, where git
+# would otherwise fetch a commit it lacks the moment a read names it. A run with no base leaves
+# origin/main as it is.
 point_origin_main() {
   if [ -z "${LEGION_BASE_SHA:-}" ]; then
     echo "ci-leg: $job leg $leg: no change base (CI_COMPARISON_KIND=none), so origin/main stays as it is"
     return 0
   fi
-  "$script_dir/edited-migrations-base.sh" --hold "$LEGION_BASE_SHA" > /dev/null ||
-    fail "edited-migrations-base.sh --hold $LEGION_BASE_SHA failed, so the checkout does not hold the change base the targets job's base.txt names (its reason is above)"
+  local shallow status
+  shallow=$(git rev-parse --is-shallow-repository) ||
+    fail "git could not read whether this checkout is shallow, so whether it holds the change base $LEGION_BASE_SHA is unknown"
+  [ "$shallow" = false ] ||
+    fail "this checkout is shallow (git rev-parse --is-shallow-repository printed \"$shallow\"), so its history ends at a cut and the change base $LEGION_BASE_SHA cannot be read in it: the leg's step \"Fetch HEAD's and main's history, without their files\" runs .github/scripts/fetch-main-history.sh before this one"
+  GIT_NO_LAZY_FETCH=1 git cat-file -e "$LEGION_BASE_SHA^{commit}" 2> /dev/null ||
+    fail "the checkout holds no commit $LEGION_BASE_SHA, the change base the targets job's base.txt names"
+  status=0
+  GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor "$LEGION_BASE_SHA" "$GITHUB_SHA" || status=$?
+  case "$status" in
+    0) ;;
+    1) fail "the change base $LEGION_BASE_SHA, which the targets job's base.txt names, is no ancestor of $GITHUB_SHA, the commit this leg tests" ;;
+    *) fail "git could not read whether the change base $LEGION_BASE_SHA is an ancestor of $GITHUB_SHA (git merge-base --is-ancestor exited $status)" ;;
+  esac
   git update-ref refs/remotes/origin/main "$LEGION_BASE_SHA"
-  echo "ci-leg: $job leg $leg: origin/main is the change base $LEGION_BASE_SHA"
+  echo "ci-leg: $job leg $leg: the checkout holds the change base $LEGION_BASE_SHA under HEAD $GITHUB_SHA, and origin/main is that base"
 }
 
 cmd_validate() {
@@ -455,42 +507,62 @@ cmd_prepare() {
     build_envoy_stack "$stack"
   fi
   # env_inherit, not an attr query of the part: a timed service test inherits its service's
-  # variables. Oh My Pi has a linux-x64 build alone.
+  # variables. Oh My Pi's only Linux build is linux-x64.
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp
   fi
-  # The boundary check (//.github/scripts:dispatch_boundary) runs check or check --exact by the
-  # change's history, which its sandboxed tree does not hold: dispatch-modules-mode.sh reads it
-  # here, once, before any test runs, and the check takes the answer from DISPATCH_MODULES_MODE.
-  local modes
-  modes=$(inheritors DISPATCH_MODULES_MODE)
-  if [ -n "$modes" ]; then
-    dispatch_modules_mode "$modes"
-  fi
-  # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
-  # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
-  # of the part or the inner test a wrapper holds in its data, whose stamp's status command runs
-  # it; and the worker image's target, whose wrapper runs it for the build's LEGION_CONTRACT_ORDER
-  # (packages/daemon/worker-image.sh). One fetch serves them all, before any test runs.
-  local stamped readers
+  # The targets whose stamp's status command runs scripts/daemon-contract-order.sh, which refuses
+  # a shallow clone and reads main's first-parent line from origin/main: those that link the
+  # daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test of the part
+  # or the inner test a wrapper holds in its data. The worker image's target reads that history
+  # too, for the build's LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and needs no
+  # stamp. The leg's step "Fetch HEAD's and main's history, without their files" put the history
+  # both read in the checkout before any of this, so nothing is fetched here.
+  local stamped
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
-  readers=$stamped
-  if holds //packages/daemon:worker_image; then
-    readers=$(printf '%s\n' "$stamped" //packages/daemon:worker_image | sed '/^$/d')
-  fi
-  if [ -n "$readers" ]; then
-    fetch_history "$readers"
-  fi
   if [ -n "$stamped" ]; then
     stamp_leg "$stamped"
   fi
-  # The part's Go tests, whose executed results the evidence step converts to test2json events.
+  # The part's Go tests, whose executed results the evidence step converts to test2json events,
+  # with the Go SDK's test2json this step builds for it.
   mkdir -p "$legdir"
   go_tests > "$legdir/go-tests"
+  if [ -s "$legdir/go-tests" ]; then
+    prepare_test2json
+  fi
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
   esac
+}
+
+# prepare_test2json: the Go SDK's test2json, //bazel/go:test2json (bazel/go/sdk_command.bzl), which
+# the remote cache serves, copied out of Bazel's output tree to $RUNNER_TEMP/test2json, and that
+# path recorded in leg/test2json, from which leg-evidence.sh runs it. The runner's
+# `go tool test2json` would build it into the job's Go build cache first: the SDK ships none. The
+# binary is bazel-bin/bazel/go/test2json, the file the rule declares under its own name; no cquery
+# reads it, since cquery takes test:ci's options and its run would discard the build's analysis.
+# A failure here is a warning and leaves no leg/test2json: the tests still run, and the evidence
+# step fails, naming leg/test2json, once it has a Go result to convert, as a failed conversion
+# failed it before. The copy replaces an earlier one (Bazel leaves its outputs read-only), so a
+# second prepare in one RUNNER_TEMP passes.
+prepare_test2json() {
+  local bin why=
+  rm -f -- "$legdir/test2json"
+  if ! bazel build --config=ci //bazel/go:test2json; then
+    why="building //bazel/go:test2json failed"
+  elif ! bin=$(bazel info --config=ci bazel-bin); then
+    why="reading bazel-bin for //bazel/go:test2json failed"
+  elif [ ! -x "$bin/bazel/go/test2json" ]; then
+    why="//bazel/go:test2json built no executable $bin/bazel/go/test2json"
+  elif ! cp -f -- "$bin/bazel/go/test2json" "$RUNNER_TEMP/test2json"; then
+    why="copying //bazel/go:test2json to $RUNNER_TEMP/test2json failed"
+  fi
+  if [ -n "$why" ]; then
+    echo "::warning::ci-leg: $job leg $leg: $why, so the evidence step fails when it has a Go result to convert" >&2
+    return 0
+  fi
+  printf '%s\n' "$RUNNER_TEMP/test2json" > "$legdir/test2json"
 }
 
 # holds <label>: true when the part holds the label.
@@ -545,27 +617,13 @@ go_tests() {
     | .name' <<<"$rules"
 }
 
-# fetch_history <targets, one a line>: the whole history of HEAD, without its files, for the
-# targets that read it through scripts/daemon-contract-order.sh, which refuses a shallow clone and
-# reads main's first-parent line from origin/main. The fetch is the one daemon-go's merge-order unit
-# and the worker image's build job ran; HEAD's history holds the change base, and origin/main stays
-# the base validate pointed it at. A checkout that is not shallow fetches nothing.
-fetch_history() {
-  local readers=$1
-  echo "ci-leg: $job leg $leg: the checkout holds HEAD's whole history for scripts/daemon-contract-order.sh, for:"
-  sed 's/^/  /' <<<"$readers"
-  if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-    timeout -k 5 180 git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" ||
-      fail "fetching the history of $GITHUB_SHA failed, so scripts/daemon-contract-order.sh cannot read the contract order for $(paste -sd ' ' - <<<"$readers")"
-  fi
-}
-
 # stamp_leg <targets, one a line>: stamps the leg's test runs with the daemon API's contract order,
 # as daemon-go's merge-order unit stamped its run (--stamp
 # --workspace_status_command=bazel/go/contract-order-status.sh), and records the targets in
 # leg/stamp. The two options go in runtime.bazelrc.d/stamp.bazelrc, which the service step adds to
-# the frozen runtime.bazelrc, so the ordinary run takes them and no other leg does.
-# The status command runs scripts/daemon-contract-order.sh over the history fetch_history fetched.
+# the frozen runtime.bazelrc, so the ordinary and the daily runs take them and no other leg does.
+# The status command runs scripts/daemon-contract-order.sh over HEAD's history, which the leg's
+# step "Fetch HEAD's and main's history, without their files" fetched.
 stamp_leg() {
   local stamped=$1
   echo "ci-leg: $job leg $leg: stamping the leg's test runs with the contract order, for:"
@@ -656,35 +714,12 @@ prepare_omp() {
   echo "ci-leg: $job leg $leg: LEGION_TEST_OMP=$dir/bin/omp, the archive of sha256 $digest"
 }
 
-# dispatch_modules_mode <labels, one a line>: dispatch-modules-mode.sh's choice for the boundary
-# check, in this checkout, which validate made hold the change base: DISPATCH_MODULES_MODE=exact for
-# its `check --exact` and check for its `check`. It fails the leg by name when the script fails or
-# answers anything else, and records the variable with the labels in leg/dispatch-modules-mode,
-# from which each later subcommand exports it (export_prepared).
-dispatch_modules_mode() {
-  local readers=$1 named chosen mode
-  named=$(paste -sd ' ' - <<<"$readers")
-  chosen=$("$script_dir/dispatch-modules-mode.sh") ||
-    fail "dispatch-modules-mode.sh failed, so whether $named runs check or check --exact is unknown (its reason is above)"
-  case $chosen in
-    check) mode=check ;;
-    "check --exact") mode=exact ;;
-    *) fail "dispatch-modules-mode.sh printed \"$chosen\", neither check nor check --exact, for $named" ;;
-  esac
-  echo "ci-leg: $job leg $leg: DISPATCH_MODULES_MODE=$mode (dispatch-modules-mode.sh chose $chosen), for:"
-  sed 's/^/  /' <<<"$readers"
-  export "DISPATCH_MODULES_MODE=$mode"
-  mkdir -p "$legdir"
-  printf 'DISPATCH_MODULES_MODE=%s %s\n' "$mode" "$named" > "$legdir/dispatch-modules-mode"
-}
-
-# export_prepared: exports each variable leg/images, leg/envoy-stack, leg/omp and
-# leg/dispatch-modules-mode record, so this subcommand's Bazel commands pass what prepare readied,
-# an image's tag, the Envoy stack's directory, Oh My Pi's path or the boundary check's mode, to the
-# tests that inherit its variable.
+# export_prepared: exports each variable leg/images, leg/envoy-stack and leg/omp record, so this
+# subcommand's Bazel commands pass what prepare readied, an image's tag, the Envoy stack's directory
+# or Oh My Pi's path, to the tests that inherit its variable.
 export_prepared() {
   local record assignment
-  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/omp" "$legdir/dispatch-modules-mode"; do
+  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/omp"; do
     [ -f "$record" ] || continue
     while read -r assignment _; do
       export "${assignment?}"
@@ -834,12 +869,32 @@ test_target_of() {
   done
 }
 
-# cmd_evidence: leg-evidence.sh, which keeps the ordinary run's evidence and the rest of its Go
+# go_ledger <run> <the labels file the run requests>: the run's Go ledger before Bazel starts,
+# which leg-evidence.sh writes (its ledger form) and its evidence form completes.
+go_ledger() {
+  bash "$script_dir/leg-evidence.sh" ledger "$job" "$leg" "$1" "$2"
+}
+
+# cmd_evidence <run>: leg-evidence.sh, which keeps the run's evidence and the rest of its Go
 # ledger, and its status.
 cmd_evidence() {
   local status=0
-  bash "$script_dir/leg-evidence.sh" "$job" "$leg" || status=$?
+  bash "$script_dir/leg-evidence.sh" "$job" "$leg" "$1" || status=$?
   exit "$status"
+}
+
+# forward_cut <event>: the ordinary step's trap, for the leg's own deadline (`deadline`, the
+# SIGUSR1 its timer sends this shell) and for SIGINT and SIGTERM, which the runner sends the step's
+# shell at the step's limit on a host leg and on the run's cancel. It notes the event in
+# cmd_ordinary's `cut` and sends the Bazel client, `pid`, a SIGINT for each of the first two events
+# only: each of those only cancels the build, and a third would make the client kill its server
+# hard, which would leave the verdict step no server to run its reader.
+forward_cut() {
+  cut="${cut:+$cut, then }$1"
+  if [ "$signals" -lt 2 ]; then
+    signals=$((signals + 1))
+    kill -INT "$pid" 2> /dev/null || true
+  fi
 }
 
 cmd_ordinary() {
@@ -851,28 +906,144 @@ cmd_ordinary() {
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
   mkdir -p "$legdir/ordinary"
-  # The run's Go ledger before Bazel starts, which leg-evidence.sh writes (its ledger form) and its
-  # evidence form completes.
-  bash "$script_dir/leg-evidence.sh" ledger "$job" "$leg" "$part"
+  # The leg's own deadline, CI_LEG_DEADLINE_MARGIN_SECONDS (60) before the step's limit, from this
+  # shell's start (SECONDS), which is the step's: the step runs this script with exec. In a job
+  # container (test-browser) the runner's signal at the step's limit reaches only the host's
+  # docker exec client, which passes no signal in, so this deadline is what stops Bazel there.
+  local step_minutes margin=${CI_LEG_DEADLINE_MARGIN_SECONDS:-60} remaining
+  step_minutes=$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].step_minutes // "missing"' "$manifest")
+  [[ $step_minutes =~ ^[0-9]+$ ]] && [ "$step_minutes" -ge 2 ] ||
+    fail "the selection manifest gives $job leg $leg the test step limit $step_minutes; want whole minutes, at least 2 (targets.py's step_minutes)"
+  [[ $margin =~ ^[0-9]+$ ]] || fail "CI_LEG_DEADLINE_MARGIN_SECONDS is $margin; want whole seconds"
+  go_ledger ordinary "$part"
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
   # the job runs, and these lines are the only reading of what the runner had left before it went.
   machine_line || true
   # The sleep holds none of the step's output open, so a caller that reads this step's output to
-  # its end is not held until the sleep after the kill ends.
-  (while sleep "${CI_LEG_MACHINE_SECONDS:-15}" < /dev/null > /dev/null 2>&1; do machine_line || true; done) &
-  local watch=$! status=0 started=$SECONDS
+  # its end is not held until the sleep after the kill ends; and the kill ends the sleep too, so a
+  # cut step leaves no process of its own behind.
+  (
+    nap=''
+    trap '[ -z "$nap" ] || { kill "$nap"; wait "$nap"; } 2> /dev/null; exit 0' TERM
+    while :; do
+      sleep "${CI_LEG_MACHINE_SECONDS:-15}" < /dev/null > /dev/null 2>&1 &
+      nap=$!
+      wait "$nap" || exit 0
+      machine_line || true
+    done
+  ) &
+  local watch=$! status=0 started=$SECONDS pid last signals=0 cut='' timer
   # One command, never restarted: a restart after a lost input truncates the BEP file, so a test
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
-  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
+  # A subshell's exec starts the client with this shell's own dispositions, where a background
+  # simple command would start it with SIGINT ignored.
+  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
-    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
-  kill "$watch" 2> /dev/null || true
+    --nozip_undeclared_test_outputs --target_pattern_file="$part") &
+  pid=$!
+  trap 'forward_cut SIGINT' INT
+  trap 'forward_cut SIGTERM' TERM
+  trap 'forward_cut deadline' USR1
+  # The timer: its sleep holds none of the step's output, and it ends with its sleep when stopped.
+  remaining=$((step_minutes * 60 - margin - SECONDS))
+  (
+    nap=''
+    trap '[ -z "$nap" ] || { kill "$nap"; wait "$nap"; } 2> /dev/null; exit 0' TERM
+    if [ "$remaining" -gt 0 ]; then
+      sleep "$remaining" &
+      nap=$!
+      wait "$nap" || exit 0
+    fi
+    kill -USR1 "$$" 2> /dev/null || true
+  ) < /dev/null > /dev/null 2>&1 &
+  timer=$!
+  # A wait a trap interrupts returns 128 and the signal's number; wait again while the client runs,
+  # then once more for the client's own exit, which bash keeps for a reaped child.
+  while :; do
+    status=0
+    wait "$pid" || status=$?
+    kill -0 "$pid" 2> /dev/null || break
+  done
+  last=0
+  wait "$pid" || last=$?
+  status=$last
+  # The client has ended, so a SIGUSR1 still on its way is no cut: the trap goes first, then the
+  # timer and the watch are ended and reaped. A kill of this shell ends them with it.
+  trap '' USR1
+  kill "$timer" "$watch" 2> /dev/null || true
+  wait "$timer" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
-  printf '%s\n' "$status" > "$legdir/ordinary/status"
+  local why='' named="the leg's deadline"
+  case "$cut" in
+    '') ;;
+    deadline*) why="$named, $margin s before the step's limit${cut#deadline}" ;;
+    *) why="the step was signalled (${cut//deadline/$named}) at the step's limit or the run's cancel" ;;
+  esac
+  # 130 and 143 are written only beside the word cut: a client that ended on a signal, forwarded
+  # by this shell or not, left an incomplete run.
+  if [ -n "$cut" ]; then
+    printf '%s cut: %s, and Bazel was interrupted\n' "$status" "$why" > "$legdir/ordinary/status"
+  elif [ "$status" -eq 130 ] || [ "$status" -eq 143 ]; then
+    printf '%s cut: the Bazel client ended on a signal this step did not forward\n' "$status" \
+      > "$legdir/ordinary/status"
+  else
+    printf '%s\n' "$status" > "$legdir/ordinary/status"
+  fi
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
+  case "$cut" in
+    '') ;;
+    deadline*)
+      echo "::error::ci-leg: $job leg $leg: the ordinary run was cut at $why; its evidence, upload and verdict steps still run, after the daily pair's step on a run that owes it, which has a limit of its own" >&2
+      exit 1
+      ;;
+    *)
+      echo "::error::ci-leg: $job leg $leg: the ordinary run was cut: $why; after the step's limit its evidence, upload and verdict steps run, and on a cancelled run they skip" >&2
+      exit 1
+      ;;
+  esac
+}
+
+cmd_daily() {
+  mkdir -p "$legdir/daily"
+  frozen_rc
+  if [ "${#daily[@]}" -eq 0 ]; then
+    jq -n --arg leg "$job-$leg" --arg part "$part" \
+      '{leg: $leg, part: $part, labels: $ARGS.positional, comparison: "none owed: the daily set is empty, each label tagged external or withheld (the manifest says why)"}' \
+      --args "${labels[@]}" > "$legdir/daily/empty"
+    echo "ci-leg: $job leg $leg: the daily set is empty, so no run from nothing and no comparison"
+    return 0
+  fi
+  printf '%s\n' "${daily[@]}" > "$legdir/daily/set.txt"
+  mkdir -p "$legdir/fresh" "$fresh_base"
+  go_ledger fresh "$legdir/daily/set.txt"
+  echo "ci-leg: $job leg $leg: running ${#daily[@]} target(s) from nothing in $fresh_base (${#labels[@]} in the part; the rest are tagged external or withheld)"
+  local status=0
+  bazel --output_base="$fresh_base" --bazelrc="$rc" test --config=ci "${FROM_NOTHING[@]}" \
+    --build_event_json_file="$legdir/fresh/bep.json" --nobuild_event_json_file_path_conversion \
+    --nozip_undeclared_test_outputs --target_pattern_file="$legdir/daily/set.txt" || status=$?
+  printf '%s\n' "$status" > "$legdir/fresh/status"
+  # Its server holds memory the steps after it need.
+  bazel --output_base="$fresh_base" --bazelrc="$rc" shutdown || true
+  local evidence=0
+  bash "$script_dir/leg-evidence.sh" "$job" "$leg" fresh || evidence=$?
+  local targets=() label
+  for label in "${daily[@]}"; do
+    targets+=(--target "$label")
+  done
+  status=0
+  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
+    --cached-bep "$legdir/ordinary/bep.json" --fresh-bep "$legdir/fresh/bep.json" \
+    --suite "$job-$leg" "${targets[@]}" --artifacts "$legdir/daily" > "$legdir/daily/comparison.txt" || status=$?
+  printf '%s\n' "$status" > "$legdir/daily/status"
+  cat "$legdir/daily/comparison.txt"
+  echo "ci-leg: $job leg $leg: the run from nothing exited $(< "$legdir/fresh/status") and the comparator $status; the verdict step judges both"
+  if [ -s "$legdir/fresh/cache-hits.txt" ]; then
+    echo "ci-leg: $job leg $leg: a cache served the run from nothing: $(paste -sd ';' "$legdir/fresh/cache-hits.txt")"
+  fi
+  [ "$evidence" -eq 0 ] || fail "keeping the fresh run's evidence failed with status $evidence (leg-evidence.sh, with its Go ledger)"
 }
 
 problems=()
@@ -891,43 +1062,46 @@ report_ordinary_work() {
   echo "ci-leg: $job leg $leg: predicted test work $predicted s; actual executed test work $actual s; ordinary wall $wall s (test work is uncached execution summed across tests)"
 }
 
-# judge: reads bazel-cache verdict's judgment of leg/ordinary/bep.json over the part, kept as
-# leg/ordinary/verdict.json, and names each reason it is not a pass.
+# judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
+# over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass.
 judge() {
-  local bep=$legdir/ordinary/bep.json verdict=$legdir/ordinary/verdict.json
+  local run=$1 requested=$2
+  local bep=$legdir/$run/bep.json verdict=$legdir/$run/verdict.json
   if [ ! -f "$bep" ]; then
-    problem "a non-empty part whose ordinary run left no BEP: $bep is missing"
-    report_ordinary_work unknown
+    problem "a non-empty part whose $run run left no BEP: $bep is missing"
+    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
     return 0
   fi
   local status=0
   bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
-    --requested "$part" "$bep" > "$verdict" || status=$?
+    --requested "$requested" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
-    problem "the verdict reader failed on the ordinary run's BEP: it exited $status"
-    report_ordinary_work unknown
+    problem "the verdict reader failed on the $run run's BEP: it exited $status"
+    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
     return 0
   fi
   if ! jq -e 'type == "object" and (.outcome | type) == "string" and (.targets | type) == "array"' "$verdict" > /dev/null 2>&1; then
-    problem "the verdict reader printed no judgment of the ordinary run: $(head -c 300 "$verdict")"
-    report_ordinary_work unknown
+    problem "the verdict reader printed no judgment of the $run run: $(head -c 300 "$verdict")"
+    if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
     return 0
   fi
-  local actual
-  actual=$(jq -r '
-    if (.test_work.seconds | type) != "number" then "unknown"
-    elif .test_work.complete == true then (.test_work.seconds | tostring)
-    else ((.test_work.seconds | tostring) + " (partial BEP)") end
-  ' "$verdict")
-  report_ordinary_work "$actual"
+  if [ "$run" = ordinary ]; then
+    local actual
+    actual=$(jq -r '
+      if (.test_work.seconds | type) != "number" then "unknown"
+      elif .test_work.complete == true then (.test_work.seconds | tostring)
+      else ((.test_work.seconds | tostring) + " (partial BEP)") end
+    ' "$verdict")
+    report_ordinary_work "$actual"
+  fi
   local reasons reason
-  reasons=$(jq -r --rawfile requested "$part" '
+  reasons=$(jq -r --rawfile requested "$requested" --arg run "$run" '
     ($requested | split("\n") | map(select(length > 0))) as $want
     | (reduce .targets[] as $t ({}; .[$t["label"]] = $t)) as $by
     | (if .outcome == "PASS" and .complete == true then empty
-       else "the ordinary run is \(.outcome), complete \(.complete)\(if (.reasons // []) == [] then "" else ": " + (.reasons | join("; ")) end)" end),
+       else "the \($run) run is \(.outcome), complete \(.complete)\(if (.reasons // []) == [] then "" else ": " + (.reasons | join("; ")) end)" end),
       ($want[] as $wanted | $by[$wanted] as $t
-       | if $t == null then "\($wanted): no judgment in the ordinary run"
+       | if $t == null then "\($wanted): no judgment in the \($run) run"
          elif $t.outcome == "PASS" and $t.complete == true then empty
          else "\($wanted): \($t.outcome), complete \($t.complete): \([$t.reasons[]?, ($t.configurations[]? | .reasons[]?)] | join("; "))" end)
   ' "$verdict")
@@ -947,7 +1121,35 @@ cmd_verdict() {
     echo "ci-leg: $job leg $leg: PASS, a validated empty part (selection.json $manifest_sha)"
     return 0
   fi
-  judge
+  judge ordinary "$part"
+  local owed=false
+  case "${CI_DAILY_PAIR:-}" in
+    true) owed=true ;;
+    '' | false) ;;
+    *) fail "CI_DAILY_PAIR is $CI_DAILY_PAIR; want true, false or empty" ;;
+  esac
+  if [ -d "$legdir/daily" ] || [ "$owed" = true ]; then
+    if [ -f "$legdir/daily/empty" ]; then
+      echo "ci-leg: $job leg $leg: no daily comparison owed ($legdir/daily/empty)"
+    elif [ ! -f "$legdir/daily/set.txt" ]; then
+      problem "a daily pair is owed and the daily step left neither $legdir/daily/empty nor its set $legdir/daily/set.txt"
+    else
+      judge fresh "$legdir/daily/set.txt"
+      if [ ! -f "$legdir/fresh/cache-hits.txt" ]; then
+        problem "the daily step left no record of the caches that served its run from nothing ($legdir/fresh/cache-hits.txt)"
+      else
+        local hit
+        while IFS= read -r hit; do
+          [ -z "$hit" ] || problem "the run from nothing is no run from nothing: $hit"
+        done < "$legdir/fresh/cache-hits.txt"
+      fi
+      local compared=missing
+      if [ -f "$legdir/daily/status" ]; then
+        compared=$(< "$legdir/daily/status")
+      fi
+      [ "$compared" = 0 ] || problem "the daily comparator's status is $compared, not 0 ($legdir/daily/comparison.txt)"
+    fi
+  fi
   if [ "${#problems[@]}" -gt 0 ]; then
     echo "ci-leg: $job leg $leg: FAIL, ${#problems[@]} reason(s) above" >&2
     exit 1
@@ -965,7 +1167,7 @@ cmd_failed_targets() {
 VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
 
 cmd_restores() {
-  local empty=false infra=false envoy_test=false label pair tool variable wanted name tools=()
+  local empty=false infra=false darwin_vet=false envoy_test=false label pair tool variable wanted name tools=()
   # A part with no label skips the leg's setup, unless its entry says docker: then the leg sets up
   # to run the test Docker's canary, its one step of a test, and its empty part runs no test.
   [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
@@ -974,12 +1176,14 @@ cmd_restores() {
   fi
   for label in "${labels[@]}"; do
     case "$label" in
-      //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
-      //packages/envoy/cmd/dispatch-readme-guard:readme_guard) envoy_test=true ;;
+      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
+      //packages/envoy:go_vet_darwin) darwin_vet=true ;;
+      //packages/envoy/infra/core:core_natslive_test) envoy_test=true ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
+  echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
   echo "go-envoy-test=$envoy_test" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
   for pair in "${VARIABLE_TOOLS[@]}"; do
@@ -996,12 +1200,12 @@ cmd_restores() {
   elif [ "${#labels[@]}" -eq 0 ]; then
     echo "ci-leg: $job leg $leg: an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-test=$envoy_test docker=$docker ${tools[*]}"
+  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet go-envoy-test=$envoy_test docker=$docker ${tools[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.
 if [ "$command" = evidence ]; then
-  cmd_evidence
+  cmd_evidence "$4"
 fi
 validate_selection
 export_prepared

@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    At ranked decisions at or above the mark, the issue-pod memory guard now prioritizes the largest CodeGraph warm-up set holding the floor.
+    Previously, the ordinary growth and newness tiers could end short role commands while a steady warm-up kept running.
+    The leader and its observed descendants receive individual signals in one batch.
+    Urgent eligibility, wait triggers and give-up selection remain unchanged.
+    Warm-up-process kills no longer send misleading role notes, regardless of the rule.
+    Suppression follows each PID and start time until exit, including orphans.
+
+    Ended log lines add `warm_up` (the decision's largest set size or `none`) and `first=yes|no` before the final quoted executable.
+    Controller lines use `warm_up=none`.
+    Kernel lines use `warm_up=- first=-` because no guard decision chose those kills.
+    See docs/kubernetes.md, "The memory guard in an issue pod".
+custom:
+    Issue: pr7598

@@ -421,10 +421,11 @@ test("below xl the margin is the route's own sheet, so Shift+M and its row chang
   await page.locator("body").focus();
   await page.keyboard.press("Shift+M");
   // Below xl the margin is the route's own sheet, so Shift+M stores nothing, and a write that
-  // never happens marks nothing to wait on: this window is the check. The keymap writes
-  // `localStorage` in the task of the keypress it acts on, so 300 ms of real time is many frames
-  // past where the read below would see one.
-  await page.waitForTimeout(300);
+  // never happens marks nothing to wait on. The keymap writes `localStorage` in the task of the
+  // keypress it acts on (`useUserPreference`'s setter), so a key pressed after it that the keymap
+  // draws - the palette's own - says that task has run, and anything it stored is there to read.
+  await page.keyboard.press(`${await modKey(page)}+k`);
+  await expect(dialog).toBeVisible();
   expect(await stored()).toBe(before);
 });
 

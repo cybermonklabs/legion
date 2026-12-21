@@ -8,12 +8,13 @@
  * `ROUTE_LOADERS`, where row T6 of route-table.test.ts catches it.
  */
 import { type ComponentType, type FunctionComponent, lazy } from "react";
+import { matchRoutes } from "react-router-dom";
 
 import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { InboxPage } from "./inbox-page";
-import type { ROUTES, RouteEntry, RouteId } from "./route-data";
+import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
 
 type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["id"];
@@ -32,7 +33,6 @@ type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComponent;
  * no loader and a loader for any other key.
  */
 export const ROUTE_LOADERS = {
-  answers: () => import("./features/answers/AnswersPage").then((module) => module.AnswersPage),
   "unsent-edits": () =>
     import("./features/kept-edits/KeptEditsPage").then((module) => module.KeptEditsPage),
   agents: () => import("./features/agents/AgentsPage").then((module) => module.AgentsPage),
@@ -57,12 +57,79 @@ export const ROUTE_LOADERS = {
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
 
-const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
-  (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, RouteComponent] => [
+/** A lazy route's page as `lazy` loads it, and the one load of it, which `preload` may start
+ *  before any render asks for the page. */
+interface PreloadableRoute {
+  readonly component: RouteComponent;
+  readonly preload: () => Promise<RouteComponent>;
+}
+
+/**
+ * A `lazy` component over `load`, whose load `preload` can start before any render asks for the
+ * page, and which draws the page in the render that asks for it once that load has answered:
+ * `lazy` reads a module its thenable answers inside `then` in that same render (React takes any
+ * thenable there, react.dev/reference/react/lazy), so the page draws without suspending, with no
+ * loading view and no wait for React's retry throttle after one. A render that asks before the
+ * load has answered suspends, as `lazy` always does.
+ */
+export function preloadableLazy(load: () => Promise<RouteComponent>): PreloadableRoute {
+  let loading: Promise<RouteComponent> | undefined;
+  let loaded: RouteComponent | undefined;
+  const preload = (): Promise<RouteComponent> => {
+    if (loading === undefined) {
+      loading = load();
+      // A failed load is the render's to throw, through `lazy`, to the page's error boundary.
+      loading.then(
+        (page) => {
+          loaded = page;
+        },
+        () => undefined
+      );
+    }
+    return loading;
+  };
+  const component = lazy(() => {
+    const page = loaded;
+    if (page === undefined) return preload().then((module) => ({ default: module }));
+    const answered = {
+      // biome-ignore lint/suspicious/noThenProperty: a thenable is what `lazy` reads, and one that answers inside `then` is what lets it draw the loaded page in the same render.
+      then: (onLoaded: (module: { default: RouteComponent }) => void) =>
+        onLoaded({ default: page }),
+    };
+    // @types/react types the thenable as a Promise, though React calls only its `then`.
+    return answered as unknown as Promise<{ default: RouteComponent }>;
+  });
+  return { component, preload };
+}
+
+const LAZY_ROUTES = Object.fromEntries(
+  (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, PreloadableRoute] => [
     id,
-    lazy(() => ROUTE_LOADERS[id]().then((component) => ({ default: component }))),
+    preloadableLazy(() => ROUTE_LOADERS[id]()),
   ])
+) as { [K in LazyRouteId]: PreloadableRoute };
+
+const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
+  (Object.keys(LAZY_ROUTES) as LazyRouteId[]).map((id) => [id, LAZY_ROUTES[id].component])
 ) as { [K in LazyRouteId]: RouteComponent };
+
+function isLazyRoute(id: string): id is LazyRouteId {
+  return Object.hasOwn(LAZY_ROUTES, id);
+}
+
+/** Each path of each entry of ROUTES with its entry's id, for the router's own matcher. */
+const ROUTE_PATHS = ROUTES.flatMap((entry) => entry.paths.map((path) => ({ id: entry.id, path })));
+
+/**
+ * Starts the load of the page the router draws at `pathname` when that page is a lazy entry's,
+ * and answers it; undefined for an eager entry's page. Called before the app's first render, the
+ * load runs beside the sign-in read, so a page whose code the browser holds has loaded when the
+ * shell first draws it and draws in that render (`preloadableLazy`).
+ */
+export function preloadRouteAt(pathname: string): Promise<RouteComponent> | undefined {
+  const id = matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route.id;
+  return id !== undefined && isLazyRoute(id) ? LAZY_ROUTES[id].preload() : undefined;
+}
 
 /**
  * The component the router draws for each entry of ROUTES; tsc refuses an id with no component.
@@ -71,6 +138,7 @@ const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
  */
 export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
   inbox: InboxPage,
+  answers: RouteRedirect,
   replies: RouteRedirect,
   "agent-live": LiveViewRoute,
   "machine-login": MachineLoginRoute,

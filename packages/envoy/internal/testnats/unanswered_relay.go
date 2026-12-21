@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -119,7 +122,8 @@ func (r *UnansweredRelay) Misdirect(pass, count int, target string) {
 	r.to = target
 }
 
-// Sent is how many sends of its subject the client has made since the relay was armed.
+// Sent is how many sends of its subject the client has made since the relay started, or since the
+// last call that counts them from itself (Arm, PassThenDrop, HoldNext, Misdirect).
 func (r *UnansweredRelay) Sent() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -200,6 +204,29 @@ func (r *UnansweredRelay) Drop() {
 		_ = link.Close()
 	}
 	r.links = nil
+}
+
+// DropAndWatchReconnect drops every link (Drop) and returns where the moment conn has reconnected
+// through the relay comes, so a row can read the answer of a call the drop cut off before it waits
+// for the reconnect, and still say when the reconnect came. The watch of conn ends with the test.
+func (r *UnansweredRelay) DropAndWatchReconnect(t testing.TB, conn *natsgo.Conn) <-chan time.Time {
+	before := conn.Stats().Reconnects
+	r.Drop()
+	ended := t.Context().Done()
+	reconnected := make(chan time.Time, 1)
+	go func() {
+		poll := time.NewTicker(time.Millisecond)
+		defer poll.Stop()
+		for conn.Stats().Reconnects == before {
+			select {
+			case <-ended:
+				return
+			case <-poll.C:
+			}
+		}
+		reconnected <- time.Now()
+	}()
+	return reconnected
 }
 
 // serve joins each connection the relay accepts to the server until the listener closes.

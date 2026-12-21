@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  A paused session relay no longer recreates the session consumer for each probe of a silent
+  session. It retains only the oldest unanswered frame, rechecks the stored message and current
+  delivery permissions, and resends that frame at the existing pause times. Replies to a retained
+  probe fence `done` acknowledgements against the consumer, stream and stored message incarnation,
+  preserve NAK redelivery delays, and still take a full restart at the acknowledgement floor before
+  later messages are delivered.
+
+  A registration with the same epoch, or at the edge a role claim, heard while the relay is paused
+  now resends that frame at once in place of restarting the consumer at its acknowledgement floor,
+  unless the session's stored filter changed since the relay last restarted, which still restarts.
+  A probe whose read of the consumer, the stream, the stored message or the stored filter fails
+  without an answer sends nothing and waits for the next pause time; only a read that answers that
+  the delivery is gone or replaced restarts the consumer. Each time a paused relay leaves its probe
+  for the restart it logs `session relay ends its pause probe and restarts at the ack floor` at
+  INFO, with the cause in its `cause` field: `reply`, `definite_mismatch`, `filter_changed`,
+  `wake_filter_changed`, `edge_withheld`, `role_taken_over` or `send_failed`.
+time: 2026-12-13T00:28:38Z
+custom:
+  Issue: paused-relay-probe

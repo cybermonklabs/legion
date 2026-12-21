@@ -239,8 +239,10 @@ type myAnswersV2Query struct {
 }
 
 // listMyAnswersV2 answers GET /api/v2/me/answers: the page GET /api/v1/me/answers answers
-// (readMyAnswers), in the envelope. A page past the end holds no row to carry the list's total,
-// so the total is read from the list's first row, which every list but an empty one has.
+// (readMyAnswers), in the envelope, each row the item both versions carry (displaymodel.MyAnswerItem):
+// /api/v2 stands at its freeze, so the properties /api/v1 alone carries stay off it. A page past
+// the end holds no row to carry the list's total, so the total is read from the list's first row,
+// which every list but an empty one has.
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -258,8 +260,8 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index, row := range answers.Rows {
-		items[index] = row.MyAnswerItem
+	for index := range answers.Rows {
+		items[index] = answers.Rows[index].MyAnswerItem
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
 }
