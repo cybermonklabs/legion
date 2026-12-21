@@ -322,20 +322,31 @@ func wtobV3TestWB1HeldRoleAttempt(t *testing.T) {
 		}
 		return expectedRecipientItem{Kind: "role", ID: h.role, State: "attempted", SessionID: session(h.session), Attempts: attempts}
 	}
-	value := func(h held) string {
+	value := func(h held, events string) string {
 		var attempts []string
 		for i := range h.attempts {
 			attempts = append(attempts, fmt.Sprintf(`{"item_id":"c-1","target":"role:%s","state":%q,"delivery":"aside","session_id":%q,"kept":%t,"attempt":%d}`, h.role, h.state, h.session, h.kept, i+1))
 		}
 		return `{"known":true,"items":[{"kind":"session","id":"ses-creator","state":"routed"},{"kind":"role","id":"` + h.role + `","state":"attempted","session_id":"` + h.session +
-			`","attempts":[` + strings.Join(attempts, ",") + `]}],"event_ids":[9]}`
+			`","attempts":[` + strings.Join(attempts, ",") + `]}],"event_ids":` + events + `}`
+	}
+	// answered is the case whose fixture predicts the recorded attempt from the case's inputs while
+	// B answers h with events.
+	answered := func(h held, events string, route identifierWToBRoleRoute) identifierWToBCase {
+		fixture := identifierWToBFixture{
+			AnswerRecipients: map[string]expectedWriteRecipients{"setup:handover_comment": {Known: true, EventIDs: []int64{9}, Items: []expectedRecipientItem{routed, item(recordedHeld)}}},
+			RoleRoutes:       map[string]identifierWToBRoleRoute{"setup:handover_comment": route},
+		}
+		c := wtobTestCase(comment, wtobTestAnswer(0, 201, body+"}\n", nil), wtobTestAnswer(1, 201, body+`,"write_recipients":`+value(h, events)+"}\n", nil), fixture)
+		c.Answer = "setup:handover_comment"
+		return c
 	}
 	build := func(h held, route identifierWToBRoleRoute) identifierWToBCase {
 		fixture := identifierWToBFixture{
 			AnswerRecipients: map[string]expectedWriteRecipients{"setup:handover_comment": {Known: true, EventIDs: []int64{9}, Items: []expectedRecipientItem{routed, item(h)}}},
 			RoleRoutes:       map[string]identifierWToBRoleRoute{"setup:handover_comment": route},
 		}
-		c := wtobTestCase(comment, wtobTestAnswer(0, 201, body+"}\n", nil), wtobTestAnswer(1, 201, body+`,"write_recipients":`+value(h)+"}\n", nil), fixture)
+		c := wtobTestCase(comment, wtobTestAnswer(0, 201, body+"}\n", nil), wtobTestAnswer(1, 201, body+`,"write_recipients":`+value(h, "[9]")+"}\n", nil), fixture)
 		c.Answer = "setup:handover_comment"
 		return c
 	}
@@ -359,6 +370,10 @@ func wtobV3TestWB1HeldRoleAttempt(t *testing.T) {
 		{"kept", build(with(func(h *held) { h.kept = true }), route), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 		{"another-state", build(with(func(h *held) { h.state = "sent" }), route), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 		{"no-claim-seeded", build(recordedHeld, unclaimed), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		// The values B's rows hold at the end of the window, after the mention's send: the attempt
+		// queued and kept, and the send's comment.delivery event beside the comment's.
+		{"the-rows'-queued-attempt", answered(with(func(h *held) { h.state, h.kept = "queued", true }), "[9]", route), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"the-rows'-delivery-event", answered(recordedHeld, "[9,10]", route), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 	})
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB1Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
