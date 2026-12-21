@@ -1773,7 +1773,8 @@ func TestRemoteCheckpointFitsWithoutCompactingAgain(t *testing.T) {
 func checkRemoteCheckpointSize(t *testing.T, modelID string, contextWindow int, wantCompaction bool) {
 	t.Helper()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
-	r.agent("coder", "You code.", "fake/"+modelID)
+	// Shake keeps the readable opening while avoiding a separate model call for a summary.
+	r.agents["coder"] = []byte(fmt.Sprintf("---\nname: coder\nmodel: fake/%s\ncompaction: [shake]\n---\nYou code.\n", modelID))
 	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
 		return say("answered"), nil
 	}
@@ -1810,7 +1811,12 @@ func checkRemoteCheckpointSize(t *testing.T, modelID string, contextWindow int, 
 		if ev.Kind == event.KindCompactionFailed {
 			t.Errorf("compaction failed at seq %d: %s", ev.Seq, ev.Body)
 		}
-		compacted = compacted || (ev.Kind == event.KindCheckpoint && ev.Seq > 1)
+		if ev.Kind == event.KindCheckpoint && ev.Seq > 1 {
+			compacted = true
+			if cp := decode[event.Checkpoint](t, ev); cp.Method != event.MethodShake {
+				t.Errorf("checkpoint at seq %d used %s; want shake", ev.Seq, cp.Method)
+			}
+		}
 		if ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Fault != nil {
 			t.Errorf("the first route was not called successfully: %s", ev.Body)
 		}
