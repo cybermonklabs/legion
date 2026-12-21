@@ -136,6 +136,11 @@ check "exits 0" "$(is "$status" 0)"
 check "the test runs in the tree itself, not a copy" "$(is "$(printf '%s\n' "$out" | head -1)" "$(readlink -f "$work/tree")")"
 check "and lists the checkout's files" "$(is "$(printf '%s\n' "$out" | tail -n +2)" "$(git -C "$checkout" ls-files --cached --others --exclude-standard)")"
 rm "$runfiles/_main/tracked_tree"
+cp -rs "$(readlink -f "$work/tree")" "$runfiles/_main/tracked_tree"
+with_tools
+check "a tree staged as links to its files runs in the tree they link to" "$(is "$(printf '%s\n' "$out" | head -1)" "$(readlink -f "$work/tree")")"
+chmod -R u+w "$runfiles/_main/tracked_tree"
+rm -rf "$runfiles/_main/tracked_tree"
 ln -s "$work/linked" "$runfiles/_main/tracked_tree"
 with_tools
 check "a tree that holds a link fails" "$(is "$status" 1)"
