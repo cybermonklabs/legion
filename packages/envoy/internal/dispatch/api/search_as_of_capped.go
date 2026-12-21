@@ -83,7 +83,7 @@ func (s *server) runCappedAtACut(ctx context.Context, parameters searchParameter
 			if err != nil {
 				return searchEndedAt(err, bound)
 			}
-			arguments = append(arguments, windowed.kinds, windowed.ids, windowed.seqs, windowed.documents)
+			arguments = append(arguments, windowed.arguments(parameters.kinds)...)
 		}
 		return searchEndedAt(queryWithin(ctx, tx, searchStatementLeft, func(rows pgx.Rows) (err error) {
 			response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
@@ -111,12 +111,24 @@ func (s *server) asOfCappedIndexesReady(ctx context.Context) (bool, error) {
 }
 
 // searchAsOfWindowed is the matches the capped read's windows found (readAsOfWindows), which its
-// page statement binds after searchQueryArguments' own: each version's kind, id and event_seq
-// ($17, $18, $19) and each document's id ($20).
+// page statement binds after searchQueryArguments' own (searchAsOfWindowed.arguments): each
+// version's kind, id and event_seq ($17, $18, $19) and each document's id ($20).
 type searchAsOfWindowed struct {
 	kinds, ids []string
 	seqs       []int32
 	documents  []string
+}
+
+// arguments is w as the page statement of a search ranking kinds binds it: the versions' keys,
+// which its text_matched reads whatever kinds it ranks (searchAsOfCappedMatched), and the
+// documents' ids only where it ranks documents, since only then does it hold the document legs
+// that read them (searchAsOfKeywordLegs), and pgx refuses a statement bound to an argument it does
+// not name.
+func (w searchAsOfWindowed) arguments(kinds searchKinds) []any {
+	if kinds.candidateKinds()&(1<<searchDocumentKind) != 0 {
+		return []any{w.kinds, w.ids, w.seqs}
+	}
+	return []any{w.kinds, w.ids, w.seqs, w.documents}
 }
 
 // readAsOfWindows reads, on tx, the matches of each arm of parameters' search at its cut through
