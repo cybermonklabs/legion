@@ -414,12 +414,14 @@ async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promis
   await expect(card).toHaveClass(/(^| )border-page-line( |$)/);
   await expect(card).toHaveCSS("border-left-width", "1px");
   await expect(card).not.toHaveAttribute("data-list-form", "accent");
-  const urgency = listForm(card.locator("[data-ask-card-head]"), "urgency", "head");
-  await expect(urgency).toBeVisible();
-  await expect(urgency).toHaveRole("img");
-  await expect(urgency).toHaveAccessibleName("Urgency: High");
+  const head = card.locator("[data-ask-card-head]");
+  const urgency = listForm(head, "urgency", "head");
+  const exposed = head.getByRole("img", { exact: true, name: "Urgency: High" });
+  await expect(urgency).toHaveCount(1);
+  await expect(exposed).toHaveCount(1);
+  await expect(urgency.and(exposed)).toBeVisible();
+  await expect(urgency).toHaveText("High");
   await expect(urgency).toHaveClass(/(^| )text-page-ink( |$)/);
-  await expectExposed(urgency, ['- img "Urgency: High": High']);
   await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
   return card;
 }
