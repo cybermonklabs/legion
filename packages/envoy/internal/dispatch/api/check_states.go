@@ -1277,9 +1277,10 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		var setEventSeq int64
 		set := checkSetKey{head.repo, head.head}
 		setRow, setHeld := sets[set]
+		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
 		// A head the checks its set lost made ready (readyByRemoval) is a change a follower acts
 		// on, so no event at it is quiet, whichever event carries its new set.
-		madeReady := setHeld && readyByRemoval(head, setRow.checks, published)
+		madeReady := setHeld && !sameSet && readyByRemoval(head, setRow.checks, published)
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
@@ -1316,7 +1317,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			}
 		}
 		keptSets[set] = true
-		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
 		if sameSet && setRow.eventSeq != 0 {
 			continue
 		}

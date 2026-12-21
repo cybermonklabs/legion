@@ -615,8 +615,8 @@ func Quiet(e model.Event) bool {
 		// before any CI run of its check ended, where the check held no state at the head (each
 		// check of a push's new head, a check a version of the Verification document adds) or after
 		// a state of no result there; the yes of a check new at a head that already holds states;
-		// and the set form of a head whose set lost checks, unless the loss made the head ready.
-		// Every other change is not quiet.
+		// and the set form of a head whose set lost checks, unless the loss made the head ready,
+		// where no event at that head is quiet. Every other change is not quiet.
 		if quietCheckState(e.Payload) {
 			return true
 		}
