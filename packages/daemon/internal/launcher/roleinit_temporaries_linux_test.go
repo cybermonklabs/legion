@@ -5,12 +5,38 @@ package launcher
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 func init() {
 	coverRoleInitTemporaries = ownTemporaries
+	prepareNamespaceScratch = enterNamespaceScratch
+}
+
+// enterNamespaceScratch re-enters the main Bazel test in a private mount namespace. The
+// sandbox's writable /tmp and /dev/shm are both hidden by role-init, and its TEST_TMPDIR is
+// too long for Unix sockets. A private tmpfs at /mnt is short, writable, and stays visible in
+// the nested role namespaces. Drop the mount capability before starting any test.
+func enterNamespaceScratch() error {
+	if os.Getenv("LEGION_TEST_LAUNCHER_SANDBOX") != "1" || os.Getenv(namespaceScratchEnv) != "" {
+		return nil
+	}
+	unshare, err := exec.LookPath("unshare")
+	if err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	const setup = `mount -t tmpfs tmpfs /mnt
+exec setpriv --ambient-caps=-all --inh-caps=-all -- "$@"`
+	argv := []string{unshare, "--map-current-user", "--mount", "--keep-caps", "/bin/sh", "-ec", setup, "launcher scratch", self}
+	argv = append(argv, os.Args[1:]...)
+	return syscall.Exec(unshare, argv, append(os.Environ(), namespaceScratchEnv+"=/mnt"))
 }
 
 // ownTemporaries is what a role-init the package's role layout starts (useRoleLayout) does before

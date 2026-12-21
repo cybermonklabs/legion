@@ -56,6 +56,9 @@ func mainHelperProbe() { fmt.Print(mainHelperProbeLine) }
 // (memoryguard_live_test.go).
 var guardKeep []string
 
+// prepareNamespaceScratch is set by the Linux fixture that gives the sandbox a short mount.
+var prepareNamespaceScratch func() error
+
 // TestMain takes out of the process every variable that could lead git or jj to a workspace,
 // remote or credential not the test's own (fixtureenv.Guard). The tests here run both, and the
 // launcher starts every generation under the process's own environment merged with the start's
@@ -103,6 +106,12 @@ func TestMain(m *testing.M) {
 			os.Exit(m.Run())
 		}
 	}
+	if prepareNamespaceScratch != nil {
+		if err := prepareNamespaceScratch(); err != nil {
+			fmt.Fprintln(os.Stderr, "TestMain:", err)
+			os.Exit(1)
+		}
+	}
 	fixtureenv.MustGuard(guardKeep...)
 	for _, name := range []string{ompsessions.DSNFileVariable, ompsessions.StorageVariable} {
 		if err := os.Unsetenv(name); err != nil {
@@ -125,7 +134,7 @@ func TestMain(m *testing.M) {
 // runtime reads GORACE once, when the process starts, so the process that sets it keeps its own
 // options; TestMain sets it before any test starts a child, and every child inherits it with the
 // rest of the environment, as do the children it starts. A child started with an environment of
-// its own (`sudo … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
+// its own (`unshare … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
 // quoted value's spaces among them; options that already ends so is returned as it is.
 func childRaceOptions(options string) string {
 	const noSleep = "atexit_sleep_ms=0"
