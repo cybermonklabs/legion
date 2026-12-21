@@ -94,16 +94,18 @@ theorem fr_task_at {a b : Stepping} (f : Fr a b) (i : Nat) :
 set_option backward.split false in
 /-- **The review round keeps the invariant within a fact**, from what `moveOn` and `returnWork` keep of the round's
 task, running at a step. -/
-theorem settleRound_keeps_of
-    (hMove : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
-      (st.s.tasks.getD ti default).state = TaskRunning →
-      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
-      ∀ c n w, ProgressEntry.Keeps P (moveOn st ti c n w))
-    (hRet : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
-      (st.s.tasks.getD ti default).state = TaskRunning →
-      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
-      ∀ c reason n w, ProgressEntry.Keeps P (returnWork st ti 0 c reason n w))
-    {P : List (String × Int64)} {st : Stepping} {ti : Nat} (h : ProgressEntry.Keeps P st) (hi : ti < st.s.tasks.length)
+private theorem settleRound_keeps_with {st : Stepping}
+    (hMove : ∀ {P : List (String × Int64)} {q : Stepping} {ti : Nat},
+      Fr st q → ProgressEntry.Keeps P q → ti < q.s.tasks.length →
+      (q.s.tasks.getD ti default).state = TaskRunning →
+      (stepAt (q.s.tasks.getD ti default) (q.s.tasks.getD ti default).«at»).2 = true →
+      ∀ c n w, ProgressEntry.Keeps P (moveOn q ti c n w))
+    (hRet : ∀ {P : List (String × Int64)} {q : Stepping} {ti : Nat},
+      Fr st q → ProgressEntry.Keeps P q → ti < q.s.tasks.length →
+      (q.s.tasks.getD ti default).state = TaskRunning →
+      (stepAt (q.s.tasks.getD ti default) (q.s.tasks.getD ti default).«at»).2 = true →
+      ∀ c reason n w, ProgressEntry.Keeps P (returnWork q ti 0 c reason n w))
+    {P : List (String × Int64)} {ti : Nat} (h : ProgressEntry.Keeps P st) (hi : ti < st.s.tasks.length)
     (hr : (st.s.tasks.getD ti default).state = TaskRunning)
     (hok : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
     (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
@@ -123,16 +125,32 @@ theorem settleRound_keeps_of
   split
   · split
     · exact (h.fr frj).fr ((fr_tellRejection _ _ _ _).trans (fr_openRound _ _ _))
-    · exact hRet (h.fr frj) (by rw [j4]; exact hi) (by rw [j1]; exact hr) hokj _ _ _ _
+    · exact hRet frj (h.fr frj) (by rw [j4]; exact hi) (by rw [j1]; exact hr) hokj _ _ _ _
   · split
     · split
       · exact (h.fr fra).fr (fr_openRound _ _ _)
-      · exact hMove (h.fr fra) (by rw [a4]; exact hi) (by rw [a1]; exact hr) hoka _ _ _
+      · exact hMove fra (h.fr fra) (by rw [a4]; exact hi) (by rw [a1]; exact hr) hoka _ _ _
     · split
       · split
         · exact h.fr ((fr_tellStuckMergeState _ _ _ _).trans (fr_openRound _ _ _))
         · exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_openRound _ _ _))
       · exact h.fr (fr_openRound _ _ _)
+
+theorem settleRound_keeps_of
+    (hMove : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
+      (st.s.tasks.getD ti default).state = TaskRunning →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      ∀ c n w, ProgressEntry.Keeps P (moveOn st ti c n w))
+    (hRet : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st → ti < st.s.tasks.length →
+      (st.s.tasks.getD ti default).state = TaskRunning →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      ∀ c reason n w, ProgressEntry.Keeps P (returnWork st ti 0 c reason n w))
+    {P : List (String × Int64)} {st : Stepping} {ti : Nat} (h : ProgressEntry.Keeps P st) (hi : ti < st.s.tasks.length)
+    (hr : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hok : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
+    ProgressEntry.Keeps P (settleRound st ti row before at' c n w) :=
+  settleRound_keeps_with (fun _ => hMove) (fun _ => hRet) h hi hr hok row before at' c n w
 
 /-- info: 'Workflow.ProgressReport.settleRound_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps_of
@@ -149,7 +167,28 @@ theorem settleRound_keeps {P : List (String × Int64)} {st : Stepping} {ti : Nat
       returnWork_keeps h hi ⟨hr, hok⟩ (fun h0 => absurd h0 (by decide)) (fun _ hx _ => hx) c reason n w)
     h hi hr hok row before at' c n w
 
-/-- info: 'Workflow.ProgressReport.settleRound_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+theorem settleRound_keeps_no_joins {P : List (String × Int64)} {st : Stepping} {ti : Nat}
+    (h : ProgressEntry.Keeps P st) (hj : NoJoinedLines st.s)
+    (hi : ti < st.s.tasks.length) (hr : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hok : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
+    ProgressEntry.Keeps P (settleRound st ti row before at' c n w) := by
+  refine settleRound_keeps_with ?_ ?_ h hi hr hok row before at' c n w
+  · intro Q q i hf hk hlt hrun hstep dc dn dw
+    exact moveOn_keeps_with hk hlt (Or.inl ⟨hrun, hstep⟩) (fun _ hx _ => hx) dc dn dw
+      (Or.inl ((noJoins_of_view hj hf.1.tasks).getD i))
+  · intro Q q i hf hk hlt hrun hstep dc reason dn dw
+    exact returnWork_keeps_with hk hlt ⟨hrun, hstep⟩ (fun h0 => absurd h0 (by decide)) (fun _ hx _ => hx)
+      dc reason dn dw (Or.inl (noJoins_of_view hj hf.1.tasks))
+
+/--
+info: 'Workflow.ProgressReport.settleRound_keeps_no_joins' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms settleRound_keeps_no_joins
+
+/--
+info: 'Workflow.ProgressReport.settleRound_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms settleRound_keeps
 
 end Workflow.ProgressReport

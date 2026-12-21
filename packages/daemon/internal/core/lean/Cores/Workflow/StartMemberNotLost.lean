@@ -37,33 +37,12 @@ theorem awaitAgent_hands (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     (hn : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = start.task → w.place = start.place →
       w.episode ≠ 0 → invalidAgentWait s w ≠ "") :
     awaitAgent s at_ start = (handGroup { s, effects := [], «at» := at_ } ti start).out := by
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
   have hid : (s.tasks.getD ti default).id = start.task := by
-    have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
-    rw [hti] at h
+    have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
+    rw [hT.1] at h
     exact h
-  unfold awaitAgent
-  dsimp only [Id.run, pure, bind]
-  rw [hti]
-  dsimp only
-  split
-  · rename_i h; simp at h
-  rw [hst]
-  dsimp only
-  split
-  · rename_i h
-    simp only [hat, hrun, hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at h
-  have hP := pass_none s (s.tasks.getD ti default) s.agentWaiters at_ (fun w hw hge ht hp he =>
-    hn w hw hge (ht.trans hid) (hp.trans hat) he)
-  generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
-    Id (Option (State × List Effect) × Core.Time)) = L
-  have hL' : L = forIn s.agentWaiters ((none : Option (State × List Effect)), at_) (pass s (s.tasks.getD ti default)) :=
-    hL.symm
-  rw [← hL'] at hP
-  rw [hP]
-  dsimp only
-  simp only [hg, ↓reduceIte]
-  rfl
+  exact awaitAgent_group s at_ start ti step hT hg fun w hw hgen ht hp he =>
+    hn w hw hgen (ht.trans hid) (hp.trans hT.2.2.1) he
 
 /-! ## The starts a member's entry makes at its place -/
 

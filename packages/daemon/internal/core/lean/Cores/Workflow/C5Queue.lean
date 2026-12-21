@@ -319,3 +319,157 @@ theorem put_waitersOrdered {l : List AgentWaiter} (hl : WaitersOrdered l) (v : A
 #guard_msgs in #print axioms put_waitersOrdered
 
 end Workflow
+
+
+namespace Workflow
+
+namespace AwaitAgentRepeat
+
+private def runKeyCmp : Run → Run → Ordering :=
+  compareLex (compareOn (·.task)) (compareLex (compareOn (·.place))
+    (compareLex (compareOn (·.role)) (compareOn (·.entry))))
+
+private instance : Std.TransCmp runKeyCmp :=
+  inferInstanceAs (Std.TransCmp (compareLex (compareOn fun r : Run => r.task)
+    (compareLex (compareOn fun r : Run => r.place) (compareLex (compareOn fun r : Run => r.role)
+      (compareOn fun r : Run => r.entry)))))
+
+/-- Runs are ordered by task, place, role and entry, the loader's order (`workflowcore/load.go`, `Core.runs`). -/
+def RunsOrdered (runs : List Run) : Prop := runs.Pairwise (fun a b => (runKeyCmp a b).isLE)
+
+instance (runs : List Run) : Decidable (RunsOrdered runs) := by unfold RunsOrdered; infer_instance
+
+private def insertRun (v : Run) : List Run → List Run
+  | [] => [v]
+  | r :: rs => match runKeyCmp r v with
+    | .lt => r :: insertRun v rs
+    | .eq => v :: rs
+    | .gt => v :: r :: rs
+
+private theorem insertRun_at (v : Run) :
+    ∀ (i : Nat) (l : List Run), i ≤ l.length →
+      (∀ j, j < i → runKeyCmp (l.getD j default) v = .lt) →
+      (i < l.length → runKeyCmp (l.getD i default) v ≠ .lt) →
+      insertRun v l =
+        if (decide (i < l.length) && runKeyCmp (l.getD i default) v == .eq) = true
+        then l.set i v else l.take i ++ v :: l.drop i
+  | 0, [], _, _, _ => rfl
+  | 0, r :: rs, _, _, hn => by
+    cases h : runKeyCmp r v
+    · exact (hn (by simp) h).elim
+    · simp [insertRun, h]
+    · simp [insertRun, h]
+  | i + 1, [], hi, _, _ => by simp at hi
+  | i + 1, r :: rs, hi, hlo, hhi => by
+    have h : runKeyCmp r v = .lt := hlo 0 (by omega)
+    simp only [List.length_cons] at hi hhi
+    have ih := insertRun_at v i rs (by omega)
+      (fun j hj => hlo (j + 1) (by omega))
+      (fun hi => hhi (by omega))
+    simpa only [insertRun, h, List.length_cons, Nat.succ_lt_succ_iff, List.getD_cons_succ,
+      List.take_succ_cons, List.drop_succ_cons, List.set_cons_succ, List.cons_append, apply_ite (List.cons r)]
+      using congrArg (List.cons r) ih
+
+private theorem putRun_insert {l : List Run} (hl : RunsOrdered l) (v : Run) :
+    putRun l v = insertRun v l := by
+  have hmono : ∀ q r, q ≤ r → r < l.length → runKeyCmp (l.getD r default) v = .lt →
+      runKeyCmp (l.getD q default) v = .lt := by
+    intro q r hqr hr h
+    rcases Nat.lt_or_eq_of_le hqr with hqr | rfl
+    · have hq : q < l.length := by omega
+      have hbefore := List.pairwise_iff_getElem.1 hl q r hq hr hqr
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hq, Option.getD_some]
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hr, Option.getD_some] at h
+      exact Std.TransCmp.lt_of_isLE_of_lt hbefore h
+    · exact h
+  obtain ⟨hi, hlo, hhi, hf⟩ := Queue.spec l v runKeyCmp hmono
+  change put l v runKeyCmp = _
+  unfold put
+  generalize binarySearchFunc l v runKeyCmp = result at hi hlo hhi hf ⊢
+  obtain ⟨i, found⟩ := result
+  dsimp only at hi hlo hhi hf ⊢
+  rw [hf]
+  exact (insertRun_at v _ l hi hlo (hhi _ (Nat.le_refl _))).symm
+
+private theorem mem_insertRun (v : Run) :
+    ∀ l y, y ∈ insertRun v l → y ∈ l ∨ y = v
+  | [], y, hy => Or.inr (by simpa [insertRun] using hy)
+  | r :: rs, y, hy => by
+    unfold insertRun at hy
+    split at hy
+    · rcases List.mem_cons.1 hy with rfl | hm
+      · exact Or.inl List.mem_cons_self
+      · exact (mem_insertRun v rs y hm).imp (List.mem_cons_of_mem _) id
+    · exact (List.mem_cons.1 hy).elim Or.inr (fun h => Or.inl (List.mem_cons_of_mem _ h))
+    · exact (List.mem_cons.1 hy).elim Or.inr Or.inl
+
+/-- A run insertion uses the same comparator as the loader and keeps its order. -/
+theorem putRun_ordered {l : List Run} (hl : RunsOrdered l) (v : Run) : RunsOrdered (putRun l v) := by
+  rw [putRun_insert hl]
+  induction l with
+  | nil => simp [RunsOrdered, insertRun]
+  | cons r rs ih =>
+    obtain ⟨hr, hrs⟩ := List.pairwise_cons.1 hl
+    unfold insertRun
+    split
+    · rename_i h
+      apply List.pairwise_cons.2
+      refine ⟨fun y hy => ?_, ih hrs⟩
+      rcases mem_insertRun v rs y hy with hY | rfl
+      · exact hr y hY
+      · exact Ordering.isLE_of_eq_lt h
+    · rename_i h
+      exact List.pairwise_cons.2 ⟨fun y hy => by rw [← Std.TransCmp.congr_left (c := y) h]; exact hr y hy, hrs⟩
+    · rename_i h
+      have hv : (runKeyCmp v r).isLE := Ordering.isLE_of_eq_lt (Std.OrientedCmp.lt_of_gt h)
+      exact List.pairwise_cons.2 ⟨fun y hy => (List.mem_cons.1 hy).elim
+        (fun he => he.symm ▸ hv) (fun hm => Std.TransCmp.isLE_trans hv (hr y hm)), hl⟩
+
+private theorem insertRun_find_self (r : Run) :
+    ∀ (l : List Run), (insertRun r l).find? (fun v => runKeyCmp v r == .eq) = some r
+  | [] => by simp [insertRun, List.find?_cons, Std.ReflCmp.compare_self]
+  | v :: vs => by
+    unfold insertRun
+    split <;> rename_i h
+    · simp [List.find?_cons, h, insertRun_find_self r vs]
+    · simp [List.find?_cons, Std.ReflCmp.compare_self]
+    · simp [List.find?_cons, Std.ReflCmp.compare_self]
+
+private theorem runKeyCmp_place {v r : Run} (h : runKeyCmp v r = .eq) : v.place = r.place := by
+  change ((compare v.task r.task).then ((compare v.place r.place).then
+    ((compare v.role r.role).then (compare v.entry r.entry)))) = .eq at h
+  exact Std.LawfulEqOrd.eq_of_compare (Ordering.then_eq_eq.1 (Ordering.then_eq_eq.1 h).2).1
+
+private theorem insertRun_find_other {r v : Run} (hne : v.place ≠ r.place) (l : List Run) :
+    (insertRun v l).find? (fun x => runKeyCmp x r == .eq) = l.find? (fun x => runKeyCmp x r == .eq) := by
+  have hk : runKeyCmp v r ≠ .eq := fun h => hne (runKeyCmp_place h)
+  induction l with
+  | nil => simp [insertRun, List.find?_cons, hk]
+  | cons x xs ih =>
+    unfold insertRun
+    split <;> rename_i h
+    · simp [List.find?_cons, ih]
+    · have he := Std.TransCmp.congr_left (c := r) h
+      simp [List.find?_cons, he, hk]
+    · simp [List.find?_cons, hk]
+
+private theorem insertRun_id {r : Run} :
+    ∀ l, RunsOrdered l → l.find? (fun x => runKeyCmp x r == .eq) = some r → insertRun r l = l
+  | [], _, h => by simp at h
+  | x :: xs, hs, h => by
+    unfold insertRun
+    split <;> rename_i hc
+    · have ht : xs.find? (fun y => runKeyCmp y r == .eq) = some r := by simpa [List.find?_cons, hc] using h
+      rw [insertRun_id xs (List.pairwise_cons.1 hs).2 ht]
+    · have he : x = r := by simpa [List.find?_cons, hc] using h
+      rw [he]
+    · have ht : xs.find? (fun y => runKeyCmp y r == .eq) = some r := by simpa [List.find?_cons, hc] using h
+      have hn := (List.pairwise_cons.1 hs).1 r (List.mem_of_find?_eq_some ht)
+      simp [hc] at hn
+
+end AwaitAgentRepeat
+
+/-- info: 'Workflow.AwaitAgentRepeat.putRun_ordered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms AwaitAgentRepeat.putRun_ordered
+
+end Workflow
