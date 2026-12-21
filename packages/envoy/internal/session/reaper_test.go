@@ -166,7 +166,7 @@ func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 	// deadline waits the client's request wait (bus.WithRequestWait), and its status read and the
 	// read after it through the registry's legacy handle (WithSessionRequestWait): both wait until
 	// the test's shared give-up, not their 10 s defaults.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
 	var logs logtest.Buffer
 	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
