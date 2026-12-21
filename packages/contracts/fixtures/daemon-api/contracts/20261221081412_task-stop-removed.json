@@ -1,5 +1,18 @@
 {
-  "answers": [],
+  "answers": [
+    {
+      "answer": "issue-record",
+      "removeKeyPaths": [
+        "tasks.*.stoppedReason"
+      ]
+    },
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "issues.*.tasks.*.stoppedReason"
+      ]
+    }
+  ],
   "routes": [
     {
       "route": "POST /legion/v1/tasks/stop",

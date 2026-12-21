@@ -1655,6 +1655,10 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 		"agentActionsContract takes the key as optional (z.literal(true).optional())",
 	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261218141500): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional",
+	{answer: AnswerState, path: "issues.*.tasks.*.stoppedReason"}: "task-stop-removed (20261221081412): no task stops; every reader since " +
+		"tasksContract takes the key as optional (legionTaskView's stoppedReason: nonEmptyString.optional())",
+	{answer: AnswerIssueRecord, path: "tasks.*.stoppedReason"}: "task-stop-removed (20261221081412): no task stops; every reader since " +
+		"tasksContract takes the key as optional (legionTaskView's stoppedReason: nonEmptyString.optional())",
 }
 
 // Each row of optionalKeysNoLongerWritten is a key path a record describes and no body carries,
