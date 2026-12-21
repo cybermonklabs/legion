@@ -117,8 +117,10 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	}
 
 	defaults := createAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Default plan"}, "alice").Key
-	putPlanRecordOK(t, handler, defaults, uuid.NewString(), defaultPlanBody(daemon, 1))
-	startRun(t, handler, "LEG", defaults, "default", "planner", 1, 1, databaseClock(t, database))
+	defaultPlanID := uuid.NewString()
+	putPlanRecordOK(t, handler, defaults, defaultPlanID, defaultPlanBody(daemon, 1))
+	defaultAt := databaseClock(t, database)
+	defaultRun := startRun(t, handler, "LEG", defaults, "default", "planner", 1, 1, defaultAt)
 	answer := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+defaults+"/steps", nil, "alice")
 	if answer.Code != http.StatusOK {
 		t.Fatalf("read default steps: %d %s", answer.Code, answer.Body.String())
@@ -131,6 +133,24 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	}
 	requireStepsDocument(t, "default task document", defaultTasks[0].Document, nil)
 	requireStepsDocument(t, "default run plan_document", defaultTasks[0].Steps[0].PlanDocument, nil)
+
+	t.Run("default run after owner plan", func(t *testing.T) {
+		awaitDatabasePast(t, database, defaultAt)
+		putPlanRecordOK(t, handler, defaults, defaultPlanID, map[string]any{"actor": daemon, "generation": 1,
+			"source": "owner", "artifact_id": artifact, "version": 1,
+			"tasks": []map[string]any{{"id": "t1", "steps": []string{"implementer"}}}})
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+defaults+"/steps", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read steps after owner plan: %d %s", response.Code, response.Body.String())
+		}
+		page := decodeBody[struct {
+			Items []stepsDocumentRun `json:"items"`
+		}](t, response)
+		if len(page.Items) != 1 || page.Items[0].ID != defaultRun {
+			t.Fatalf("runs after owner plan = %+v, want run %s", page.Items, defaultRun)
+		}
+		requireStepsDocument(t, "default run plan_document after owner plan", page.Items[0].PlanDocument, nil)
+	})
 
 	// The v2 pages carry the same task and run values, not a second provenance read.
 	for _, route := range []string{"step-tasks", "steps"} {
