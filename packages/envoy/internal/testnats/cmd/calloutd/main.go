@@ -13,9 +13,10 @@
 // file's token as its CONNECT password is answered as that account's caller, live at the request,
 // and so with its entry's kind's grant, as the broker answers a platform token it verified. So a
 // test drives a service through the auth callout, the path a deployed hub admits it by, rather
-// than through a static user. -refuse-services-for refuses every service for that long after the
-// ready line, for a test of a client's wait for its admission. With -services, -introspect may be
-// left out, and every session is then refused.
+// than through a static user. -refuse-services-for refuses every service for that long after its
+// first service request, for a test of a client's wait for its admission: counted from that
+// request, how long the test took before it, such as its setup, changes nothing. With -services,
+// -introspect may be left out, and every session is then refused.
 //
 // It is a test fixture, not a product. It verifies no platform token, reads the three seeds natsd
 // -callout-keys writes from the -keys directory, and lives under internal/testnats so nothing
@@ -80,7 +81,7 @@ func run(args []string) error {
 	introspect := flags.String("introspect", "", "the broker's introspection route, which every session's token is asked of; without it every session is refused")
 	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
-	refuseFor := flags.Duration("refuse-services-for", 0, "how long after the ready line every service is refused")
+	refuseFor := flags.Duration("refuse-services-for", 0, "how long after its first service request every service is refused")
 	operatorMade := flags.Bool("streams-operator-made", false, "answer every client but the operator without a stream create, update, delete or restore")
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
@@ -138,7 +139,6 @@ func run(args []string) error {
 		// Only the signal ends Ready before the subscription reaches the server.
 		return fmt.Errorf("stopped before the service reached %s: %w", *server, err)
 	}
-	tokens.readyNow()
 	fmt.Println("calloutd: ready")
 	<-ctx.Done()
 	return nil
@@ -176,12 +176,11 @@ const serviceTokenLife = 50 * time.Minute
 
 // serviceTokens answers a service's token (natscallout.Deps.ServiceToken): accounts is the account
 // each token of the -service-tokens directory names, read once at the start, and refuseFor how long
-// after the ready line every service is refused (-refuse-services-for).
+// after its first service request every service is refused (-refuse-services-for).
 type serviceTokens struct {
-	accounts  map[string]identity.Account
-	refuseFor time.Duration
-	// readyAt holds the moment of the ready line, or nil before the service is ready.
-	readyAt atomic.Pointer[time.Time]
+	accounts   map[string]identity.Account
+	refuseFor  time.Duration
+	firstAsked atomic.Pointer[time.Time]
 }
 
 // readServiceTokens reads dir, whose every file is named by an account, written as
@@ -219,13 +218,13 @@ func readServiceTokens(dir string) (map[string]identity.Account, error) {
 	return accounts, nil
 }
 
-// caller answers raw: refused while -refuse-services-for has not passed since the ready line,
-// refused when no file holds it, and otherwise the caller of the account whose file holds it,
-// issued now and expiring serviceTokenLife on. No refusal names the token, since the service logs
-// each refusal's cause.
+// caller answers raw: refused while -refuse-services-for has not passed since the first service
+// request, refused when no file holds it, and otherwise the caller of the account whose file holds
+// it, issued now and expiring serviceTokenLife on. No refusal names the token, since the service
+// logs each refusal's cause.
 func (s *serviceTokens) caller(_ context.Context, raw string) (identity.Caller, error) {
 	if s.refusing() {
-		return identity.Caller{}, fmt.Errorf("calloutd refuses every service for -refuse-services-for %s after its ready line", s.refuseFor)
+		return identity.Caller{}, fmt.Errorf("calloutd refuses every service for -refuse-services-for %s after its first service request", s.refuseFor)
 	}
 	account, held := s.accounts[raw]
 	if !held {
@@ -235,21 +234,15 @@ func (s *serviceTokens) caller(_ context.Context, raw string) (identity.Caller, 
 	return identity.Caller{Account: account, IssuedAt: now, Expiry: now.Add(serviceTokenLife)}, nil
 }
 
-// refusing is whether refuseFor has not yet passed since the ready line, which before that line it
-// has not.
+// refusing is whether refuseFor has not yet passed since the first service request, which this
+// call is when no request came before it.
 func (s *serviceTokens) refusing() bool {
 	if s.refuseFor <= 0 {
 		return false
 	}
-	readyAt := s.readyAt.Load()
-	return readyAt == nil || time.Since(*readyAt) < s.refuseFor
-}
-
-// readyNow records now as the moment of the ready line, which run prints right after, so the
-// line a caller reads comes no earlier than the moment refuseFor counts from.
-func (s *serviceTokens) readyNow() {
 	now := time.Now()
-	s.readyAt.Store(&now)
+	s.firstAsked.CompareAndSwap(nil, &now)
+	return time.Since(*s.firstAsked.Load()) < s.refuseFor
 }
 
 // noIntrospection is the introspection of a calloutd started with no -introspect: an error, over
