@@ -2533,7 +2533,10 @@ test("Open page of a decision block in a second document opens that document at 
     // The document is read and its room is open; the room has not synced, so the editor has
     // drawn no block and the heading above `ship_it` is not found yet.
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage()).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit"
+    );
   } finally {
     view.unmount();
   }
@@ -2587,7 +2590,10 @@ test("Open page of a decision block with no heading above it in a second documen
 
   try {
     await drawnAt(runtime, "ship_it");
-    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage()).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit"
+    );
   } finally {
     view.unmount();
   }
@@ -2599,7 +2605,10 @@ test("Open page of a decision block in a second document the column cannot read 
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage()).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit"
+    );
   } finally {
     view.unmount();
   }
@@ -2744,7 +2753,10 @@ test("Open page of a question on text quoted from a project document opens the d
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(await openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes#b-quoted");
+    expect(await openPage()).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/design-notes#b-quoted"
+    );
   } finally {
     view.unmount();
   }
@@ -2811,7 +2823,10 @@ test("Open page of a decision block's Reply thread with no heading above it in a
 
   try {
     await drawnAt(runtime, "ship_it");
-    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage()).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit"
+    );
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -2829,7 +2844,10 @@ test("Open page of a decision block's Reply thread opens its document at the blo
   try {
     // The room is open and has not synced, so the editor has drawn no block.
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(await openPage()).toHaveAttribute(
+      "href",
+      "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit"
+    );
   } finally {
     view.unmount();
     getAsk.mockRestore();
