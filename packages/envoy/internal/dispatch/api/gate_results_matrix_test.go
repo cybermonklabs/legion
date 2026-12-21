@@ -105,6 +105,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		r := newMatrixGateRig(t, gateCheck)
 		r.head(t, 70, gateBranch, headCommit, nil)
 		r.head(t, 71, wholeBranch, newHeadCommit, nil)
+		acceptancePlan(t, r, []string{"implementer"}, 1)
 		recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, newHeadCommit, time.Now())
 		requireMatrixGate(t, r, newHeadCommit, 71, nil, ready, k1, k1)
 
