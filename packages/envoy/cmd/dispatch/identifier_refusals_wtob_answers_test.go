@@ -1936,32 +1936,56 @@ func wtobWB5Observation(c *identifierWToBObservationCase, out *identifierWToBRul
 
 var wtobBroadcastPatterns = []string{"/api/v1/broadcasts", "/api/v2/broadcasts"}
 
-// wtobWB6aAnswer permits WB-6a only where list v2 records it at this B: the window of
+// wtobWB6aAnswer permits WB-6a only where list v3 records it: the replay window of
 // r4/refusal/structured-exceptions' repeat of its keyed status change under the same key. The
-// status-change route resumes (api/request_keys.go:239-241 at B), so a repeat beside a stored
-// success and its recovery point is answered from the point by replayRecovered
-// (:1044-1045,1294-1311), which reads the interests of each topic subject of the stored event
-// (api/write_recipients.go:269-274): two at this B, where WB-10a adds the project-keyed subject.
-// Exactly those reads are taken out; any other read on the replay stays a difference, and every
-// other clause of WB-6a is a gap.
+// status-change route resumes (api/request_keys.go:238-240 at B), so a repeat beside a stored
+// success and its recovery point is answered from the point by replayRecovered (:1974-1991), which
+// names the stored answer's recipients again (nameWriteRecipients) and reads the interests of each
+// owner subject of the stored event (api/write_recipients.go:267-287): the key-only issue subject
+// and the project-keyed one (outbox/publisher.go:1937-1942). B's write_recipients must be exactly
+// what the case's setup recorded for the replay (identifierWToBFixture.AnswerRecipients), one known
+// event and no recipient, and B must read exactly those two subjects of that event. A window the
+// case observed without its answer holds no member to judge, so only its reads are.
 func wtobWB6aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
-	if !strings.HasPrefix(c.CaseID, "r4/refusal/structured-exceptions") || c.Answer != "window:replay" || c.W.Status != 0 || c.B.Status != 0 ||
+	if !strings.HasPrefix(c.CaseID, "r4/refusal/structured-exceptions") || c.Answer != "window:replay" ||
 		c.Shape != wtobShapeRecovered || c.Origin != wtobReplayBCreated || c.Request.IdempotencyKey == "" ||
 		!identifierWToBRoute(c, http.MethodPost, "/api/v1/issues/{key}/status-change") {
 		return nil
 	}
-	stored, ok := wtobFixtureRecipients(c)
-	if !ok || len(stored.EventIDs) != 1 {
-		return errors.New("WB-6a: the replay reads the topic subjects of the one stored status event, which the case's fixture recipients must name")
+	want, ok := c.Fixture.AnswerRecipients[c.Answer]
+	if !ok || !want.Known || len(want.Items) != 0 || len(want.EventIDs) != 1 {
+		return errors.New("WB-6a: the case's setup must record the replay's recipients as one known event and no recipient")
 	}
-	subjects, missing := wtobOwnerSubjects(c, stored.EventIDs)
+	subjects, missing := wtobOwnerSubjects(c, want.EventIDs)
 	if len(missing) != 0 {
 		return fmt.Errorf("WB-6a: the case's fixture records no topic subjects for stored event %d", missing[0])
 	}
-	if takeOut, ok := wtobInterestReads("WB-6a", "interests-read", c.B.RequestEffects, subjects); ok {
-		out.TakeOuts = append(out.TakeOuts, takeOut)
+	if err := wtobWB6aSubjects(wtobPathSegment(c, 1), subjects); err != nil {
+		return err
 	}
+	takeOut, _ := wtobInterestReads("WB-6a", "interests-read", c.B.RequestEffects, subjects)
+	if len(takeOut.Calls) != len(subjects) {
+		return fmt.Errorf("WB-6a: B read the interests of %d of stored event %d's %d owner subjects", len(takeOut.Calls), want.EventIDs[0], len(subjects))
+	}
+	out.TakeOuts = append(out.TakeOuts, takeOut)
+	if c.W.Status == 0 && c.B.Status == 0 {
+		return nil
+	}
+	out.Answer = append(out.Answer, wtobContractRule("WB-6a", want, "known event, no recipient", true))
 	return nil
+}
+
+// wtobWB6aSubjects holds a stored status event's owner subjects to its two: the key-only subject of
+// the request's issue and its project-keyed form.
+func wtobWB6aSubjects(issueKey string, subjects []string) error {
+	if len(subjects) == 2 {
+		for i, keyOnly := range subjects {
+			if strings.HasPrefix(keyOnly, wtobFxIssueSubjectPrefix+issueKey+".") && wtobFxStructuralProject(keyOnly)(subjects[1-i]) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("WB-6a: the stored event's owner subjects are %q, where the entry reads %s's key-only subject and its project-keyed one", subjects, issueKey)
 }
 
 func wtobWB6aObservation(c *identifierWToBObservationCase, out *identifierWToBRules) error {

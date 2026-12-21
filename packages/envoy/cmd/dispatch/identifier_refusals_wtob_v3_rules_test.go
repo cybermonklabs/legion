@@ -25,6 +25,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Parallel()
 	t.Run("WB-1-amendment", wtobV3TestWB1)
 	t.Run("WB-4b-in-flight", wtobV3TestWB4bInFlight)
+	t.Run("WB-6a-amendment", wtobV3TestWB6a)
 	t.Run("WB-9d", wtobV3TestWB9d)
 	t.Run("WB-10a-amendment", wtobV3TestWB10a)
 	t.Run("WB-17-amendment", wtobV3TestWB17)
@@ -658,6 +659,99 @@ func wtobV3TestWB4bInFlight(t *testing.T) {
 	wtobV3ExpectNamed(t, "an in-flight repeat with Vary merged on B", "Vary", wtobTestCompare(c.W, c.B, rules, compareWToB))
 	c, rules = build("CONFLICT", lines)
 	wtobV3ExpectNamed(t, "a route's own refusal with Vary as two lines on B", "WB-4b", wtobTestCompare(c.W, c.B, rules, compareWToB))
+}
+
+// wtobV3Replay is r4/refusal/structured-exceptions' replay of its keyed status change as the
+// outputs collect run 20261221T060701Z-8812c7026d56-e426 recorded it: both sides answer 200 from
+// the recovery point, B's issue objects carrying needs and rank_revision (WB-16, WB-17) and its
+// answer ending in write_recipients, and B reads the interests of reads.
+type wtobV3Replay struct {
+	recipients string
+	reads      []string
+	subjects   []string
+	// answered is the recipients the case's setup recorded for the replay, nil for none.
+	answered *expectedWriteRecipients
+	// bLength, where not "", is B's Content-Length in place of its body's length.
+	bLength string
+}
+
+const (
+	wtobV3ReplayKeyOnly = "notifications.dispatch.issue.IDRF-1.issue.updated"
+	wtobV3ReplayProject = "notifications.dispatch.issue.IDRF.IDRF-1.issue.updated"
+)
+
+func wtobV3RecordedReplay() wtobV3Replay {
+	return wtobV3Replay{
+		recipients: `{"known":true,"items":[],"event_ids":[3]}`,
+		reads:      []string{wtobV3ReplayKeyOnly, wtobV3ReplayProject},
+		subjects:   []string{wtobV3ReplayKeyOnly, wtobV3ReplayProject},
+		answered:   &expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{3}},
+	}
+}
+
+func (r wtobV3Replay) build() identifierWToBCase {
+	request := wtobTestKeyed(http.MethodPost, "/api/v1/issues/{key}/status-change", "/api/v1/issues/IDRF-1/status-change", "r4-d38-status-change-key").
+		with(func(q *wtobTestRequest) { q.replay, q.origin = wtobReplayRecovered, wtobReplayBCreated })
+	issue := func(stamped string) string {
+		return `{"key":"IDRF-1","status":"done","blocked_by":[]` + stamped + `}`
+	}
+	body := func(stamped, tail string) string {
+		return `{"issue":` + issue(stamped) + `,"changed":[{"issue":` + issue(stamped) + `}]` + tail + "}\n"
+	}
+	replayed := []string{"?1"}
+	w := wtobTestAnswer(0, http.StatusOK, body("", ""), wtobTestHeaders("Idempotency-Replayed", replayed))
+	w.RequestEffects = wtobFxDelta(wtobTestWindows[0], nil, map[string][]map[string]any{"listener": {}}, map[string]int64{"listener_requests": 0})
+	b := wtobTestAnswer(1, http.StatusOK, body(`,"needs":[],"rank_revision":0`, `,"write_recipients":`+r.recipients), wtobTestHeaders("Idempotency-Replayed", replayed))
+	if r.bLength != "" {
+		b.Header.Set("Content-Length", r.bLength)
+	}
+	reads := make([]map[string]any, len(r.reads))
+	for i, subject := range r.reads {
+		reads[i] = wtobTestRead(subject)
+	}
+	b.RequestEffects = wtobFxDelta(wtobTestWindows[1], nil, map[string][]map[string]any{"listener": reads}, map[string]int64{"listener_requests": int64(len(reads))})
+	fixture := identifierWToBFixture{EventSubjects: map[int64][]string{3: r.subjects}}
+	if r.answered != nil {
+		fixture.AnswerRecipients = map[string]expectedWriteRecipients{"window:replay": *r.answered}
+	}
+	c := wtobTestCase(request, w, b, fixture)
+	c.CaseID, c.Answer = "r4/refusal/structured-exceptions", "window:replay"
+	return c
+}
+
+func wtobV3TestWB6a(t *testing.T) {
+	all := []wtobFxBuilder{wtobWB6aAnswer, wtobWB16Answer, wtobWB17Answer}
+	recorded := wtobV3RecordedReplay()
+	wtobFxExpect(t, "the recorded replay: write_recipients, two interests reads and B's own Content-Length", true,
+		wtobFxAnswers(compareWToB, recorded.build(), all...))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded.build(), all...))
+	wtobV3ExpectNamed(t, "no WB-6a rule", "write_recipients", wtobFxAnswers(compareWToB, recorded.build(), wtobWB16Answer, wtobWB17Answer))
+	for _, tc := range []struct {
+		name, want string
+		edit       func(*wtobV3Replay)
+	}{
+		{"another event id", "WB-6a positive contract at $.write_recipients", func(r *wtobV3Replay) { r.recipients = `{"known":true,"items":[],"event_ids":[4]}` }},
+		{"a recipient", "WB-6a positive contract at $.write_recipients", func(r *wtobV3Replay) {
+			r.recipients = `{"known":true,"items":[{"kind":"session","id":"ses-a","state":"subscribed"}],"event_ids":[3]}`
+		}},
+		{"an unknown audience", "WB-6a positive contract at $.write_recipients", func(r *wtobV3Replay) { r.recipients = `{"known":false,"items":[],"event_ids":[3]}` }},
+		{"no recipients the setup recorded for the replay", "the case's setup must record the replay's recipients", func(r *wtobV3Replay) { r.answered = nil }},
+		{"a third read", "listener", func(r *wtobV3Replay) { r.reads = append(r.reads, wtobV3ReplayKeyOnly) }},
+		{"one read missing", "B read the interests of 1 of stored event 3's 2 owner subjects", func(r *wtobV3Replay) { r.reads = r.reads[:1] }},
+		{"a read for another subject", "B read the interests of 1 of stored event 3's 2 owner subjects", func(r *wtobV3Replay) {
+			r.reads = []string{wtobV3ReplayKeyOnly, "notifications.dispatch.issue.IDRF.IDRF-2.issue.updated"}
+		}},
+		{"an event with the key-only subject alone", "the stored event's owner subjects are", func(r *wtobV3Replay) {
+			r.reads, r.subjects = r.reads[:1], r.subjects[:1]
+		}},
+		{"a Content-Length off by one", "Content-Length", func(r *wtobV3Replay) {
+			r.bLength = strconv.Itoa(len(r.build().B.Body) + 1)
+		}},
+	} {
+		r := wtobV3RecordedReplay()
+		tc.edit(&r)
+		wtobV3ExpectNamed(t, tc.name, tc.want, wtobFxAnswers(compareWToB, r.build(), all...))
+	}
 }
 
 func wtobV3TestWB18(t *testing.T) {
