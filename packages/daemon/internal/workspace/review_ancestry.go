@@ -156,22 +156,20 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		}
 	}
 	undominated := func(id string) bool { return marks[id]&reviewDominated == 0 }
-	// A dominated commit the store lacks is below a common ancestor. While an undominated
-	// commit is still queued, its walk may need that ancestry, so a missing dominated commit
-	readFrontier := func(ids []string, live bool) error {
+	// While an undominated commit is still queued, a missing dominated commit is reported
+	// for repair. Once no live work remains, it only ends that branch of the dominated walk.
+	readFrontier := func(ids []string) error {
 		for len(ids) != 0 {
 			err := store.readReviewParents(ctx, ids)
-			// Propagate dominance from entries just read before deciding
-			// which missing entries are still needed.
 			for _, id := range ids {
 				if _, verified := store.commits[id]; verified && !undominated(id) {
 					dominated = append(dominated, id)
 				}
 			}
 			prune()
+			live := slices.ContainsFunc(ids, undominated) || slices.ContainsFunc(pending, undominated)
 			var incomplete *reviewIncompleteObjects
 			if !errors.As(err, &incomplete) {
-				// An unreadable dominated commit is treated like a missing one.
 				var objErr *reviewObjectError
 				if errors.As(err, &objErr) && !undominated(objErr.oid) && !live {
 					ids = slices.DeleteFunc(ids, func(id string) bool {
@@ -231,26 +229,16 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				return nil, &reviewIncompleteObjects{still, errIncompleteReviewWalk}
 			}
 		}
-		// Read dominated entries first so their marks prune live entries before
-		// those are demanded. A missing or unreadable dominated entry only ends
-		// that branch; any other error (a failed Git command) stops the walk.
+		// Read all unread entries in one batch. readFrontier propagates
+		// dominance, then reports a missing dominated entry only while an
+		// undominated commit is still queued.
 		unread = unread[:0]
-		var liveUnread []string
 		for _, id := range visit {
 			if _, verified := store.commits[id]; !verified {
-				if undominated(id) {
-					liveUnread = append(liveUnread, id)
-				} else {
-					unread = append(unread, id)
-				}
+				unread = append(unread, id)
 			}
 		}
-		if len(unread) > 0 {
-			if err := readFrontier(unread, len(liveUnread) > 0); err != nil {
-				return nil, err
-			}
-		}
-		if err := readFrontier(liveUnread, true); err != nil {
+		if err := readFrontier(unread); err != nil {
 			return nil, err
 		}
 		for _, id := range visit {

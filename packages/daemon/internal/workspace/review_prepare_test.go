@@ -299,7 +299,7 @@ func addReviewOriginMerge(t *testing.T, h reviewHistoryFixture, ref, from, merge
 
 func TestReviewPreparationRepairsHolesLeftByAnEarlierDepthLimitedFetch(t *testing.T) {
 	t.Parallel()
-	const commits = 400
+	const commits = 2000
 	for _, hole := range []bool{false, true} {
 		name := "control_no_hole"
 		if hole {
@@ -340,8 +340,8 @@ func TestReviewPreparationRepairsHolesLeftByAnEarlierDepthLimitedFetch(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-		if reads >= commits {
-			t.Errorf("review 2 read %d packed objects, want fewer than %d", reads, commits)
+			if reads >= commits/4 {
+				t.Errorf("review 2 read %d packed objects, want fewer than %d", reads, commits/4)
 			}
 		})
 	}
