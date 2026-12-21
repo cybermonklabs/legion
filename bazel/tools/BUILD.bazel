@@ -241,6 +241,53 @@ linux_tool(
     target = "ci_tools_row.txt",
 )
 
+# The quint_java tool's QUINT_HOME: the root of the tool_home repository that links the evaluator's
+# rust-evaluator-v<version> beside Apalache's apalache-dist-<version>, the directory of its
+# ci_tools_rows.txt; quint_java_home_files, every file under it.
+linux_tool(
+    name = "quint_java_home",
+    repository = "quint_java_home",
+    row = False,
+    target = "ci_tools_rows.txt",
+)
+
+linux_tool(
+    name = "quint_java_home_files",
+    repository = "quint_java_home",
+    row = False,
+    target = "home",
+)
+
+# Apalache's row, the line naming the release @apalache holds: one repository for both CPUs, since
+# Apalache is Java.
+alias(
+    name = "apalache_row",
+    actual = "@apalache//:ci_tools_row.txt",
+    visibility = ["//visibility:public"],
+)
+
+# Temurin's Java runtime: java, with java_row; JAVA_HOME, the repository's root, the directory of
+# its ci_tools_row.txt; and jre, every file of the runtime.
+linux_tool(
+    name = "java",
+    repository = "temurin_jre",
+    target = "bin/java",
+)
+
+linux_tool(
+    name = "java_home",
+    repository = "temurin_jre",
+    row = False,
+    target = "ci_tools_row.txt",
+)
+
+linux_tool(
+    name = "jre",
+    repository = "temurin_jre",
+    row = False,
+    target = "jre",
+)
+
 linux_tool(
     name = "shellcheck",
     repository = "shellcheck",
@@ -270,9 +317,10 @@ linux_tool(
 # prints the release its row pins (watchman, which prints a stamp of the commit it was built from
 # rather than its release, is held to its row's digest instead); the go tool also reads its modules
 # from the declared tree alone, each nats-server prints the release its variable names, Quint
-# simulates on its pinned evaluator, and the source_tree tools give a tree of the declared files
-# that bazel/sh/checkout.sh runs from (tools.test.sh). A test per tool, so each runs again only
-# when its own tool changes, each under block-network, so a tool that reads the network fails
+# simulates on its pinned evaluator, quint_java's Java and Apalache print theirs from JAVA_HOME and
+# QUINT_HOME, and the source_tree tools give a tree of the declared files that bazel/sh/checkout.sh
+# runs from (tools.test.sh). A test per tool, so each runs again only when its own tool changes,
+# each under block-network, so a tool that reads the network fails
 # here. Each tool's control runs on both CPUs: tool_<tool>_test in the arm64 class and
 # tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
 # (.github/scripts/ci-targets), so each CPU's repository is fetched and run. Bazel declares a linux
@@ -309,6 +357,12 @@ linux_tool(
         "quint": [
             "quint",
             "quint_evaluator",
+        ],
+        "quint_java": [
+            "quint",
+            "quint_evaluator",
+            "java",
+            "apalache",
         ],
         "shellcheck": ["shellcheck"],
         "source_tree": [],

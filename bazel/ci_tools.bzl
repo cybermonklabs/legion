@@ -11,6 +11,10 @@ ci_tools_archive: a row's asset, from each source the row names, in the row's or
   tgz, tar.xz, tar.zst or zip); a single-file asset, or the member of an archive a row's digest is
   of (jj), is written as one executable. An archive a member is taken out of is first held to the
   row's `primary_digest`, so no unverified archive is extracted.
+tool_home: the entries of several ci_tools_archive repositories linked into one directory, where an
+  installer puts them in one home (Quint's evaluator beside Apalache, both under QUINT_HOME); its
+  ci_tools_rows.txt holds a row line for each part, and a tool entry names it for the home's
+  directory as it names ci_tools_row.txt below.
 pinned_release_archive: an asset that a pin file of its own names and a Dockerfile ARG holds the
   digest of (Oh My Pi: .omp-pin and ARG OMP_SHA256), whose one source is the release.
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
@@ -251,6 +255,34 @@ ci_tools_archive = repository_rule(
         "strip_prefix": attr.string(doc = "For an archive: the directory of it whose contents are extracted, none by default; each {version} is the row's version."),
     },
     doc = "A row's asset, from each source .github/ci-tools.yaml names for it, held to the row's digest and laid out: an archive extracted, one file written executable.",
+)
+
+# The files a repository rule writes that are the repository's own, never a tool's.
+_REPOSITORY_FILES = ("BUILD.bazel", "BUILD", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel", "ci_tools_row.txt")
+
+def _tool_home_impl(rctx):
+    rows = []
+    held = {}
+    for part in rctx.attr.parts:
+        row = rctx.path(part)
+        rows.append(rctx.read(row).strip())
+        for entry in row.dirname.readdir():
+            if entry.basename in _REPOSITORY_FILES:
+                continue
+            if entry.basename in held:
+                fail("tool_home: %s and %s both hold %s" % (held[entry.basename], part, entry.basename))
+            held[entry.basename] = part
+            rctx.symlink(entry, entry.basename)
+    rctx.file("ci_tools_rows.txt", "\n".join(rows) + "\n")
+    rctx.file("BUILD.bazel", rctx.attr.build_file_content + '\nexports_files(["ci_tools_rows.txt"], visibility = ["//visibility:public"])\n')
+
+tool_home = repository_rule(
+    implementation = _tool_home_impl,
+    attrs = {
+        "build_file_content": attr.string(mandatory = True, doc = "The repository's BUILD.bazel, which names the files of the parts."),
+        "parts": attr.label_list(allow_files = True, mandatory = True, doc = "The ci_tools_row.txt of each repository (ci_tools_archive) whose laid-out entries this one holds at its root, each linked: no two parts may hold an entry of one name."),
+    },
+    doc = "One directory holding the entries of several ci_tools_archive repositories, as an installer lays out one home (Quint's QUINT_HOME, the evaluator beside Apalache); ci_tools_rows.txt holds each part's row line.",
 )
 
 def _pinned_release_archive_impl(rctx):

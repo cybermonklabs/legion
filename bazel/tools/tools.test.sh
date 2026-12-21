@@ -28,6 +28,9 @@
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
+# - for quint_java: the same, and JAVA_HOME's java prints the release its third row file pins, and
+#   QUINT_HOME's apalache-dist-<version>/apalache, of the version its fourth names, prints that
+#   version on that java;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
 #   runs the command it was given.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
@@ -92,6 +95,25 @@ names() {
   [ "$value" = "$found" ] || fail "$1 is '$value', not $found"
 }
 
+# quint_simulates <evaluator row file>: quint is the declared runfile and prints the release its row
+# names, QUINT_HOME is a runfile directory holding the evaluator the row file pins, and a simulation
+# on the Rust backend runs that evaluator; Quint would fetch one it cannot find.
+quint_simulates() {
+  local evaluator model out
+  declared quint >/dev/null
+  prints "$release" quint --version
+  read -r _ evaluator _ <"$runfiles/$1" || fail "cannot read the evaluator row file $1"
+  [ -n "${QUINT_HOME:-}" ] || fail "QUINT_HOME is unset"
+  case $QUINT_HOME in "$runfiles"/*) ;; *) fail "QUINT_HOME is $QUINT_HOME, which is no runfile directory" ;; esac
+  [ -x "$QUINT_HOME/rust-evaluator-v$evaluator/quint_evaluator" ] || fail "QUINT_HOME holds no executable rust-evaluator-v$evaluator/quint_evaluator"
+  model=$TEST_TMPDIR/control.qnt
+  printf 'module control {\n  var n: int\n  action init = n'"'"' = 0\n  action step = n'"'"' = n + 1\n}\n' > "$model"
+  out=$(cd "$TEST_TMPDIR" && quint run --backend=rust --max-samples=1 --max-steps=2 --verbosity=1 "$model" 2>&1) ||
+    fail "quint run on the Rust backend failed with QUINT_HOME holding rust-evaluator-v$evaluator, the evaluator its row pins: $out"
+  case $out in *"Fetching Rust evaluator"*) fail "Quint tried to fetch an evaluator, QUINT_HOME holding rust-evaluator-v$evaluator, the one its row pins: $out" ;; esac
+  echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
+}
+
 release=$version
 case $tool in
   actionlint) declared actionlint >/dev/null && prints "$release" actionlint -version ;;
@@ -141,20 +163,22 @@ case $tool in
     echo "tools.test.sh $tool: python3 imports yaml $got from $file"
     ;;
   quint)
-    declared quint >/dev/null
-    prints "$release" quint --version
     [ "$#" -ge 3 ] || fail "no evaluator row file"
-    read -r _ evaluator _ <"$runfiles/$3" || fail "cannot read the evaluator row file $3"
-    [ -n "${QUINT_HOME:-}" ] || fail "QUINT_HOME is unset"
-    case $QUINT_HOME in "$runfiles"/*) ;; *) fail "QUINT_HOME is $QUINT_HOME, which is no runfile directory" ;; esac
-    [ -x "$QUINT_HOME/rust-evaluator-v$evaluator/quint_evaluator" ] || fail "QUINT_HOME holds no executable rust-evaluator-v$evaluator/quint_evaluator"
-    # A simulation on the Rust backend runs that evaluator; Quint would fetch one it cannot find.
-    model=$TEST_TMPDIR/control.qnt
-    printf 'module control {\n  var n: int\n  action init = n'"'"' = 0\n  action step = n'"'"' = n + 1\n}\n' > "$model"
-    out=$(cd "$TEST_TMPDIR" && quint run --backend=rust --max-samples=1 --max-steps=2 --verbosity=1 "$model" 2>&1) ||
-      fail "quint run on the Rust backend failed with QUINT_HOME holding rust-evaluator-v$evaluator, the evaluator its row pins: $out"
-    case $out in *"Fetching Rust evaluator"*) fail "Quint tried to fetch an evaluator, QUINT_HOME holding rust-evaluator-v$evaluator, the one its row pins: $out" ;; esac
-    echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
+    quint_simulates "$3"
+    ;;
+  quint_java)
+    [ "$#" -ge 5 ] || fail "want the evaluator, Java and Apalache row files"
+    quint_simulates "$3"
+    read -r _ java _ <"$runfiles/$4" || fail "cannot read the Java row file $4"
+    read -r _ apalache _ <"$runfiles/$5" || fail "cannot read the Apalache row file $5"
+    [ -n "${JAVA_HOME:-}" ] || fail "JAVA_HOME is unset"
+    case $JAVA_HOME in "$runfiles"/*) ;; *) fail "JAVA_HOME is $JAVA_HOME, which is no runfile directory" ;; esac
+    launcher=$QUINT_HOME/apalache-dist-$apalache/apalache/bin/apalache-mc
+    [ -x "$launcher" ] || fail "QUINT_HOME holds no executable apalache-dist-$apalache/apalache/bin/apalache-mc"
+    [ -f "$QUINT_HOME/apalache-dist-$apalache/apalache/lib/apalache.jar" ] || fail "QUINT_HOME holds no apalache-dist-$apalache/apalache/lib/apalache.jar"
+    prints "$java" "$JAVA_HOME/bin/java" -version
+    # The launcher runs the java first on PATH, where the models runner puts $JAVA_HOME/bin.
+    PATH="$JAVA_HOME/bin:$PATH" prints "$apalache" "$launcher" version
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;

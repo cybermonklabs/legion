@@ -1,4 +1,5 @@
-// Package modeltools runs the pinned model tools installer and validates its shell settings.
+// Package modeltools runs the pinned model tools installer and validates its shell settings, or,
+// with MODELS_DECLARED_TOOLS=1, reads the settings of the pinned tools the environment names.
 package modeltools
 
 import (
@@ -76,13 +77,17 @@ func Install(ctx context.Context, root string, java bool, stdout, stderr io.Writ
 	return err
 }
 
-// Tools returns the validated settings emitted by the pinned installer.
+// Tools returns the validated settings emitted by the pinned installer, or those of the declared
+// tools (DeclaredEnv).
 func Tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[string]string, error) {
 	values, _, err := tools(ctx, root, java, stderr)
 	return values, err
 }
 
 func tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[string]string, []string, error) {
+	if os.Getenv(DeclaredEnv) == "1" {
+		return declared(root, java)
+	}
 	dir, err := ToolsDir(root)
 	if err != nil {
 		return nil, nil, err

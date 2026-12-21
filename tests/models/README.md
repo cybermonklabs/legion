@@ -414,6 +414,10 @@ A failed transpile gives `NORESULT` for each check of that entry, naming the mod
 Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
 Use that option only in CI or a build Job, not in a development pod.
 
+With `MODELS_DECLARED_TOOLS=1`, `tools` and `run` run no installer and fetch nothing: they take the `quint` first on `PATH`, `QUINT_HOME` and, with Java, `JAVA_HOME` from the environment, at the versions the rows of `.github/ci-tools.yaml` pin, and print or use the same `NAME=value` settings the installer would.
+They refuse, naming the path, a `QUINT_HOME` without the evaluator at `rust-evaluator-v<version>/quint_evaluator` or, with Java, without Apalache at `apalache-dist-<version>/apalache`, and a `JAVA_HOME` without `bin/java`.
+The Bazel targets that run the models command set it, with the tools Bazel fetches by digest from the same rows (`bazel/tools/defs.bzl`'s `quint` and `quint_java`), and run it from a tree of their declared files, so they run in the sandbox and their results are cached: `formal_model_fixture` and `formal_model_fixture_sim` in `packages/envoy/modelreplay/fixturelock`, and `formal_model_stall_notice_envoy_quint` and `formal_model_stall_notice_envoy_go_tests` in `packages/envoy/internal/mergestate`.
+
 The `modelreplay/fixturelock` test needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
 It fails if Quint or its pinned evaluator is missing.
 Run it from the repository root:

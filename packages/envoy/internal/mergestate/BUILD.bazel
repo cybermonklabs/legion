@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 go_library(
     name = "mergestate",
@@ -26,8 +27,8 @@ go_library(
 
 # The four Go tests of the stall-notice-envoy model that tests/models/manifest.json names: three run
 # the pinned Quint, and each reads the model's files. This target skips them;
-# :formal_model_stall_notice_envoy_go_tests runs them through the models command, with the tools it
-# installs, so each runs once.
+# :formal_model_stall_notice_envoy_go_tests runs them through the models command, with the declared
+# Quint, so each runs once.
 MODEL_TESTS = [
     "TestMergeStateAgreesWithTheModel",
     "TestMergeStateCanonicalDiscoveryAgreesWithTheModel",
@@ -75,16 +76,30 @@ go_test(
     ],
 )
 
+# Sources the go-tests leg's `go test` compiles: this package's tests and their transitive Go
+# imports.
+# keep
+go_srcs(
+    name = "formal_model_go_srcs",
+    testonly = True,
+    deps = [":mergestate_test"],
+)
+
 # Job test-arm64: the stall-notice-envoy model's quint leg as tests/models/matrix-leg.sh runs it:
 # `models run stall-notice-envoy --leg quint --depth ci --enforce-limit` with the settings `models
 # select` gives (Java among them), from the root: the typecheck, the Quint tests, the seeded
 # simulation and the exhaustive check of each property, witness and planted fault, within the
-# entry's 5-minute ci limit. Its data are the model's code paths, the manifest and models under
-# tests/models and the models command; exclusive, so it runs alone, with a 25-minute deadline.
+# entry's 5-minute ci limit. The tool wrapper supplies the pinned Go and jq, Quint with its
+# evaluator, Apalache and Java (quint_java), which the models command takes as they are
+# (MODELS_DECLARED_TOOLS) rather than install, and a tree of the declared files (source_tree); the
+# runner's git applies the fault patches. So it runs in the sandbox and reads no network. Its data
+# are the files the models command reads for the manifest and this model; exclusive, so it runs
+# alone, with a 25-minute deadline.
 # keep
-step_test(
+with_tools_test(
     name = "formal_model_stall_notice_envoy_quint",
-    command = [
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "run",
@@ -92,35 +107,34 @@ step_test(
         "stall-notice-envoy/quint",
     ],
     data = [
-        ":all_files",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/cmd/dispatch:all_files",
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/internal/dispatch/githubapp:all_files",
-        "//packages/envoy/internal/webhook:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
+        "//tests/models:manifest_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
+    env = {"MODELS_DECLARED_TOOLS": "1"},
+    tags = ["exclusive"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "quint_java",
+        "source_tree",
     ],
 )
 
 # Job test-arm64: the stall-notice-envoy model's go-tests leg as tests/models/matrix-leg.sh runs
 # it: `models run stall-notice-envoy --leg go-tests --depth ci --enforce-limit`, from the root: the
-# four tests MODEL_TESTS names, with the pinned Quint the models command installs, within the
-# entry's 5-minute ci limit. Its data are mergestate_test, which holds the closure of the package
-# the tests compile, the model's other code paths, the manifest and models under tests/models and
-# the models command; exclusive, so it runs alone, with a 25-minute deadline.
+# four tests MODEL_TESTS names, within the entry's 5-minute ci limit. The tool wrapper supplies the
+# pinned Go with its module proxy, jq, and Quint with its evaluator (the quint tool), which the
+# models command takes as they are (MODELS_DECLARED_TOOLS), and a tree of the declared files
+# (source_tree), so it runs in the sandbox and reads no network. Its data are the Go sources the
+# tests compile, the files the models command reads for the manifest and this model, and the
+# models command; exclusive, so it runs alone, with a 25-minute deadline.
 # keep
-step_test(
+with_tools_test(
     name = "formal_model_stall_notice_envoy_go_tests",
-    command = [
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "run",
@@ -128,21 +142,18 @@ step_test(
         "stall-notice-envoy/go-tests",
     ],
     data = [
-        ":mergestate_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/cmd/dispatch:all_files",
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/internal/dispatch/githubapp:all_files",
-        "//packages/envoy/internal/webhook:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
+        ":formal_model_go_srcs",
+        "//tests/models:manifest_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
+    env = {"MODELS_DECLARED_TOOLS": "1"},
+    tags = ["exclusive"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "quint",
+        "source_tree",
     ],
 )

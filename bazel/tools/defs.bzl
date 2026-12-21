@@ -116,6 +116,23 @@ TOOLS = {
         dirs = {"QUINT_HOME": "//bazel/tools:quint_home"},
         data = ["//bazel/tools:quint_evaluator"],
     ),
+    # The quint tool with the Java runs of the formal models' exhaustive checks beside it
+    # (tools/models): quint on PATH; QUINT_HOME holding the pinned evaluator at
+    # rust-evaluator-v<version> and Apalache at apalache-dist-<version>/apalache, where
+    # .github/actions/install-model-tools puts them (MODULE.bazel's quint_java_home, a tool_home);
+    # and JAVA_HOME, Temurin's runtime, which TLC and Apalache's server run on. Each of it and
+    # "quint" sets QUINT_HOME, so tool_attributes refuses a target that names both.
+    "quint_java": struct(
+        path = ["//bazel/tools:quint"],
+        dirs = {
+            "JAVA_HOME": "//bazel/tools:java_home",
+            "QUINT_HOME": "//bazel/tools:quint_java_home",
+        },
+        data = [
+            "//bazel/tools:jre",
+            "//bazel/tools:quint_java_home_files",
+        ],
+    ),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
     # The target's declared files as a tree of real files: with-tools.sh copies the runfiles' main
     # tree, links dereferenced, into $TEST_TMPDIR/checkout and names it LEGION_TEST_CHECKOUT, which

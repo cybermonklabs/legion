@@ -356,6 +356,59 @@ ci_tools_archive(
     row = "quint-evaluator-aarch64",
 )
 
+# Apalache, whose jar TLC runs from and whose server transpiles Quint to TLA+ for the formal
+# models' exhaustive checks (tools/models), laid out where Quint and the models command look for it:
+# $QUINT_HOME/apalache-dist-<version>/apalache. It is Java, so one repository serves both CPUs.
+ci_tools_archive(
+    name = "apalache",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+# The QUINT_HOME of a formal model's run with Java, as .github/actions/install-model-tools lays it
+# out: the evaluator's rust-evaluator-v<version> and Apalache's apalache-dist-<version> side by
+# side, each linked from its own repository above (bazel/ci_tools.bzl's tool_home).
+tool_home = use_repo_rule("//bazel:ci_tools.bzl", "tool_home")
+
+tool_home(
+    name = "quint_java_home_linux_amd64",
+    build_file_content = 'filegroup(name = "home", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_rows.txt"]), visibility = ["//visibility:public"])',
+    parts = [
+        "@apalache//:ci_tools_row.txt",
+        "@quint_evaluator_linux_amd64//:ci_tools_row.txt",
+    ],
+)
+
+tool_home(
+    name = "quint_java_home_linux_arm64",
+    build_file_content = 'filegroup(name = "home", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_rows.txt"]), visibility = ["//visibility:public"])',
+    parts = [
+        "@apalache//:ci_tools_row.txt",
+        "@quint_evaluator_linux_arm64//:ci_tools_row.txt",
+    ],
+)
+
+# Temurin's Java runtime, which TLC and Apalache's server run on, whole: its root is JAVA_HOME. The
+# archive holds it under jdk-<version>+<build>-jre/, and the row's version leaves the build out, so
+# the prefix names it: a row moved to another build fails the fetch, naming the directory it holds.
+ci_tools_archive(
+    name = "temurin_jre_linux_amd64",
+    build_file_content = 'exports_files(["bin/java"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_arm64",
+    build_file_content = 'exports_files(["bin/java"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre-aarch64",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
 ci_tools_archive(
     name = "docker_compose_2_12_2_linux_amd64",
     build_file_content = 'exports_files(["docker-compose"])',
