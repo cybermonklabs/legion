@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Before a role recovery accepts a replacement that the stream stored late, at its resolution-fence
+  return and its ordinary return alike, it publishes the replacement's takeover copy under the
+  replacement's arbitration id. A copy that stores, or one that already stands, lets it accept; a
+  withdrawal mark sends it past the replacement with that replacement's stored envelope; a failed
+  publish or read, or an edge listener, leaves the original unacknowledged. So a mark that lands
+  after a late acceptance no longer loses the message, which can instead reach the role's holder
+  more than once under one event id. The recovery hold bound stays measured from the issue time of
+  the original recovery started from when recovery goes past a replacement. The listener logs each
+  late acceptance (`listener recovery accepted a late replacement`), each marked replacement
+  recovery goes past (`listener recovery went past a marked replacement`) and each late frame a
+  session relay sends its own holder (`listener session relay sent a late role message to its own
+  holder`), and counts the first two in `envoy_role_late_acceptances_total`, by `copy`, and
+  `envoy_role_recovery_marks_passed_total`.
+time: 2026-12-21T14:29:30Z
+custom:
+  Issue: withdrawal-index-readers

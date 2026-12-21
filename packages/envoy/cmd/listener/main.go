@@ -1723,6 +1723,8 @@ func main() {
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
 	roleKeptSweepPasses := met.NewCounter("envoy_role_kept_sweep_passes_total", "Completed passes of the kept-role sweep: one for each pass whose bounded walk read to its end and whose context did not end, the passes that move where the next walk starts and set envoy_role_kept_sweep_hold_age_seconds. A pass whose walk failed or whose context ended counts none, though the copies its walk read count on envoy_role_kept_sweep_walked_total, so a completed pass can be told from a walk that only read copies")
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the kept role copy the kept-role sweep's next walk starts at because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when no copy holds the walk. Set by each completed pass")
+	roleLateAcceptances := met.NewCounter("envoy_role_late_acceptances_total", "Role-lane replacements the stream stored late that recovery accepted after publishing their takeover copy, by copy: stored where the stream stored that copy, stood where one already stood; each can reach the role's holder twice, or reach two sessions, under its event id")
+	roleRecoveryMarksPassed := met.NewCounter("envoy_role_recovery_marks_passed_total", "Role-lane replacements the stream stored late that recovery went past because a withdrawal mark stood for them, a recovery run again from the same original counting each replacement it passes again")
 	deliveryDuration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
 	// The CI summary loop runs only beside the GitHub webhook route (Phase 6b2), so only a listener
 	// that mounts it carries the gauge the loop sets.
@@ -2263,6 +2265,9 @@ func main() {
 		keepPublish:           client.PublishStoredAckKeptFor,
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
+
+		roleLateAcceptances:     roleLateAcceptances,
+		roleRecoveryMarksPassed: roleRecoveryMarksPassed,
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,

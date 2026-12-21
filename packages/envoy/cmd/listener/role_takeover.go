@@ -1208,6 +1208,34 @@ type roleFrameResult struct {
 	handled  bool
 	ended    bool
 	nakUntil time.Time
+	// lateOwn is set for a frame left to the relay for its own holder that the stream stored late
+	// (frameStoredLate), judged on the store time takeOverFrame already holds, so the relay logs
+	// its send once the send succeeds with no further read (lateOwnFrame.sent).
+	lateOwn lateOwnFrame
+}
+
+// lateOwnFrame names a late frame a session relay sends its own holder. Its line, joined by event
+// id with recovery's and the kept walk's, tells how often a late replacement reached its holder
+// more than once, since recovery's copy check can accept or go past a replacement the relay
+// already sent.
+type lateOwnFrame struct {
+	late      bool
+	role      string
+	eventID   string
+	streamSeq uint64
+}
+
+// sent logs the relay's send of f to sessionID, its own holder, for a frame takeOverFrame judged
+// late; it logs nothing for any other frame.
+func (f lateOwnFrame) sent(logger *logging.Logger, sessionID string) {
+	if !f.late {
+		return
+	}
+	logger.Info("listener session relay sent a late role message to its own holder",
+		slog.String("session_id", sessionID),
+		slog.String("role", f.role),
+		slog.String("event_id", f.eventID),
+		slog.Uint64("stream_seq", f.streamSeq))
 }
 
 // takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and
@@ -1224,12 +1252,14 @@ type roleFrameResult struct {
 // the relay reads the role's claim from the role bucket (readRoleClaimHolder, within the role
 // routes' bound on a claim read): a claim naming sessionID leaves the frame to the relay, which
 // sends it as it sends every frame, so a holder that continues while it still holds its role
-// receives its role messages, and nothing more of it is read here. A claim naming another session,
-// or none, has every field of the frame read, the envelope field by field (roleFrame.envelope, as a
-// takeover pass and the kept lane's walk read it), and the frame copied with its keep headers
-// to the role's lane for its keep time (keepTakenRoleFrame) and only then acknowledged, with
-// one line naming the session, the role, the holder and the event, and a handover of the lane started
-// (runKeptRoleDrain), so the role's holder receives it and not this session. That holds for an
+// receives its role messages, and nothing more of it is read here; one the stream stored late
+// (frameStoredLate) is named back to the relay (roleFrameResult.lateOwn), which logs its send.
+// A claim naming another session, or none, has every field of the frame read, the envelope field
+// by field (roleFrame.envelope, as a takeover pass and the kept lane's walk read it), and the
+// frame copied with its keep headers to the role's lane for its keep time (keepTakenRoleFrame) and
+// only then acknowledged, with one line naming the session, the role, the holder and the event,
+// and a handover of the lane started (runKeptRoleDrain), so the role's holder receives it and not
+// this session. That holds for an
 // envelope the listener's wire rules or the envelope's own refuse: the walk forwards its copy, with
 // each value the envelope can hold (roleFrame.envelope says which it leaves out), and the holder's
 // reader judges it. The field-by-field read takes every role message, so no role message the relay
@@ -1303,7 +1333,10 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return giveBack("its role's claim could not be read", err)
 	}
 	if holder == sessionID {
-		return roleFrameResult{}
+		if !frameStoredLate(frame.eligibility(), stored.Time) {
+			return roleFrameResult{}
+		}
+		return roleFrameResult{lateOwn: lateOwnFrame{late: true, role: role, eventID: eventID, streamSeq: msg.StreamSeq}}
 	}
 	original = roleStoredFrame{frame: frame.envelope(), stored: stored}
 	if err := relayCopyFrame(ctx, m.cfg, role, original); err != nil {

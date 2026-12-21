@@ -186,6 +186,16 @@ type listenerDeliveryHandlerConfig struct {
 	// one interval, so a reading past two hours can be normal for a copy kept up to three hours.
 	// Past its keep window plus an hour, it is a lane no handover ends.
 	roleKeptSweepHoldAge *metrics.Gauge
+	// roleLateAcceptances counts the replacements stored late that recovery accepted after its
+	// copy check (envoy_role_late_acceptances_total, passLateReplacement), under the label copy:
+	// stored where the stream stored the replacement's takeover copy, stood where one already
+	// stood. Each such replacement can reach the role's holder twice, or reach two sessions.
+	roleLateAcceptances *metrics.Counter
+	// roleRecoveryMarksPassed counts the marked replacements recovery's copy check sent it past
+	// (envoy_role_recovery_marks_passed_total, passLateReplacement), a recovery run again from the
+	// same original counting a replacement it passed before again. Each one a relay had sent its
+	// holder is one more delivery of the message under one event id.
+	roleRecoveryMarksPassed *metrics.Counter
 	// takeoverFaults holds the takeover copy's test seams (takeoverFaultSet), shared by every copy
 	// of this configuration - its routes, relays and sweep - and nil in main.go, which forces no
 	// fault.

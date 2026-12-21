@@ -2509,7 +2509,8 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
-	if taken := m.takeOverFrame(callCtx, run.sessionID, msg); taken.handled {
+	taken := m.takeOverFrame(callCtx, run.sessionID, msg)
+	if taken.handled {
 		if taken.ended {
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 		}
@@ -2547,6 +2548,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if err := m.sendFrame(callCtx, run, msg, frame.streamID, frame.gap, frame.gapReason, frame.reply); err != nil {
 		return rewind(relayRewindSendFailed)
 	}
+	taken.lateOwn.sent(m.logger, run.sessionID)
 	if owed != "" {
 		m.repositoryGapSent(ctx, run.sessionID, owed)
 	}
@@ -2773,7 +2775,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// frame this run sends. A message it ended, copied and acknowledged, was not sent to the
 		// session, so a refusal of it the relay holds ends with its line there (endRefusal); one it
 		// gave back for a retry, or whose acknowledgement failed, comes back and keeps its refusals.
-		if taken := m.takeOverFrame(ctx, sessionID, msg); taken.handled {
+		taken := m.takeOverFrame(ctx, sessionID, msg)
+		if taken.handled {
 			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 			}
@@ -2806,6 +2809,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			return relayRetry
 		}
 		run.sentFrame = true
+		taken.lateOwn.sent(m.logger, sessionID)
 		if owed != "" {
 			// owed is set only together with gap (the frameAnswerUnknown case and the
 			// owedRepositoryGap adoption above), so a frame carrying a gap mark clears that mark as

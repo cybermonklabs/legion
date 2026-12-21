@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -271,12 +272,18 @@ func (s recoveryHolderSessions) EntryState(entry session.SessionEntry) session.S
 
 // recoverRoleStoredFrame is shared by HTTP, the relay, the kept walk and takeover arbitration.
 // A validated fact starts it, but only the actual validated agent record ends recovery ownership.
-// It accepts a validated late duplicate winner without legacy-late arbitration: an own-holder
-// relay delivers even a marked frame, a moved-holder relay records no history when it ends a mark,
-// and the original pins the consumer floor below the winner. No record says whether the holder
-// already read that winner. The HTTP path relies on the same sender retry (answeredLateForward).
+// Recovery's copy check decides each acceptance of a replacement the stream stored late, at the
+// resolution-fence return and the ordinary return alike (passLateReplacement): a copy that stores
+// or already stands lets it accept, and a withdrawal mark sends it past the replacement with that
+// replacement's stored envelope, as its own fence withdrawal does. No record says whether the
+// holder already read a replacement, so the holder can receive the message more than once under
+// that envelope's event id, and a replacement a mark withdrew is never the one accepted.
 func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, original roleStoredFrame, role, recipient string) (roleStoredFrame, error) {
 	message := recoveryMessage(original)
+	// The bound stays on the original recovery started from: a replacement it goes past lends
+	// recovery its stored envelope, whose own IssuedAt can be later, and a chain of marked
+	// replacements must not extend the bound.
+	issuedAt := time.UnixMilli(original.frame.IssuedAt)
 	for {
 		resolvedAt := cfg.now()
 		resolved, err := roles.ResolveHolder(ctx, leaderRoleClaims{cfg.registry}, recoveryHolderSessions{leaderHolderSessions{cfg.sessions, cfg.clk()}, cfg.takeoverFaults, role}, role)
@@ -301,7 +308,7 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 			msgID = withdrawnForwardMsgID(original.stored.MsgID, original.stored.Sequence)
 		}
 		// Check after the blocking holder read and immediately before starting the forward.
-		bound := holdBound{since: time.UnixMilli(message.IssuedAt), now: cfg.now}
+		bound := holdBound{since: issuedAt, now: cfg.now}
 		if bound.passed() {
 			return roleStoredFrame{}, fmt.Errorf("%w: the withdrawn message is past its recovery bound", errLateFrameUnsettled)
 		}
@@ -338,18 +345,69 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 				return roleStoredFrame{}, fmt.Errorf("%w: withdraw the replacement stored past its resolution fence: %v", errLateFrameUnsettled, err)
 			}
 			if !receipt.withdrawn {
-				return actual, nil
+				passed, err := passLateReplacement(ctx, cfg, actual, role, resolved.Holder)
+				if err != nil {
+					return roleStoredFrame{}, err
+				}
+				if !passed {
+					return actual, nil
+				}
 			}
 			original = actual
 			message = recoveryMessage(actual)
 			continue
 		}
 		withdrawn, err := promptFrameWithdrawn(ctx, cfg, actual.frame, stored.Sequence, stored.Time, role)
-		if err != nil || !withdrawn {
+		if err != nil {
 			return actual, err
+		}
+		if !withdrawn {
+			passed, err := passLateReplacement(ctx, cfg, actual, role, resolved.Holder)
+			if err != nil {
+				return roleStoredFrame{}, err
+			}
+			if !passed {
+				return actual, nil
+			}
+			message = recoveryMessage(actual)
 		}
 		original = actual
 	}
+}
+
+// passLateReplacement runs recovery's copy check (lateFrameCopy) on actual, the replacement
+// recovery stored or met on holder's agent subject, when the stream stored it late
+// (frameStoredLate), and reports whether a withdrawal mark stands for it, which sends recovery past
+// it. Any other replacement, one that carries KeptAt among them, is accepted with no publish. Each
+// late acceptance and each mark gone past has its line and its count, which add no read: joined by
+// event id with the session relay's own-holder line and the kept walk's forwards, they tell how
+// often a message reached its holder more than once, and the distinct stream_seq values of the
+// go-past lines of one event id tell how many marked replacements its chain went past.
+func passLateReplacement(ctx context.Context, cfg listenerDeliveryHandlerConfig, actual roleStoredFrame, role, holder string) (bool, error) {
+	if !frameStoredLate(actual.frame, actual.stored.Time) {
+		return false, nil
+	}
+	verdict, err := lateFrameCopy(ctx, cfg, actual.frame, actual.stored, role)
+	if err != nil {
+		return false, err
+	}
+	if verdict == lateMarkStands {
+		cfg.roleRecoveryMarksPassed.Inc()
+		cfg.logger.Info("listener recovery went past a marked replacement",
+			slog.String("role", role),
+			slog.String("event_id", actual.frame.EventID),
+			slog.String("session_id", holder),
+			slog.Uint64("stream_seq", actual.stored.Sequence))
+		return true, nil
+	}
+	copied := verdict.copyLabel()
+	cfg.roleLateAcceptances.Inc([2]string{"copy", copied})
+	cfg.logger.Info("listener recovery accepted a late replacement",
+		slog.String("role", role),
+		slog.String("event_id", actual.frame.EventID),
+		slog.String("session_id", holder),
+		slog.String("copy", copied))
+	return false, nil
 }
 
 // settleRoleStoredCopy classifies only prompt originals and writes nothing when no fact exists;
