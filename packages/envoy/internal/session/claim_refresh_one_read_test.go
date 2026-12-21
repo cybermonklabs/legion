@@ -101,7 +101,7 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 	// Each call waits until the test's give-up, not its 10 s default, under a context that
 	// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
 	// names the option of each call); no row here judges an age.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
 	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	const sessionID = "ses_refresh_server_written"
 	if err := r.Put(sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Title: "own"}); err != nil {
