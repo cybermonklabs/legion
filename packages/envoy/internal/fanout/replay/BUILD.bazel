@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_test")
 
+# gazelle:build_tags natslive
+
 go_test(
     name = "replay_test",
     srcs = [

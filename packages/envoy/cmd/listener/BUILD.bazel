@@ -3,6 +3,11 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
+# gazelle:build_tags envoy_observation_test
+# gazelle:build_tags natslive
+# gazelle:build_tags odatrace
+# gazelle:build_tags serverchange
+
 # These go list tests are compiled only by listener_source_guards_test.
 # gazelle:exclude edge_link_guard_test.go
 # gazelle:exclude inbox_prefix_test.go
