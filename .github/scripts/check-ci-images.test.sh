@@ -136,6 +136,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
+    "$root/.github/debian-bookworm-certs" "$root/.github/debian-trixie-git" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -217,6 +218,14 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
 YAML
+  cat > "$root/.github/debian-bookworm-certs/debian-bookworm-certs.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the intake receiver runtime packages
+YAML
+  cat > "$root/.github/debian-trixie-git/debian-trixie-git.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the merge window runtime packages
+YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
@@ -224,6 +233,12 @@ FROM build
 YAML
   # The merge window worker's image: a Go build stage on the golang row and a runtime stage.
   cat > "$root/packages/envoy/docker/merge-window.Dockerfile" <<YAML
+FROM $REGISTRY@$GOLANG AS build
+RUN go build ./...
+FROM $REGISTRY@$NATS
+YAML
+  # The intake receiver's image: a Go build stage on the golang row and a runtime stage.
+  cat > "$root/packages/envoy/docker/intake-receiver.Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
 RUN go build ./...
 FROM $REGISTRY@$NATS

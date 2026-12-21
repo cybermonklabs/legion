@@ -13,7 +13,8 @@ _PYYAML = ["pyyaml"]
 
 # The files of CI's reach (check-ci-images.sh) besides the workflows, the actions and the built
 # images' Dockerfiles, which //:github_workflows, //.github/actions:tree, //:github_docker,
-# //:github_pgvector_textsearch and //:github_tar_build hold: its REACH, file for file. The package
+# //:github_debian_bookworm_certs, //:github_debian_trixie_git, //:github_pgvector_textsearch and
+# //:github_tar_build hold: its REACH, file for file. The package
 # mode reads each for the digests of the package its references pin (rule 9), so a change to any
 # pin reaches the targets below that run that mode, and it refuses a REACH file it cannot read, so
 # a file REACH gains and this list lacks fails that mode by name.
@@ -25,6 +26,7 @@ _CI_IMAGES_REACH = [
     "//packages/daemon/internal/ompsessions:searchpath_test.go",
     "//packages/dispatch:e2e/visual-run.sh",
     "//packages/envoy:docker/Dockerfile",
+    "//packages/envoy:docker/intake-receiver.Dockerfile",
     "//packages/envoy:docker/merge-window.Dockerfile",
     "//packages/envoy-client:test/nats-server.ts",
     "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
@@ -55,6 +57,8 @@ _CI_IMAGES_PACKAGE_DATA = [
     "//:.bun-version",
     "//:.github/ci-images.yaml",
     "//:.github/workflows/ci-image-build.yaml",
+    "//:github_debian_bookworm_certs",
+    "//:github_debian_trixie_git",
     "//:github_docker",
     "//:github_pgvector_textsearch",
     "//:github_tar_build",
@@ -167,6 +171,7 @@ def images_targets():
     # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
     # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
     # every file of that row's Dockerfile directory (.github/docker for the browser image,
+    # .github/debian-bookworm-certs and .github/debian-trixie-git for the two runtime bases,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
     # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
     # it reads in every file of CI's reach.
@@ -399,6 +404,7 @@ def images_targets():
     # package (ghcr.io) for each row and each such pin, and holds each built row, with the crane on
     # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
     # of that row's Dockerfile directory (.github/docker for the browser image,
+    # .github/debian-bookworm-certs and .github/debian-trixie-git for the two runtime bases,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
     # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
     # workflow, action and file of REACH is in its data, so a change to any pin selects it. The

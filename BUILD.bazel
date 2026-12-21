@@ -519,6 +519,26 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# The debian-bookworm-certs image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_debian_bookworm_certs",
+    srcs = glob([".github/debian-bookworm-certs/**"]),
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# The debian-trixie-git image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_debian_trixie_git",
+    srcs = glob([".github/debian-trixie-git/**"]),
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
 # The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
@@ -540,15 +560,18 @@ filegroup(
 )
 
 # No test builds the images of .github/ci-images.yaml's `built:` rows
-# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
+# (.github/docker/browser.Dockerfile, .github/debian-bookworm-certs/debian-bookworm-certs.Dockerfile,
+# .github/debian-trixie-git/debian-trixie-git.Dockerfile,
+# .github/pgvector-textsearch/pgvector-textsearch.Dockerfile and
+# .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
 # .github/workflows/image-publish.yaml calls, builds each one and pushes it.
 # //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
 # a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
 # change lands with the row of an image built from it; each job pins a digest of the package, the
-# worker image's tar stage names its row, and the change that moves the row moves the pins that
-# must run the new image. A build here would download from apt, PGDG, Alpine and GitHub on every
-# merge group, and no job would run what it built.
+# worker image's tar stage, the merge window worker's runtime stage and the intake receiver's
+# runtime stage name their rows, and the change that moves the row moves the pins that must run
+# the new image. A build here would download from apt, PGDG, Alpine and GitHub on every merge
+# group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard

@@ -480,6 +480,9 @@ REACH = (
     # The merge window worker's image, which //packages/envoy:merge_window_image builds in a
     # test-x86_64 leg of ci.yaml and release-envoy-listener.yaml releases.
     "packages/envoy/docker/merge-window.Dockerfile",
+    # The intake receiver's image, which //packages/envoy:intake_receiver_image_amd64 and _arm64
+    # build in the test legs of ci.yaml and release-envoy-listener.yaml releases.
+    "packages/envoy/docker/intake-receiver.Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
     "packages/daemon/internal/ompsessions/searchpath_test.go",

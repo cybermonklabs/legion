@@ -137,6 +137,12 @@ BUILT_IMAGES = {
     ".github/docker/browser.Dockerfile": BuiltImage(
         "legion.browser-image.source-sha256", ("linux/amd64",)
     ),
+    ".github/debian-bookworm-certs/debian-bookworm-certs.Dockerfile": BuiltImage(
+        "legion.debian-bookworm-certs-image.source-sha256", ("linux/amd64", "linux/arm64")
+    ),
+    ".github/debian-trixie-git/debian-trixie-git.Dockerfile": BuiltImage(
+        "legion.debian-trixie-git-image.source-sha256", ("linux/amd64", "linux/arm64")
+    ),
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
         "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
     ),
