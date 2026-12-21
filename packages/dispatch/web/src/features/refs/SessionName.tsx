@@ -282,12 +282,10 @@ function WordCutName({ text }: { text: string }): ReactNode {
     >
       <span
         aria-hidden="true"
-        className={cut === undefined ? "invisible absolute top-0" : "absolute top-0"}
+        className={`absolute top-0 before:content-['…']${cut === undefined ? " invisible" : ""}`}
         ref={ellipsisRef}
         style={{ left: cut?.width ?? 0 }}
-      >
-        …
-      </span>
+      />
       {text.split(/(\s+)/u).map((part, index) =>
         index % 2 === 1 || part === "" ? (
           part
@@ -299,7 +297,6 @@ function WordCutName({ text }: { text: string }): ReactNode {
                 : "inline-block"
             }
             // The run's parts are stateless boxes tied to positions in the title.
-            // biome-ignore lint/suspicious/noArrayIndexKey: repeated words need distinct keys
             key={index}
           >
             {part}
@@ -366,6 +363,7 @@ export function SessionAgentName({
     // In a sentence, an underline distinguishes its link text from the words around it.
     named = (
       <WorkspaceLink
+        aria-description={cutLink && attribution !== "" ? attribution.trim() : undefined}
         aria-label={cutLink ? name : undefined}
         className={`${inline ? `${linkClass} dispatch-inline-link underline` : linkClass}${cutLink ? " inline-flex min-w-0 max-w-full" : ""}`}
         onClick={variant.onNavigate}
@@ -394,11 +392,7 @@ export function SessionAgentName({
     >
       <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
       {named}
-      {cutLink ? (
-        attribution === "" ? null : (
-          <span className="sr-only">{attribution}</span>
-        )
-      ) : variant.kind === "control" && attribution !== "" ? (
+      {cutLink ? null : variant.kind === "control" && attribution !== "" ? (
         <span
           data-agent-attribution=""
           {...(fallbackMark === undefined ? undefined : page?.authorText)}

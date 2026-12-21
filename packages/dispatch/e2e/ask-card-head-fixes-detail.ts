@@ -433,7 +433,6 @@ export function registerCardHeadDetailStubTests(): void {
       const tops: number[] = [];
       const partialWords: string[] = [];
       for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
-        if (ellipsis.contains(text)) continue;
         for (const word of (text.textContent ?? "").matchAll(/\S+/gu)) {
           const range = document.createRange();
           range.setStart(text, word.index);
@@ -485,7 +484,7 @@ export function registerCardHeadDetailStubTests(): void {
         nowrap: style.whiteSpace,
         cut,
         ellipsisVisible:
-          ellipsis.textContent === "…" &&
+          getComputedStyle(ellipsis, "::before").content === '"…"' &&
           ellipsis.checkVisibility({ visibilityProperty: true }) &&
           mark.width > 0 &&
           mark.left >= runBounds.left - 1 &&

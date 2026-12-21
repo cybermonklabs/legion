@@ -416,7 +416,6 @@ export function AgentParts({
   text?: (part: string, index: number) => ReactNode;
 }): ReactNode {
   return parts.map((part, index) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
     <Fragment key={index}>
       {typeof part === "string" ? (
         text === undefined ? (
