@@ -53,8 +53,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-session-settings.sh](docs/dispatch-session-settings.md)
 
-## [dispatch-subscriber-reads.sh](docs/dispatch-subscriber-reads.md)
-
 ## [live-conversation.ts](docs/live-conversation.md)
 
 ### [Focused Claude Code attachment proof](docs/live-conversation.md#focused-claude-code-attachment-proof)
