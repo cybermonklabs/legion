@@ -24,10 +24,9 @@ const agent = {
 test.use({ screenshot: "off" });
 
 // SLOW(>=2s): opens the synchronized decision editor at three widths.
-test(
-  "row 13: the Inbox decision draws the byline above the live editor's question @phone",
-  ({ page }, info) => checkLiveDecision(page, info)
-);
+test("row 13: the Inbox decision draws the byline above the live editor's question @phone", ({
+  page,
+}, info) => checkLiveDecision(page, info));
 
 async function inboxCard(page: Page, id: string, rowId = id): Promise<Locator> {
   await page.goto("/?assignee=everyone");

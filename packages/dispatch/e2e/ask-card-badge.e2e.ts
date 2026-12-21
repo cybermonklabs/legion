@@ -592,7 +592,9 @@ function expectBadgeInTopRow(
     const middle = time === undefined ? Number.NaN : time.y + time.height / 2;
     expect
       .soft(
-        badge !== undefined && middle >= badge.y - SLACK && middle <= badge.y + badge.height + SLACK,
+        badge !== undefined &&
+          middle >= badge.y - SLACK &&
+          middle <= badge.y + badge.height + SLACK,
         `${what}: the relative time's vertical middle lies inside the badge's height (${boxes})`
       )
       .toBe(true);
