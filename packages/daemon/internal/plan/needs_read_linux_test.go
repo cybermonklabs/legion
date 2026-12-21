@@ -357,3 +357,64 @@ func checkSharedReviewChain(t *testing.T, dense bool) {
 	}
 	t.Logf("the key check spent %v of its thread's CPU", spent)
 }
+
+// A tester that the version cannot change is refused only where the version makes it newly attest
+// a held implementation of its key, so each such tester compares what it newly reaches with the
+// plan in force. Two groups of 4,000 held implementations, each under its own key, and 4,000 held
+// testers of each group's keys, each group's testers routed by a stopped planner from their own
+// group's implementations to the other group's: no tester newly reaches its own key, and each newly
+// reaches 4,000 implementations. The fault is testing each newly reached implementation against the
+// tester's key, 32 million tests here, which took 1.3 s; the control is the comparison with that
+// test planted. One carried tester newly routed to the implementation of its own key is refused, so
+// skipping the comparison cannot satisfy the bound.
+func TestTheCarriedKeyCheckComparesEachTesterOncePerBatch(t *testing.T) {
+	const keys = 4_000
+	const bound = 500 * time.Millisecond
+	var tasks []Task
+	effective := map[string][]AttestationStep{}
+	held := AttestationStanding{Steps: map[string][]AttestationStep{}, Unchangeable: map[string]bool{}}
+	add := func(id string, needs, heldNeeds []string, carried bool, steps ...AttestationStep) {
+		tasks = append(tasks, Task{ID: id, Needs: needs})
+		held.Tasks = append(held.Tasks, Task{ID: id, Needs: heldNeeds})
+		effective[id], held.Steps[id] = steps, steps
+		held.Unchangeable[id] = carried
+	}
+	implementer := func(key string) AttestationStep {
+		return AttestationStep{Step: Step{Role: "implementer", Key: key}, Type: TypeImplementation}
+	}
+	tester := func(key string) AttestationStep {
+		return AttestationStep{Step: Step{Role: "tester", Key: key}, Type: TypeTesting}
+	}
+	reviewer := AttestationStep{Step: Step{Role: "reviewer"}, Type: TypeReview}
+	planner := AttestationStep{Step: Step{Role: "planner"}, Type: TypePlanning}
+	groups := map[string][]string{"a": make([]string, keys), "b": make([]string, keys)}
+	for _, group := range []string{"a", "b"} {
+		makers := groups[group]
+		for i := range keys {
+			makers[i] = fmt.Sprintf("m%s-%05d", group, i)
+			add(makers[i], nil, nil, true, implementer(fmt.Sprintf("k%s-%05d", group, i)), reviewer)
+		}
+	}
+	add("sa", groups["b"], groups["a"], false, planner)
+	add("sb", groups["a"], groups["b"], false, planner)
+	add("sc", []string{"ma-00000"}, nil, false, planner)
+	for i := range keys {
+		add(fmt.Sprintf("ta-%05d", i), []string{"sa"}, []string{"sa"}, true, tester(fmt.Sprintf("ka-%05d", i)))
+		add(fmt.Sprintf("tb-%05d", i), []string{"sb"}, []string{"sb"}, true, tester(fmt.Sprintf("kb-%05d", i)))
+	}
+	add("control", []string{"sc"}, []string{"sc"}, true, tester("ka-00000"))
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	before := threadCPU(t)
+	got := AttestationRefusals(tasks, effective, held)
+	spent := threadCPU(t) - before
+	if len(got) != 1 || got[0].Task != "control" || !strings.Contains(got[0].Reason, "attests task ma-00000") ||
+		!strings.Contains(got[0].Reason, "cannot change either step") {
+		t.Fatalf("attestation refusals = %.500v, want only the control newly attesting ma-00000", got)
+	}
+	if spent > bound {
+		t.Fatalf("the carried key check spent %v of its thread's CPU, want at most %v", spent, bound)
+	}
+	t.Logf("the carried key check spent %v of its thread's CPU", spent)
+}
