@@ -143,6 +143,74 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 }
 
+// A person's todo restarts a but cannot start r before a passes again. Keeping r at no act
+// must not end the verifying, whether r stopped before or after its first step. The start
+// that r gets when a passes must not end it either.
+func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		want       record.IssueState
+		beforeStep bool
+	}{
+		{name: "m verifies", want: record.IssueVerifying},
+		{name: "m verifies and r stopped before its first step", want: record.IssueVerifying, beforeStep: true},
+		{name: "control: nothing verifies", want: record.IssueStateNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			verifies := tc.want == record.IssueVerifying
+			rig, gen := walkedReviewerBesideA(t, verifies)
+			apply := applyFactsRaw(t, rig.pool, rig.engine)
+			mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, rig.issue(waitRoot), "a")))
+			rPlace := stepPlace(1)
+			if tc.beforeStep {
+				r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]
+				rPlace = record.TaskPlace{}
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					return record.NewStore().MoveTask(t.Context(), tx, r.ID, rPlace, record.TaskWaiting)
+				})
+			}
+			mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
+			if !verifies {
+				// With its pull request open, m still runs and must stop for the root to be held.
+				mustTake(t, "the owner's stop of m", apply("stop-m", ownersStop(t, rig.issue(waitRoot), "m")))
+			}
+			stopped := rig.issue(waitRoot)
+			if stopped.Phase != phase.Held || stopped.OwnState != tc.want {
+				t.Fatalf("before the todo the issue stands in %s with own state %q, want held with own state %q",
+					stopped.Phase, stopped.OwnState, tc.want)
+			}
+			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
+			assertTask(t, tasks, "r", record.TaskStopped, rPlace)
+
+			todo := personsTodo(waitRoot)
+			todo.Seq = stopped.LastDispatchSeq + 1
+			mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
+			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+			assertTask(t, tasks, "r", record.TaskWaiting, record.TaskPlace{})
+			if issue := rig.issue(waitRoot); issue.OwnState != tc.want {
+				t.Errorf("after the todo, with r waiting at no act, the issue's own state = %q, want %q", issue.OwnState, tc.want)
+			}
+
+			joinsEnd(t, rig.pool, rig.engine, waitRoot)
+			deliverStart(t, rig.pool, waitRoot, "a", claim.RoleImplementer)
+			again := completedBy(t, waitRoot, claim.RoleImplementer, "impl-a", "a", "")
+			again.Generation, again.Commit, again.HandoffRecord = gen, "head-a", "a-again"
+			again.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "a", claim.RoleImplementer).Entry.Entry
+			mustTake(t, "a's implementation again at head-a", apply("a-again", again))
+			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasks, "a", record.TaskPassed, stepPlace(1))
+			assertTask(t, tasks, "r", record.TaskRunning, stepPlace(1))
+			if issue := rig.issue(waitRoot); issue.OwnState != tc.want {
+				t.Errorf("after a passed and r started, the issue's own state = %q, want %q", issue.OwnState, tc.want)
+			}
+		})
+	}
+}
+
 // The control of TestARestartedReviewerWhileATaskVerifiesReturnsNoInput: a person's todo on a root
 // whose one task the owner stopped at testing (stoppedAtTesting), where nothing verifies. The
 // restart leaves the own state the move writes, none, as it does today, and the issue stands at
