@@ -189,6 +189,11 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 // nil, it runs as the next statement in the same batch, under the locks but without another
 // round trip.
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
+	defer func() {
+		if ZZOwnerLocked != nil {
+			ZZOwnerLocked(owners)
+		}
+	}()
 	keys := lockKeys(owners)
 	var (
 		rows    pgx.Rows
