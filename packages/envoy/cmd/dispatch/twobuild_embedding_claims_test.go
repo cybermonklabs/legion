@@ -96,7 +96,6 @@ func TestARollsTwoBuildsClaimNoPendingRowTogetherAndLoseNone(t *testing.T) {
 	// template left pending, so the settle is tested whatever the template holds.
 	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, next_attempt_at)
 		values ('comment', 'lane-left', 'A text the template left unembedded', 'lane-left', '2019-01-01')`)
-	exec(`update embeddings set embedded_hash = content_hash where embedded_hash is distinct from content_hash and not dead`)
 	var pending int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where embedded_hash is distinct from content_hash and not dead`).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("the lane's database holds %d pending rows (%v) before the test stages its own, want none", pending, err)
