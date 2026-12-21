@@ -1234,9 +1234,9 @@ def settlePass (st : Stepping) : Stepping := Id.run do
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
 
-/-- Go's loop in `settleAttestations`: the whole pass again, at most `fuel` passes, returning early when a pass changes
-nothing. A pass changes nothing where it emits no effect and makes no task done: every other write of a pass comes with
-an effect it emits (`SettleFixpoint.settle_pass_quiet`). -/
+/-- Go's loop in `settleAttestations`: repeat the whole pass, at most `fuel` times, and stop when a pass emits no
+effect and makes no task done. A pass that meets this test changes nothing outside a group take; under a take it can
+only mark the member's report as recorded (`SettleFixpoint.settle_pass_quiet`). -/
 def settleRounds : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
@@ -1244,10 +1244,10 @@ def settleRounds : Nat → Stepping → Stepping
     if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
     else settleRounds fuel next
 
-/-- Go's `settleAttestations`: the whole pass (`settlePass`) repeated, reaching a fixpoint in at most one pass more than
-the task count (`SettleFixpoint.settle_bound`) and returning early when a pass changes nothing. A task the pass's own
-moves made finishable, rejoinable or releasable is settled in the same settle, and the settle's result is a fixpoint of
-the pass (`SettleFixpoint.settle_fixpoint`), also where the bound is reached right after a pass that changed something. -/
+/-- Go's `settleAttestations`: repeat the whole pass (`settlePass`) until it meets `settleRounds`' stop test, at most
+one pass more than the task count (`SettleFixpoint.settle_bound`). A task that a pass makes finishable, rejoinable or
+releasable is settled in the same settle. The result is a fixpoint (`SettleFixpoint.settle_fixpoint`), even if the
+last pass changed something when it reached the bound. -/
 def settleAttestations (st : Stepping) : Stepping :=
   settleRounds (st.s.tasks.length + 1) st
 
