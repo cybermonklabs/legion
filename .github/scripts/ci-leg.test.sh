@@ -145,9 +145,9 @@ cat > "$work/verdicts/$flaky_uuid.json" <<'JSON'
 {"outcome":"FAIL","complete":true,"reasons":[],"targets":[{"label":"//:flaky_test","outcome":"FAIL","complete":true,"reasons":[],"configurations":[{"configuration":"15645e102c68920be8875ce56059a0a8c2431a56f69c7760459feb147ac748a7","outcome":"FAIL","complete":true,"reasons":["TestResult run 1 shard 1 attempt 1 check action exited 1","TestResult run 1 shard 1 attempt 1 reports FAILED","TestSummary reports FLAKY"]}]}]}
 JSON
 
-# The ordinary run's flag that keeps Bazel from restarting the whole command after a lost input,
-# which would truncate its BEP file (.bazelrc's build:ci --rewind_lost_inputs recovers the input).
-lost_flags="--experimental_remote_cache_eviction_retries=0"
+# The ordinary run validates cached outputs during lookup and never restarts the command, so a
+# missing blob can fall back to local execution without truncating earlier BEP events.
+lost_flags="--remote_download_outputs=all --experimental_remote_cache_eviction_retries=0"
 # The filters the ordinary run adds on the manifest's route pull_request (ci-leg.sh's
 # cmd_ordinary), which hold Bazel to the fast tests targets.py selects there; select_leg's
 # manifest takes that route unless a case's edit names another.
@@ -1670,8 +1670,8 @@ new_case "control: Bazel run in the foreground, with no trap or forward, is neve
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
 export STUB_CANCEL_SECONDS=10 STUB_END_AT_SECOND=true
-broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
-  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
+broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --remote_download_outputs=all --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
+  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --remote_download_outputs=all --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
 ends_by=20 leftovers_by=1 run_step "$broken" "$step_text" runner
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status" ] && echo written)" '')"

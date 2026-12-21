@@ -153,10 +153,9 @@ start() {
   # bucket in the path, signed for R2's region, auto, with no proxy between. It reads the key from
   # its environment, never from its command line, and an empty session token, so a token the step
   # inherits never goes with the R2 key. bazel-remote keeps each blob Bazel writes in its
-  # --dir and queues it for the bucket; 16 uploaders send the queue in the background. Its check of
-  # an action result's outputs stays on (its default; no --disable_grpc_ac_deps_check): it serves a
-  # result only when every output blob the result names is in its --dir or the bucket, and answers
-  # any other lookup as a miss.
+  # --dir and queues it for the bucket; 16 uploaders send the queue in the background.
+  # Keep the action-result dependency check on (the default). It checks both direct output
+  # files and the files in each output directory's Tree, but it cannot reserve bucket objects.
   # Never print its log: its lines name the bucket.
   BAZEL_REMOTE_S3_ACCESS_KEY_ID="$LEGION_CACHE_R2_ACCESS_KEY_ID" \
     BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$LEGION_CACHE_R2_SECRET_ACCESS_KEY" \
@@ -183,15 +182,9 @@ start() {
   # - A lookup that misses or fails runs the action here (RemoteSpawnCache.lookup). So does a
   #   lookup when the cache's capabilities could not be read, with --remote_local_fallback and
   #   --incompatible_remote_local_fallback_for_remote_cache; without both, that fails the action.
-  # - A hit downloads only what Bazel's default --remote_download_outputs=toplevel and the regex
-  #   below ask for: top-level outputs, since steps run binaries a `bazel build` made, and each
-  #   test's testlogs, which the job's steps read from the runner.
-  #   Every other output stays in the cache until an action that runs here needs it as an input.
-  #   If that download fails, AbstractActionInputPrefetcher reports the input lost, and
-  #   .bazelrc's build:ci --rewind_lost_inputs runs the actions that make it again inside the same
-  #   command; a test leg's ordinary run turns off Bazel's restart of the whole command
-  #   (--experimental_remote_cache_eviction_retries=0), which would truncate its BEP file
-  #   (.github/scripts/ci-leg.sh ordinary). A loss rewinding cannot recover still fails the job.
+  # - A normal hit downloads top-level outputs plus test logs. The ordinary test leg overrides
+  #   this with --remote_download_outputs=all: a failed download is then a cache miss at the
+  #   producer's lookup, instead of a lost input discovered by a consumer.
   # Each remote call has --remote_timeout as its deadline, and the read of one blob is one call
   # (GrpcCacheClient.bsAsyncStub): the largest test link input is about 643 MiB
   # (//packages/envoy/infra/host:host_test's GoLink), which a runner reads in about 15 s at the

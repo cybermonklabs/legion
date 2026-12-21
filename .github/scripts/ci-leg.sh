@@ -178,10 +178,9 @@
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
-#             named-job dispatch). A lost remote-cache input is recovered inside that one command
-#             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
-#             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
-#             truncates the BEP file and would erase a test that failed before it. It records
+#             named-job dispatch). Bazel downloads every cached output before accepting the hit,
+#             so a missing blob makes the producer run locally. Whole-command retries are off
+#             because a retry truncates the BEP and would erase a test that failed before it. It records
 #             Bazel's exit status in leg/ordinary/status, and succeeds unless the run was cut: the
 #             verdict judges the run. It cuts the run itself at the leg's deadline, 60 s
 #             (CI_LEG_DEADLINE_MARGIN_SECONDS) before the step's limit, the entry's step_minutes,
@@ -943,11 +942,12 @@ cmd_ordinary() {
     done
   ) &
   local watch=$! status=0 started=$SECONDS pid last signals=0 cut='' timer
-  # One command, never restarted: a restart after a lost input truncates the BEP file, so a test
-  # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
+  # Fetch cached outputs during the producer's lookup, where a missing blob is a cache miss.
+  # Waiting for a consumer to fetch it relies on rewinding identifying every lost input.
+  # Never restart the command: a restart truncates the BEP and can erase an earlier test failure.
   # A subshell's exec starts the client with this shell's own dispositions, where a background
   # simple command would start it with SIGINT ignored.
-  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
+  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --remote_download_outputs=all --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!
