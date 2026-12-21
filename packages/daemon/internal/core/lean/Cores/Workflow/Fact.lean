@@ -353,11 +353,11 @@ def foundInputs (t : Task) : List Input :=
   t.joinedInputs.filter fun x => !("head:".isPrefixOf x.key || "read:".isPrefixOf x.key)
 
 /-- What the loader leaves of a task whose read holds its digest alone, as a daemon that reads only the digest writes
-it: the inputs the answer found (`foundInputs`), known, where their digest is the read's, which the loader tests and
-the copy holds opaque. A read whose found inputs have another digest keeps `readComparedKnown` false, and the loader
-reads it by its digest at load instead. -/
-def loadedDigestOnly (t : Task) : Task :=
-  { t with readCompared := foundInputs t, readComparedKnown := true }
+it (`record.ReadCompared`'s fallback). `digestMatch` is the loader's test that the digest of the inputs the answer
+found is the read's, which the copy holds opaque: where it holds, the found inputs (`foundInputs`), known; where it does
+not, the task as it was, its read unknown, which the loader reads by its digest at load instead. -/
+def loadedDigestOnly (t : Task) (digestMatch : Bool) : Task :=
+  if digestMatch then { t with readCompared := foundInputs t, readComparedKnown := true } else t
 
 /-- The tasks that run at a step waiting for nothing, each at its place. -/
 def idleSteps (s : State) : List (String × Int64) :=

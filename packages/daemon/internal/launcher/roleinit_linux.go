@@ -180,7 +180,7 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 	if git == "" {
 		return errors.New("review requires a compiled Git executable")
 	}
-	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
+	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
 	base := os.Getenv(workspace.ReviewBaseEnv)
 	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
 		return fmt.Errorf("prepare the recorded review commits: %w", err)
