@@ -74,17 +74,25 @@ var bodyAccountFields = []string{"organization", "owner", "new_owner"}
 
 // storedWrite is what a stored token's write is held to beyond its own text, which only GitHub can
 // say (storedLandingRefusal): the node ids of a mutation's targets, the other node ids its input
-// holds, the targets whose write lands in the pull request's head repository
-// (updatePullRequestBranch), and whether the write lands in the token owner's own account (a fork
-// or a generated repository whose body names no account).
+// holds (or a REST body's sub_issue_id, as the issue's legacy node id), the targets whose write
+// lands in the pull request's head repository (updatePullRequestBranch), the pull request a REST
+// branch update names (whose head repository it writes), and whether the write lands in the token
+// owner's own account (a fork or a generated repository whose body names no account).
 type storedWrite struct {
 	targets, others, heads []string
+	pull                   *githubPull
 	ownAccount             bool
+}
+
+// githubPull is one pull request by its repository and number, as a REST path names it.
+type githubPull struct {
+	owner, name string
+	number      int64
 }
 
 // asks reports whether the write needs GitHub's reading before it goes out.
 func (w storedWrite) asks() bool {
-	return len(w.targets) > 0 || len(w.others) > 0 || w.ownAccount
+	return len(w.targets) > 0 || len(w.others) > 0 || w.pull != nil || w.ownAccount
 }
 
 // holdToStoredToken is picked where its secret is an App's, or a stored token's whose rule the
@@ -114,8 +122,8 @@ func (s *Server) holdToStoredToken(ctx context.Context, r *http.Request, graphql
 // Cipher-Repository header names the repository a call is for, but not what a write to a path of
 // no repository changes, so a write named by the header alone, to an account's route (/user/…,
 // /orgs/OWNER/…, /users/OWNER/…), to a repository by id or to Event Streams is refused. A write on
-// GitHub's API host is held to its JSON body too (bodyAccountRefusal). A GraphQL call is held to
-// graphQLStoredTokenRefusal.
+// GitHub's API host is held to its path's form and its JSON body too (restWriteLanding). A GraphQL
+// call is held to graphQLStoredTokenRefusal.
 func storedTokenRefusal(r *http.Request, apiHost string, graphql githubGraphQL, secret routedSecret) (storedWrite, *accountRefusal) {
 	host := fold.ASCII(hostHeaderOf(r.Host))
 	if host == apiHost && r.Method == http.MethodPost && r.URL.Path == "/graphql" {
@@ -134,11 +142,11 @@ func storedTokenRefusal(r *http.Request, apiHost string, graphql githubGraphQL, 
 	if host != apiHost {
 		return storedWrite{}, nil
 	}
-	why, own := bodyAccountRefusal(r, secret)
+	why, write := restWriteLanding(r, secret)
 	if why != "" {
 		return storedWrite{}, storedRefusal(secret, storedTokenScope, why)
 	}
-	return storedWrite{ownAccount: own}, nil
+	return write, nil
 }
 
 // storedRefusal is the 403 GITHUB_REPOSITORY_NOT_SERVED of a call the stored token secret's rule
@@ -147,29 +155,43 @@ func storedRefusal(secret routedSecret, scope, why string) *accountRefusal {
 	return &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed, secret.Name + " " + scope + "; " + why}
 }
 
-// bodyAccountRefusal is why a REST write on GitHub's API host is refused for its body, and "" where
-// it is not, and whether it lands in the token owner's own account. A body the broker cannot read
-// whole (past maxGraphQLBody) could name any account, and a JSON body that names an account in one
-// of bodyAccountFields makes something in that account, so the account must be one the secret
-// serves whole (an "OWNER/*" entry). A fork (POST /repos/OWNER/REPO/forks) or a generated
-// repository (…/generate) whose body names no such account, or that has no body, lands in the
-// token owner's own account, which GitHub is to say (storedLandingRefusal); the path is folded
-// first, as GitHub matches a path in any letter case (the installation token guard of
-// serveBound folds the same way). The body is read once and put back for the call
-// (readBoundedBody).
-func bodyAccountRefusal(r *http.Request, secret routedSecret) (string, bool) {
+// restWriteLanding is why a REST write on GitHub's API host is refused for its path and body, and
+// "" where it is not, with where else it lands, which GitHub is to say (storedLandingRefusal). The
+// path is folded first, as GitHub matches a path in any letter case (the installation token guard
+// of serveBound folds the same way), and the body is read once and put back for the call
+// (readBoundedBody):
+//   - a body the broker cannot read whole (past maxGraphQLBody) could name anything, and is refused;
+//   - a JSON body that names an account in one of bodyAccountFields makes something in that
+//     account, so the account must be one the secret serves whole (an "OWNER/*" entry);
+//   - a fork (POST /repos/OWNER/REPO/forks) or a generated repository (…/generate) whose body names
+//     no such account, or that has no body, lands in the token owner's own account;
+//   - a branch update (PUT /repos/OWNER/REPO/pulls/N/update-branch) writes the pull request's head
+//     repository, as updatePullRequestBranch does;
+//   - the sub-issue routes (/repos/OWNER/REPO/issues/N/sub_issues, …/sub_issue and
+//     …/sub_issues/priority) write the issue the body's sub_issue_id names, which may be in another
+//     repository: GitHub is asked about it by its legacy node id (the base64 of "05:Issue<id>",
+//     which GitHub resolves), and a sub_issue_id that is no positive number is refused.
+func restWriteLanding(r *http.Request, secret routedSecret) (string, storedWrite) {
+	var write storedWrite
 	parts := strings.Split(strings.Trim(fold.ASCII(r.URL.Path), "/"), "/")
-	lands := len(parts) == 4 && parts[0] == "repos" && (parts[3] == "forks" || parts[3] == "generate")
-	if r.Body == nil || r.Body == http.NoBody {
-		return "", lands
+	repos := len(parts) >= 4 && parts[0] == "repos"
+	write.ownAccount = repos && len(parts) == 4 && (parts[3] == "forks" || parts[3] == "generate")
+	if repos && len(parts) == 6 && parts[3] == "pulls" && parts[5] == "update-branch" {
+		if number, err := strconv.ParseInt(parts[4], 10, 64); err == nil && number > 0 {
+			write.pull = &githubPull{owner: parts[1], name: parts[2], number: number}
+		}
 	}
-	body, whole := readBoundedBody(r)
-	if !whole {
-		return "its body is larger than the broker reads (1 MiB), so the broker cannot tell which account it names", false
-	}
+	subIssue := repos && parts[3] == "issues" && (len(parts) == 6 && (parts[5] == "sub_issues" || parts[5] == "sub_issue") ||
+		len(parts) == 7 && parts[5] == "sub_issues" && parts[6] == "priority")
 	var fields map[string]json.RawMessage
-	if len(body) > 0 && json.Unmarshal(body, &fields) != nil {
-		return "", false
+	if r.Body != nil && r.Body != http.NoBody {
+		body, whole := readBoundedBody(r)
+		if !whole {
+			return "its body is larger than the broker reads (1 MiB), so the broker cannot tell what it names", storedWrite{}
+		}
+		if len(body) > 0 && json.Unmarshal(body, &fields) != nil {
+			fields = nil
+		}
 	}
 	for _, key := range bodyAccountFields {
 		var account string
@@ -177,11 +199,18 @@ func bodyAccountRefusal(r *http.Request, secret routedSecret) (string, bool) {
 			continue
 		}
 		if !covers(secret.Serves, githubName{account: fold.ASCII(account)}) {
-			return "its body's " + key + " names " + account + ", an account it does not serve whole", false
+			return "its body's " + key + " names " + account + ", an account it does not serve whole", storedWrite{}
 		}
-		lands = false
+		write.ownAccount = false
 	}
-	return "", lands
+	if subIssue {
+		var issue int64
+		if json.Unmarshal(fields["sub_issue_id"], &issue) != nil || issue <= 0 {
+			return "its body's sub_issue_id is no issue id the broker reads, so the broker cannot tell which issue it writes", storedWrite{}
+		}
+		write.others = append(write.others, base64.StdEncoding.EncodeToString([]byte("05:Issue"+strconv.FormatInt(issue, 10))))
+	}
+	return "", write
 }
 
 // graphQLStoredTokenRefusal is why a GraphQL call is not carried under a stored token, and ""
@@ -369,17 +398,19 @@ func mutationTargets(arguments []graphQLToken, inputs []string, variables map[st
 // read (owners.RepositoriesOfNodes): GitHub reads a node id by the object it names and ignores the
 // repository id written in it, which the chooser read. A target GitHub shows the token no node
 // for, or reads as a type no mutation of storedTokenMutations targets, or as an object of a
-// repository the secret does not serve, is refused; so is a branch update whose pull request's
-// head repository it does not serve, or that GitHub shows none of; any other node id the input
-// holds (a parent issue, a label, a milestone) that GitHub shows the token none of, or reads in a
-// repository the secret does not serve; and a write that lands in the token owner's own account
-// where the secret does not serve that account whole. Each is 403 GITHUB_REPOSITORY_NOT_SERVED
-// naming it; a read GitHub did not answer is 502 UPSTREAM_UNREACHABLE.
+// repository the secret does not serve, is refused; so is a branch update (updatePullRequestBranch,
+// or REST's update-branch of a pull request named by number) whose pull request's head repository
+// it does not serve, or that GitHub shows none of; any other node id the input holds (a parent
+// issue, a label, a milestone, a REST sub_issue_id) that GitHub shows the token none of, or reads
+// in a repository the secret does not serve; and a write that lands in the token owner's own
+// account where the secret does not serve that account whole. Each is 403
+// GITHUB_REPOSITORY_NOT_SERVED naming it; a read GitHub did not answer is 502
+// UPSTREAM_UNREACHABLE.
 func storedLandingRefusal(ctx context.Context, owners repositoryOwners, secret routedSecret, write storedWrite) *accountRefusal {
 	if owners == nil {
 		return &accountRefusal{http.StatusBadGateway, codeUpstream, "the broker cannot ask GitHub where this write lands"}
 	}
-	read, err := owners.RepositoriesOfNodes(ctx, secret, append(slices.Clone(write.targets), write.others...))
+	read, err := owners.RepositoriesOfNodes(ctx, secret, append(slices.Clone(write.targets), write.others...), write.pull)
 	if err != nil {
 		return &accountRefusal{http.StatusBadGateway, codeUpstream, "GitHub did not say where this write lands: " + err.Error()}
 	}
@@ -393,6 +424,15 @@ func storedLandingRefusal(ctx context.Context, owners repositoryOwners, secret r
 	}
 	if write.ownAccount && (read.viewer == "" || !covers(secret.Serves, githubName{account: fold.ASCII(read.viewer)})) {
 		return storedRefusal(secret, scope, "it lands in its token's own account, "+cmp.Or(read.viewer, "which GitHub did not name")+", which it does not serve whole")
+	}
+	if pull := write.pull; pull != nil {
+		named := pull.owner + "/" + pull.name + "#" + strconv.FormatInt(pull.number, 10)
+		switch {
+		case !read.pullShown:
+			return storedRefusal(secret, scope, "GitHub shows its token no pull request "+named)
+		case !served(read.pullHead):
+			return storedRefusal(secret, scope, "the branch update of the pull request "+named+" lands in its head repository, "+cmp.Or(read.pullHead, "which GitHub shows its token none of")+", which it does not serve")
+		}
 	}
 	for _, id := range write.targets {
 		node, shown := read.nodes[id]

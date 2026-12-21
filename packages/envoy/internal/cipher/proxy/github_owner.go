@@ -142,28 +142,34 @@ type githubNode struct {
 }
 
 // githubNodeRead is GitHub's answer to one nodeRepositoriesQuery under a token: the login of the
-// token's own account (viewer), and each node it shows the token, by id.
+// token's own account (viewer), each node it shows the token, by id, and, where a pull request was
+// asked about by number, whether GitHub shows it (pullShown) and its head repository (pullHead,
+// "" where GitHub shows the token none).
 type githubNodeRead struct {
-	viewer string
-	nodes  map[string]githubNode
+	viewer    string
+	nodes     map[string]githubNode
+	pullShown bool
+	pullHead  string
 }
 
 // nodeRepositoriesQuery is the one GraphQL read of where a stored token's write lands, as GitHub
-// reads it: the token's own account (viewer), and, for each node id, the repository of the object
-// it names - each repository-scoped type a mutation's input may name, a field of GitHub's schema -
-// and a pull request's head repository.
-const nodeRepositoriesQuery = `query($ids:[ID!]!){viewer{login} nodes(ids:$ids){__typename ...on Repository{nameWithOwner} ...on Issue{repository{nameWithOwner}} ...on PullRequest{repository{nameWithOwner} headRepository{nameWithOwner}} ...on IssueComment{repository{nameWithOwner}} ...on PullRequestReview{repository{nameWithOwner}} ...on PullRequestReviewComment{repository{nameWithOwner}} ...on PullRequestReviewThread{repository{nameWithOwner}} ...on Label{repository{nameWithOwner}} ...on Milestone{repository{nameWithOwner}}}}`
+// reads it: the token's own account (viewer); for each node id, the repository of the object it
+// names - each repository-scoped type a mutation's input may name, a field of GitHub's schema -
+// and a pull request's head repository; and, where $pull is set, the head repository of the pull
+// request $owner/$name#$number, as a REST branch update names it.
+const nodeRepositoriesQuery = `query($ids:[ID!]!,$pull:Boolean!,$owner:String!,$name:String!,$number:Int!){viewer{login} nodes(ids:$ids){__typename ...on Repository{nameWithOwner} ...on Issue{repository{nameWithOwner}} ...on PullRequest{repository{nameWithOwner} headRepository{nameWithOwner}} ...on IssueComment{repository{nameWithOwner}} ...on PullRequestReview{repository{nameWithOwner}} ...on PullRequestReviewComment{repository{nameWithOwner}} ...on PullRequestReviewThread{repository{nameWithOwner}} ...on Label{repository{nameWithOwner}} ...on Milestone{repository{nameWithOwner}}} pull:repository(owner:$owner,name:$name)@include(if:$pull){pullRequest(number:$number){headRepository{nameWithOwner}}}}`
 
 // RepositoriesOfNodes is GitHub's reading, under the one token of the stored token secret secret,
-// of where a write lands: its account and each of ids, by id, in one POST /graphql of
-// nodeRepositoriesQuery, which writes its own call line. A node GitHub shows the token none of is
-// absent. An error is a read that did not happen or was not answered 200 with a node for each id.
-func (l githubOwnerLookup) RepositoriesOfNodes(ctx context.Context, secret routedSecret, ids []string) (githubNodeRead, error) {
+// of where a write lands: its account, each of ids, by id, and pull's head repository where pull
+// is not nil, in one POST /graphql of nodeRepositoriesQuery, which writes its own call line. A
+// node GitHub shows the token none of is absent. An error is a read that did not happen or was not
+// answered 200 with a node for each id.
+func (l githubOwnerLookup) RepositoriesOfNodes(ctx context.Context, secret routedSecret, ids []string, pull *githubPull) (githubNodeRead, error) {
 	if len(secret.Values) != 1 {
 		return githubNodeRead{}, errors.New(secret.Name + " holds no one token to ask GitHub under")
 	}
 	value := secret.Values[0]
-	status, read, err := l.s.askNodeRepositories(ctx, ids, value.token)
+	status, read, err := l.s.askNodeRepositories(ctx, ids, pull, value.token)
 	if l.line != nil {
 		asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, graphql: true, nodes: len(ids), status: status}
 		if err != nil {
@@ -181,10 +187,15 @@ func (l githubOwnerLookup) RepositoriesOfNodes(ctx context.Context, secret route
 }
 
 // askNodeRepositories is one read of nodeRepositoriesQuery under token: GitHub's status, and for a
-// 200 the token's account and each node it answered, by id. An error is a call that did not happen,
-// in upstreamReason's words, or a 200 whose answer is not a list of one node or null per id.
-func (s *Server) askNodeRepositories(ctx context.Context, ids []string, token string) (int, githubNodeRead, error) {
-	body, err := json.Marshal(map[string]any{"query": nodeRepositoriesQuery, "variables": map[string]any{"ids": append([]string{}, ids...)}})
+// 200 the token's account, each node it answered, by id, and pull's head where pull is not nil. An
+// error is a call that did not happen, in upstreamReason's words, or a 200 whose answer is not a
+// list of one node or null per id.
+func (s *Server) askNodeRepositories(ctx context.Context, ids []string, pull *githubPull, token string) (int, githubNodeRead, error) {
+	variables := map[string]any{"ids": append([]string{}, ids...), "pull": pull != nil, "owner": "", "name": "", "number": 0}
+	if pull != nil {
+		variables["owner"], variables["name"], variables["number"] = pull.owner, pull.name, pull.number
+	}
+	body, err := json.Marshal(map[string]any{"query": nodeRepositoriesQuery, "variables": variables})
 	if err != nil {
 		return 0, githubNodeRead{}, err
 	}
@@ -218,6 +229,11 @@ func (s *Server) askNodeRepositories(ctx context.Context, ids []string, token st
 				Repository     *named `json:"repository"`
 				HeadRepository *named `json:"headRepository"`
 			} `json:"nodes"`
+			Pull *struct {
+				PullRequest *struct {
+					HeadRepository *named `json:"headRepository"`
+				} `json:"pullRequest"`
+			} `json:"pull"`
 		} `json:"data"`
 	}
 	if json.NewDecoder(read).Decode(&decoded) != nil || len(decoded.Data.Nodes) != len(ids) {
@@ -236,6 +252,12 @@ func (s *Server) askNodeRepositories(ctx context.Context, ids []string, token st
 			read.head = node.HeadRepository.NameWithOwner
 		}
 		nodes.nodes[ids[i]] = read
+	}
+	if p := decoded.Data.Pull; pull != nil && p != nil && p.PullRequest != nil {
+		nodes.pullShown = true
+		if p.PullRequest.HeadRepository != nil {
+			nodes.pullHead = p.PullRequest.HeadRepository.NameWithOwner
+		}
 	}
 	return answer.StatusCode, nodes, nil
 }
