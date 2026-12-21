@@ -156,9 +156,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		}
 	}
 	undominated := func(id string) bool { return marks[id]&reviewDominated == 0 }
-	// A dominated commit the store lacks is below a common ancestor: it only ends that part of
-	// the dominated walk. Any other missing frontier commit stops the walk for a repair.
-	readFrontier := func(ids []string) error {
+	// A dominated commit the store lacks is below a common ancestor. While an undominated
+	// commit is still queued, its walk may need that ancestry, so a missing dominated commit
+	readFrontier := func(ids []string, live bool) error {
 		for len(ids) != 0 {
 			err := store.readReviewParents(ctx, ids)
 			// Propagate dominance from entries just read before deciding
@@ -173,7 +173,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			if !errors.As(err, &incomplete) {
 				// An unreadable dominated commit is treated like a missing one.
 				var objErr *reviewObjectError
-				if errors.As(err, &objErr) && !undominated(objErr.oid) {
+				if errors.As(err, &objErr) && !undominated(objErr.oid) && !live {
 					ids = slices.DeleteFunc(ids, func(id string) bool {
 						return id == objErr.oid || store.commits[id] != nil
 					})
@@ -181,7 +181,13 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				}
 				return err
 			}
-			if needed := slices.DeleteFunc(slices.Clone(incomplete.ids), func(id string) bool { return !undominated(id) }); len(needed) != 0 {
+			needed := slices.DeleteFunc(slices.Clone(incomplete.ids), func(id string) bool {
+				if undominated(id) {
+					return false
+				}
+				return !live
+			})
+			if len(needed) != 0 {
 				return &reviewIncompleteObjects{needed, errIncompleteReviewWalk}
 			}
 			ids = slices.DeleteFunc(ids, func(id string) bool {
@@ -214,9 +220,10 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		}
 		meet(visit)
 		if commonMissing != nil {
+			live := slices.ContainsFunc(visit, undominated)
 			var still []string
 			for _, id := range commonMissing.ids {
-				if undominated(id) {
+				if undominated(id) || live {
 					still = append(still, id)
 				}
 			}
@@ -224,24 +231,27 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				return nil, &reviewIncompleteObjects{still, errIncompleteReviewWalk}
 			}
 		}
-		// Read live entries (required). Read dominated entries separately so a
-		// corrupt dominated object cannot make a live header unreadable.
+		// Read dominated entries first so their marks prune live entries before
+		// those are demanded. A missing or unreadable dominated entry only ends
+		// that branch; any other error (a failed Git command) stops the walk.
 		unread = unread[:0]
-		var optionalUnread []string
+		var liveUnread []string
 		for _, id := range visit {
 			if _, verified := store.commits[id]; !verified {
 				if undominated(id) {
-					unread = append(unread, id)
+					liveUnread = append(liveUnread, id)
 				} else {
-					optionalUnread = append(optionalUnread, id)
+					unread = append(unread, id)
 				}
 			}
 		}
-		if err := readFrontier(unread); err != nil {
-			return nil, err
+		if len(unread) > 0 {
+			if err := readFrontier(unread, len(liveUnread) > 0); err != nil {
+				return nil, err
+			}
 		}
-		if len(optionalUnread) > 0 {
-			_ = readFrontier(optionalUnread)
+		if err := readFrontier(liveUnread, true); err != nil {
+			return nil, err
 		}
 		for _, id := range visit {
 			if _, verified := store.commits[id]; verified && !undominated(id) {
