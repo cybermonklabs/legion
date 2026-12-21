@@ -66,9 +66,9 @@ func TestAMemberWhoseAgentIsBusyWaitsInTheAgentQueue(t *testing.T) {
 
 // A stale report of a step whose start waits for its agent is refused alone, also where the step
 // is a group's first member, whose task waits for nothing while the member's start waits in the
-// agent queue: rule 8c owes the entry again only to a step that runs free, and the release of the
-// member's wait owes the fresh entry. Without the member's wait, or with a wait of an earlier
-// generation (no wait the core keeps: invalidAgentWait), the same report owes the entry again.
+// agent queue: rule 8c owes the entry again only to a step that runs free and has a recorded
+// running row. The release of the member's wait owes the fresh entry. A wait of an earlier
+// generation does not hold the re-owe back when the running row is present.
 func TestAStaleReportOfAWaitingGroupHeadOwesNothing(t *testing.T) {
 	t.Parallel()
 	// waiting is staleTester with the reviewer joined to the tester, so task a stands at its group
@@ -79,8 +79,15 @@ func TestAStaleReportOfAWaitingGroupHeadOwesNothing(t *testing.T) {
 			Since: 150, Episode: 1, Start: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 2}}}
 		s.LastEffect = 1
 	})
-	free := with(waiting, func(s *State) { s.AgentWaiters = nil })
-	staleWait := with(waiting, func(s *State) { s.AgentWaiters[0].Generation = 2 })
+	free := with(waiting, func(s *State) {
+		s.AgentWaiters = nil
+		s.RunningAgentsKnown = true
+		s.RunningAgents = []AgentOccupant{{Task: "a", Place: 3, Agent: "tester", ClaimAgent: cTester}}
+	})
+	staleWait := with(free, func(s *State) {
+		s.AgentWaiters = slices.Clone(waiting.AgentWaiters)
+		s.AgentWaiters[0].Generation = 2
+	})
 	stale := testerReport(func(r *Report) { r.Commit = "h1" })
 	for _, c := range []struct {
 		name, control string

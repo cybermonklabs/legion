@@ -168,8 +168,10 @@ func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) 
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
 			if runsFreeAt(s, entry.Task, entry.Place) {
 				step, _ := stepAt(t, entry.Place)
-				// A joined member can stand at its step while a sibling still occupies its agent.
-				if st.group == nil || !st.memberBusy(t, step, entry.Claim) {
+				// A joined resend needs the member's own recorded claim and a free agent.
+				if st.group == nil || r.Claim != "" && s.RunningAgentsKnown && slices.ContainsFunc(s.RunningAgents, func(o AgentOccupant) bool {
+					return o.Task == t.ID && o.Place == entry.Place && !o.ChildrenHeld && o.ClaimAgent != ""
+				}) && !st.memberBusy(t, step, r.Claim) {
 					owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
 					if owes(s.Owed, r.Claim, entry) {
 						owe.Resent = true
