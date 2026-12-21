@@ -2413,10 +2413,11 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		// The issue's coverage inputs carry the id of its spec's latest version row
 		// (search_coverage_issue_inputs, store/migrations/20261124011834_search_coverage_counts.up.sql:198,
 		// issueSource, embedqueue/coverage.go:190, the same at B e8e1d26b and H), which each fixture
-		// drew itself, so each version row's id binds by the document and number it is.
+		// drew itself, so each version row's id binds by the document and number it is. Each row is
+		// read whole: the versions the fixture's seeding wrote are in no window, and the reader's
+		// start and sweeps can rewrite them.
 		r4PreparedObserveRows(t, obs, "versions|artifact_versions", []string{"artifact_id", "number"}, head, `
-			select row_to_json(v)::text from (select id, artifact_id, number from artifact_versions where artifact_id = $1) v
-			order by number`, fixture.artifactID)
+			select row_to_json(v)::text from artifact_versions v where artifact_id = $1 order by number`, fixture.artifactID)
 	}
 	for _, variant := range fixture.variants {
 		label := "historical/" + name + "/" + variant.name
