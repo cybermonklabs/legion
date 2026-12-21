@@ -87,7 +87,7 @@ func (r timerTest) sql(q Execer, sql string, args ...any) {
 
 func (r timerTest) ownerLocks(q Querier, mode Mode, keys ...string) {
 	r.t.Helper()
-	rows, err := OwnerLocks(mode, keys, 600, 3600).Query(r.ctx, q)
+	rows, err := OwnerLocks(mode, keys).Query(r.ctx, q)
 	must(r.t, err)
 	for rows.Next() {
 	}
@@ -238,14 +238,14 @@ func TestTheHoldTable(t *testing.T) {
 			tx := r.tx()
 			var batch pgx.Batch
 			var tracked Batch
-			item := tracked.Queue(&batch, OwnerLocks(Exclusive, []string{"issue:ACME-1", "project:ACME"}, 600, 3600))
+			item := tracked.Queue(&batch, OwnerLocks(Exclusive, []string{"issue:ACME-1", "project:ACME"}))
 			batch.Queue(`select 1`)
 			results := tracked.Send(r.ctx, tx, &batch)
 			defer func() { _ = results.Close() }()
 			rows, err := item.Query(results)
 			must(r.t, err)
 			if !rows.Next() {
-				r.t.Fatalf("owner lock gave no fleet row: %v", rows.Err())
+				r.t.Fatalf("owner lock gave no row: %v", rows.Err())
 			}
 			rows.Close()
 			must(r.t, rows.Err())
@@ -359,6 +359,7 @@ func TestTheHoldTable(t *testing.T) {
 		{"SQL gate and trigger takes emit no series", func(r timerTest) {
 			tx := r.tx()
 			r.sql(tx, `insert into delivery_session_groups (name,created_by,updated_by) values ('test', '{}', '{}')`)
+			r.sql(tx, `select public.owner_lock_fleet(600, 3600)`)
 			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
 			var sqlOnly int
 			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid in (6900,1331121735)`).Scan(&sqlOnly))

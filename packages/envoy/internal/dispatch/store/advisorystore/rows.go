@@ -154,9 +154,9 @@ const (
 )
 
 const (
-	ownerLockStatement         = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
-	ownersLockShared           = `select locked_key, legacy_fleet from public.owner_lock('shared', $1, $2::text[], $3, $4) as owner_lock`
-	ownersTryLock              = `select locked_key, legacy_fleet from public.owner_lock('try', $1, $2::text[], $3, $4) as owner_lock`
+	ownerLockStatement         = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
+	ownersLockShared           = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
+	ownersTryLock              = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
 	ownerWriteLock             = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
 	sessionOwnerSharedFragment = `select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))`
 	sessionOwnersHead          = `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerName + `'), hashtext(lost.login)))
@@ -297,12 +297,15 @@ var (
 	OwnerIssue    = ownerRow("issue", "An issue's state, its event order and the reads that decide its writes.")
 	OwnerArtifact = ownerRow("artifact", "An artifact's state, its event order and the reads that decide its writes.")
 	OwnerProject  = ownerRow("project", "A project's state, its event order and the reads that decide its writes.")
+	// No statement of this tree reaches OwnerLockGate: owner_lock and the protocol-0 refusals take
+	// no gate (migration 20261221082654_owner_lock_gate_retired), and the row stands only while
+	// owner_lock_fleet, which tries it, does.
 	OwnerLockGate = Row{
 		Name: "owner-lock-gate", Key: pair(literal(int64(OwnerLockGateNamespace)), literal(int64(OwnerLockGateKey))),
-		Modes: Exclusive | Tried, Scopes: Transaction, Extent: Deployment,
-		Guards:    "An earlier build's arrival and the read phase's choice of owner locking protocol.",
-		Why:       "An earlier build must be seen by every writer before it can use a different locking protocol, regardless of the owner it writes.",
-		ReachedBy: "public.owner_lock calls owner_lock_fleet, which tries the gate shared. Protocol-zero inserts into dashboard_builds and server_processes fire the exclusive arrival and registration triggers.",
+		Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:    "The last release's read-phase choice of owner locking protocol against an earlier build's arrival.",
+		Why:       "An earlier build had to be seen by every writer before it could use a different locking protocol, regardless of the owner it writes.",
+		ReachedBy: "owner_lock_fleet tries the gate shared; only the last release's owner_lock body calls it, in a call that resumes after migration 20261221082654_owner_lock_gate_retired commits.",
 	}
 	SessionOwner = Row{
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
@@ -657,8 +660,6 @@ var SQLFunctions = map[string][]*Row{
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
 	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},
 	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
-	"owner_lock_legacy_arrival":             {&OwnerLockGate},
-	"owner_lock_legacy_registration":        {&OwnerLockGate},
 	"owner_lock_fleet":                      {&OwnerLockGate},
 	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
 	"priority_members_lock":                 {&PriorityMembers},

@@ -157,7 +157,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		if statement.sql == ownerWriteLock {
 			return OwnerWrite(key)
 		}
-		return OwnerLocks(mode, []string{key}, 600, 3600)
+		return OwnerLocks(mode, []string{key})
 	case &SessionOwner:
 		if mode == Shared {
 			take := TieSession(in["session"], in["login"])
@@ -414,15 +414,10 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		_, err = q.Exec(ctx, `select public.`+function+`()`)
 		must(t, err)
 	case row == &OwnerLockGate:
-		if statement.Mode == Tried {
-			var legacy bool
-			must(t, q.QueryRow(ctx, `select public.owner_lock_fleet(600, 3600)`).Scan(&legacy))
-			if legacy {
-				t.Fatal("clean database reported a legacy server")
-			}
-		} else {
-			_, err = q.Exec(ctx, `insert into public.dashboard_builds (build, entry, owner_lock_protocol) values ('fixture-build', 'index.html', 0)`)
-			must(t, err)
+		var legacy bool
+		must(t, q.QueryRow(ctx, `select public.owner_lock_fleet(600, 3600)`).Scan(&legacy))
+		if legacy {
+			t.Fatal("clean database reported a legacy server")
 		}
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)

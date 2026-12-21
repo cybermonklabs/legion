@@ -236,7 +236,7 @@ func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 		r.holdLock(holder, OwnerWrite("issue:NONE-1"))
 		batch := &pgx.Batch{}
 		var locks Batch
-		item := locks.Queue(batch, OwnerLocks(Tried, []string{"issue:NONE-1"}, 600, 3600))
+		item := locks.Queue(batch, OwnerLocks(Tried, []string{"issue:NONE-1"}))
 		results := locks.Send(r.ctx, tx, batch)
 		rows, err := item.Query(results)
 		must(t, err)

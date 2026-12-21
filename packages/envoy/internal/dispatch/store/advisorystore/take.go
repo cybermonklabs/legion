@@ -140,8 +140,8 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
-func OwnerLocks(mode Mode, keys []string, legacySeconds, markSeconds float64) Take {
-	t := take(&OwnerIssue, mode, Transaction, "", OwnerLockNamespace, keys, legacySeconds, markSeconds)
+func OwnerLocks(mode Mode, keys []string) Take {
+	t := take(&OwnerIssue, mode, Transaction, "", OwnerLockNamespace, keys)
 	t.keys, t.owners = keys, true
 	return t
 }
@@ -598,9 +598,9 @@ type unlockResult struct {
 // last row's being its grant, and a traced try's answer, which tells the tracker whether it took its
 // key: an owner try's granted keys, a scalar try's boolean, the row of the key a try of several
 // keys was refused (TryIssueRanks), and the key each row of a select that answers its grants names
-// (answersGrants). The blocking owner statement returns only a fleet flag, so it needs no key read.
-// A batched take's rows hide the clock: their columns, field descriptions, raw and decoded values
-// and Scan are the statement's own. Scan runs a single
+// (answersGrants). The blocking owner statement answers one row with no key, so it needs no key
+// read. A batched take's rows hide the clock: their columns, field descriptions, raw and decoded
+// values and Scan are the statement's own. Scan runs a single
 // pgx.RowScanner through the statement's own Scan on these rows, keeping the clock hidden while
 // letting pgx retain its failure and close the rows. Next decodes the clock and a scalar try's
 // answer through that Scan too, so a decode failure ends the rows before the tracer ends the take.

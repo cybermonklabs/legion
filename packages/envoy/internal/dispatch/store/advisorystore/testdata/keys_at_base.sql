@@ -102,14 +102,6 @@ select public.owner_lock_fleet(600, 3600) \g /dev/null
 select 'owner-lock-gate', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql:106,123-124
--- Protocol 0 fires the base's exclusive arrival trigger.
-begin;
-insert into public.dashboard_builds (build, entry, owner_lock_protocol)
-values ('fixture-build', 'index.html', 0);
-select 'owner-lock-gate', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/store/access_rule.go:50,73,97-100
 begin;
 select count(pg_advisory_xact_lock(hashtext('dispatch-session-owner'), hashtext(lost.login)))

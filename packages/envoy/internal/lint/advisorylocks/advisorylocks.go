@@ -47,8 +47,6 @@ var SQLFunctions = []string{
 	"meaning_vectors_sync",
 	"owner_lock",
 	"owner_lock_fleet",
-	"owner_lock_legacy_arrival",
-	"owner_lock_legacy_registration",
 	"priority_members_lock",
 	"priority_members_lock_shared",
 }

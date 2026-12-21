@@ -50,13 +50,12 @@
 // heldAnswerStatement holds its row lock in locking. And it reads a select or a perform whose only
 // work is a call of a function, in schema public or none, that the migrations define with a body
 // that does nothing but take a lock that waits (LockFunctions), as a statement of
-// `select public.priority_members_lock()` does. What reads a field is beyond it. A value that is
-// not text, as store's ownerLockExclusive is, holds its statements in fields (ownerLockLevel{
-// rowLocks: …}) that lockOwnerRows reads, and no call carries their text: the claim of such a site
-// rests on review and on its package's lock-wait test. A reference to a value that is no call's
-// argument, as that field is, gives the check no call to hold to a helper, and passes. A
-// helper-listed function that passes its lock in a local the rule does not fold, a variable that
-// holds the whole statement for one, is reported, since no call there carries the text.
+// `select public.priority_members_lock()` does. What reads a field is beyond it: a value that is
+// not text, whose statements are in fields that no call carries, gives the check no call to hold
+// to a helper, and passes, so the claim of such a site rests on review and on its package's
+// lock-wait test. A helper-listed function that passes its lock in a local the rule does not fold,
+// a variable that holds the whole statement for one, is reported, since no call there carries the
+// text.
 //
 // These forms of a lock are beyond the rule, each for its reason (cmd/dispatch/doc.go lists them
 // too). A bare `lock` and a name, with no mode, no `table` and no `;` (or after another statement,
@@ -216,7 +215,6 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/refs/item_blocks.go":                 {"queueStateLock"},
 	"internal/dispatch/store/github_link_flow.go":           {"lockPendingLink"},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx"},
-	"internal/dispatch/store/ownerlock.go":                  {"ownerLockExclusive", "ownerLockShared"},
 	"internal/dispatch/textversions/restore.go":             {"lockCursorRow"},
 }
 
