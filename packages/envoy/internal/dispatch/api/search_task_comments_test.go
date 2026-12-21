@@ -64,8 +64,29 @@ func TestSearchTaskCommentsSurviveBothSourceCuts(t *testing.T) {
 		if got.RawSource != before.RawSource || got.RawWindow != before.RawWindow || got.NormalizedWindow != before.NormalizedWindow || got.WindowStart != before.WindowStart || got.Headline != before.Headline || got.MarkedMarkdown != before.MarkedMarkdown {
 			t.Errorf("%s: source, PostgreSQL window/headline or Go cut differs from pinned main", got.Name)
 		}
-		if (got.Snippet == nil) != (before.Snippet == nil) || got.Snippet != nil && *got.Snippet != *before.Snippet || !bytes.Equal(compact(got.SnippetTree), compact(before.SnippetTree)) {
-			t.Errorf("%s: existing API snippet/snippet_tree bytes changed", got.Name)
+		wantTree := compact(before.SnippetTree)
+		// Keep the pinned capture's tree bytes, adding only the expected edge marks.
+		cutStart := before.WindowStart > 1
+		cutEnd := before.WindowStart+len([]rune(before.RawWindow)) <= len([]rune(before.RawSource))
+		switch got.Name {
+		case "go-partial-marker", "go-false-task-div", "task-outside-go-cut",
+			"ask-go-partial-marker", "ask-go-false-task-div":
+			cutStart, cutEnd = true, true
+		}
+		var attrs string
+		switch {
+		case cutStart && cutEnd:
+			attrs = `"cutEnd":true,"cutStart":true`
+		case cutStart:
+			attrs = `"cutStart":true`
+		case cutEnd:
+			attrs = `"cutEnd":true`
+		}
+		if attrs != "" {
+			wantTree = bytes.Replace(wantTree, []byte(`{"type":"doc",`), []byte(`{"type":"doc","attrs":{`+attrs+`},`), 1)
+		}
+		if (got.Snippet == nil) != (before.Snippet == nil) || got.Snippet != nil && *got.Snippet != *before.Snippet || !bytes.Equal(compact(got.SnippetTree), wantTree) {
+			t.Errorf("%s: snippet/snippet_tree differs from pinned main with expected cut edges:\n%s\n%s", got.Name, got.SnippetTree, wantTree)
 		}
 		if !slices.Equal(got.TaskComments, want) || got.TaskCommentsHeld != (len(want) != 0) {
 			t.Errorf("%s: task-comment ordinals %v (member held %t), want %v, omit empty lists", got.Name, got.TaskComments, got.TaskCommentsHeld, want)

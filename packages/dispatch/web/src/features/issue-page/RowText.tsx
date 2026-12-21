@@ -1,4 +1,11 @@
-import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import type { DisplayTree } from "../../api/types";
 import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
 import { useAgentText } from "../refs/AgentName";

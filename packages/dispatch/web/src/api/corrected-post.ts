@@ -295,6 +295,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
     "the reader's linked GitHub account status: its state, numeric id, login and connection generation",
   "github-link": "a linked pull request as GitHub answers it",
   "github-link-checks": "a linked pull request's checks as GitHub answers them",
+  "going-capability": "whether Dispatch has an answer model and its name",
   handoff: "one phase handoff with its body: a handoff is no comment or message",
   "handoff-body":
     "one handoff's body, kept for the page's life: a handoff is no comment or message",

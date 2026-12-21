@@ -336,13 +336,18 @@ func runSearchTaskOriginCases(t *testing.T, out string) []searchTaskOriginRecord
 		if !record.PairFree {
 			source = ""
 		}
-		record.MarkedMarkdown = pmdoc.SearchSnippet(record.Headline, source, record.StartSel, record.StopSel, mode).Markdown
+		cut := pmdoc.SearchSnippet(record.Headline, source, record.StartSel, record.StopSel, mode)
+		if source != "" {
+			cut.CutStart = record.WindowStart > 1
+			cut.CutEnd = record.WindowStart+len([]rune(record.RawWindow)) <= len([]rune(record.RawSource))
+		}
+		record.MarkedMarkdown = cut.Markdown
 		record.StatementSnippet = markSnippet(record.MarkedMarkdown, record.StartSel, record.StopSel)
 		if record.Snippet != nil && record.StatementSnippet != *record.Snippet {
 			t.Fatalf("%s: SearchSnippet differs from the real scanner's snippet", fixture.Name)
 		}
 		var wire bytes.Buffer
-		if err := json.Compact(&wire, pmdoc.DisplaySnippetJSON(record.MarkedMarkdown, record.StartSel, record.StopSel, mode)); err != nil {
+		if err := json.Compact(&wire, cut.DisplayJSON(record.StartSel, record.StopSel, mode)); err != nil {
 			t.Fatal(err)
 		}
 		// The HTTP encoder escapes HTML; compare both through that same encoder.

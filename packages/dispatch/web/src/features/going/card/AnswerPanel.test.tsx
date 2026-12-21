@@ -11,7 +11,8 @@ import {
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
 } from "@legion/contracts";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { renderWithQueries } from "../../../__tests__/query-provider";
@@ -98,7 +99,7 @@ test("an inline issue citation takes the current router to the issue", async () 
   try {
     const citation = await within(screen.getByTestId("going-answer-text")).findByRole("link");
     expect(citation.getAttribute("href")).toBe(href);
-    expect(fireEvent.click(citation)).toBe(false);
+    await userEvent.setup().click(citation);
     expect(screen.getByTestId("router-path").textContent).toBe(href);
   } finally {
     view.unmount();

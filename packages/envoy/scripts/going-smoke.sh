@@ -148,8 +148,7 @@ def text_of(content):
 
 
 def items_of(messages):
-    """The items the server named to the model, as the answerer renders them (going/answerer.go:
-    writeItem)."""
+    """The item blocks written by writeItem in going/search.go."""
     text = "\n".join(text_of(message.get("content")) for message in messages if message.get("role") == "user")
     found, block, in_body = [], None, False
     for line in text.splitlines():
@@ -165,14 +164,14 @@ def items_of(messages):
         if in_body:
             block["body"].append(line)
             continue
-        for field in ("kind", "id", "title", "href"):
+        for field in ("kind", "id", "title", "ref"):
             if line.startswith(field + ": ") and field not in block:
                 block[field] = line[len(field) + 2:]
     return found
 
 
 def answer_text(item):
-    """A short answer that links the item by the href the server gave it, and quotes its own text:
+    """A short answer that cites the item's numbered reference and quotes its own text:
     the first sentence of its body, which is neither its title nor the heading that repeats it."""
     quoted = ""
     for line in item["body"]:
@@ -181,7 +180,7 @@ def answer_text(item):
             sentence, stop, _ = stripped.partition(". ")
             quoted = (sentence + "." if stop else sentence)[:200]
             break
-    answer = "Dispatch holds one issue on this: [%s](%s)." % (item["title"], item["href"])
+    answer = "Dispatch holds one issue on this: [%s](%s)." % (item["title"], item["ref"])
     if quoted:
         answer += " Its own text says: %s" % quoted
     return answer
@@ -249,7 +248,10 @@ class Model(http.server.BaseHTTPRequestHandler):
             say("the items this call carried: %s" % [(item.get("kind"), item.get("id")) for item in items])
             refuse("a call whose items named no issue to cite")
             return self.answer(502, "api_error")
-        say("citing %s by the href the server gave it: %s" % (issues[0].get("id"), issues[0].get("href")))
+        if not issues[0].get("ref", "").isdecimal():
+            refuse("a call whose issue had no numbered reference")
+            return self.answer(502, "api_error")
+        say("citing %s by numbered reference %s" % (issues[0]["id"], issues[0]["ref"]))
         self.stream(answer_text(issues[0]))
 
 

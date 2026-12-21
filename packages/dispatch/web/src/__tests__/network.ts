@@ -88,12 +88,14 @@ const shellHandlers: RequestHandler[] = [
     } satisfies WhoamiUser)
   ),
   // SearchPalette checks for an answer model. The unit suite has none; a test that needs
-  // a configured model can override this read without allowing unmatched requests through.
-  http.get("/api/v1/going/capability", () =>
-    Response.json({
-      model_configured: false,
-      answer: { configured: false, model: "" },
-    } satisfies GoingCapability)
+  // a configured model can override this read. Some link tests use a separate Dispatch origin.
+  ...["/api/v1/going/capability", "https://dispatch.test/api/v1/going/capability"].map((route) =>
+    http.get(route, () =>
+      Response.json({
+        model_configured: false,
+        answer: { configured: false, model: "" },
+      } satisfies GoingCapability)
+    )
   ),
   http.get("/api/v1/agents", () => Response.json([])),
   // Every page that draws an agent's name reads the states of the sessions and roles it draws

@@ -150,8 +150,15 @@ func TestSearchTaskCommentOrigins(t *testing.T) {
 			if err := json.Compact(&compact, record.Tree); err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(got, compact.Bytes()) {
-				t.Fatalf("snippet tree differs from pinned main:\n%s\n%s", got, compact.Bytes())
+			wantTree := compact.Bytes()
+			switch record.Name {
+			case "go-partial-marker", "go-false-task-div", "task-outside-go-cut",
+				"ask-go-partial-marker", "ask-go-false-task-div":
+				wantTree = bytes.Replace(wantTree, []byte(`{"type":"doc",`),
+					[]byte(`{"type":"doc","attrs":{"cutEnd":true,"cutStart":true},`), 1)
+			}
+			if !bytes.Equal(got, wantTree) {
+				t.Fatalf("snippet tree differs from pinned main with expected cut edges:\n%s\n%s", got, wantTree)
 			}
 			if !slices.Equal(eligible, want) {
 				t.Errorf("eligible ordinals %v, want %v", eligible, want)
