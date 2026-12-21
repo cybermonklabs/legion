@@ -420,6 +420,31 @@ MODULES = {
         "Cores.Daemon.WorkflowRun",
         "Cores.Workflow.PullRequestMergeWitness",
     ],
+    "Cores.PlanAlign": [
+        "Cores.PlanAlign.Anchors",
+        "Cores.PlanAlign.Gaps",
+    ],
+    "Cores.PlanAlign.Anchors": [
+        "Cores.PlanAlign.Types",
+    ],
+    "Cores.PlanAlign.Axioms": [
+        "Cores.PlanAlign.Faults.SplitRunningRoleChange",
+        "Cores.PlanAlign.Witnesses",
+    ],
+    "Cores.PlanAlign.Faults.SplitRunningRoleChange": [
+        "Cores.PlanAlign",
+    ],
+    "Cores.PlanAlign.Gaps": [
+        "Cores.PlanAlign.Types",
+    ],
+    "Cores.PlanAlign.Link": [
+        "Cores.Codec",
+        "Cores.PlanAlign",
+    ],
+    "Cores.PlanAlign.Types": [],
+    "Cores.PlanAlign.Witnesses": [
+        "Cores.PlanAlign",
+    ],
     "Cores.Tree": [
         "Cores.Tree.Cases",
         "Cores.Tree.Faults.AnyUnlabelledStops",
@@ -1904,6 +1929,10 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
+    "plan-align": [
+        "Cores.PlanAlign.Axioms",
+        "Cores.PlanAlign.Link",
+    ],
     "tree": [
         "Cores.Tree",
     ],
