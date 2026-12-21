@@ -10,6 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   dispatchStackEnabled,
@@ -24,7 +25,7 @@ const BOOT_LINE = "stand-in Dispatch: booting, and never serving";
 // The reporter row's guard: a Bun child that imports the CI results stack and starts its stand-ins
 // and two databases, with a deadline of its own 10 s before the guard for its stop.
 const REPORTER_GUARD_MS = 30_000;
-const SECRET = "child-log-secret-5d81";
+const SECRET = fixtureSecret("childlog");
 
 const stackDirectory = useDispatchStackDirectory();
 const standInDirectory = temporaryDirectory("dispatch-stand-in");
