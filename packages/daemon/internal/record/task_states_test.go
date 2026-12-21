@@ -140,6 +140,11 @@ func TestTaskStateBootReadsOnlyTheStartingProjectsUnacknowledgedTasks(t *testing
 		if !slices.Equal(issues, []string{planIssue, closed.Key}) {
 			t.Fatalf("boot of LEGION queued snapshots for %v, want %s and %s", issues, planIssue, closed.Key)
 		}
+		row := OutboxRow{Issue: planIssue, LeaseToken: "boot delivery"}
+		must(t, tx.QueryRow(ctx, `update outbox set lease_token = $2 where issue = $1 and kind = 'task_states'
+			returning id, payload`, row.Issue, row.LeaseToken).Scan(&row.ID, &row.Payload))
+		must(t, FinishTaskStateDelivery(ctx, tx, row, 3, true))
+		must(t, records.QueueCurrentTaskStates(ctx, tx, "LEGION", planGivenAt))
 		must(t, records.QueueCurrentTaskStates(ctx, tx, "OTHER", planGivenAt))
 		var before int64
 		must(t, tx.QueryRow(ctx, `select id from outbox where kind = 'task_states' and issue = $1`, otherIssue).Scan(&before))
@@ -165,8 +170,55 @@ func TestTaskStateBootReadsOnlyTheStartingProjectsUnacknowledgedTasks(t *testing
 		got = append(got, issue+"/"+generation+"/"+id+"/"+state)
 	}
 	must(t, rows.Err())
-	want := []string{planIssue + "/3/current/waiting", "LEGION-210/3/archived/waiting", otherIssue + "/3/current/done"}
+	want := []string{"LEGION-210/3/archived/waiting", otherIssue + "/3/current/done"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("boot snapshots = %q, want %q", got, want)
 	}
+}
+
+func TestTaskStateDeliveryRecordsOnlyAnExactAcknowledgementFromItsLease(t *testing.T) {
+	st := migratedStore(t)
+	ctx := t.Context()
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		queue := func(state string) OutboxRow {
+			t.Helper()
+			row := OutboxRow{Issue: planIssue, Kind: OutboxKindTaskStates, NextAt: planGivenAt, LeaseToken: "the current lease",
+				Payload: json.RawMessage(`{"plan_generation":1,"tasks":[{"task_id":"a","state":"` + state + `"}]}`)}
+			id, err := records.EnqueueID(ctx, tx, row)
+			must(t, err)
+			row.ID = id
+			_, err = tx.Exec(ctx, `update outbox set lease_token = $2 where id = $1`, id, row.LeaseToken)
+			must(t, err)
+			return row
+		}
+		check := func(row OutboxRow, wantPending bool, wantSeq int64, wantState string) {
+			t.Helper()
+			var pending bool
+			var seq int64
+			var state string
+			must(t, tx.QueryRow(ctx, `select exists(select 1 from outbox where id = $1),
+				coalesce(ack.seq, 0), coalesce(ack.snapshot->'tasks'->0->>'state', '')
+				from (select $2::text as issue) expected
+				left join task_state_acknowledgements ack using (issue)`, row.ID, row.Issue).Scan(&pending, &seq, &state))
+			if pending != wantPending || seq != wantSeq || state != wantState {
+				t.Fatalf("row %d: pending=%t seq=%d state=%q, want pending=%t seq=%d state=%q",
+					row.ID, pending, seq, state, wantPending, wantSeq, wantState)
+			}
+		}
+
+		superseded := queue("waiting")
+		lost := superseded
+		lost.LeaseToken = "an earlier lease"
+		must(t, FinishTaskStateDelivery(ctx, tx, lost, 1, true))
+		check(superseded, true, 0, "")
+		must(t, FinishTaskStateDelivery(ctx, tx, superseded, 1, false))
+		check(superseded, false, 0, "")
+
+		older, newer := queue("passed"), queue("done")
+		must(t, FinishTaskStateDelivery(ctx, tx, newer, 1, true))
+		check(newer, false, newer.ID, "done")
+		must(t, FinishTaskStateDelivery(ctx, tx, older, 1, true))
+		check(older, false, newer.ID, "done")
+	})
 }

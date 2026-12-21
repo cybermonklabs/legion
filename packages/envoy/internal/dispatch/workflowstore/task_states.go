@@ -59,23 +59,29 @@ func PutTaskStates(ctx context.Context, tx pgx.Tx, issue string, write TaskState
 		}
 		states[task.ID] = task.State
 	}
-	var changed bool
-	err := tx.QueryRow(ctx, `insert into legion_task_states (issue_key, plan_generation, seq, states)
+	// ON CONFLICT locks the existing row even if its WHERE condition is false.
+	// That lock makes the sequence-only advance safe after a skipped update.
+	tag, err := tx.Exec(ctx, `insert into legion_task_states (issue_key, plan_generation, seq, states)
 		values ($1, $2, $3, $4)
 		on conflict (issue_key) do update set plan_generation = excluded.plan_generation, seq = excluded.seq,
-			states = excluded.states, revision = legion_task_states.revision + case when
-				(legion_task_states.plan_generation, legion_task_states.states) is distinct from
-				(excluded.plan_generation, excluded.states) then 1 else 0 end
+			states = excluded.states, revision = legion_task_states.revision + 1
 		where (legion_task_states.plan_generation, legion_task_states.seq) < (excluded.plan_generation, excluded.seq)
-		returning old.revision is distinct from new.revision`, issue, write.Generation, write.Seq, states).Scan(&changed)
-	if err == nil {
-		if changed {
-			_, err = tx.Exec(ctx, `select pg_notify($1, $2)`, TaskStatesChannel, issue)
-		}
+			and (legion_task_states.plan_generation, legion_task_states.states) is distinct from
+				(excluded.plan_generation, excluded.states)`, issue, write.Generation, write.Seq, states)
+	if err != nil {
+		return TaskStatesAck{}, err
+	}
+	if tag.RowsAffected() != 0 {
+		_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, TaskStatesChannel, issue)
 		return TaskStatesAck{Generation: write.Generation, Seq: write.Seq}, err
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	tag, err = tx.Exec(ctx, `update legion_task_states set seq = $3
+		where issue_key = $1 and plan_generation = $2 and seq < $3`, issue, write.Generation, write.Seq)
+	if err != nil {
 		return TaskStatesAck{}, err
+	}
+	if tag.RowsAffected() != 0 {
+		return TaskStatesAck{Generation: write.Generation, Seq: write.Seq}, nil
 	}
 	var ack TaskStatesAck
 	if err := tx.QueryRow(ctx, `select plan_generation, seq from legion_task_states where issue_key = $1`, issue).
