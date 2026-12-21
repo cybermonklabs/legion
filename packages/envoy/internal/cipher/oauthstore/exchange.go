@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -642,6 +643,12 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 // registered with its key, and its sibling roles share the pod, so no role's registration admits a
 // child.
 //
+// A child's name has the shape of an id Oh My Pi mints for a session, a lowercase UUID
+// (childSessionShape). Such an id is random, so no pod can name it before its minter uses it: a pod
+// cannot bind as its child, and so take for good, a name another registrar or a person will use. A
+// name of any other shape, which can be known in advance (a role name such as `implementer-g1`, a
+// name a person types), is no child.
+//
 // A name whose binding (pod_session_registrars) records it as a child of this pod and this parent
 // is admitted under the parent's registrar. A name with any other binding is refused: it belongs to
 // the registrar that bound it, and only that registrar's registration of a pod admits the pod. A
@@ -663,6 +670,9 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 // belongs to, so a name the configuration fixes or reserves is refused there; the provider asks
 // nothing of this for such a name.
 func (s *Store) PodSessionChild(ctx context.Context, podUID, session string) (registrar, parent string, first bool, err error) {
+	if !childSessionShape.MatchString(session) {
+		return "", "", false, nil
+	}
 	rows, err := s.db(ctx).Query(ctx, `select p.session, p.registrar
 		from oauth_pod_sessions p join pod_session_registrars b on b.session_name = p.session and b.registrar = p.registrar
 		where p.pod_uid = $1 and p.expires_at > now() and p.released_at is null and p.jkt is null and b.child_pod_uid is null`, podUID)
@@ -721,6 +731,10 @@ func (s *Store) PodSessionChild(ctx context.Context, podUID, session string) (re
 	}
 	return registrar, parent, false, nil
 }
+
+// childSessionShape is the shape of a child session's name (PodSessionChild): a UUID in canonical
+// lowercase form, as Oh My Pi mints each session's id.
+var childSessionShape = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // childBinding reads the name's binding: the registrar it is bound to, "" for none, and the pod and
 // parent session it is a child of, both "" for a binding a registration wrote.

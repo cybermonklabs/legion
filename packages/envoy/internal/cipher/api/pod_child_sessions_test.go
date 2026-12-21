@@ -1,12 +1,14 @@
 // pod_child_sessions_test.go drives a session pod's child sessions at the token exchange on the real
 // broker api_test.go mounts: an Oh My Pi a session pod's agent starts (a subagent's process, an
-// `omp -p` review) is a session of its own, under a name nothing registered, and the pod trades for
-// it under its own session's registration (oauthstore.Store.PodSessionChild).
+// `omp -p` review) is a session of its own, under a fresh id that nothing registered, and the pod
+// trades for it under its own session's registration (oauthstore.Store.PodSessionChild).
 package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
+// Child session names, each shaped as Oh My Pi mints a session's id (a lowercase UUID).
+const (
+	childOfP       = "01a299ee-7628-77dd-a6b9-5dfdbed18b7b"
+	secondChildOfP = "01a299f3-8750-75a9-8c69-188d239474bb"
+	childOfQ       = "01a29a10-0000-7000-8000-000000000001"
+	childAfter     = "01a29a10-0000-7000-8000-000000000002"
+	childOfS2      = "01a29a10-0000-7000-8000-000000000003"
+	childOfRole    = "01a29a10-0000-7000-8000-000000000004"
+	childOfTwo     = "01a29a10-0000-7000-8000-000000000005"
+	childHeld      = "01a29a10-0000-7000-8000-000000000006"
+)
+
 // childBindings is every row of pod_session_registrars as name, registrar, child pod and parent,
 // so a trade that bound a name, or left a binding changed, shows.
 func (ts *testServer) childBindings(t *testing.T) []string {
@@ -25,13 +39,39 @@ func (ts *testServer) childBindings(t *testing.T) []string {
 		from pod_session_registrars order by session_name`)
 }
 
+// podTrade trades pod's token for session as exchangePodToken does, failing the test unless it is
+// answered 200 with an access token, which it answers; what names the trade.
+func (ts *testServer) podTrade(t *testing.T, what, pod, session string) string {
+	t.Helper()
+	answer := tokenEndpointCall(t, ts.URL, newSigningKey(t), podExchangeForm(ts.rolesTradeToken(t, pod), session))
+	var body struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(answer.body, &body); err != nil || answer.status != http.StatusOK || body.AccessToken == "" {
+		t.Fatalf("%s: %s's trade under %s = %d %s, want 200 with an access token", what, pod, session, answer.status, strings.TrimSpace(string(answer.body)))
+	}
+	return body.AccessToken
+}
+
 // tradesUnder fails the test unless pod's trade under session is answered 200 with an access token;
 // what names the trade.
 func (ts *testServer) tradesUnder(t *testing.T, what, pod, session string) {
 	t.Helper()
-	if answer := ts.exchangePodToken(t, ts.rolesTradeToken(t, pod), session); answer.status != http.StatusOK || !answer.issued {
-		t.Fatalf("%s: %s's trade under %s = %+v, want 200 with an access token", what, pod, session, answer)
+	ts.podTrade(t, what, pod, session)
+}
+
+// readsBack introspects token as the Dispatch caller does, failing the test unless it reads back
+// live.
+func (ts *testServer) readsBack(t *testing.T, what, token string) oauthwire.Introspection {
+	t.Helper()
+	status, body := ts.raw(t, http.MethodPost, "/v1/oauth/introspect",
+		map[string]string{"Authorization": "Bearer " + ts.uiToken, "Content-Type": "application/x-www-form-urlencoded"},
+		strings.NewReader(url.Values{"token": {token}}.Encode()))
+	var read oauthwire.Introspection
+	if err := json.Unmarshal(body, &read); err != nil || status != http.StatusOK || !read.Active {
+		t.Fatalf("introspecting %s = %d %s, want 200 and active", what, status, strings.TrimSpace(string(body)))
 	}
+	return read
 }
 
 // refusedUnder reports, and goes on, unless pod's trade under session is refused 400 invalid_grant
@@ -49,85 +89,105 @@ func (ts *testServer) refusedUnder(t *testing.T, what, pod, session string) {
 
 // TestASessionPodsChildSessionTradesUnderItsSessionsRegistration: daemon A registers pod P for its
 // session S with no key, as a session watch registers a session pod's one session, and pod Q for
-// S_Q. P trades under C, a name nobody has used, which an Oh My Pi started inside P takes as its
-// session id, and is answered: the trade binds C to A for good, as a child of P's registration of
-// S, and P trades under C again, and under a second fresh name C2. Q, registered by the same daemon
-// for its own session, is refused C, a child of P: one pod does not write under a session another
-// pod's child holds; it takes a fresh name of its own. Once A releases S, P's children end with
-// it: P is refused C, though C stays bound. Once A registers P for S again, P trades under C again.
+// S_Q. P trades under C, an id nobody has used, which an Oh My Pi started inside P mints for its
+// session, and is answered a token that reads back with exactly the subject, person, service and
+// projects of P's own token for S, and C as its session. The trade binds C to A for good, as a
+// child of P's registration of S, and P trades under C again, and under a second fresh id C2. Q,
+// registered by the same daemon for its own session, is refused C, a child of P: one pod does not
+// write under a session another pod's child holds; Q's own fresh id is its own child. Once A
+// releases S, P's children end with it: P is refused C and a fresh id, and Q is still refused C,
+// which stays bound as P's child of S. A registration of P for another session S2 does not bring C
+// back, since C is S's child, though S2 has children of its own. Once A registers P for S again and
+// releases S2, P trades under C again.
 func TestASessionPodsChildSessionTradesUnderItsSessionsRegistration(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
-	const s, sQ, c, c2, cQ = "session-p", "session-q", "child-of-p", "second-child-of-p", "child-of-q"
+	const s, sQ, s2 = "session-p", "session-q", "session-p-2"
 	const p, q = "pod-uid-p", "pod-uid-q"
 	daemonA := ts.accountToken(t, daemonAccount, "", time.Hour)
 	ts.admits(t, "A's registration of "+p+" for "+s, daemonA, ts.rolesPodToken(t, p), p, s)
 	ts.admits(t, "A's registration of "+q+" for "+sQ, daemonA, ts.rolesPodToken(t, q), q, sQ)
 
-	ts.tradesUnder(t, "a child session's first trade", p, c)
+	parent := ts.readsBack(t, p+"'s token for "+s, ts.podTrade(t, "the parent's own trade", p, s))
+	child := ts.readsBack(t, p+"'s token for its child "+childOfP, ts.podTrade(t, "a child session's first trade", p, childOfP))
+	if child.Session != childOfP || child.Subject != parent.Subject || child.Person != parent.Person || child.Service != parent.Service ||
+		child.ProjectScope != parent.ProjectScope || !slices.Equal(child.Projects, parent.Projects) || child.Scope != parent.Scope {
+		t.Fatalf("the child's token reads back as session %q, subject %q, person %q, service %q, projects %q %v, scope %q; want session %q and exactly the parent's subject %q, person %q, service %q, projects %q %v, scope %q",
+			child.Session, child.Subject, child.Person, child.Service, child.ProjectScope, child.Projects, child.Scope,
+			childOfP, parent.Subject, parent.Person, parent.Service, parent.ProjectScope, parent.Projects, parent.Scope)
+	}
 	want := []string{
-		c + " to " + daemonAccount + " child of " + p + " " + s,
+		childOfP + " to " + daemonAccount + " child of " + p + " " + s,
 		s + " to " + daemonAccount + " child of - -",
 		sQ + " to " + daemonAccount + " child of - -",
 	}
 	if got := ts.childBindings(t); !slices.Equal(got, want) {
-		t.Fatalf("pod_session_registrars holds %v after %s's first trade under %s, want %v", got, p, c, want)
+		t.Fatalf("pod_session_registrars holds %v after %s's first trade under %s, want %v", got, p, childOfP, want)
 	}
-	if holder := ts.column(t, `select principal from oauth_session_bindings where session = $1`, c); !slices.Equal(holder, []string{kubernetes.Principal(ciphertest.ExchangeRolesAccount)}) {
-		t.Fatalf("oauth_session_bindings holds %v for %s, want the pod account's principal, which the trade claimed it for", holder, c)
+	if holder := ts.column(t, `select principal from oauth_session_bindings where session = $1`, childOfP); !slices.Equal(holder, []string{kubernetes.Principal(ciphertest.ExchangeRolesAccount)}) {
+		t.Fatalf("oauth_session_bindings holds %v for %s, want the pod account's principal, which the trade claimed it for", holder, childOfP)
 	}
-	if rows := ts.column(t, `select pod_uid from oauth_pod_sessions where session = $1`, c); len(rows) != 0 {
-		t.Fatalf("oauth_pod_sessions holds registrations of %v for %s, want none: a child is admitted under its parent's registration", rows, c)
+	if rows := ts.column(t, `select pod_uid from oauth_pod_sessions where session = $1`, childOfP); len(rows) != 0 {
+		t.Fatalf("oauth_pod_sessions holds registrations of %v for %s, want none: a child is admitted under its parent's registration", rows, childOfP)
 	}
-	ts.tradesUnder(t, "a child session's next trade", p, c)
-	ts.tradesUnder(t, "a second child session's first trade", p, c2)
+	ts.tradesUnder(t, "a child session's next trade", p, childOfP)
+	ts.tradesUnder(t, "a second child session's first trade", p, secondChildOfP)
 
-	ts.refusedUnder(t, "another pod's trade under a child of "+p, q, c)
-	ts.tradesUnder(t, "the other pod's child session's first trade", q, cQ)
+	ts.refusedUnder(t, "another pod's trade under a child of "+p, q, childOfP)
+	ts.tradesUnder(t, "the other pod's child session's first trade", q, childOfQ)
 
 	ts.releases(t, daemonAccount+"'s release of "+s, daemonA, []string{s}, 1, 1)
-	ts.refusedUnder(t, "a child's trade once its parent's registration is released", p, c)
-	ts.refusedUnder(t, "a fresh child's trade once its parent's registration is released", p, "child-after-release")
-	if got := ts.column(t, `select registrar || ' ' || child_pod_uid from pod_session_registrars where session_name = $1`, c); !slices.Equal(got, []string{daemonAccount + " " + p}) {
-		t.Fatalf("pod_session_registrars holds %v for %s after %s's release, want it still bound to %s as %s's child", got, c, s, daemonAccount, p)
+	ts.refusedUnder(t, "a child's trade once its parent's registration is released", p, childOfP)
+	ts.refusedUnder(t, "a fresh child's trade once its parent's registration is released", p, childAfter)
+	ts.refusedUnder(t, "another pod's trade under a child of "+p+" once its parent is released", q, childOfP)
+	if got := ts.column(t, `select registrar || ' ' || child_pod_uid || ' ' || parent_session from pod_session_registrars where session_name = $1`, childOfP); !slices.Equal(got, []string{daemonAccount + " " + p + " " + s}) {
+		t.Fatalf("pod_session_registrars holds %v for %s after %s's release, want it still bound to %s as %s's child of %s", got, childOfP, s, daemonAccount, p, s)
 	}
 
+	ts.admits(t, "A's registration of "+p+" for another session, "+s2, daemonA, ts.rolesPodToken(t, p), p, s2)
+	ts.refusedUnder(t, "a child of "+s+" under "+p+"'s registration of "+s2, p, childOfP)
+	ts.tradesUnder(t, "a child of "+s2+"'s first trade", p, childOfS2)
+
 	ts.admits(t, "A's registration of "+p+" for "+s+" again", daemonA, ts.rolesPodToken(t, p), p, s)
-	ts.tradesUnder(t, "a child's trade once its parent is registered again", p, c)
+	ts.releases(t, daemonAccount+"'s release of "+s2, daemonA, []string{s2}, 1, 1)
+	ts.tradesUnder(t, "a child's trade once its parent is registered again", p, childOfP)
 }
 
 // TestAChildSessionTakesOnlyANameNobodyHasUsed: a session pod P that daemon A registered for S with
-// no key trades for a child session only under a name no registrar bound and no principal holds,
-// and only under the one registration of its own that names no key. Each refusal below is
-// pod_session_not_registered, names the session, and leaves pod_session_registrars as it was: a
-// name A registered for another pod; a name another principal holds (written by hand, as a box
-// session's claim is); a name daemon B bound; and a name the broker's configuration fixes for
-// another account. A pod whose one registration names a key (a role of a Legion issue pod) is
-// refused a child, and so is a pod with two registrations that name none. Once A registers a child
-// name of P for another pod, the child is that registration's: that pod trades under it and P no
-// longer does.
+// no key trades for a child session only under an id shaped as Oh My Pi mints one, that no
+// registrar bound and no principal holds, and only under the one registration of its own that
+// names no key. Each refusal below is pod_session_not_registered, names the session, and leaves
+// pod_session_registrars as it was: a name shaped as no session id (a role name a pod could squat
+// on before its daemon registers it); a name A registered for another pod; an id another principal
+// holds (written by hand, as a box session's claim is); a name daemon B bound; and a name the
+// broker's configuration fixes for another account. A pod whose one registration names a key (a
+// role of a Legion issue pod) is refused a child, and so is a pod with two registrations that name
+// none. Once A registers a child of P for another pod, the child is that registration's: that pod
+// trades under it and P no longer does.
 func TestAChildSessionTakesOnlyANameNobodyHasUsed(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
-	const s, sQ, heldName, bName = "session-p", "session-q", "held-by-a-box", "bound-to-b"
+	const s, sQ, bName, roleName = "session-p", "session-q", "bound-to-b", "implementer-g7"
 	const p, q, podB, keyed, twice = "pod-uid-p", "pod-uid-q", "pod-uid-of-b", "pod-uid-keyed", "pod-uid-twice"
 	daemonA, daemonB := ts.accountToken(t, daemonAccount, "", time.Hour), ts.accountToken(t, otherDaemonAccount, "", time.Hour)
 	ts.admits(t, "A's registration of "+p+" for "+s, daemonA, ts.rolesPodToken(t, p), p, s)
 	ts.admits(t, "A's registration of "+q+" for "+sQ, daemonA, ts.rolesPodToken(t, q), q, sQ)
 	ts.admits(t, "B's registration of "+podB+" for "+bName, daemonB, ts.rolesPodToken(t, podB), podB, bName)
 	if _, err := ts.Store.Pool.Exec(context.Background(), `insert into oauth_session_bindings (session, principal, expires_at)
-		values ($1, $2, now() + interval '1 day')`, heldName, kubernetes.Principal(ciphertest.ExchangeAccount)); err != nil {
-		t.Fatalf("write %s's claim on %s by hand: %v", ciphertest.ExchangeAccount, heldName, err)
+		values ($1, $2, now() + interval '1 day')`, childHeld, kubernetes.Principal(ciphertest.ExchangeAccount)); err != nil {
+		t.Fatalf("write %s's claim on %s by hand: %v", ciphertest.ExchangeAccount, childHeld, err)
 	}
 	before := ts.childBindings(t)
 
+	ts.refusedUnder(t, "a name shaped as no session id", p, roleName)
 	ts.refusedUnder(t, "a name A registered for another pod", p, sQ)
-	ts.refusedUnder(t, "a name another principal holds", p, heldName)
+	ts.refusedUnder(t, "an id another principal holds", p, childHeld)
 	ts.refusedUnder(t, "a name daemon B bound", p, bName)
 	ts.refusedUnder(t, "a name the configuration fixes for another account", p, ciphertest.ExchangeSession)
 	if after := ts.childBindings(t); !slices.Equal(after, before) {
 		t.Fatalf("pod_session_registrars holds %v after the refused trades, want %v unchanged", after, before)
 	}
+	ts.admits(t, "B's registration of "+podB+" for "+roleName+", the role name the pod could not take", daemonB, ts.rolesPodToken(t, podB), podB, roleName)
 
 	key := newSigningKey(t)
 	status, body := ts.req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions", map[string]string{"Authorization": "Bearer " + daemonA},
@@ -135,24 +195,23 @@ func TestAChildSessionTakesOnlyANameNobodyHasUsed(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("A's registration of %s for role-session bound to a key = %d %s, want 200", keyed, status, body)
 	}
-	if answer := ts.exchangeProvedBy(t, key, ts.rolesTradeToken(t, keyed), "child-of-a-role"); answer.status != http.StatusBadRequest || answer.issued ||
+	if answer := ts.exchangeProvedBy(t, key, ts.rolesTradeToken(t, keyed), childOfRole); answer.status != http.StatusBadRequest || answer.issued ||
 		!strings.HasPrefix(answer.description, oauthwire.PodSessionNotRegistered+":") {
-		t.Errorf("%s's trade under a fresh name, proved with the key its one registration names = %+v; want 400 %s: and no token: a role's registration admits no child",
+		t.Errorf("%s's trade under a fresh id, proved with the key its one registration names = %+v; want 400 %s: and no token: a role's registration admits no child",
 			keyed, answer, oauthwire.PodSessionNotRegistered)
 	}
 	ts.admits(t, "A's first registration of "+twice, daemonA, ts.rolesPodToken(t, twice), twice, "first-of-two")
 	ts.admits(t, "A's second registration of "+twice, daemonA, ts.rolesPodToken(t, twice), twice, "second-of-two")
-	ts.refusedUnder(t, "a fresh name, from a pod with two registrations that name no key", twice, "child-of-two")
-	if rows := ts.column(t, `select session_name from pod_session_registrars where session_name in ('child-of-a-role', 'child-of-two')`); len(rows) != 0 {
+	ts.refusedUnder(t, "a fresh id, from a pod with two registrations that name no key", twice, childOfTwo)
+	if rows := ts.column(t, `select session_name from pod_session_registrars where session_name = any($1)`, []string{childOfRole, childOfTwo}); len(rows) != 0 {
 		t.Fatalf("pod_session_registrars binds %v after the refused children, want neither", rows)
 	}
 
-	const c = "child-of-p"
-	ts.tradesUnder(t, "a child session's first trade", p, c)
-	ts.admits(t, "A's registration of "+q+" for "+p+"'s child "+c, daemonA, ts.rolesPodToken(t, q), q, c)
-	ts.tradesUnder(t, "the pod A registered for the child's name", q, c)
-	ts.refusedUnder(t, "the child's own pod, once A registered another pod for its name", p, c)
-	if got := ts.column(t, `select registrar || ' ' || coalesce(child_pod_uid, '-') from pod_session_registrars where session_name = $1`, c); !slices.Equal(got, []string{daemonAccount + " -"}) {
-		t.Fatalf("pod_session_registrars holds %v for %s once A registered %s for it, want it bound to %s as no pod's child", got, c, q, daemonAccount)
+	ts.tradesUnder(t, "a child session's first trade", p, childOfP)
+	ts.admits(t, "A's registration of "+q+" for "+p+"'s child "+childOfP, daemonA, ts.rolesPodToken(t, q), q, childOfP)
+	ts.tradesUnder(t, "the pod A registered for the child's id", q, childOfP)
+	ts.refusedUnder(t, "the child's own pod, once A registered another pod for its id", p, childOfP)
+	if got := ts.column(t, `select registrar || ' ' || coalesce(child_pod_uid, '-') from pod_session_registrars where session_name = $1`, childOfP); !slices.Equal(got, []string{daemonAccount + " -"}) {
+		t.Fatalf("pod_session_registrars holds %v for %s once A registered %s for it, want it bound to %s as no pod's child", got, childOfP, q, daemonAccount)
 	}
 }
