@@ -70,7 +70,7 @@ function connection() {
     const from = Y.encodeStateVector(page);
     writer.getText("t").insert(writer.getText("t").length, text);
     const update = Y.encodeStateAsUpdate(writer, from);
-    series.arriving(false);
+    series.arriving(false, update);
     readAnswerFrame(
       series,
       frameOf(MessageType.Sync, (encoder) => {
