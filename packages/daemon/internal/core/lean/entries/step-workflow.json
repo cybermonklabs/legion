@@ -866,6 +866,31 @@
       "test": "TestLean_Witnesses_RevokeInputs_done_again_through_finishAttested"
     },
     {
+      "name": "Workflow.Witnesses.ReviewHold.rejection_holds_passed_input",
+      "module": "Cores.Workflow.Witnesses.ReviewHold",
+      "test": "TestLean_Witnesses_ReviewHold_rejection_holds_passed_input"
+    },
+    {
+      "name": "Workflow.Witnesses.ReviewHold.rejection_returns_without_verifier",
+      "module": "Cores.Workflow.Witnesses.ReviewHold",
+      "test": "TestLean_Witnesses_ReviewHold_rejection_returns_without_verifier"
+    },
+    {
+      "name": "Workflow.Witnesses.ReviewHold.held_reviewer_does_not_decide",
+      "module": "Cores.Workflow.Witnesses.ReviewHold",
+      "test": "TestLean_Witnesses_ReviewHold_held_reviewer_does_not_decide"
+    },
+    {
+      "name": "Workflow.Witnesses.ReviewHold.held_reviewer_does_not_settle",
+      "module": "Cores.Workflow.Witnesses.ReviewHold",
+      "test": "TestLean_Witnesses_ReviewHold_held_reviewer_does_not_settle"
+    },
+    {
+      "name": "Workflow.Witnesses.ReviewHold.unheld_reviewer_settles",
+      "module": "Cores.Workflow.Witnesses.ReviewHold",
+      "test": "TestLean_Witnesses_ReviewHold_unheld_reviewer_settles"
+    },
+    {
       "name": "Workflow.DoneOnly.attested_of_taskAttested",
       "module": "Cores.Workflow.DoneOnly",
       "test": "TestLean_DoneOnly_attested_of_taskAttested"

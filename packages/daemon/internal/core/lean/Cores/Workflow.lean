@@ -67,6 +67,7 @@ import Cores.Workflow.Witnesses.NoFailedInputs
 import Cores.Workflow.Faults.EmptyFailedStays
 import Cores.Workflow.RevokeRules
 import Cores.Workflow.Witnesses.RevokeInputs
+import Cores.Workflow.Witnesses.ReviewHold
 import Cores.Workflow.Faults.RevokeLoop
 import Cores.Workflow.Faults.RevokeOnMain
 import Cores.Workflow.MergedRejectionRules

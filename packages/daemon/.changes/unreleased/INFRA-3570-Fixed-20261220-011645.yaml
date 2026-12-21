@@ -11,9 +11,9 @@ body: |-
   with `waitsFor.task` naming the merging task, and the issue stands in verifying while the task
   waits, so its close or its next change ends the wait. The first settle after the verifying ends
   gives a passed task no wait and any other its attestation wait, a task held for its claim
-  included, and rejoins or returns it where it still would. A reviewer's request for changes holds
-  its failed inputs the same way, and a person's restart of a stopped task no longer ends the
-  verifying of the change already merged.
+  included, and rejoins or returns it where it still would. A GitHub request for changes holds
+  its failed inputs the same way. A review does not decide a round for a task that waits for
+  verification. Restarting a stopped task does not end verification of the change already merged.
 time: 2026-12-20T01:16:45Z
 custom:
   Issue: INFRA-3570

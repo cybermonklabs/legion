@@ -654,6 +654,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.OwnHeadRead",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
+        "Cores.Workflow.Witnesses.ReviewHold",
         "Cores.Workflow.Witnesses.RevokeInputs",
         "Cores.Workflow.Witnesses.SettleAgain",
         "Cores.Workflow.Witnesses.StationaryMove",
@@ -1710,6 +1711,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.ReturnSettle": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Witnesses.ReviewHold": [
+        "Cores.Workflow.ReviewHandler",
     ],
     "Cores.Workflow.Witnesses.RevokeInputs": [
         "Cores.Workflow.RevokeRules",

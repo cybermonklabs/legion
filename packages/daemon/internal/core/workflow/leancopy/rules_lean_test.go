@@ -486,6 +486,33 @@ func TestLean_Witnesses_RevokeInputs_done_again_through_finishAttested(t *testin
 	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested")
 }
 
+var witnessesReviewHold = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReviewHold",
+	"Workflow.Witnesses.ReviewHold.rejection_holds_passed_input",
+	"Workflow.Witnesses.ReviewHold.rejection_returns_without_verifier",
+	"Workflow.Witnesses.ReviewHold.held_reviewer_does_not_decide",
+	"Workflow.Witnesses.ReviewHold.held_reviewer_does_not_settle",
+	"Workflow.Witnesses.ReviewHold.unheld_reviewer_settles")
+
+func TestLean_Witnesses_ReviewHold_rejection_holds_passed_input(t *testing.T) {
+	witnessesReviewHold.Check(t, "Workflow.Witnesses.ReviewHold.rejection_holds_passed_input")
+}
+
+func TestLean_Witnesses_ReviewHold_rejection_returns_without_verifier(t *testing.T) {
+	witnessesReviewHold.Check(t, "Workflow.Witnesses.ReviewHold.rejection_returns_without_verifier")
+}
+
+func TestLean_Witnesses_ReviewHold_held_reviewer_does_not_decide(t *testing.T) {
+	witnessesReviewHold.Check(t, "Workflow.Witnesses.ReviewHold.held_reviewer_does_not_decide")
+}
+
+func TestLean_Witnesses_ReviewHold_held_reviewer_does_not_settle(t *testing.T) {
+	witnessesReviewHold.Check(t, "Workflow.Witnesses.ReviewHold.held_reviewer_does_not_settle")
+}
+
+func TestLean_Witnesses_ReviewHold_unheld_reviewer_settles(t *testing.T) {
+	witnessesReviewHold.Check(t, "Workflow.Witnesses.ReviewHold.unheld_reviewer_settles")
+}
+
 var faultsRevokeLoop = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RevokeLoop",
 	"Workflow.Faults.RevokeLoop.loop_differs",
 	"Workflow.Faults.RevokeLoop.refutes",

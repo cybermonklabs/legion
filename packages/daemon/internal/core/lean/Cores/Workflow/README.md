@@ -130,6 +130,10 @@ on the engine's copy of `review.go` ([ReviewHandler.lean](ReviewHandler.lean)); 
 proved (`Writes.ledger_reviewHandler`, `Holds.reviewHandler_unheld`, `reviewHandler_passReadHead`, and their
 `roundSettle` twins), and a rejection of a task whose own pull request merged returns nothing and tells its reviewer
 once, as the core's rejection does (`handler_cases`, case 9).
+A rejection while another task verifies records `WaitVerifying` on the passed inputs it would otherwise return and on their
+attester. The handler and the round settle leave a task already waiting for verification out of the round.
+These paths are engine writes, not core events, so the workflow step comparison does not exercise them. The
+[review-hold witnesses](Witnesses/ReviewHold.lean) check both handlers and the ordinary return when nothing verifies.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.
