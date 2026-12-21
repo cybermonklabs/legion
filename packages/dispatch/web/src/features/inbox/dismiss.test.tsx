@@ -400,7 +400,7 @@ test("below the split width `o` on a focused thread row goes to the thread's own
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
     const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c9"]') as HTMLElement;
-    const expected = new URL(replyRow("c9").ref, window.location.href).href;
+    const expected = replyRow("c9").ref;
     row.focus();
     await user.keyboard("o");
     expect(assign).toHaveBeenCalledWith(expected);

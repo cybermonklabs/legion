@@ -172,7 +172,7 @@ export function PriorityAndUrgency({
         )}
       </span>
       <span
-        className={`flex w-16 shrink-0 text-xs whitespace-nowrap ${urgency === "blocking" ? "text-dot-danger" : textMutedOnSurfaceMuted}`}
+        className={`flex w-16 shrink-0 text-xs whitespace-nowrap ${urgency === "blocking" ? "text-danger" : textMutedOnSurfaceMuted}`}
         data-inbox-urgency-column=""
       >
         {urgency === null ? null : <UrgencyWord data-inbox-urgency={urgency} urgency={urgency} />}
