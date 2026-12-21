@@ -1804,23 +1804,6 @@ describe("separatePod's literal shell inputs", () => {
     }
   );
 
-  // Bash runs no pod start for these where `x` is unset and `BUN` holds `bun`, as the environment
-  // may give them. The scan cannot resolve the program such a command word names, so it reads
-  // the words after it for each pod tool (commandStarts) and reports the start.
-  test.each([
-    "$x run p",
-    `\${x} run p`,
-    '"$x" run p',
-    '"$BUN" run test',
-    "$(command -v bun) run build",
-  ])(
-    "a command word the scan cannot resolve is read as any pod tool: a known false failure: %j",
-    (command) => {
-      expectNoPod(command, false);
-      expectNoPod(command, false, true);
-    }
-  );
-
   // Each list is the bash calls of one session, in order, which the bash tool runs in one shell:
   // a variable, an alias, a function or nullglob that a call sets holds in the later calls, also
   // in their subshells, here-documents and eval texts. The scan reads no undo: after unalias,

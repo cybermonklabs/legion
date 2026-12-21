@@ -37,7 +37,7 @@ import {
   WRITTEN_ASK_GLUE,
   writtenAskGlue,
 } from "./dispatch-blocks-glue";
-import { parserCheckoutKey, repositoryParser } from "./dispatch-fixtures";
+import { checkoutParser, parserCheckoutKey, repositoryParser } from "./dispatch-fixtures";
 import { REPOSITORY_BUILD } from "./served-checkout";
 import { PARSER_BUILD, rowWithLimit, VCS_COMMAND } from "./test-limit";
 
@@ -160,6 +160,24 @@ test(
     ]);
   }, PARSER_BUILD)
 );
+
+// Catches: the test's own build of the tests' parser (repositoryParser where the run names no
+// build) made from another module than this repository's packages/envoy, or at or named as another
+// commit than this repository's HEAD, so it answers as another commit's parser. The build stands
+// in for go's: it notes the module and the commit it is handed, and writes a program that names
+// that commit, the glues' forms and the declarations, as `dispatch-blocks built` does, which the
+// kept build opens. The control on the real build is the row above, where the test builds it.
+test("the checkout's own build of the tests' parser is of packages/envoy at this repository's commit, and names it", () => {
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
+  const asked: [string, string][] = [];
+  const parser = checkoutParser(fresh(), (module, commit, binary) => {
+    asked.push([module, commit]);
+    const names = { commit, glue: built.glue, docsGlue: built.docsGlue, declares: built.declares };
+    writeFileSync(binary, `#!/bin/sh\necho '${JSON.stringify(names)}'\n`, { mode: 0o755 });
+  });
+  expect(asked).toEqual([[ENVOY_MODULE, head.stdout.toString().trim()]]);
+  expect(parser.commit).toBe(head.stdout.toString().trim());
+});
 
 /** The functions of Dispatch's docs package that the docs glue's form with renderings calls, the
  *  form for a module whose docs package declares them. */
