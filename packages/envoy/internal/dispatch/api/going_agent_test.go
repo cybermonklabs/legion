@@ -837,7 +837,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := client.Step(ctx, agentwire.StepRequest{Run: run, LeaseToken: token, Step: 1,
-		Kind: agentwire.StepTool, Body: body}); err != nil {
+		Kind: agentwire.StepTool, Body: body, Note: "read_roster {}: " + original}); err != nil {
 		t.Fatal(err)
 	}
 	block := func() (agentwire.CallAnswer, error) {
@@ -976,9 +976,6 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := db.Pool.Exec(ctx, `update going_run_steps set note = 'Read the roster' where run_id = $1 and step = 1`, run); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, run); err != nil {
 			t.Fatal(err)
 		}
@@ -986,14 +983,16 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		if err != nil || claim.Run == nil || claim.Run.ID != run || len(claim.Run.History) != 2+agentwire.WholeTurns {
 			t.Fatalf("claim with note-only roster = %+v %v; want the same run and projected history", claim, err)
 		}
-		if old := claim.Run.History[0]; old.Note != "Read the roster" || len(old.Body) != 0 {
-			t.Fatalf("old roster must return only its note: %+v", old)
+		old := claim.Run.History[0]
+		if strings.Contains(old.Note, issue) || old.Note != "Read the roster" || len(old.Body) != 0 {
+			t.Fatalf("old roster must return only a fixed note, without the now-private claim %q: %+v", issue, old)
 		}
 	})
 }
 
 func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 	cutNote := fmt.Sprintf("\n[The server cut this answer at %d bytes: what it holds past them is not here.]", agentwire.CallBodyLimit)
+	const privateNote = "read_roster {}: private empty-cut note fixture"
 	for _, tc := range []struct {
 		name, result string
 		safe         bool
@@ -1022,7 +1021,7 @@ func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := client.Step(ctx, agentwire.StepRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Step: 1,
-				Kind: agentwire.StepTool, Body: body}); err != nil {
+				Kind: agentwire.StepTool, Body: body, Note: privateNote}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, run); err != nil {
@@ -1033,6 +1032,9 @@ func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 			if tc.safe {
 				if err != nil || claim.Run == nil || claim.Run.ID != run || len(claim.Run.History) != 1 {
 					t.Fatalf("an empty cut returned no private evidence and must not end the run: %+v %v", claim, err)
+				}
+				if note := claim.Run.History[0].Note; note != "Read the roster" {
+					t.Fatalf("empty-cut roster must return a fixed note, not the saved note: %q", note)
 				}
 				return
 			}
