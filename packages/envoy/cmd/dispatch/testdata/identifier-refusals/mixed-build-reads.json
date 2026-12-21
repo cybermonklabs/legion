@@ -1,5 +1,5 @@
 {
- "base_commit": "4c94a66486db6693e02358c65354c8eed9e474b2",
+ "base_commit": "46f7d1e5ec490307be460215c95af89db864fc04",
  "sites": [
   {
    "table": "agent_read_tokens",
@@ -593,7 +593,7 @@
   },
   {
    "table": "artifact_deletions",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -601,7 +601,7 @@
   },
   {
    "table": "artifact_deletions",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -1621,7 +1621,7 @@
   },
   {
    "table": "artifact_versions",
-   "pos": "internal/dispatch/api/server.go:3246",
+   "pos": "internal/dispatch/api/server.go:3257",
    "rule": "keyed",
    "keys": [
     "artifact_id",
@@ -3286,7 +3286,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "id",
@@ -3300,7 +3300,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "id"
@@ -3308,7 +3308,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "id",
@@ -3322,7 +3322,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "id"
@@ -3352,7 +3352,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search_bm25.go:950",
+   "pos": "internal/dispatch/api/search_bm25.go:949",
    "rule": "keyed",
    "keys": [
     "id",
@@ -3366,7 +3366,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search_bm25.go:950",
+   "pos": "internal/dispatch/api/search_bm25.go:949",
    "rule": "keyed",
    "keys": [
     "project_key"
@@ -3379,7 +3379,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search_bm25.go:961",
+   "pos": "internal/dispatch/api/search_bm25.go:960",
    "rule": "keyed",
    "keys": [
     "id"
@@ -3387,7 +3387,7 @@
   },
   {
    "table": "artifacts",
-   "pos": "internal/dispatch/api/search_bm25.go:975",
+   "pos": "internal/dispatch/api/search_bm25.go:974",
    "rule": "keyed",
    "keys": [
     "id"
@@ -5624,7 +5624,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "id"
@@ -5632,7 +5632,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "id"
@@ -5653,7 +5653,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/api/search_bm25.go:975",
+   "pos": "internal/dispatch/api/search_bm25.go:974",
    "rule": "keyed",
    "keys": [
     "id"
@@ -5661,7 +5661,7 @@
   },
   {
    "table": "asks",
-   "pos": "internal/dispatch/api/search_bm25.go:975",
+   "pos": "internal/dispatch/api/search_bm25.go:974",
    "rule": "whole"
   },
   {
@@ -7926,7 +7926,7 @@
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "id"
@@ -7934,7 +7934,7 @@
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "id"
@@ -7955,7 +7955,7 @@
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/api/search_bm25.go:961",
+   "pos": "internal/dispatch/api/search_bm25.go:960",
    "rule": "keyed",
    "keys": [
     "id"
@@ -7963,7 +7963,7 @@
   },
   {
    "table": "comments",
-   "pos": "internal/dispatch/api/search_bm25.go:961",
+   "pos": "internal/dispatch/api/search_bm25.go:960",
    "rule": "whole"
   },
   {
@@ -10575,7 +10575,7 @@
   },
   {
    "table": "document_blocks",
-   "pos": "internal/dispatch/api/search_bm25.go:975",
+   "pos": "internal/dispatch/api/search_bm25.go:974",
    "rule": "keyed",
    "keys": [
     "artifact_id",
@@ -11083,7 +11083,7 @@
   },
   {
    "table": "document_search",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -11091,7 +11091,7 @@
   },
   {
    "table": "document_search",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "artifact_id"
@@ -16820,7 +16820,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "key",
@@ -16829,7 +16829,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "key"
@@ -16837,7 +16837,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "key",
@@ -16846,7 +16846,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "key"
@@ -16888,7 +16888,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:934",
+   "pos": "internal/dispatch/api/search_bm25.go:933",
    "rule": "keyed",
    "keys": [
     "key"
@@ -16896,7 +16896,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:934",
+   "pos": "internal/dispatch/api/search_bm25.go:933",
    "rule": "keyed",
    "keys": [
     "project_key"
@@ -16904,12 +16904,12 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:934",
+   "pos": "internal/dispatch/api/search_bm25.go:933",
    "rule": "whole"
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:950",
+   "pos": "internal/dispatch/api/search_bm25.go:949",
    "rule": "keyed",
    "keys": [
     "key"
@@ -16917,7 +16917,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:961",
+   "pos": "internal/dispatch/api/search_bm25.go:960",
    "rule": "keyed",
    "keys": [
     "key"
@@ -16925,7 +16925,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:975",
+   "pos": "internal/dispatch/api/search_bm25.go:974",
    "rule": "keyed",
    "keys": [
     "key"
@@ -16933,7 +16933,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_bm25.go:987",
+   "pos": "internal/dispatch/api/search_bm25.go:986",
    "rule": "keyed",
    "keys": [
     "key"
@@ -16941,7 +16941,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/search_request.go:298",
+   "pos": "internal/dispatch/api/search_request.go:309",
    "rule": "keyed",
    "keys": [
     "number"
@@ -16949,7 +16949,7 @@
   },
   {
    "table": "issues",
-   "pos": "internal/dispatch/api/server.go:3167",
+   "pos": "internal/dispatch/api/server.go:3178",
    "rule": "keyed",
    "keys": [
     "key"
@@ -19391,7 +19391,7 @@
   },
   {
    "table": "messages",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "id",
@@ -19400,16 +19400,7 @@
   },
   {
    "table": "messages",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
-   "rule": "keyed",
-   "keys": [
-    "id",
-    "issue_key"
-   ]
-  },
-  {
-   "table": "messages",
-   "pos": "internal/dispatch/api/search_bm25.go:166",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "id",
@@ -19421,12 +19412,21 @@
    "pos": "internal/dispatch/api/search_bm25.go:166",
    "rule": "keyed",
    "keys": [
+    "id",
     "issue_key"
    ]
   },
   {
    "table": "messages",
-   "pos": "internal/dispatch/api/search_bm25.go:987",
+   "pos": "internal/dispatch/api/search_bm25.go:166",
+   "rule": "keyed",
+   "keys": [
+    "issue_key"
+   ]
+  },
+  {
+   "table": "messages",
+   "pos": "internal/dispatch/api/search_bm25.go:986",
    "rule": "keyed",
    "keys": [
     "id",
@@ -19435,7 +19435,7 @@
   },
   {
    "table": "messages",
-   "pos": "internal/dispatch/api/search_bm25.go:987",
+   "pos": "internal/dispatch/api/search_bm25.go:986",
    "rule": "keyed",
    "keys": [
     "issue_key"
@@ -21011,7 +21011,7 @@
   },
   {
    "table": "projects",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "key"
@@ -21019,7 +21019,7 @@
   },
   {
    "table": "projects",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "key"
@@ -21035,7 +21035,7 @@
   },
   {
    "table": "projects",
-   "pos": "internal/dispatch/api/search_bm25.go:950",
+   "pos": "internal/dispatch/api/search_bm25.go:949",
    "rule": "keyed",
    "keys": [
     "key"
@@ -21043,7 +21043,7 @@
   },
   {
    "table": "projects",
-   "pos": "internal/dispatch/api/search_bm25.go:961",
+   "pos": "internal/dispatch/api/search_bm25.go:960",
    "rule": "keyed",
    "keys": [
     "key"
@@ -21051,7 +21051,7 @@
   },
   {
    "table": "projects",
-   "pos": "internal/dispatch/api/search_bm25.go:975",
+   "pos": "internal/dispatch/api/search_bm25.go:974",
    "rule": "keyed",
    "keys": [
     "key"
@@ -22552,7 +22552,7 @@
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:1077",
+   "pos": "internal/dispatch/api/search_bm25.go:1076",
    "rule": "keyed",
    "keys": [
     "id",
@@ -22561,7 +22561,7 @@
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:1082",
+   "pos": "internal/dispatch/api/search_bm25.go:1081",
    "rule": "keyed",
    "keys": [
     "id",
@@ -22570,12 +22570,12 @@
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:1084",
+   "pos": "internal/dispatch/api/search_bm25.go:1083",
    "rule": "whole-unclassified"
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "keyed",
    "keys": [
     "kind"
@@ -22583,47 +22583,47 @@
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:1116",
+   "pos": "internal/dispatch/api/search_bm25.go:1115",
    "rule": "whole"
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:1214",
+   "pos": "internal/dispatch/api/search_bm25.go:1213",
    "rule": "whole-unclassified"
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:539",
+   "pos": "internal/dispatch/api/search_bm25.go:538",
    "rule": "whole-unclassified"
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:600",
+   "pos": "internal/dispatch/api/search_bm25.go:599",
    "rule": "whole-unclassified"
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:757",
+   "pos": "internal/dispatch/api/search_bm25.go:756",
    "rule": "whole"
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:785",
+   "pos": "internal/dispatch/api/search_bm25.go:784",
    "rule": "whole-unclassified"
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:823",
+   "pos": "internal/dispatch/api/search_bm25.go:822",
    "rule": "whole-unclassified"
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:880",
+   "pos": "internal/dispatch/api/search_bm25.go:879",
    "rule": "whole-unclassified"
   },
   {
    "table": "search_items",
-   "pos": "internal/dispatch/api/search_bm25.go:900",
+   "pos": "internal/dispatch/api/search_bm25.go:899",
    "rule": "whole-unclassified"
   },
   {
