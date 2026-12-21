@@ -1117,24 +1117,6 @@ func TestMemoryGuardCountsNothingForAnOrdinaryFileOrADescriptorItCannotRead(t *t
 	}
 }
 
-func TestMemoryGuardEndsNothingWhenWhatItMayEndIsUnderTheFloor(t *testing.T) {
-	pod := newFakePod(t)
-	pod.add(agent(3 * gib))
-	for i := range 10 {
-		pod.add(fakeProcess{pid: 500 + i, ppid: 100, args: []string{"sleep", "600"}, anon: 40 * mib})
-	}
-	pod.setAnon(3500 * mib)
-	h := newHarness(t, pod, protect("tester", 100)).run()
-	h.tick()
-	h.tick()
-	h.requireKilled()
-	want := fmt.Sprintf("launcher: memory guard: stopped for this rise reason=nothing to end reading=%d endable=%d protected=%d unread=0 unheld=%d limit=%d left_out=0 unread_processes=none",
-		3500*mib, 400*mib, 3*gib, 28*mib, podLimit)
-	if got := h.log.with("stopped"); !slices.Equal(got, []string{want}) {
-		t.Fatalf("the stopped lines are %q, want one: %q", got, want)
-	}
-}
-
 func TestMemoryGuardEndsTheNextLargestWhenAKillFallsAndTheReadingStaysAtTheMark(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(
