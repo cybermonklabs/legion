@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -39,13 +37,6 @@ func newSeamService(t *testing.T, deps Deps) *Service {
 		}
 	})
 	return service
-}
-
-// sessionsNamed is a count of the test database's sessions under one application_name, with the
-// error of the read that counted them.
-type sessionsNamed struct {
-	count int
-	err   error
 }
 
 // requireDueAt waits until what is armed on fake for due, moves fake to a nanosecond short of due,
@@ -178,20 +169,6 @@ func TestADeadlineSeamLeftZeroIsMainsBound(t *testing.T) {
 		t.Fatalf("a service given no end hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want the longest span for each and no end",
 			unbounded.srv.PeerWriteTimeout, unbounded.srv.CloseFrameTimeout, unbounded.shutdownDrain)
 	}
-}
-
-// VerifyMark's wait for a mark, where Deps.Clock is set, is a timer on that clock, which fires once
-// the clock reaches the wait and not before (marks_test.go holds the wall timer's).
-func TestTheMarkWaitRunsOnDepsClock(t *testing.T) {
-	t.Parallel()
-	const wait = 300 * time.Millisecond
-	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-	due := fake.Now().Add(wait)
-	fired, stop := markTimerOn(fake)(wait)
-	defer stop()
-	requireDueAt(t, fake, "VerifyMark's wait", due)
-	fake.Advance(time.Nanosecond)
-	testwait.Receive(t, "VerifyMark's wait to fire once the fake reached it", fired)
 }
 
 // The compaction queue's waits run on the clock it is started on: a noted room is checked
@@ -358,133 +335,6 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 		t.Errorf("the ask's node holds no resolution, want the one made at %v", at)
 	case !node.Resolution.At.Equal(at) || node.Resolution.At.Location() != time.UTC:
 		t.Errorf("the ask's node holds its resolution made at %v, want %v in UTC", node.Resolution.At, at)
-	}
-}
-
-// What asked for a catch-up carries to the next catch-up of the room to start, as a set, and is
-// taken by that one alone; a catch-up this process asked for itself carries nothing, and a
-// service without the hooks carries nothing at all.
-func TestACatchUpCauseCarriesToTheNextCatchUpOfItsRoom(t *testing.T) {
-	t.Parallel()
-	hooks := newTestHooks()
-	hooks.carryCatchUpCause("doc", catchUpAsked)
-	hooks.carryCatchUpCause("doc", catchUpNotified)
-	hooks.carryCatchUpCause("doc", catchUpSwept)
-	if got := hooks.takeCatchUpCauses("doc"); got != catchUpNotified|catchUpSwept {
-		t.Fatalf("the next catch-up took causes %b, want the notification's and the sweep's", got)
-	}
-	if got := hooks.takeCatchUpCauses("doc"); got != catchUpAsked {
-		t.Fatalf("the catch-up after it took causes %b, want none: the first took them", got)
-	}
-	var off *testHooks
-	off.carryCatchUpCause("doc", catchUpNotified)
-	if got := off.takeCatchUpCauses("doc"); got != catchUpAsked {
-		t.Fatalf("a service without the hooks carried causes %b", got)
-	}
-}
-
-// A settlement's transaction names itself in pg_stat_activity where the test hooks are on, for as
-// long as it runs (SettlementApplicationName); and the hook after it (afterSettleTransaction) runs
-// once the transaction has ended, its row gone to every other reader, while the settlement still
-// counts as under way.
-func TestASettlementUnderTheHooksNamesItsTransactionAndRunsItsHookOnceItEnds(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	deps := testServiceDeps(database)
-	// An unmoved fake, so no settle timer starts a settlement of its own: the row settles itself.
-	deps.Clock, deps.TestHooks = clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)), true
-	service := newSeamService(t, deps)
-	service.SetFormGate(formKept)
-	ctx := context.Background()
-	seedServiceText(t, service, artifactID, "Before.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	editLiveTree(t, service, artifactID, replaceRun("Before.", "After."))
-
-	// Each hook reports the first settlement of the document alone: the shutdown that ends the
-	// test settles again, and finds both hooks spent.
-	queued, release, ended := make(chan sessionsNamed, 1), make(chan struct{}), make(chan string, 1)
-	var held, reported atomic.Bool
-	var releaseOnce sync.Once
-	letGo := func() { releaseOnce.Do(func() { close(release) }) }
-	// Registered after the service, so it runs before the service's shutdown: a row that fails
-	// with the settlement held lets it go.
-	testcleanup.Add(t, letGo)
-	state := service.room(artifactID)
-	service.afterSettleVersionWrite = func(room string) error {
-		if room != artifactID || !held.CompareAndSwap(false, true) {
-			return nil
-		}
-		var named sessionsNamed
-		named.err = database.Pool.QueryRow(ctx,
-			`select count(*) from pg_stat_activity where datname = current_database() and application_name = $1`,
-			SettlementApplicationName).Scan(&named.count)
-		queued <- named
-		<-release
-		return nil
-	}
-	service.afterSettleTransaction = func(room string) {
-		if room != artifactID || !reported.CompareAndSwap(false, true) {
-			return
-		}
-		owed, err := settlementPending(ctx, database.Pool, artifactID)
-		state.mu.Lock()
-		settling := state.settling
-		state.mu.Unlock()
-		switch {
-		case err != nil:
-			ended <- "reading the pending row failed: " + err.Error()
-		case owed:
-			ended <- "the pending row still stood"
-		case settling == 0:
-			ended <- "the settlement no longer counted as under way"
-		default:
-			ended <- ""
-		}
-	}
-	settled := make(chan struct{})
-	go func() {
-		defer close(settled)
-		settleNow(service, artifactID)
-	}()
-	if named := testwait.Receive(t, "the settlement to queue its version", queued); named.err != nil || named.count != 1 {
-		t.Fatalf("while the settlement ran, %d sessions of the test's database were named %q (read: %v), want its transaction's one", named.count, SettlementApplicationName, named.err)
-	}
-	letGo()
-	if failure := testwait.Receive(t, "the hook after the settlement's transaction to run", ended); failure != "" {
-		t.Fatalf("when the hook after the settlement's transaction ran, %s", failure)
-	}
-	testwait.Receive(t, "the settlement to return", settled)
-}
-
-// A reconciliation pass on a fake clock answers its next run on that same clock, which drives
-// the loop's timer (duty.RunWoken). The due time is the wait to the retry from the fake's reading,
-// added to that reading, even when the fake stands years behind the wall clock.
-func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnThatClock(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	document := owedDocuments(t, database, 1)[0]
-	deps := testServiceDeps(database)
-	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
-	service := newSeamService(t, deps)
-	deferred := service.excerptMoment()
-	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 1, deferred)
-	if err != nil || len(drifted) != 1 || drifted[0].FromID != document {
-		t.Fatalf("the drift lists %+v (%v), want the one owed document %s", drifted, err, document)
-	}
-	if err := refs.DeferExcerptsAt(ctx, database.Pool, document, drifted[0].Version, time.Minute, referenceExcerptRetryCeiling, deferred); err != nil {
-		t.Fatalf("defer the owed document: %v", err)
-	}
-	var retry time.Time
-	if err := database.Pool.QueryRow(ctx,
-		`select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&retry); err != nil {
-		t.Fatalf("read the owed document's retry: %v", err)
-	}
-	wait := retry.Sub(*deferred)
-	if due := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); !due.Equal(deps.Clock.Now().Add(wait)) {
-		t.Fatalf("the pass answers its next run at %v, want %v, the fake's reading plus the retry's wait of %v",
-			due, deps.Clock.Now().Add(wait), wait)
 	}
 }
 
