@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # render.sh: print the Job manifest with pod.sh and the shared browser runtime script in its
-# arguments. browser-job.sh sets every variable below; each value is held to the shape the
-# manifest takes, so no value can end a YAML scalar early.
+# arguments. browser-job.sh sets every variable below; each value render.sh substitutes is held
+# to the shape the manifest takes, so no value can end a YAML scalar early.
 #   BJ_IMAGE, BJ_OPTIONS        ci.yaml's &browser-image and &browser-options at the commit
 #   BJ_NAMESPACE, BJ_LABEL_DOMAIN, BJ_CLASS, BJ_RUNTIME_CLASS, BJ_BUCKET   the catalog's values;
 #                               an empty BJ_RUNTIME_CLASS leaves runtimeClassName out (no sandbox)
@@ -11,8 +11,10 @@
 #   BJ_PATCH, BJ_SELECT, BJ_CACHE_SAVE            0 or 1
 #   BJ_CACHE, BJ_CACHE_OBJECT, BJ_PATCH_OBJECT, BJ_OUT_OBJECT   names, each empty where unused
 #   BJ_RUN                      the run's name, the Job's browser-job-run label
-#   BJ_RUNTIME_INPUTS_SCRIPT    path to the launcher's copy of the shared runtime script
-# Exit 0 with the manifest on stdout, 2 naming the first value of another shape.
+#   BJ_RUNTIME_INPUTS_SCRIPT    path to the launcher's copy of the shared runtime script; its text
+#                               goes into the args, indented as pod.sh's is
+# Exit 0 with the manifest on stdout, 2 naming the first value of another shape or an unreadable
+# BJ_RUNTIME_INPUTS_SCRIPT.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
