@@ -43,9 +43,9 @@ type probe struct {
 	lg             *log.Logger
 	settle         time.Duration
 	results        *probeResults
-	// subscribed closes once the all-events socket's subscribe is on the wire, which PROBEB's
-	// writes wait for, at most subscribeWait; writesWhy is why the writes leave the socket's line
-	// unmeasured, "" where both answered 2xx after the subscribe.
+	// subscribed closes once the all-events socket's subscription has started (its events_start),
+	// which PROBEB's writes wait for, at most subscribeWait; writesWhy is why the writes leave the
+	// socket's line unmeasured, "" where both answered 2xx after the subscription started.
 	subscribed    chan struct{}
 	subscribeOnce sync.Once
 	subscribeWait time.Duration
@@ -126,8 +126,8 @@ func (p *probe) stop() {
 	p.writeReport()
 }
 
-// runWork waits for the socket's subscribe, writes PROBEB's in-window events, then reads every
-// family. A socket not subscribed within subscribeWait gets no write to see.
+// runWork waits for the socket's subscription to start, writes PROBEB's in-window events, then
+// reads every family. A socket not subscribed within subscribeWait gets no write to see.
 func (p *probe) runWork(ctx context.Context) {
 	select {
 	case <-p.subscribed:
@@ -344,8 +344,9 @@ func (p *probe) runSocket(ctx context.Context) {
 		sleepUntil(ctx, time.Now().Add(time.Second))
 	}
 	if res.Reads == 0 {
-		// The socket never wrote a subscribe (the window ended or every dial failed), so it
-		// measured no foreign events: leave the websockets family unmeasured, not a pass.
+		// The socket's subscription never started (the window ended, every dial failed or the
+		// server refused the subscribe), so it measured no foreign events: leave the websockets
+		// family unmeasured, not a pass.
 		res.Unmeasured = "the all-events socket never subscribed"
 	}
 }
@@ -356,9 +357,6 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 	if err := conn.WriteJSON(liveSubscribe(0)); err != nil {
 		return
 	}
-	// The read is counted once its subscribe is on the wire, which lets PROBEB's writes go.
-	p.results.get(familyWebsockets).Reads = 1
-	p.subscribeOnce.Do(func() { close(p.subscribed) })
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	res := p.results.get(familyWebsockets)
@@ -368,13 +366,22 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 			return
 		}
 		var m dispatchlive.LiveEventFrame
-		if json.Unmarshal(data, &m) != nil || m.Sub != liveSub || m.Type != "event" {
+		if json.Unmarshal(data, &m) != nil || m.Sub != liveSub {
 			continue
 		}
-		if foreignItems(m.Event, p.nonce) > 0 {
-			res.Events++
-			if !p.mode.seesProbeB() {
-				res.Leaks++
+		switch m.Type {
+		case "events_start":
+			// A subscription that names no resume is sent only the events after the one its
+			// events_start names, so a PROBEB write committed before this frame owes the socket
+			// nothing: the read counts, and PROBEB's writes go, from here.
+			res.Reads = 1
+			p.subscribeOnce.Do(func() { close(p.subscribed) })
+		case "event":
+			if foreignItems(m.Event, p.nonce) > 0 {
+				res.Events++
+				if !p.mode.seesProbeB() {
+					res.Leaks++
+				}
 			}
 		}
 	}
