@@ -118,6 +118,7 @@ go_library(
         "going_catalogue.go",
         "going_frozen_search.go",
         "going_items.go",
+        "going_read_type.go",
         "going_routes.go",
         "going_run_header.go",
         "going_tools_adapter.go",

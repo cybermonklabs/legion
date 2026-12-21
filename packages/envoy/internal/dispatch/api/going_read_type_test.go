@@ -81,8 +81,7 @@ func goingTypeTestActor(t *testing.T, server *server, login string) model.Actor 
 }
 
 func TestReadTypeMatchesTheRegistry(t *testing.T) {
-	// Both registries are process-wide. Run apart from parallel tests and restore the block
-	// schema after the test server shuts down.
+	// Not parallel: pmdoctest.UseBlockSchema and the generated toolspec entry are process-wide.
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	handler, _, _, server := newRegisteredTestServer(t, testServerOptions{})
 	alice := goingTypeTestActor(t, server, "alice")
@@ -201,6 +200,7 @@ func sortedGoingTypeNames(names []string) []string {
 }
 
 func TestReadTypeGrantsNothing(t *testing.T) {
+	t.Parallel()
 	handler, database, deps, server := newRegisteredTestServer(t, testServerOptions{})
 	const title = "X2 private issue title"
 	const text = "X2 private document contents"
@@ -254,6 +254,9 @@ func TestReadTypeGrantsNothing(t *testing.T) {
 	}
 	assertBoundaries()
 	reader := goingTypeReaderForTest(t, server)
+	if answer, err := reader.goingReadType(t.Context(), model.Actor{}, json.RawMessage(`{"type":"issue"}`)); err == nil || len(answer.Body) != 0 {
+		t.Fatalf("read_type returned a schema without a resolved person: status=%d body=%s err=%v", answer.Status, answer.Body, err)
+	}
 	for _, kind := range []string{"issue", "document"} {
 		owner, _ := readGoingTypeForTest(t, reader, alice, kind)
 		restricted, body := readGoingTypeForTest(t, reader, bob, kind)
