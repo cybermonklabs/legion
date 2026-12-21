@@ -63,12 +63,10 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 			})
 
 			before := tasksOf(t, pool, engine, key)["b"]
+			// Each sweep runs as the entry sweep's fact runs it (factTx): the expiry hands the core its
+			// event in the fact's transaction (corerun.Runner.ApplyIn), which needs its commit scope.
 			for range 2 {
-				if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-					return engine.expireDeferredReviews(t.Context(), tx)
-				}); err != nil {
-					t.Fatalf("expireDeferredReviews: %v", err)
-				}
+				factTx(t, pool, engine, engine.expireDeferredReviews)
 			}
 			if deferredReviewDue(t, pool, engine.store, engine.cfg.Project, engine.now()) {
 				t.Fatal("the expired wait is still due")
