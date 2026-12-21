@@ -138,10 +138,12 @@ go_test_part(
     ],
 )
 
-# The event store's schema, which //packages/envoy:edited_migrations compares with the base's.
+# The event store's schema, which //packages/envoy:edited_migrations compares with the base's:
+# every file under schema/. pgmigrate.Load refuses a directory in schema/, and the package's
+# //go:embed pattern (schema/*.up.sql) leaves out a file in one, so no other test reads that file.
 # keep
 filegroup(
-    name = "files_schema_any",
-    srcs = glob(["schema/*"]),
+    name = "files_schema_all",
+    srcs = glob(["schema/**"]),
     visibility = ["//packages/envoy:__pkg__"],
 )
