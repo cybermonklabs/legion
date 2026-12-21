@@ -5247,12 +5247,11 @@ INFRA-7548's; `cost`, `negative-control` and `copy` are timed (a CPU request equ
 16 with `theorem.dev/cpu-qos: "guaranteed"`, no `runtimeClassName`, 32 GiB, an 8-hour deadline for
 `cost`, a 5-hour one for `negative-control` and a 4-hour one for `copy`), and `tests` runs on Spot
 under gVisor.
-`cost` and `negative-control` run on `build-nosandbox` with their scratch on a 200Gi emptyDir of
-the node's local SSD, and PostgreSQL's data directory and WAL on a 200Gi `build-scratch` claim
-mounted at `/pgdata`: network-attached SSD, Hyperdisk Balanced on the C4D machines whose local-SSD
-shapes the 550Gi request of ephemeral storage asks for, since a first page extends
-`issue_continuation_keys` and flushes the WAL inside its key statement, so the disk's sync time is
-the page's own cost, and the builds namespace admits no claim of `pd-ssd`'s class; through
+`cost` and `negative-control` run on `build-nosandbox-c4d`, C4D first, with PostgreSQL's data
+directory and WAL on a 200Gi `build-scratch` claim mounted at `/pgdata`: network-attached SSD,
+Hyperdisk Balanced on C4D, since a first page extends `issue_continuation_keys` and flushes the WAL
+inside its key statement, so the disk's sync time is the page's own cost, and the builds namespace
+admits no claim of `pd-ssd`'s class; through
 `loadgen continuation-cost` they read `pg_stat_io`'s WAL rows every 15 s into `wal-io.tsv`
 (`stack.sh` turns `track_wal_io_timing` on). `copy` runs on the on-demand class. Each number's
 source is in

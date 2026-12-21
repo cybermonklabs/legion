@@ -114,10 +114,10 @@ spec:
       activeDeadlineSeconds: ${CONTINUATION_DEADLINE}   # equal to the Job's
       terminationGracePeriodSeconds: 30
       nodeSelector:
-        # The mode's (the render's table): build-nosandbox, on demand and without gVisor, whose
-        # machines with local SSD come first, for cost and negative-control, whose scratch the
-        # render puts on that SSD and whose data directory on a build-scratch claim; the on-demand
-        # class default for copy; each cannot resume and one
+        # The mode's (the render's table): build-nosandbox-c4d, on demand and without gVisor, C4D
+        # first, for cost and negative-control, whose data directory the render puts on a
+        # build-scratch claim of its own; the on-demand class default for copy; each cannot resume
+        # and one
         # rerun from scratch would cost the whole run. The Spot class spot for tests
         # (references/sizing.md, "Which class").
         cloud.google.com/compute-class: ${CONTINUATION_CLASS}
@@ -130,15 +130,13 @@ spec:
                 storageClassName: build-scratch
                 resources:
                   requests:
-                    # [placeholder] tests and copy alone use this claim: tests holds two test
-                    # binaries and the Job's own Postgres, copy the builds and no corpus. The render
-                    # puts the scratch of cost and negative-control on a 200Gi emptyDir of the
-                    # node's local SSD in its place, for Go's build and module caches (about 6 GB),
-                    # the trees and the logs, and their data directory on a 200Gi build-scratch
-                    # claim of its own, for the corpus of 178,440 issues held twice (the template
-                    # dispatch_seed and the run's clone, about 5 GB each) and the continuation
-                    # tables at their peak and their WAL. 60Gi holds tests or copy with a wide
-                    # margin.
+                    # [placeholder] tests holds two test binaries and the Job's own Postgres, copy
+                    # the builds and no corpus, and cost and negative-control Go's build and module
+                    # caches (about 6 GB), the trees and the logs; the render puts their data
+                    # directory on a 200Gi build-scratch claim of its own, for the corpus of 178,440
+                    # issues held twice (the template dispatch_seed and the run's clone, about 5 GB
+                    # each) and the continuation tables at their peak and their WAL. 60Gi holds each
+                    # with a wide margin.
                     storage: 60Gi
       containers:
         - name: continuation
@@ -214,7 +212,6 @@ spec:
             # request = its limit, which the pod template's theorem.dev/cpu-qos label keeps; tests'
             # CPU limit is at least its request + 1, so the CPU-burst policy leaves the request alone.
             # ephemeral-storage: [placeholder] the container's own layer, where the work is on the
-            # claim; the render asks 550Gi for cost and negative-control, whose work is on a 200Gi
-            # emptyDir, more than any build machine without local SSD holds (the render's comment).
+            # claims.
             requests: {cpu: "${CONTINUATION_CPU_REQUEST}", memory: "${CONTINUATION_MEMORY}", ephemeral-storage: 10Gi}
             limits: {cpu: "${CONTINUATION_CPU_LIMIT}", memory: "${CONTINUATION_MEMORY}", ephemeral-storage: 10Gi}

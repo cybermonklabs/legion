@@ -5,9 +5,9 @@
 # which its submitter runs. It is INFRA-7548's issue-list-run.sh made for this run.
 #
 # Modes (the first argument):
-#   cost              c-continuation-cost on the seed, its scratch (the stack's root) on an
-#                     emptyDir of the node's local SSD and PostgreSQL's data directory and WAL on
-#                     the network-attached data volume /pgdata (render, pg_disk).
+#   cost              c-continuation-cost on the seed, its scratch (the stack's root) on the
+#                     build scratch claim and PostgreSQL's data directory and WAL on the
+#                     network-attached data volume /pgdata (render, pg_disk).
 #                     stack.sh setup with LOADTEST_DISPATCH_COMMIT at the head,
 #                     LOADTEST_PG_BINDIR at the image's PostgreSQL 18, and
 #                     LOADTEST_PG_LOCALE=en_US.UTF-8 (libc), start; the data directory's device,
@@ -160,8 +160,7 @@
 #                            Secret, its database's URL, which this script never prints
 #   CONTINUATION_CPUS        the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
 #   CONTINUATION_CPU_REQUESTED, CONTINUATION_MEMORY_BYTES  the CPU request and the memory limit, recorded
-#   CONTINUATION_WORK        default /scratch: the build scratch claim, or for cost and
-#                            negative-control an emptyDir of the node's local SSD (render)
+#   CONTINUATION_WORK        default /scratch: the build scratch claim
 #   CONTINUATION_PG_DISK, CONTINUATION_PG_CLASS  cost and negative-control: the data volume's mount
 #                            point and its storage class, where PostgreSQL's data directory goes
 #                            (render, pg_disk)
@@ -230,19 +229,18 @@ usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' 
 render_mode() {
   case $1 in
     cost | negative-control)
-      # class: build-nosandbox, the on-demand class without gVisor whose machines with local SSD
-      # come first: the run cannot resume, and one rerun from scratch would cost its whole run
-      # (references/sizing.md, "Which class").
+      # class: build-nosandbox-c4d, the on-demand class without gVisor whose machines are C4D
+      # first, the family of the local-SSD runs (levers-9/run9r), with no local SSD: the run cannot
+      # resume, and one rerun from scratch would cost its whole run (references/sizing.md, "Which
+      # class"). build-nosandbox's local-SSD rules can place the pod on C3D.
       # disk: network, PostgreSQL's data directory on network-attached SSD, the disk class
       # production's database writes to. A first page extends issue_continuation_keys and flushes
       # the WAL inside its key statement, so the disk's sync time is the first page's own cost, and
       # a node-local SSD (pg_test_fsync's one 8 kB fdatasync 25 us) would hide it. The builds
       # namespace admits an ephemeral claim of the build-scratch classes alone, so no pd-ssd
       # claim: build-scratch's disk is Hyperdisk Balanced on a machine that attaches it, which
-      # every C4D machine does. The rest of the scratch stays on the node's local SSD and the
-      # 550Gi request keeps the pod on C4D's local-SSD shapes, the family of the local-SSD runs
-      # (levers-9/run9r). disk_reading refuses a data directory on any other device.
-      # deadline: 5 h for negative-control and 8 h for cost, under the class's 43,200 s, for the
+      # every C4D machine does. disk_reading refuses a data directory on any other device.
+      # deadline: 5 h for negative-control and 8 h for cost, under the class's 86,400 s, for the
       # builds (envoy-dispatch, the listener,
       # loadgen, nats-server; [placeholder] about 10 min, estimated from INFRA-7548's load runs);
       # the seed of 178,440 issues by SQL with seed-finish's vacuum analyze, [measured] 4,372 s in run
@@ -266,7 +264,7 @@ render_mode() {
       # memory: [placeholder] 32 GiB: Postgres's 1 GB of shared buffers, the seed's one
       # transaction of 178,440 issues and their events, the page cache of the corpus and of the
       # continuation tables, and the Go builds.
-      class=build-nosandbox disk=network deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
+      class=build-nosandbox-c4d disk=network deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
       [ "$1" != cost ] || deadline=28800
       ;;
     copy)
@@ -299,15 +297,10 @@ render_mode() {
 # manager's CPU-burst policy keeps the request its row sets equal to its limit, and deletes its
 # runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
 # (references/timing.md); tests keeps gVisor. For a mode whose row sets disk=network (cost and
-# negative-control) it puts the volume scratch on a 200Gi disk-backed emptyDir in place of the
-# build-scratch claim and asks 550Gi of ephemeral storage, as INFRA-7548's issue-list-run.sh does
-# for its timed modes: build-nosandbox takes a machine without local SSD when its local-SSD shapes
-# cannot be had, and such a machine's boot disk holds at most 500 GiB, while a 32-vCPU local-SSD
-# shape holds about 737 GB, on which the kubelet keeps emptyDirs. GKE refuses a node selector on
-# the local-SSD label, the machine type or the family beside a ComputeClass, so the request is what
-# picks the machine. It adds the volume pgdata, a 200Gi build-scratch claim mounted at /pgdata,
+# negative-control) it adds the volume pgdata, a 200Gi build-scratch claim mounted at /pgdata,
 # and the container's CONTINUATION_PG_DISK and CONTINUATION_PG_CLASS naming it, where
-# PostgreSQL's data directory goes (pg_disk). For copy it sets the namespace
+# PostgreSQL's data directory goes (pg_disk); the rest of the run stays on the scratch claim. For
+# copy it sets the namespace
 # dispatch-scratch and adds the container's CONTINUATION_DATABASE_URL from the copy's Secret by
 # name and key. The container's own script names its variables without braces, so the render
 # leaves it alone; a ${NAME} left in the printed Job is refused. The SQL hooks
@@ -378,9 +371,6 @@ render() {
           .spec.template.metadata.labels["theorem.dev/cpu-qos"] = "guaranteed" |
           del(.spec.template.spec.runtimeClassName)) |
         with(select(strenv(CONTINUATION_DISK) == "network");
-          (.spec.template.spec.volumes[] | select(.name == "scratch")) = {"name": "scratch", "emptyDir": {"sizeLimit": "200Gi"}} |
-          (.spec.template.spec.containers[0].resources.requests["ephemeral-storage"],
-           .spec.template.spec.containers[0].resources.limits["ephemeral-storage"]) = "550Gi" |
           .spec.template.spec.volumes += [{"name": "pgdata", "ephemeral": {"volumeClaimTemplate": {"spec": {
             "accessModes": ["ReadWriteOnce"], "storageClassName": "build-scratch", "resources": {"requests": {"storage": "200Gi"}}}}}}] |
           .spec.template.spec.containers[0].volumeMounts += [{"name": "pgdata", "mountPath": "/pgdata"}] |
