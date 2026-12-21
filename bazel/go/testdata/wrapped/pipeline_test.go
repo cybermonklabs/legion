@@ -111,6 +111,24 @@ func TestServicesTools(t *testing.T) {
 	}
 }
 
+// TestServicesDocker runs in docker_service_test and docker_shared_service_part_test (contract.bzl,
+// docker_contract): a requires-docker service owner, whose image with-tools.sh has loaded, as
+// TestDocker holds, and whose Postgres answers on the runner's loopback, which the owner shares
+// with Docker rather than taking a network namespace of its own.
+func TestServicesDocker(t *testing.T) {
+	TestDocker(t)
+	dsn := os.Getenv("LEGION_TEST_PG_DSN")
+	u, err := url.Parse(dsn)
+	if err != nil || u.Host == "" {
+		t.Fatalf("service DSN %q: %v", dsn, err)
+	}
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatalf("service is not reachable at %s: %v", u.Host, err)
+	}
+	conn.Close()
+}
+
 // underSampler reports whether a process above this one runs bazel/tools/race_memory.py, the
 // sampler of a target's memory cap. The walk ends at the first process of the PID namespace.
 func underSampler(t *testing.T) bool {

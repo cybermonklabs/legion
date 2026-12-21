@@ -47,9 +47,11 @@ cannot pull and whose containers reach no address outside its own networks, and,
 every process it starts, no route but to that Docker's networks, where every container of the
 job's requires-docker tests is, and, on loopback, to TCP ports of the local port range, where
 Docker publishes them and where any other loopback listener of that range answers too
-(test-docker.sh names them). A Go test (bazel/go/defs.bzl), a bun_test (bazel/bun/defs.bzl) and a
-tool_harness_test (bazel/tools/defs.bzl) take images; docker_refusal says what such a test cannot
-also be.
+(test-docker.sh names them). A Go test (bazel/go/defs.bzl), its service owners and their shared
+parts among them, a bun_test (bazel/bun/defs.bzl) and a tool_harness_test (bazel/tools/defs.bzl)
+take images; a service owner among them runs in the runner's network namespace too, not under
+block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says what such a test
+cannot also be.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -81,22 +83,19 @@ def _docker_tags_refusal(tags):
         return "%s runs in the sandbox, in the runner's network namespace, so it takes none of %s" % (REQUIRES_DOCKER, ", ".join(refused))
     return ""
 
-def docker_refusal(tags, images = [], services = [], env = {}):
-    """Why a test with these tags, images, services and env may not be declared, or "" where it may.
+def docker_refusal(tags, images = [], env = {}):
+    """Why a test with these tags, images and env may not be declared, or "" where it may.
 
     A test that starts containers is tagged requires-docker and names each image it starts in
     images, and only such a test reaches Docker; it takes none of block-network, local and
-    no-sandbox; it is no service owner, which runs under block-network, in a network namespace of
-    its own, where Docker and the ports it publishes do not answer; each of its images is a loader
-    of bazel/images/tags.bzl, which ties the loader to an oci.pull and the tag of its
-    .github/ci-images.yaml row; and no value of its env is the tag of a loader its images do not
-    name, since the requires-docker tests of a job share one image store. images are absolute
-    labels. The macros fail with this reason, and bazel/go/testdata/wrapped/contract.bzl holds each
-    refusal to it."""
+    no-sandbox; each of its images is a loader of bazel/images/tags.bzl, which ties the loader to
+    an oci.pull and the tag of its .github/ci-images.yaml row; and no value of its env is the tag
+    of a loader its images do not name, since the requires-docker tests of a job share one image
+    store. A service owner may be one: it runs under requires-network rather than block-network
+    (bazel/go/services.bzl's service_test_tags). images are absolute labels. The macros fail with
+    this reason, and bazel/go/testdata/wrapped/contract.bzl holds each refusal to it."""
     tags = tags or []
     docker = REQUIRES_DOCKER in tags
-    if docker and services:
-        return "a service owner runs under block-network, in a network namespace of its own, where Docker and the ports it publishes do not answer, so it takes no %s" % REQUIRES_DOCKER
     if docker != bool(images):
         return "requires-docker and images go together: a test that starts containers is tagged %s and names each image it starts in images (bazel/images)" % REQUIRES_DOCKER
     if not docker:
@@ -115,10 +114,10 @@ def docker_refusal(tags, images = [], services = [], env = {}):
                 return "env %s is the tag %s loads, and images do not name %s: every requires-docker test of a job shares one image store, so the test would start an image in none of its inputs" % (variable, loader, loader)
     return ""
 
-def docker_images_check(target, tags, images, services = [], env = {}):
+def docker_images_check(target, tags, images, env = {}):
     """Fails target with docker_refusal's reason, where it gives one. images may be relative to
     the calling package."""
-    reason = docker_refusal(tags, [str(native.package_relative_label(image)) for image in images], services, env)
+    reason = docker_refusal(tags, [str(native.package_relative_label(image)) for image in images], env)
     if reason:
         fail("%s: %s" % (target, reason))
 
@@ -421,10 +420,11 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     names caller), the run attributes and the public tags: the owner runs in the sandbox under
     block-network, without the sandbox exits, but for the one exception service_test_tags names.
     test_tags comes first, so a target tagged with an exit keeps its external
-    (bazel/go/services.bzl's service_test_tags says why). A requires-docker owner is refused
-    (docker_images_check): block-network's namespace of its own cannot reach Docker.
+    (bazel/go/services.bzl's service_test_tags says why). A requires-docker owner is refused: this
+    runner loads no images, which a Go test's service owner does (bazel/go/defs.bzl).
     """
-    docker_images_check(caller, tags, [], services)
+    if REQUIRES_DOCKER in (tags or []):
+        fail("%s: a harness_test or bun_test with services runs its runner under service_runner_test, which loads no images, so it takes no %s; a Go test with services takes images (bazel/go/defs.bzl)" % (caller, REQUIRES_DOCKER))
     given = service_env(caller, services, env)
     data = {native.package_relative_label(label): label for label in service_data(services, data + [runner])}.values()
     env_inherit = kwargs.pop("env_inherit", [])
