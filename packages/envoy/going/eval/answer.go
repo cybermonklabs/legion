@@ -13,9 +13,7 @@ import (
 	"github.com/sjawhar/envoy/going/chips"
 )
 
-// answer.go reads an answer task's answer for what no judge is asked: the items it links and the
-// numbers of its chart's table. An answer is the prose of its replies and the blocks it drew
-// (going.BlockData), each block's rows the values the server's chain filled it with.
+// These checks read linked items and chart values from the answer's prose and block rows.
 
 // MissingLinks is each item of links (Seed.Refs) that the answer does not link: an issue by its
 // key, a document, a spec or a session by its reference or by the dashboard's path to it, and a
@@ -96,8 +94,7 @@ func MissingChartRows(rows []ChartRow, answer string, blocks []json.RawMessage) 
 	return missing
 }
 
-// drawnBlock is a block an answer drew, as its frame holds it (going.BlockData): the spec the
-// server drew it by, with the columns it draws and its chain's steps, and its rows.
+// drawnBlock holds the chart specification and rows read from an answer frame.
 type drawnBlock struct {
 	Kind string `json:"kind"`
 	Spec struct {

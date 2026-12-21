@@ -23,9 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The floors of R13. A run of the eval meets R13 when it reaches each of them. R13's floors for
-// the decision model Jev are going.JevRightFloor and going.JevP95Ceiling, which the bake-off
-// (cmd/going-bakeoff) holds each measured model to.
+// These thresholds grade the complete task run, not the decision model by itself.
 const (
 	// PassOneFloor is the least share of all the tasks that the agent passes on one try (pass^1),
 	// counted over every task of every kind on the chat model of production.
