@@ -316,7 +316,8 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 				}
 				saved, err := agentwire.ReadSavedResult(step.Body)
 				if err == nil && len(saved.Body) == 0 && !saved.Shortened && !saved.Counted {
-					// An empty result has no roster to check, but its note may still carry data.
+					// An empty roster result can still carry private call arguments or notes.
+					step.Body = nil
 					step.Note = rosterNote
 					continue
 				}
