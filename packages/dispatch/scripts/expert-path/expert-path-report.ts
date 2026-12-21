@@ -1,4 +1,4 @@
-import { PRESS_LIMIT_MS, TIMING_MARK } from "../../web/src/lib/timing-contract";
+import { TIMING_MARK } from "../../web/src/lib/timing-contract";
 import { collectDisplay, collectFirstScreens } from "./expert-path-browser";
 import { collectDeliveryLogs, collectJournalDelivery, collectSend } from "./expert-path-delivery";
 import { inboxWindowEnd, summarizeInbox } from "./expert-path-inbox-open";
@@ -28,12 +28,12 @@ import {
   type InboxEvent,
   type Inputs,
   MINIMUM,
-  OVER_BOUND,
   PRIMARY,
   perBuildLabel,
   REQUEST_TIMING,
   type ReportRow,
   type RequestDelivery,
+  rankedFigures,
   rowKey,
   type Sample,
   type Selection,
@@ -172,25 +172,10 @@ function rankedRow(
     row.requestCoverage = { database, pool };
   }
   if (count < MINIMUM) return row;
-  const lo = sorted[Math.floor((count - 1) / 2)];
-  const hi = sorted[Math.floor(count / 2)];
-  const max = sorted[count - 1];
-  const ranked = sorted[Math.ceil(0.9 * count) - 1];
-  if (lo === undefined || hi === undefined || max === undefined || ranked === undefined) {
-    throw new TimingError("Cannot rank timing samples.");
-  }
-  const meanWithBound = (lo.ms + PRESS_LIMIT_MS) / 2;
+  const { ranked, ...figures } = rankedFigures(sorted);
   return {
     ...row,
-    // Floating-point rounding can make this mean reach the bound even when lo.ms is below it.
-    median:
-      lo.overBound || (hi.overBound && meanWithBound >= PRESS_LIMIT_MS)
-        ? OVER_BOUND
-        : hi.overBound
-          ? { atLeast: meanWithBound }
-          : lo.ms + (hi.ms - lo.ms) / 2,
-    p90: ranked.overBound ? OVER_BOUND : ranked.ms,
-    max: max.overBound ? OVER_BOUND : max.ms,
+    ...figures,
     rankedSample: (Array.isArray(ranked.evidence) ? ranked.evidence : [ranked.evidence]).map(
       ({ id, url }) => ({ id, url: url?.() })
     ),

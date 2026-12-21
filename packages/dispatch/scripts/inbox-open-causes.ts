@@ -44,8 +44,15 @@
  * its presses waited on, by route: its start and end from the press, its bytes, its server time
  * and its database wait.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  type AccessLine,
+  accessLinesOf,
+  type PressReads,
+  pressLines,
+  serverLog,
+} from "./inbox-open-access-log";
 
 export interface Resource {
   readonly name: string;
@@ -57,8 +64,6 @@ export interface Resource {
 
 interface PressRecord {
   readonly inputAt: number;
-  readonly clickedAt?: number;
-  readonly userAgent?: string;
   readonly mark?: {
     readonly context?: {
       readonly render_source?: string;
@@ -67,10 +72,11 @@ interface PressRecord {
       readonly element_timing?: unknown;
     };
   };
-  readonly prePress?: readonly Resource[];
   readonly resources?: readonly Resource[];
-  readonly responses?: readonly { readonly url: string; readonly timingId?: string | null }[];
 }
+
+/** A profile press's record, which also gives what joins its reads to the access log. */
+type ProfileRecord = PressRecord & PressReads<Resource>;
 
 export interface ReportPress {
   readonly index: number;
@@ -119,17 +125,6 @@ export interface Row {
     readonly bytes: number;
     readonly toMark: number;
   };
-}
-
-/** One line of the access log of a request; a figure the line does not give is null. */
-export interface AccessLine {
-  readonly time: string;
-  readonly path: string;
-  readonly route: string;
-  readonly userAgent: string;
-  readonly requestId: string | undefined;
-  readonly elapsedMs: number | null;
-  readonly dbWaitMs: number | null;
 }
 
 /** The attribution of one profiled press, as the report wrote it, with what the access log and
@@ -187,8 +182,6 @@ const usage = "usage: bun scripts/inbox-open-causes.ts <press directory>...";
  *  never more than `START_TOLERANCE_MS` before it. */
 const START_WINDOW_MS = 5;
 const START_TOLERANCE_MS = 1;
-/** The open's bound, after which the report joins no access line to a press. */
-const BOUND_MS = 15_000;
 
 function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, "utf8")) as T;
@@ -271,75 +264,6 @@ export function shown(value: number | null): string {
   return text === "-0" ? "0" : text;
 }
 
-function field(line: string, name: string): string | undefined {
-  const match = new RegExp(`(?:^| )${name}=("(?:[^"\\\\]|\\\\.)*"|\\S+)`).exec(line);
-  if (match?.[1] === undefined) return undefined;
-  return match[1].startsWith('"') ? (JSON.parse(match[1]) as string) : match[1];
-}
-
-function figure(line: string, name: string): number | null {
-  const value = Number(field(line, name));
-  return Number.isFinite(value) ? value : null;
-}
-
-/** The access lines of the presses' requests in `directory`'s server log. */
-export function accessLines(directory: string): AccessLine[] {
-  const path = join(directory, "server.log");
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter(
-      (line) => line.includes('msg="dispatch: request"') && line.includes("inbox-open-press/")
-    )
-    .map((line) => ({
-      dbWaitMs: figure(line, "db_wait_ms"),
-      elapsedMs: figure(line, "elapsed_ms"),
-      path: field(line, "path") ?? "",
-      requestId: field(line, "request_id"),
-      route: field(line, "route") ?? "",
-      time: field(line, "time") ?? "",
-      userAgent: field(line, "user_agent") ?? "",
-    }));
-}
-
-/** The access line of each request the press made from its input, by the report's own rule: by the
- *  timing ID of its response, else by the press's user agent, the path and the press's time.
- *  Responses pair with the press's resources, those before the input first, by URL in order. */
-function pressLines(
-  record: PressRecord,
-  access: readonly AccessLine[],
-  used: Set<AccessLine>
-): Map<Resource, AccessLine> {
-  const responses = [...(record.responses ?? [])];
-  const timingIds = new Map<Resource, string | null>();
-  for (const resource of [...(record.prePress ?? []), ...(record.resources ?? [])]) {
-    const at = responses.findIndex((response) => response.url === resource.name);
-    if (at === -1) continue;
-    timingIds.set(resource, responses[at]?.timingId ?? null);
-    responses.splice(at, 1);
-  }
-  const clickedAt = record.clickedAt ?? 0;
-  const lines = new Map<Resource, AccessLine>();
-  for (const resource of record.resources ?? []) {
-    const timingId = timingIds.get(resource);
-    const path = pathOf(resource.name);
-    const line =
-      (timingId ? access.find((entry) => entry.requestId === timingId) : undefined) ??
-      access.find(
-        (entry) =>
-          !used.has(entry) &&
-          entry.userAgent === record.userAgent &&
-          entry.path === path &&
-          Date.parse(entry.time) >= clickedAt - 1_000 &&
-          Date.parse(entry.time) <= clickedAt + BOUND_MS + 5_000
-      );
-    if (line === undefined) continue;
-    used.add(line);
-    lines.set(resource, line);
-  }
-  return lines;
-}
-
 interface StoredAttribution {
   readonly layout: string;
   readonly kind: string;
@@ -378,12 +302,12 @@ function profilePresses(directory: string): ProfilePress[] {
       `${directory} holds a profile run whose report.json has no attribution: use the report.json of the Job's artifacts, or judge the run again with its build`
     );
   }
-  const access = accessLines(directory);
+  const access = accessLinesOf(serverLog(directory));
   const used = new Set<AccessLine>();
   return report.attribution.map((part) => {
-    const record = readJson<PressRecord>(pressFile(directory, part));
+    const record = readJson<ProfileRecord>(pressFile(directory, part));
     const lines = pressLines(record, access, used);
-    const resources = record.resources ?? [];
+    const resources = record.resources;
     const own =
       part.ownRead === null
         ? undefined
@@ -490,7 +414,7 @@ export function readRun(directory: string): Run {
     join(directory, "report.json")
   );
   return {
-    access: accessLines(directory),
+    access: accessLinesOf(serverLog(directory)),
     cells: report.sequences ?? [],
     mode: "gate",
     placement,

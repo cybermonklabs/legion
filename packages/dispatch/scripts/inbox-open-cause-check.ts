@@ -57,8 +57,8 @@ import { parseArgs } from "node:util";
  *   `Stance against R1's exclusions` line, and no owner is a browser: a browser's measurement
  *   limitation never counts as a cause that cannot be changed here.
  */
+import type { AccessLine } from "./inbox-open-access-log";
 import {
-  type AccessLine,
   buildOf,
   cell,
   type GateStats,
