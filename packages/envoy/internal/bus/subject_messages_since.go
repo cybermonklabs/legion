@@ -17,7 +17,7 @@ import (
 // LastBySubject's. An empty filter is refused too, before anything is sent, as NextBySubject
 // refuses one.
 func (c *Client) NextBySubjectSince(ctx context.Context, stream, filter string, since time.Time) (SubjectMessage, error) {
-	message, err := c.streamMessageGet(ctx, stream, struct {
+	message, err := c.streamMessageGet(ctx, StreamRead{Stream: stream, Subject: filter}, struct {
 		StartTime time.Time `json:"start_time"`
 		NextFor   string    `json:"next_by_subj"`
 	}{StartTime: since.UTC(), NextFor: filter}, filter)

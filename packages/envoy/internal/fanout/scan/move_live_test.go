@@ -79,7 +79,7 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 		o.AllowReconnect, o.MaxReconnect, o.ReconnectWait = true, -1, 10*time.Millisecond
 		return nil
 	})
-	p, err := scan.Activate(testnats.Context(t), conn, w.config("replica-a", unbounded), 0)
+	p, err := scan.Activate(testnats.Context(t), conn, w.config("replica-a"), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0: %v", err)
 	}

@@ -1,0 +1,17 @@
+Control backfill-sources-end-at-no-message of fanout-v-engine: the backfill's read of its sources
+ends at a "no message" before the registration, so the backfill copies the sources before it alone.
+It must fail TestTheBackfillCopiesNothingPastANoMessageAnswerBeforeItsBound:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillCopiesNothingPastANoMessageAnswerBeforeItsBound$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/backfill.go
++++ b/packages/envoy/internal/fanout/store/backfill.go
+@@ -134,7 +134,8 @@
+ 	for next := pending.After + 1; next < pending.Before; {
+ 		msg, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", next)
+ 		if errors.Is(err, bus.ErrNoMessage) {
+-			return protocol.Read{}, fmt.Errorf("store: the backfill's read after %d answered no message before the registration at %d", next-1, pending.Before)
++			// Control backfill-sources-end-at-no-message: a "no message" ends the read of the sources.
++			break
+ 		}
+ 		if err != nil {
+ 			return protocol.Read{}, fmt.Errorf("store: read the backfill's sources after %d: %w", next-1, err)

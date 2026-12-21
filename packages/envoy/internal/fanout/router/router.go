@@ -10,10 +10,9 @@
 // key owner.router and the checkpoint checkpoint.router in envoy_fanout, its own term, its liveness
 // key and its own copy fence, notifications.envoy.fanout.owner.router, taken by the same
 // acquisition (store.Acquire), which a takeover of the router runs again at a higher term. Its
-// state batch, the router checkpoint alone, commits only while the owner key is still at the
-// router's revision, and it acknowledges a delivery of its durable only once a checkpoint it
-// committed passes the source, a source no partition concerns included; so a router crash repeats
-// work but discards no source an owner has not confirmed.
+// state batches save its private routing view beside its checkpoint under the
+// router owner revision. It acknowledges a delivery only once that checkpoint
+// passes its source, so a crash repeats work but discards no unconfirmed source.
 //
 // # Routes
 //
@@ -26,25 +25,34 @@
 // sender notice; for a topic or a repository's event, each partition with a registered context
 // that follows it, from the router's own index of contexts); a context's head, its session's
 // partition; an authority change or pass record, every partition; and nothing else. The index
-// takes each head through the head-record adapter in source order, by the rule in force, and
-// starts from the context states the owners committed, so it may name a partition a source does
-// not reach, which the owner's core then copies nothing to, and never leaves out one it reaches.
+// takes each head through the head-record adapter in source order and starts
+// from its own checkpointed routing view, never partition context keys.
 //
 // # A source's two steps
 //
-// CopyStep takes the next source and routes it to every partition it concerns: each owner takes
-// it after every source routed to it before, decides it and stores every copy and marker its
-// admission allows, and then confirms (StepCopy); neither any checkpoint nor any acknowledgement
-// moves. CommitStep asks each owner for a checkpoint through the last source copied (StepCommit):
-// each answers only once its copies and a checkpoint that passes the source are durable. The
-// router then commits its own checkpoint through the last source every owner it concerns has
-// confirmed so, and acknowledges each delivery that checkpoint covers. Run takes CopyStep for each
-// source and CommitStep once each checkpoint interval. The router routes one source at a time, to
-// its owners at once: no later source is routed until each owner it concerns has confirmed its copy
-// step. So a partition with no owner holds every later source until a replica takes it over, and an
-// owner whose core holds a source for a read confirms no later source until the read resumes it;
-// a source whose copies wait unsettled at a soft limit holds nothing, since its owner confirms its
-// copy step and keeps its checkpoint before it.
+// CopyStep takes the next source and routes it to every partition it concerns, to each at once:
+// each owner takes it after every source routed to it before, decides it and stores every copy and
+// marker the stream accepts, and then confirms (StepCopy); neither any checkpoint nor any
+// acknowledgement moves. CommitStep asks each owner for a checkpoint through the last source below
+// the first one some owner it concerns has not confirmed (StepCommit): each answers only once its
+// copies and a checkpoint that passes the source are durable. The router then commits its own
+// checkpoint through the last source every owner it concerns has confirmed so, and acknowledges
+// each delivery that checkpoint covers.
+//
+// Run routes each source as it takes it, waiting for no earlier source's confirmations, and takes
+// CommitStep once each checkpoint interval. Each partition's copy steps go out on a lane of its
+// own, in source order, each once its owner has confirmed the one before, beside every other
+// partition's: no copy step waits for another partition's confirmation, so the partitions of a
+// lost replica resume together. A lane holds at most scan.Config.Batch copy steps its owner has not
+// confirmed, and a full lane holds every later source until its owner confirms one. So a partition
+// with no owner holds the router's checkpoint, and every later source once its lane is full, until
+// a replica takes it over, and an owner whose core holds a source for a read confirms no later
+// source until the read resumes it. A source whose copies wait unsettled, because a full stream
+// refuses them, holds nothing while fewer than Batch decided sources sit above its owner's
+// committed checkpoint: the owner confirms its copy step and keeps its checkpoint before it. An
+// owner that holds Batch such sources commits a checkpoint at once where the first of them is
+// settled, rather than wait up to a checkpoint interval for the router's commit step, and otherwise
+// takes no further route until it can, so its lane routes nothing past it meanwhile.
 //
 // # Owners
 //
@@ -71,7 +79,6 @@ package router
 import (
 	"cmp"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strconv"
 	"time"
@@ -94,8 +101,8 @@ func Durable() string { return "envoy-fanout-router" }
 const AckWait = 30 * time.Second
 
 // MaxAckPending is the most deliveries the router's durable leaves unacknowledged at once: the
-// sources the router holds between two of its checkpoints, and those an owner holds unsettled at a
-// soft limit.
+// sources the router holds between two of its checkpoints, and those above their owners'
+// committed checkpoints, at most scan.Config.Batch for each partition.
 const MaxAckPending = 10000
 
 // ConsumerConfig is the router's durable on ENVOY_NOTIFICATIONS as provisioning declares it: named
@@ -137,8 +144,8 @@ const DefaultRouteWait = 2 * time.Second
 // Config is what a replica's router arm, its router and each owner it runs, runs with.
 type Config struct {
 	// Config is each owner's configuration, as the scan arm's owners run with it; the router takes
-	// from it the partition count, the holder, ENVOY_NOTIFICATIONS' admission, which its copy fence
-	// is admitted through, the epoch of envoy_context_records' source, and the intervals.
+	// from it the partition count, the holder, the epoch of envoy_context_records' source, and the
+	// intervals.
 	scan.Config
 	// RouteWait is how long the router waits for an owner's answer to a route before it sends the
 	// route again; 0 for DefaultRouteWait.
@@ -156,15 +163,21 @@ func (cfg Config) check() error {
 	case cfg.RouteWait < 0 || cfg.RetryEvery < 0 || cfg.ContendEvery < 0 || cfg.Batch < 0:
 		return errors.New("router: an interval or the batch of the arm's configuration is negative")
 	}
-	if err := cfg.Notifications.Check(); err != nil {
-		return fmt.Errorf("router: the arm's Notifications admission: %w", err)
-	}
 	return nil
 }
 
 func (cfg Config) logger() *slog.Logger { return cmp.Or(cfg.Logger, slog.Default()) }
 
 func (cfg Config) clock() clock.Clock { return cmp.Or[clock.Clock](cfg.Clock, clock.Real()) }
+
+// withClockSkew is cfg with a ClockSkew of its own where it names none (scan.Config.ClockSkew),
+// which the router and every owner of the replica share.
+func (cfg Config) withClockSkew() Config {
+	if cfg.ClockSkew == nil {
+		cfg.ClockSkew = store.NewClockSkew(cfg.logger().With("holder", cfg.Holder))
+	}
+	return cfg
+}
 
 func (cfg Config) routeWait() time.Duration { return cmp.Or(cfg.RouteWait, DefaultRouteWait) }
 
@@ -185,10 +198,14 @@ type Counts struct {
 	Routes uint64
 	// RouterTerms is each term of the router this replica took.
 	RouterTerms uint64
-	// Receipts, RefusedReceipts and DeliveredAgain are the owners' positions readers' counts, and
-	// ForeignDuplicates and MsgIDRefused their copy writers' (scan.Counts).
-	Receipts, RefusedReceipts, DeliveredAgain uint64
-	ForeignDuplicates, MsgIDRefused           uint64
+	// Receipt counts come from the owners' positions readers; duplicate and refused-id counts
+	// come from their copy writers (scan.Counts).
+	Receipts, RefusedReceipts, DeliveredAgain              uint64
+	ForeignDuplicates, UnconfirmedDuplicates, MsgIDRefused uint64
+	// RefusedSenderNotices is the addressed owners' live decoder-refusal count (scan.Counts).
+	RefusedSenderNotices uint64
+	// Maxima are the owners' largest readings, by partition (scan.Counts).
+	scan.Maxima
 }
 
 // addOwner adds an owner's counts, but its stored series, which the router counts.
@@ -197,7 +214,10 @@ func (c *Counts) addOwner(o scan.Counts) {
 	c.RefusedReceipts += o.RefusedReceipts
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
+	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
+	c.RefusedSenderNotices += o.RefusedSenderNotices
+	c.Maxima.Add(o.Maxima)
 }
 
 func (c *Counts) add(o Counts) {
@@ -208,5 +228,8 @@ func (c *Counts) add(o Counts) {
 	c.RefusedReceipts += o.RefusedReceipts
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
+	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
+	c.RefusedSenderNotices += o.RefusedSenderNotices
+	c.Maxima.Add(o.Maxima)
 }

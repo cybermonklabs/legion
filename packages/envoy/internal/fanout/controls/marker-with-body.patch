@@ -1,0 +1,16 @@
+Control marker-with-body: fan-out stores body bytes on a mailbox marker.
+It must fail TestEveryStoredFanoutMarkerHasAnEmptyBodyWithinItsCapacity:
+  go -C packages/envoy test -tags natslive -count=1 -timeout=150s -run '^TestEveryStoredFanoutMarkerHasAnEmptyBodyWithinItsCapacity$' ./internal/fanout/store
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -419,6 +419,9 @@
+ 	if err := namePredecessor(h, tip); err != nil {
+ 		return 0, err
+ 	}
++	if h.Get(native.HeaderMarker) != "" {
++		mw.data = []byte("marker body")
++	}
+ 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
+ 	published := w.owner.clock.Now()
+ 	ack, err := w.js.PublishMsg(ctx, pub)

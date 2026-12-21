@@ -65,6 +65,8 @@ const (
 	// name is the CI evidence contract's (cievidence.BucketName), which Dispatch's senders of a
 	// read request open it by.
 	CIStateBucket = cievidence.BucketName
+	// Merge-state identities must outlive the expiring CI observations.
+	MergeStateBucket = "envoy_merge_state"
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
@@ -110,16 +112,17 @@ const (
 // them: the interest and role-claim buckets (internal/store), the session registry and the
 // known-session store (internal/session), the Legion agent registry (internal/legionagents), the
 // CI state bucket, which only a listener with the GitHub webhook route opens (internal/cistore),
-// and the spent-proof bucket, which every listener opens at its start so an edge listener, whose
-// grant creates no bucket, finds it (cmd/listener/brokerauth.go). The listener's keeper raises
-// each of them (WithKeptBuckets), and envoy-infra grants the listener and the host each one's
-// calls (packages/envoy/infra/core/permissions.go), so a bucket named here is both kept and
-// granted.
+// the merge-state bucket, which that listener opens too and Dispatch's merge-state reader writes
+// (internal/mergestate), and the spent-proof bucket, which every listener opens at its start so an
+// edge listener, whose grant creates no bucket, finds it (cmd/listener/brokerauth.go). The
+// listener's keeper raises each of them (WithKeptBuckets), and envoy-infra grants the listener and
+// the host each one's calls (packages/envoy/infra/core/permissions.go), so a bucket named here is
+// both kept and granted.
 // A bucket named here is granted to the host and Dispatch users too; the note on that file's
 // ListenerBuckets loop (listenerGrant) says where what that widens is written down.
 // Each call returns a fresh slice, so no caller changes another's list.
 func ListenerBuckets() []string {
-	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, DPoPProofBucket}
+	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, MergeStateBucket, DPoPProofBucket}
 }
 
 // CopiedBuckets are the buckets a listener keeps a watcher-fed copy of (internal/kvwatch): the

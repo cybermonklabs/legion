@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -133,6 +134,8 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 		t.Errorf("the dead letter carries the Nats-Msg-Id %v, want none", ids)
 	}
 	t.Run("a witness record", witnessRecordStoresWithNoMsgId)
+	t.Run("the generation key", generationKeyStoresWithNoMsgId)
+	t.Run("the fallback sync", fallbackSyncStoresWithNoMsgId)
 }
 
 // witnessRecordStoresWithNoMsgId is item 41's witness row of
@@ -180,6 +183,80 @@ func witnessRecordStoresWithNoMsgId(t *testing.T) {
 			t.Errorf("catch-up directly published a context record on %s", published)
 		}
 	}
+}
+
+// storedWithNoMsgID fails t unless the bucket's message msg carries no Nats-Msg-Id and was stored on
+// the condition that its key's last revision was revision, and unless the same value sent with a
+// Nats-Msg-Id on that condition is refused before publication.
+func storedWithNoMsgID(t *testing.T, r *rig, what string, msg bus.SubjectMessage, revision uint64) {
+	t.Helper()
+	if ids := msg.Header[jetstream.MsgIDHeader]; len(ids) != 0 {
+		t.Errorf("%s carries the Nats-Msg-Id %v, want none", what, ids)
+	}
+	if conditions := msg.Header[jetstream.ExpectedLastSubjSeqHeader]; len(conditions) != 1 || conditions[0] != strconv.FormatUint(revision, 10) {
+		t.Errorf("%s was stored on the condition %v, want its key's revision %d", what, conditions, revision)
+	}
+	withID := bus.SubjectWrite{Subject: msg.Subject, Header: map[string][]string{jetstream.MsgIDHeader: {newChangeID()}}, Data: msg.Data}
+	if _, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, withID, "", msg.Sequence); !errors.Is(err, bus.ErrPublishCarriesMsgID) {
+		t.Errorf("%s sent with a Nats-Msg-Id was answered %v, want ErrPublishCarriesMsgID", what, err)
+	}
+	if after := collectionPresent(t, r, strings.TrimPrefix(msg.Subject, "$KV."+native.ContextRecordsBucket+".")); after.Sequence != msg.Sequence {
+		t.Errorf("%s sent with a Nats-Msg-Id moved its key from %d to %d", what, msg.Sequence, after.Sequence)
+	}
+}
+
+// generationKeyStoresWithNoMsgId is item 41's generation-key row of
+// TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId: with a message stored first under each id a
+// derived-id writer would give the key, a collection pass creates g.<generation> with an empty body
+// by a create at revision 0, with no Nats-Msg-Id, and the same create sent with one is refused before
+// publication.
+func generationKeyStoresWithNoMsgId(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	generation := r.writer.ContextRecordsIdentity()
+	key, err := listenerwire.CatchupGenerationKey(generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
+	for _, id := range []string{generation, key, "$KV." + native.ContextRecordsBucket + "." + key} {
+		c.sendUnderID(direct, id)
+	}
+	collectionPass(t, passCollector(a))
+	created := collectionPresent(t, r, key)
+	if len(created.Data) != 0 {
+		t.Errorf("the generation key holds %q, want an empty body", created.Data)
+	}
+	storedWithNoMsgID(t, r, "the generation key", created, 0)
+}
+
+// fallbackSyncStoresWithNoMsgId is item 41's fallback-sync row of
+// TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId: with a message stored first under each id a
+// derived-id writer would give h.sync, a pass whose due context no read proves puts its fallback sync
+// as an update conditional on the h.sync revision it read, with no Nats-Msg-Id, and the same update
+// sent with one is refused before publication.
+func fallbackSyncStoresWithNoMsgId(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	c.retired()
+	landedHead(t, r, c)
+	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
+	for _, id := range []string{native.ContextSyncKey, native.ContextSyncKeySubject, native.ContextSyncSubject} {
+		c.sendUnderID(direct, id)
+	}
+	before, _ := collectionKey(t, r, native.ContextSyncKey)
+	dropContextRecords(t, r)
+	clock.advance(73 * time.Hour)
+	collectionPass(t, passCollector(a))
+	synced := collectionPresent(t, r, native.ContextSyncKey)
+	if synced.Sequence <= before.Sequence {
+		t.Fatalf("the pass stored no fallback sync: h.sync is at %d, as before it", synced.Sequence)
+	}
+	storedWithNoMsgID(t, r, "the fallback sync", synced, before.Sequence)
 }
 
 // derivedLetterIDs are the Nats-Msg-Id values a writer that derives a dead letter's id from what

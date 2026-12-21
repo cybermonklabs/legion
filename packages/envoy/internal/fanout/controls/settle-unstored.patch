@@ -1,21 +1,20 @@
-Control settle-unstored of fanout-v-soft-limit: the copy writer answers a copy or marker its
-admission refused as stored, with no error, so its caller settles a source whose copy it did not
-store, and that copy is lost.
-It must fail TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence and the scan arm's
-TestOnceCapacityReturnsEveryWriteStoresInSourceOrder:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence$' ./internal/softlimit/
+Control settle-unstored of fanout-v-soft-limit: the copy writer answers a copy or marker the stream
+refused as stored, with no error, so its caller settles a source whose copy it did not store, and
+that copy is lost.
+It must fail each arm's full-stream test:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestOnceCapacityReturnsEveryWriteStoresInSourceOrder$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms$' ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -378,6 +378,10 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
- 	}
- 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
- 	admitted, err := w.owner.cfg.Mailboxes.Admit(mw.class, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))
-+	// Control settle-unstored: a refused write is answered as stored.
-+	if errors.Is(err, softlimit.ErrRefused) {
+@@ -423,5 +423,10 @@
+ 	published := w.owner.clock.Now()
+ 	ack, err := w.js.PublishMsg(ctx, pub)
++	// Control settle-unstored: a write the stream refused is answered as stored.
++	var refused *jetstream.APIError
++	if errors.As(err, &refused) {
 +		return 0, nil
 +	}
  	if err != nil {
- 		return 0, fmt.Errorf("store: store %s on %s: %w", mw.id, mw.mailbox, err)
+ 		return 0, fmt.Errorf("store: store %s on %s: %w", mw.id, mw.mailbox, bus.Reconnecting(err))
  	}

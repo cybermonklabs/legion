@@ -1,23 +1,15 @@
-Control cleanup-by-prefix: fan-out treats a role-service writer-cell prefix match as a cleanup
-candidate and deletes that sequence without the leader read of its own exact fence subject and
-version. Both subject-isolation sentinels must survive, whatever their bodies.
+Control cleanup-by-prefix of fanout-v-engine: fan-out treats a role-service writer-cell prefix
+match as a cleanup candidate and deletes that sequence without the leader read of its own exact
+fence subject and version. Both subject-isolation sentinels must survive, whatever their bodies.
 It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
   go -C packages/envoy test -tags natslive -count=1 -timeout 150s -run '^TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -14,6 +14,7 @@ import (
- 	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/softlimit"
- 	"github.com/sjawhar/envoy/listenerwire"
-+	"github.com/sjawhar/envoy/listenerwire/native"
- )
- 
- // fenceVersion is one stored version of a fence: its sequence and body.
-@@ -177,6 +178,16 @@ func deleteOlder(ctx context.Context, h
- // deleteReplaced deletes the version of f at replaced, the one a store at stored replaced, once a
- // read at the stream's leader shows it still there; a version already gone needs nothing.
- func deleteReplaced(ctx context.Context, h handles, f Fence, replaced, stored uint64, budget *deleteBudget) error {
+@@ -154,6 +154,16 @@
+ // ends only at an answer at or past replaced: the version at stored is above it, so a "no message"
+ // answer decides nothing (ErrUndecided).
+ func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, replaced, stored uint64, budget *deleteBudget) error {
 +	// Control cleanup-by-prefix: a prefix match replaces exact-subject and version validation.
 +	if f.Stream == native.MailboxStream {
 +		candidate, err := h.client.LastBySubject(ctx, f.Stream, "notifications.envoy.mailbox.writer.role-service.>")
@@ -30,4 +22,4 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
 +	}
  	msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, replaced)
  	if errors.Is(err, bus.ErrNoMessage) {
- 		return nil
+ 		return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its version at %d: %w", ErrUndecided, f.Subject, replaced, stored, err)

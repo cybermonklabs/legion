@@ -187,8 +187,10 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 	}
 }
 
-// startFanoutProto starts fanoutproto on rig's cluster at urls, its servers' or proxies of them.
-func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup, urls []string) {
+// startFanoutProto starts fanoutproto on rig's cluster at urls, its servers' or proxies of them,
+// with settings, each NAME=value, added to the ones the driver sets as a run's fanoutproto build
+// adds its own.
+func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup, urls []string, settings ...string) {
 	t.Helper()
 	cipher := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/project-repositories" {
@@ -208,8 +210,7 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup, urls
 	}
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-fanoutproto", Dir: filepath.Join("..", ".."), Target: "./cmd/fanoutproto"})
 	cmd := exec.Command(binary)
-	unbounded := strconv.FormatUint(1<<50, 10)
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"ENVOY_FANOUT_LAYOUT=" + setup.Layout,
 		"ENVOY_FANOUT_NATS_URLS=" + strings.Join(urls, ","),
 		"ENVOY_FANOUT_CREDENTIALS_FILE=" + seed,
@@ -219,11 +220,6 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup, urls
 		"ENVOY_FANOUT_PROJECTS=" + nativeTestProject,
 		"ENVOY_FANOUT_CIPHER_URL=" + cipher.URL,
 		"ENVOY_FANOUT_CIPHER_TOKEN_FILE=" + token,
-		"ENVOY_FANOUT_MAILBOXES_SOFT_LIMIT=" + unbounded,
-		"ENVOY_FANOUT_NOTIFICATIONS_SOFT_LIMIT=" + unbounded,
-		"ENVOY_FANOUT_READING_AGE=1h",
-		"ENVOY_FANOUT_MAILBOXES_WRITER_BYTES=" + unbounded,
-		"ENVOY_FANOUT_NOTIFICATIONS_WRITER_BYTES=" + unbounded,
-	}
+	}, settings...)
 	cmdtest.Start(t, "fanoutproto", cmd)
 }

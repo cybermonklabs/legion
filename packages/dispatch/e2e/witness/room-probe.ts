@@ -16,7 +16,7 @@
  *  upgrade's HTTP answer is read over Chromium's DevTools protocol (`handshakes`), and a failure
  *  the browser reports for the socket off its `socketerror` event, since either reaches the page
  *  as a bare 1006 with no reason. The frames are Hocuspocus's, as
- *  `e2e/acceptance/socket-scope.ts` writes the authentication and `e2e/visual-guard.ts` reads
+ *  `e2e/acceptance/socket-scope.ts` writes the authentication and `e2e/corpus-guard.ts` reads
  *  the sync. Unlike `followServer`, which leaves a frame it cannot read aside, every frame is
  *  decoded strictly (`decodeFrame`): a malformed frame, an update that leaves the document
  *  pending, a refused authentication, or a socket that ended before the room's state arrived

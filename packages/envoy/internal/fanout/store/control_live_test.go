@@ -48,7 +48,6 @@ func newConfirmingOwner(t *testing.T) *confirmingOwner {
 func routedConfig(holder string) scan.Config {
 	return scan.Config{
 		Partitions: 2, Holder: holder,
-		Mailboxes: unboundedAdmission, Notifications: unboundedAdmission,
 		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
 	}
 }
@@ -136,7 +135,7 @@ func (r *confirmingOwner) decide(t *testing.T, seq uint64) {
 func (r *confirmingOwner) markers(t *testing.T) []string {
 	t.Helper()
 	var out []string
-	for _, msg := range r.w.messagesOn(t, native.MailboxStream, mailboxOf(t, r.c.SID, r.c.Ctx)) {
+	for _, msg := range r.w.mailboxItems(t, mailboxOf(t, r.c.SID, r.c.Ctx)) {
 		header := natsgo.Header(msg.Header)
 		if header.Get(native.HeaderMarker) != native.MarkerRegistration {
 			t.Fatalf("the mailbox holds a message at %d that is no registration marker: %v", msg.Sequence, header)
@@ -350,11 +349,10 @@ func TestARefusedConfirmationOverALossMarkAppliesNothing(t *testing.T) {
 				})
 			}
 			mailbox := mailboxOf(t, r.c.SID, r.c.Ctx)
-			// mailboxLog is each message of the context's mailbox, by its marker kind, or "copy",
-			// and the source sequence it names.
+			// mailboxLog lists the application items and their source sequences.
 			mailboxLog := func() []string {
 				out := []string{}
-				for _, msg := range r.w.messagesOn(t, native.MailboxStream, mailbox) {
+				for _, msg := range r.w.mailboxItems(t, mailbox) {
 					header := natsgo.Header(msg.Header)
 					kind := header.Get(native.HeaderMarker)
 					if kind == "" {

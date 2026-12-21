@@ -3,13 +3,13 @@ of the versions older than the fence's current one that answers no message as th
 stores its version, so a takeover whose read a deposed leader or a failed load answers stores a
 third version beside a former owner's two, and keeps the former owner's leftover beside its own.
 It must fail TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -158,7 +158,8 @@ func deleteOlder(ctx context.Context, h
- 	for next := uint64(0); next < below; {
- 		msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
+@@ -137,7 +137,8 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
+ 		}
+ 		msg, err := read.msg, read.err
  		if errors.Is(err, bus.ErrNoMessage) {
 -			return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its current version at %d: %w", ErrUndecided, f.Subject, next, below, err)
 +			// Control store-after-undecided-older: a no-message answer ends the older versions.

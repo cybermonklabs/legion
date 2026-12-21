@@ -45,6 +45,9 @@ export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
 export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repository." as const;
 /** The authority writer's pass record, one subject for every pass. */
 export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
+/** The authority index subject, whose one record fan-out's owner of partition 0 writes: one literal
+ *  subject of ENVOY_NOTIFICATIONS, with no token after it, a family that answers no project. */
+export const ENVOY_AUTHORITY_INDEX_SUBJECT = "notifications.envoy.authority.index" as const;
 /** A session context's head subject, where the source of `envoy_context_records` stores each
  *  value of the context's head key: `<prefix><sid>.<ctx>`. */
 export const ENVOY_CONTEXT_PREFIX = "notifications.envoy.context." as const;
@@ -450,6 +453,7 @@ export function envoyNativeFamilies(): string[] {
     `${ENVOY_CONTEXT_PREFIX}>`,
     `${ENVOY_AUTHORITY_RECORD_PREFIX}>`,
     ENVOY_AUTHORITY_PASS_SUBJECT,
+    ENVOY_AUTHORITY_INDEX_SUBJECT,
     `${ENVOY_COPY_FENCE_PREFIX}>`,
     `${ENVOY_DEAD_LETTER_PREFIX}>`,
     AGENT_INPUT_CUT_SUBJECT,

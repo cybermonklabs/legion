@@ -1,0 +1,17 @@
+Control mailbox-identity-leaderless of fanout-v-engine, case (dl17): a writer reads ENVOY_MAILBOXES'
+identity without checking that the STREAM.INFO answer comes from its leader.
+It must fail TestAMailboxIdentityReadingWithNoLeaderStoresNothing:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAMailboxIdentityReadingWithNoLeaderStoresNothing$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -776,7 +776,7 @@
+-	status, err := h.status(ctx, native.MailboxStream, "")
++	stream, err := h.js.Stream(ctx, native.MailboxStream)
+ 	if err != nil {
+ 		return "", fmt.Errorf("%w: read its information: %w", ErrNoMailboxIdentity, err)
+ 	}
+-	identity := status.ID
++	identity := stream.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
+ 	if !native.ValidStreamID(identity) {
+ 		return "", fmt.Errorf("%w: its metadata holds %q under %s", ErrNoMailboxIdentity, identity, bus.StreamIDMetadataKey)

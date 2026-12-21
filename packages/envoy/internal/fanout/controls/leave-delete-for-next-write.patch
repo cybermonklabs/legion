@@ -1,0 +1,21 @@
+Control leave-delete-for-next-write of fanout-v-engine: a refresh makes one attempt at the delete of
+the mailbox-fence version it replaced and ends where it fails, leaving that version for the next
+write to delete before its store, so the refresh ends with the fence holding two versions.
+It must fail TestARefreshDeletesTheVersionItReplacedBeforeTheNextRefresh:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARefreshDeletesTheVersionItReplacedBeforeTheNextRefresh$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -572,6 +572,12 @@ func (o *Owner) deleteOwed(ctx context.Context, stopRestored bool) error {
+ 		if stopRestored && errors.Is(err, ErrRestored) {
+ 			return o.stop(ErrRestored, fmt.Errorf("delete the mailbox-fence version the refresh replaced: %w", err))
+ 		}
++		// Control leave-delete-for-next-write: a refresh sends its delete of the version it replaced
++		// once, and leaves a version that delete did not remove for the next write to delete before
++		// its store.
++		if stopRestored {
++			return nil
++		}
+ 		o.log.Warn("the owner could not delete the mailbox-fence version it replaced; it reads and deletes again",
+ 			"partition", o.cfg.Partition, "term", o.term, "error", err)
+ 		if err := o.clock.Sleep(ctx, retryEvery); err != nil {

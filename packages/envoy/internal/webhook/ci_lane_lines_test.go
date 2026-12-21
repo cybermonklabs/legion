@@ -172,6 +172,39 @@ func TestACompletedJobTheLaneStoredLogsItsOutcomeAsPublished(t *testing.T) {
 	t.Fatalf("logged no outcome line for %s:\n%s", delivery, logged.String())
 }
 
+// Each CI-lane delivery the lane stored, or found it already holds, names on its `github ci lane`
+// line the App whose webhook delivered it, as target_id, as a `github published` line does: the
+// GitHub lane publishes no workflow_job, and no workflow_run that names a pull request outside the
+// CI results workflows, so for those deliveries this line is the only publish line that can tell
+// two Apps' copies apart. A target that holds a quote is escaped, so it adds no field.
+func TestACILaneLineNamesTheAppThatDeliveredIt(t *testing.T) {
+	for _, tc := range []struct {
+		event, result string
+		body          func(*testing.T) []byte
+		ack           bus.StoredAck
+	}{
+		{contracts.GithubWorkflowJob, "stored", func(t *testing.T) []byte { return recordedJob(t, "completed") }, bus.StoredAck{Sequence: 7}},
+		{contracts.GithubWorkflowJob, "duplicate", func(t *testing.T) []byte { return recordedJob(t, "completed") }, bus.StoredAck{Sequence: 7, Duplicate: true}},
+		{contracts.GithubWorkflowRun, "stored", func(t *testing.T) []byte { return recordedRun(t, "completed") }, bus.StoredAck{Sequence: 8}},
+		{contracts.GithubWorkflowRun, "duplicate", func(t *testing.T) []byte { return recordedRun(t, "completed") }, bus.StoredAck{Sequence: 8, Duplicate: true}},
+	} {
+		for _, target := range []string{"5341240", `app id="202"`} {
+			t.Run(tc.event+" "+tc.result+" "+target, func(t *testing.T) {
+				logged := captureLog(t)
+				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+					WithCILane(answeringLane{ack: tc.ack}, metrics.New().NewCounter(ciLaneCounter, "test")))
+				delivery := uuid.NewString()
+				postDelivery(t, handler, tc.event, delivery, tc.body(t), appDelivery(target))
+				want := fmt.Sprintf("github ci lane %s delivery=%q target_id=%q subject=notifications.ci.", tc.result, delivery, target)
+				lines := linesStarting(logged.String(), "github ci lane ")
+				if len(lines) != 1 || !strings.HasPrefix(lines[0], want) {
+					t.Errorf("ci lane lines = %q; want one starting %q", lines, want)
+				}
+			})
+		}
+	}
+}
+
 func ciLaneRegistryCount(registry *metrics.Registry, event, action, result string) int {
 	rig := &ciLaneRig{registry: registry}
 	return rig.counted(event, action, result)

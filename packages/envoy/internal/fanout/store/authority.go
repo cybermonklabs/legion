@@ -25,17 +25,17 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Repository authority. Partition 0's owner reads, for each project of its required list, which
 // repositories the project's issues resolve to, from Cipher's GET /v1/project-repositories
-// (wire.ProjectRepositoriesResponse), and stores what it read in ENVOY_NOTIFICATIONS: a change
-// record of each repository key whose set changed, and then one pass record naming each project
-// read and each failed (listenerwire's CatchupRepositoryAuthorityRecord and CatchupPassRecord),
-// which every partition's protocol core applies at their sequences.
+// (wire.ProjectRepositoriesResponse), and stores what it read in ENVOY_NOTIFICATIONS: a record of
+// each repository key whose sets changed, the authority index, and then one pass record naming each
+// project read and each failed (listenerwire's CatchupRepositoryAuthorityRecord,
+// CatchupAuthorityIndex and CatchupPassRecord), which every partition's protocol core applies at
+// their sequences and catch-up's reader reads by sequence.
 
 // The authority writer's times and bounds, each the default of its AuthorityConfig field where it
 // has one.
@@ -60,7 +60,8 @@ const (
 
 // AuthorityConfig is what partition 0's authority writer reads and writes with.
 type AuthorityConfig struct {
-	// Projects is the required project list, each project once; required.
+	// Projects is the required project list, each project once and at most
+	// listenerwire.CatchupAuthorityProjectsMax, the most one pass record names; required.
 	Projects []string
 	// CipherURL is Cipher's base URL, and CipherAccount the identity fan-out presents to it, the
 	// projected ServiceAccount token an edge-listener entry of Cipher's BROKER_NATS_SERVICES that
@@ -71,48 +72,76 @@ type AuthorityConfig struct {
 	HTTPClient *http.Client
 	// Stored is the last authority partition 0's owner stored for each project, the
 	// FanoutAuthorityState of its key authority.0.<project> of envoy_fanout as the owner's
-	// activation recovered it: the keys whose set in force names the project and its last
-	// successful pass. A project's stored keys stand until a read of the project in this
-	// activation succeeds; nil stores none.
+	// activation recovered it: the repositories whose set in force names the project
+	// (protocol.AuthorityRepository) and its last successful pass. Its repositories only name keys
+	// whose last record the writer proves before its first write (AuthorityWriter); nil stores none.
 	Stored map[string]listenerwire.FanoutAuthorityState
 	// PassEvery is the pass interval, 0 for AuthorityPassEvery; RewriteEvery is the longest a key's
-	// set in force goes without a change record, 0 for protocol.AuthorityRewriteInterval; and
-	// ReadTimeout bounds each read of Cipher, 0 for AuthorityReadTimeout.
+	// sets in force go without a record, 0 for protocol.AuthorityRewriteInterval; and ReadTimeout
+	// bounds each read of Cipher, 0 for AuthorityReadTimeout.
 	PassEvery, RewriteEvery, ReadTimeout time.Duration
 }
 
 // AuthorityWriter is partition 0's authority writer. Each pass reads every project of its list,
 // each read on its own, at most authorityReadsAtOnce at once, each bounded by its ReadTimeout, and
 // a read that fails or reaches its bound fails that project alone, whose last successful answer
-// stands. A project's answer is keyed by repository: each repository's key is its authority subject
-// (native.RepositoryAuthoritySubject), contracts.GithubRepositoryPrefix's tokens in lower case, so
-// acme/a.b and acme/a_b share one key, and the key's set is the projects that every repository of
-// the key is answered by, the intersection of their sets; an empty intersection is no set.
+// stands. A repository's set is the projects whose answer names it. A key's record, on its
+// authority subject (native.RepositoryAuthoritySubject), lists each repository of the key with a
+// set, by its owner and name in lower case, a dot of the name kept (protocol.AuthorityRepository),
+// and a repository of the key it does not list has no set. So acme/a.b and acme/a_b, whose events
+// share one subject and its key, each have a set of their own in one record, and the protocol core
+// decides each event by the set of the repository the event itself names.
 //
-// A pass then stores a change record of each key whose set changed, those that only take projects
-// out of a set first, each conditional on the owner's copy fence and carrying no Nats-Msg-Id
-// (bus.Client.PublishIfLastSubjectSequence), and lastly one pass record naming each project read, each
-// failed, and for a failed one the sequence of its newest successful pass. So no partition, applying
-// the records at their sequences, holds a project's keys of two answers together. The first pass of
-// an activation, and each pass after the last rewrite stored half of RewriteEvery before, stores a
-// change record of every key with a set in force too, so a set in force is never older than
+// A pass then stores a record of each key whose sets changed, those that only take projects out of
+// a set first; then the authority index, each key with a set in force and the sequence of its
+// newest record, where a key's record was stored since the last index or the pass stores every set
+// again; and lastly one pass record naming the index, each project read, each failed, and for a
+// failed one the sequence of its newest successful pass. Each is conditional on the owner's copy
+// fence and carries no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence). So no partition,
+// applying the records at their sequences, holds a project's repositories of two answers together.
+// The first pass of a term, and each pass after the last rewrite stored half of RewriteEvery before,
+// stores a record of every key with a set in force too, so a set in force is never older than
 // RewriteEvery in the stream (protocol.AuthorityRewriteInterval).
 //
-// Each record is an ordinary write admitted through the owner's admission of ENVOY_NOTIFICATIONS
-// (Config.Notifications), so at the stream's soft limit no record is stored. A write the admission
-// or the stream refuses discards the whole pass: it stores nothing further and no pass record, and
-// the next pass stores what is still owed; a refusal by the copy fence also stops the owner
+// Each record on a key's subject and on the pass subject names the message stored before it there,
+// from the writer's acknowledgement of that message, so a reader that goes back in time walks each
+// subject's chain by sequence (chainReader). Before its first record on such a subject in its term,
+// the writer reads the subject's last message at the stream's leader, at Q, and stores a validation
+// record there expecting Q (validate): a deposed leader can answer a found, older record, and only a
+// write proves which is the last. The validation record carries the subject's own condition, not
+// the copy fence, which it cannot carry beside it; it holds no set and decides nothing, and the
+// term's first record there names it. Before its term's first pass, the writer proves this way the
+// last record of each key its standing names and each key the stream's newest index lists, and
+// takes each key's sets in force, each project's repositories and each key's index entry from
+// those records (prove): never from the state its activation recovered, which a former owner's
+// record stored after its last state batch may have replaced, and with no wait for its core to
+// apply what the stream holds. Each later entry comes from its own acknowledgements. So a term
+// stores at most one validation record on each key subject it proves or writes, and one on the
+// pass subject. A writer hold that gives ENVOY_NOTIFICATIONS a new identity begins a new term of
+// the chains (Forget).
+//
+// A record, the index or a validation record the stream refuses, ENVOY_NOTIFICATIONS full among
+// the causes, discards the whole pass: it stores nothing further and no pass record, and the next
+// pass stores what is still owed; a refusal by the copy fence also stops the owner
 // (ErrFenceRefused), as a refused retirement request does. A write whose acknowledgement does not
 // come is read back: the writer reads its subject at the stream's leader, and takes the write as
 // stored only where the newest message there is that record under the same copy fence, newer than
-// any record of the writer's own on the subject, or stores it again.
+// the writer's own tip on the subject, or stores it again.
 //
-// A project's answer whose authority state, one project's keys and its last pass as a partition
-// stores them under authority.<partition>.<project> (listenerwire.FanoutAuthorityState), would pass
-// listenerwire.FanoutAuthorityStateMaxBytes is refused: the project keeps its last stored authority,
-// the refusal is counted under the project (CapRefusals), and the pass names the project failed. So
-// its authority goes stale, and the protocol core withholds a GitHub source of it with
+// A project's answer that names a repository no record can name is refused, as is one whose
+// authority state, one project's repositories and its last pass as a partition stores them under
+// authority.<partition>.<project> (listenerwire.FanoutAuthorityState), would pass
+// listenerwire.FanoutAuthorityStateMaxBytes: the project keeps its last stored authority, the pass
+// names the project failed, and a refusal for the bound is counted under the project
+// (CapRefusals). listenerwire's codec takes a repository's owner and name only in the characters a
+// GitHub owner and name hold, so a repository such as acme/a+b is one no record can name. So the
+// project's authority goes stale, and the protocol core withholds a GitHub source of it with
 // repository_withheld once no pass naming it read was stored in its freshness window.
+//
+// A project's answer whose added repositories would take the index past
+// listenerwire.CatchupAuthorityIndexKeysMax keys, which catch-up's decoder refuses, has those
+// additions refused by name (admit, IndexRefusals): the index never passes the bound, and no pass
+// is discarded for it.
 type AuthorityWriter struct {
 	owner  *Owner
 	cfg    AuthorityConfig
@@ -124,35 +153,77 @@ type AuthorityWriter struct {
 	mu sync.Mutex
 	// standing is each project's authority as the writer knows it.
 	standing map[string]*projectAuthority
-	// inForce is each key's set in force as the stream holds it, by what the writer recovered and
-	// stored since.
-	inForce map[string][]string
-	// written is the sequence of the newest record the writer stored on each subject, which a
-	// read-back after a lost acknowledgement must find a newer record than.
-	written map[string]uint64
-	// rewrittenAt is when the last pass that stored every set in force started; zero before one.
+	// inForce is each key's sets in force as the stream holds them, by what the writer proved and
+	// stored in its term; a key with no set is absent.
+	inForce map[string]keySets
+	// proved is whether the writer proved its standing in its term (prove).
+	proved bool
+	// tips is the sequence of the newest message the writer stored on each subject in its term, from
+	// its acknowledgement: the record it stores next there names it, and a read-back after a lost
+	// acknowledgement must find a newer record. A key's subject or the pass subject with none takes
+	// a validation record before its first record.
+	tips map[string]uint64
+	// entries is each key with a set in force and the sequence of its newest record, which the next
+	// index lists: from the writer's own acknowledgement in its term, or proved by a validation
+	// record of the term.
+	entries map[string]uint64
+	// index is the sequence of the newest index the writer stored in its term, 0 before one, and
+	// indexed whether that index lists every entry: false once a key's record is stored after it.
+	index   uint64
+	indexed bool
+	// rewrittenAt is when the last pass that stored every set in force started; zero before one in
+	// the term.
 	rewrittenAt time.Time
 
 	refusalsMu sync.Mutex
 	refusals   map[string]uint64
+	// indexRefusals is how often each project's added repositories were refused for the index's
+	// bound (admit).
+	indexRefusals map[string]uint64
+}
+
+// keySets is a key's sets in force: each repository of the key with a set
+// (protocol.AuthorityRepository), and the set's projects in ascending order.
+type keySets map[string][]string
+
+func (s keySets) equal(t keySets) bool { return maps.EqualFunc(s, t, slices.Equal[[]string]) }
+
+// intersect is the sets s and t share, by repository, with no empty set.
+func (s keySets) intersect(t keySets) keySets {
+	out := keySets{}
+	for repository, set := range s {
+		if kept := intersect(set, t[repository]); len(kept) > 0 {
+			out[repository] = kept
+		}
+	}
+	return out
 }
 
 // projectAuthority is one project's authority as the writer knows it: its last successful answer,
-// or its stored keys before one, and its newest successful pass.
+// or its proved repositories before one, and its newest successful pass.
 type projectAuthority struct {
-	// answered is whether a read of the project succeeded in this activation; repositories is then
-	// that answer's repositories, each lower-cased owner/name by its key.
-	answered     bool
-	repositories map[string]string
-	// keys are the project's stored keys, which stand until a read succeeds.
-	keys []string
+	// repositories are the project's repositories in force (protocol.AuthorityRepository), each once
+	// and in ascending order: its last successful answer's in the term, or those the proved sets
+	// name it in before one.
+	repositories []string
 	// lastPass is the sequence of the newest pass record that names the project read, 0 for none.
 	lastPass uint64
 }
 
+// keyOf is the key repository (protocol.AuthorityRepository) is recorded under, its authority
+// subject's tokens after native.AuthorityRecordPrefix.
+func keyOf(repository string) (string, error) {
+	owner, name, _ := strings.Cut(repository, ".")
+	subject, err := native.RepositoryAuthoritySubject(owner, name)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(subject, native.AuthorityRecordPrefix), nil
+}
+
 // AuthorityWriter is partition 0's authority writer (AuthorityWriter). An owner of another
-// partition, and a configuration that names no project, names a project twice or names no Cipher,
-// refuse it.
+// partition, and a configuration that names no project, names a project twice, names more than a
+// pass record holds or names no Cipher, refuse it.
 func (o *Owner) AuthorityWriter(cfg AuthorityConfig) (*AuthorityWriter, error) {
 	if o.cfg.Partition != 0 {
 		return nil, fmt.Errorf("store: partition %d's owner writes no authority: partition 0's does", o.cfg.Partition)
@@ -163,36 +234,35 @@ func (o *Owner) AuthorityWriter(cfg AuthorityConfig) (*AuthorityWriter, error) {
 		return nil, errors.New("store: the authority writer's configuration names no project")
 	case len(slices.Compact(slices.Clone(projects))) != len(projects):
 		return nil, fmt.Errorf("store: the authority writer's configuration names a project twice: %v", projects)
+	case len(projects) > listenerwire.CatchupAuthorityProjectsMax:
+		return nil, fmt.Errorf("store: the authority writer's configuration names %d projects, past the %d a pass record names", len(projects), listenerwire.CatchupAuthorityProjectsMax)
 	case cfg.CipherURL == "" || cfg.CipherAccount == nil:
 		return nil, errors.New("store: the authority writer's configuration names no Cipher URL or no account to present to it")
 	case cfg.PassEvery < 0 || cfg.RewriteEvery < 0 || cfg.ReadTimeout < 0:
 		return nil, errors.New("store: an authority writer's interval or read bound is negative")
 	}
 	a := &AuthorityWriter{
-		owner:        o,
-		cfg:          cfg,
-		client:       cfg.HTTPClient,
-		projects:     projects,
-		passEvery:    cmp.Or(cfg.PassEvery, AuthorityPassEvery),
-		rewriteEvery: cmp.Or(cfg.RewriteEvery, protocol.AuthorityRewriteInterval),
-		readTimeout:  cmp.Or(cfg.ReadTimeout, AuthorityReadTimeout),
-		standing:     make(map[string]*projectAuthority, len(projects)),
-		inForce:      map[string][]string{},
-		written:      map[string]uint64{},
-		refusals:     map[string]uint64{},
+		owner:         o,
+		cfg:           cfg,
+		client:        cfg.HTTPClient,
+		projects:      projects,
+		passEvery:     cmp.Or(cfg.PassEvery, AuthorityPassEvery),
+		rewriteEvery:  cmp.Or(cfg.RewriteEvery, protocol.AuthorityRewriteInterval),
+		readTimeout:   cmp.Or(cfg.ReadTimeout, AuthorityReadTimeout),
+		standing:      make(map[string]*projectAuthority, len(projects)),
+		inForce:       map[string]keySets{},
+		tips:          map[string]uint64{},
+		entries:       map[string]uint64{},
+		refusals:      map[string]uint64{},
+		indexRefusals: map[string]uint64{},
 	}
 	if a.client == nil {
 		a.client = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 	}
-	for _, project := range slices.Sorted(maps.Keys(cfg.Stored)) {
-		for _, key := range cfg.Stored[project].Keys {
-			a.inForce[key] = union(a.inForce[key], []string{project})
-		}
-	}
 	for _, project := range projects {
 		standing := &projectAuthority{}
 		if stored, ok := cfg.Stored[project]; ok {
-			standing.keys = slices.Clone(stored.Keys)
+			standing.repositories = slices.Clone(stored.Keys)
 			if stored.PassSeq != nil {
 				standing.lastPass = *stored.PassSeq
 			}
@@ -208,6 +278,25 @@ func (a *AuthorityWriter) CapRefusals() map[string]uint64 {
 	a.refusalsMu.Lock()
 	defer a.refusalsMu.Unlock()
 	return maps.Clone(a.refusals)
+}
+
+// IndexRefusals is how often each project's added repositories were refused because the index
+// would have listed more than listenerwire.CatchupAuthorityIndexKeysMax keys, by project.
+func (a *AuthorityWriter) IndexRefusals() map[string]uint64 {
+	a.refusalsMu.Lock()
+	defer a.refusalsMu.Unlock()
+	return maps.Clone(a.indexRefusals)
+}
+
+// Forget begins a new term of the writer's chains, as a writer hold that gave ENVOY_NOTIFICATIONS
+// a new identity requires: the restore may have lost or replaced the messages its tips, its index
+// entries and its proof name. Its next pass proves its standing again before its first write and
+// stores every set again.
+func (a *AuthorityWriter) Forget() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.proved, a.index, a.indexed, a.rewrittenAt = false, 0, false, time.Time{}
+	a.tips, a.entries = map[string]uint64{}, map[string]uint64{}
 }
 
 // Run runs a pass at once and each PassEvery after, on the owner's clock, until ctx ends or the
@@ -239,45 +328,48 @@ func (a *AuthorityWriter) Run(ctx context.Context) error {
 	}
 }
 
-// Pass runs one authority pass (AuthorityWriter): it reads every project, stores the change
-// records it owes, and then the pass record. A write that is refused, or that it can neither store
-// nor read back, discards the pass and is its error. A stopped owner stores nothing and answers its
-// stop.
+// Pass runs one authority pass (AuthorityWriter): it proves its standing first in a new term, reads
+// every project, and stores the key records it owes, the index where it owes one, and then the pass
+// record. A write that is refused, or that it can neither store nor read back, discards the pass
+// and is its error. A stopped owner stores nothing and answers its stop.
 func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.owner.Err(); err != nil {
 		return err
 	}
+	if !a.proved {
+		if err := a.prove(ctx); err != nil {
+			return fmt.Errorf("store: partition 0's authority pass is discarded: the proof of its standing: %w", err)
+		}
+	}
 	started := a.owner.clock.Now()
 	rewrite := a.rewrittenAt.IsZero() || !started.Before(a.rewrittenAt.Add(a.rewriteEvery/2))
 	answers, errs := a.readEach(ctx)
 	read := make(map[string]bool, len(a.projects))
+	taken := make(map[string][]string, len(a.projects))
 	for i, project := range a.projects {
 		if errs[i] == nil {
-			errs[i] = a.take(project, answers[i])
+			taken[project], errs[i] = a.take(project, answers[i])
 		}
 		if errs[i] != nil {
+			delete(taken, project)
 			a.owner.log.Warn("partition 0's authority pass could not read a project; its last answer stands, and the pass names it failed",
 				"project", project, "error", errs[i])
 			continue
 		}
 		read[project] = true
 	}
+	a.admit(taken)
 	removals, additions := a.changes(rewrite)
 	for _, change := range append(removals, additions...) {
-		owner, repo, _ := strings.Cut(change.key, ".")
-		body, err := listenerwire.EncodeCatchup(listenerwire.CatchupRepositoryAuthorityRecord{Owner: owner, Repo: repo, Projects: change.projects})
-		if err != nil {
-			return fmt.Errorf("store: partition 0's authority pass is discarded: the change record of %s: %w", change.key, err)
-		}
-		if _, err := a.write(ctx, native.AuthorityRecordPrefix+change.key, body); err != nil {
+		if err := a.writeKey(ctx, change); err != nil {
 			return fmt.Errorf("store: partition 0's authority pass is discarded: %w", err)
 		}
-		if len(change.projects) == 0 {
-			delete(a.inForce, change.key)
-		} else {
-			a.inForce[change.key] = change.projects
+	}
+	if !a.indexed || rewrite {
+		if err := a.writeIndex(ctx); err != nil {
+			return fmt.Errorf("store: partition 0's authority pass is discarded: %w", err)
 		}
 	}
 	lines := make([]listenerwire.CatchupPassProject, 0, len(a.projects))
@@ -291,13 +383,11 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 		}
 		lines = append(lines, line)
 	}
-	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{Projects: lines})
+	seq, err := a.writeChained(ctx, native.AuthorityPassSubject, func(predecessor uint64) ([]byte, error) {
+		return listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{PredecessorSeq: predecessor, AuthorityIndexSeq: a.index, Projects: lines})
+	})
 	if err != nil {
 		return fmt.Errorf("store: partition 0's authority pass is discarded: its pass record: %w", err)
-	}
-	seq, err := a.write(ctx, native.AuthorityPassSubject, body)
-	if err != nil {
-		return fmt.Errorf("store: partition 0's authority pass is discarded: %w", err)
 	}
 	for project := range read {
 		a.standing[project].lastPass = seq
@@ -308,87 +398,218 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	return nil
 }
 
-// take takes answer, project's repositories as Cipher answered them, as the project's last
-// successful answer: each repository by its key. An answer that names a repository with no
-// authority key, or whose authority state would pass its bound, is refused, counted under the
-// project for the bound, and the project's last answer stands.
-func (a *AuthorityWriter) take(project string, answer []string) error {
-	repositories := make(map[string]string, len(answer))
-	keys := make([]string, 0, len(answer))
+// prove takes the writer's standing for its term (AuthorityWriter): it stores a validation record
+// on the subject of each key its standing's repositories name, of each key its sets in force name,
+// and of each key the newest authority index at the stream's leader lists (validate), and takes as
+// each key's sets in force, and as its index entry, the last record of the key's chain at or before
+// the message that validation record proved the subject's last, reached past every validation
+// record. A key whose chain reaches no record, or whose last record lists no repository, has no
+// set and no entry. Each project's repositories are then those the proved sets name it in. A
+// message the walk needs that the stream does not hold and nothing proves aged out is the proof's
+// error, and the writer takes nothing of it.
+func (a *AuthorityWriter) prove(ctx context.Context) error {
+	keys := map[string]bool{}
+	for _, standing := range a.standing {
+		for _, repository := range standing.repositories {
+			if key, err := keyOf(repository); err == nil {
+				keys[key] = true
+			}
+		}
+	}
+	for key := range a.inForce {
+		keys[key] = true
+	}
+	newest, err := a.owner.h.client.LastBySubject(ctx, bus.Stream, native.AuthorityIndexSubject)
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+	case err != nil:
+		return fmt.Errorf("read the newest authority index: %w", err)
+	default:
+		index, err := listenerwire.DecodeCatchup[listenerwire.CatchupAuthorityIndex](newest.Data)
+		if err != nil {
+			return fmt.Errorf("the newest authority index at %d: %w", newest.Sequence, err)
+		}
+		for _, key := range index.Keys {
+			keys[key.Key] = true
+		}
+	}
+	c, err := newChainReader(ctx, a.owner.h, "", a.owner.clock.Now())
+	if err != nil {
+		return err
+	}
+	inForce, entries := map[string]keySets{}, map[string]uint64{}
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		last, err := a.validate(ctx, native.AuthorityRecordPrefix+key)
+		if err != nil {
+			return err
+		}
+		if last == nil {
+			continue
+		}
+		c.keep(*last)
+		seq, rec, err := c.keyBack(ctx, key, last.Sequence, last.Time, last.Sequence)
+		if err != nil {
+			return err
+		}
+		if seq == 0 || len(rec.Repositories) == 0 {
+			continue
+		}
+		sets := keySets{}
+		for _, repository := range rec.Repositories {
+			sets[protocol.AuthorityRepository(repository.Owner, repository.Repo)] = repository.Projects
+		}
+		inForce[key], entries[key] = sets, seq
+	}
+	for _, project := range a.projects {
+		var repositories []string
+		for _, sets := range inForce {
+			for repository, set := range sets {
+				if slices.Contains(set, project) {
+					repositories = append(repositories, repository)
+				}
+			}
+		}
+		slices.Sort(repositories)
+		a.standing[project].repositories = repositories
+	}
+	a.inForce, a.entries, a.indexed, a.proved = inForce, entries, false, true
+	return nil
+}
+
+// take reads answer, project's repositories as Cipher answered them, as the project's new answer:
+// each repository as its key's record names it (protocol.AuthorityRepository), each once and in
+// ascending order. An answer that names a repository with no authority key, one no record can name
+// or one a project's authority state cannot hold, or whose authority state would pass its bound, is
+// refused, counted under the project for the bound, and the project's last answer stands.
+func (a *AuthorityWriter) take(project string, answer []string) ([]string, error) {
+	repositories := make([]string, 0, len(answer))
 	for _, repository := range answer {
 		owner, name, ok := strings.Cut(repository, "/")
 		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-			return fmt.Errorf("Cipher's answer names %q, which is no owner/name", repository)
+			return nil, fmt.Errorf("Cipher's answer names %q, which is no owner/name", repository)
 		}
-		subject, err := native.RepositoryAuthoritySubject(owner, name)
-		if err != nil {
-			return fmt.Errorf("Cipher's answer names %s, which has no authority key: %w", repository, err)
+		if _, err := native.RepositoryAuthoritySubject(owner, name); err != nil {
+			return nil, fmt.Errorf("Cipher's answer names %s, which has no authority key: %w", repository, err)
 		}
-		key := strings.TrimPrefix(subject, native.AuthorityRecordPrefix)
-		repositories[strings.ToLower(repository)] = key
-		keys = append(keys, key)
+		owner, name = strings.ToLower(owner), strings.ToLower(name)
+		named := listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: owner, Repo: name, Projects: []string{project}}}}
+		if _, err := listenerwire.EncodeCatchup(named); err != nil {
+			return nil, fmt.Errorf("Cipher's answer names %s, which no record can name: %w", repository, err)
+		}
+		held := listenerwire.FanoutAuthorityState{Project: project, Keys: []string{protocol.AuthorityRepository(owner, name)}}
+		if _, err := listenerwire.EncodeFanout(held); err != nil {
+			return nil, fmt.Errorf("Cipher's answer names %s, which a project's authority state cannot hold: %w", repository, err)
+		}
+		repositories = append(repositories, protocol.AuthorityRepository(owner, name))
 	}
-	slices.Sort(keys)
-	if err := authorityStateFits(project, slices.Compact(keys)); err != nil {
+	slices.Sort(repositories)
+	repositories = slices.Compact(repositories)
+	if err := authorityStateFits(project, repositories); err != nil {
 		a.refusalsMu.Lock()
 		a.refusals[project]++
 		a.refusalsMu.Unlock()
-		return fmt.Errorf("the project's authority state cannot be stored, so its last stored authority stands: %w", err)
+		return nil, fmt.Errorf("the project's authority state cannot be stored, so its last stored authority stands: %w", err)
 	}
-	standing := a.standing[project]
-	standing.answered, standing.repositories, standing.keys = true, repositories, nil
-	return nil
+	return repositories, nil
+}
+
+// admit takes each project's new answer of answers as its standing, so the index never lists more
+// than listenerwire.CatchupAuthorityIndexKeysMax keys, counting every set in force, a failed
+// project's among them, and a key two projects name once. It takes the removals of every answer
+// first, which only narrow who sees a repository, and then each answer's added repositories, in
+// byte order of the project, judged by the keys the standing then names. A project whose additions
+// would take the index past the bound keeps what its old standing and its answer share: its read
+// succeeded, so that set is fresh, and only its added repositories are withheld from its contexts.
+// The refusal is counted under the project (IndexRefusals) and reported with the count of keys its
+// additions would add.
+func (a *AuthorityWriter) admit(answers map[string][]string) {
+	for project, repositories := range answers {
+		a.standing[project].repositories = intersect(a.standing[project].repositories, repositories)
+	}
+	for _, project := range slices.Sorted(maps.Keys(answers)) {
+		keys := a.standingKeys()
+		added := 0
+		for _, repository := range answers[project] {
+			if key, err := keyOf(repository); err == nil && !keys[key] {
+				keys[key] = true
+				added++
+			}
+		}
+		if len(keys) > listenerwire.CatchupAuthorityIndexKeysMax {
+			a.refusalsMu.Lock()
+			a.indexRefusals[project]++
+			a.refusalsMu.Unlock()
+			a.owner.log.Warn("partition 0's authority index would list more keys than its bound: the project's added repositories are refused, and its answer's other repositories stand",
+				"project", project, "added_keys", added, "bound", listenerwire.CatchupAuthorityIndexKeysMax)
+			continue
+		}
+		a.standing[project].repositories = answers[project]
+	}
+}
+
+// standingKeys is each key the projects' standing repositories name: the keys the next index
+// lists.
+func (a *AuthorityWriter) standingKeys() map[string]bool {
+	keys := map[string]bool{}
+	for _, standing := range a.standing {
+		for _, repository := range standing.repositories {
+			if key, err := keyOf(repository); err == nil {
+				keys[key] = true
+			}
+		}
+	}
+	return keys
 }
 
 // widestPassAt is a stored time of the widest encoding a FanoutAuthorityState's pass_at takes:
 // every digit of its nanoseconds written.
 var widestPassAt = time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC)
 
-// authorityStateFits refuses keys, a project's keys sorted and each once, where the project's
-// authority state with every one of them and the widest last pass would pass
+// authorityStateFits refuses repositories, a project's repositories sorted and each once, where the
+// project's authority state with every one of them and the widest last pass would pass
 // listenerwire.FanoutAuthorityStateMaxBytes. A partition's state of the project holds at most those
-// keys: a key's set names the project only where a repository of the key is in its answer.
-func authorityStateFits(project string, keys []string) error {
+// repositories: a repository's set names the project only where the project's answer names it.
+func authorityStateFits(project string, repositories []string) error {
 	widestSeq := uint64(native.JSONSequenceMax)
-	_, err := listenerwire.EncodeFanout(listenerwire.FanoutAuthorityState{Project: project, Keys: keys, PassSeq: &widestSeq, PassAt: widestPassAt})
+	_, err := listenerwire.EncodeFanout(listenerwire.FanoutAuthorityState{Project: project, Keys: repositories, PassSeq: &widestSeq, PassAt: widestPassAt})
 	return err
 }
 
-// authorityChange is one change record a pass owes: a key and its new set, empty for no set.
+// authorityChange is one key's record a pass owes: the key and its new sets, empty for no set.
 type authorityChange struct {
-	key      string
-	projects []string
+	key  string
+	sets keySets
 }
 
-// changes are the change records a pass owes, removals first: each key whose set only loses
-// projects among removals, and each key whose set only gains them among additions; a key whose set
-// both loses and gains projects is written twice, first with the projects the two sets share and
-// then with its new set, so a project's keys never hold more than one answer's at once. Where
-// rewrite holds, every key with an unchanged set in force is among the additions too. Keys are in
-// ascending order within each.
+// changes are the key records a pass owes, removals first: each key whose sets only lose projects
+// among removals, and each key whose sets only gain them among additions; a key whose sets both lose
+// and gain projects is written twice, first with the projects each repository's old and new sets
+// share and then with its new sets, so a project's repositories never hold more than one answer's
+// at once. Where rewrite holds, every key with sets in force that did not change is among the
+// additions too. Keys are in ascending order within each.
 func (a *AuthorityWriter) changes(rewrite bool) (removals, additions []authorityChange) {
-	sets := a.sets()
-	keys := slices.Sorted(maps.Keys(sets))
+	wanted := a.sets()
+	keys := slices.Collect(maps.Keys(wanted))
 	for key := range a.inForce {
-		if _, ok := sets[key]; !ok {
+		if _, ok := wanted[key]; !ok {
 			keys = append(keys, key)
 		}
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		before, after := a.inForce[key], sets[key]
-		if slices.Equal(before, after) {
+		before, after := a.inForce[key], wanted[key]
+		if before.equal(after) {
 			if rewrite && len(after) > 0 {
 				additions = append(additions, authorityChange{key, after})
 			}
 			continue
 		}
-		kept := intersect(before, after)
-		switch {
-		case len(kept) < len(before) && len(kept) < len(after):
+		kept := before.intersect(after)
+		switch lost, gained := !kept.equal(before), !kept.equal(after); {
+		case lost && gained:
 			removals = append(removals, authorityChange{key, kept})
 			additions = append(additions, authorityChange{key, after})
-		case len(kept) < len(before):
+		case lost:
 			removals = append(removals, authorityChange{key, after})
 		default:
 			additions = append(additions, authorityChange{key, after})
@@ -397,50 +618,23 @@ func (a *AuthorityWriter) changes(rewrite bool) (removals, additions []authority
 	return removals, additions
 }
 
-// sets is each key's set as the projects' standing authority gives it, each in ascending order,
-// with no empty set: the intersection, over the repositories of the key that an answer names, of
-// the projects whose answer names each, and with them each project whose stored keys name the key
-// and which no read in this activation has answered yet. Such a project's last answer named every
-// repository of the key, since the key's set named it.
-func (a *AuthorityWriter) sets() map[string][]string {
-	answeredBy := map[string]map[string][]string{}
-	stored := map[string][]string{}
+// sets is each key's sets as the projects' standing authority gives them, with no empty set: each
+// repository's projects whose repositories in force name it, in ascending order.
+func (a *AuthorityWriter) sets() map[string]keySets {
+	out := map[string]keySets{}
 	for _, project := range a.projects {
-		standing := a.standing[project]
-		if !standing.answered {
-			for _, key := range standing.keys {
-				stored[key] = append(stored[key], project)
+		for _, repository := range a.standing[project].repositories {
+			key, err := keyOf(repository)
+			if err != nil {
+				continue
 			}
-			continue
-		}
-		for repository, key := range standing.repositories {
-			if answeredBy[key] == nil {
-				answeredBy[key] = map[string][]string{}
+			if out[key] == nil {
+				out[key] = keySets{}
 			}
-			answeredBy[key][repository] = append(answeredBy[key][repository], project)
+			out[key][repository] = append(out[key][repository], project)
 		}
 	}
-	sets := map[string][]string{}
-	for key, repositories := range answeredBy {
-		var common []string
-		for i, repository := range slices.Sorted(maps.Keys(repositories)) {
-			if i == 0 {
-				common = repositories[repository]
-			} else {
-				common = intersect(common, repositories[repository])
-			}
-		}
-		sets[key] = common
-	}
-	for key, projects := range stored {
-		sets[key] = union(sets[key], projects)
-	}
-	for key, set := range sets {
-		if len(set) == 0 {
-			delete(sets, key)
-		}
-	}
-	return sets
+	return out
 }
 
 // intersect is the projects both a and b hold, each in ascending order; never nil.
@@ -454,29 +648,151 @@ func intersect(a, b []string) []string {
 	return out
 }
 
-// union is the projects a or b holds, each in ascending order.
-func union(a, b []string) []string {
-	out := append(slices.Clone(a), b...)
-	slices.Sort(out)
-	return slices.Compact(out)
+// keyRecordOf is a key's record of sets, naming predecessor: each repository in ascending order.
+func keyRecordOf(predecessor uint64, sets keySets) listenerwire.CatchupRepositoryAuthorityRecord {
+	rec := listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: predecessor, Repositories: []listenerwire.CatchupAuthorityRepository{}}
+	for _, repository := range slices.Sorted(maps.Keys(sets)) {
+		owner, name, _ := strings.Cut(repository, ".")
+		rec.Repositories = append(rec.Repositories, listenerwire.CatchupAuthorityRepository{Owner: owner, Repo: name, Projects: sets[repository]})
+	}
+	return rec
+}
+
+// writeKey stores change's record on its key's subject (writeChained), and takes its sets as the
+// key's in force and the record as the key's index entry, none for no set.
+func (a *AuthorityWriter) writeKey(ctx context.Context, change authorityChange) error {
+	seq, err := a.writeChained(ctx, native.AuthorityRecordPrefix+change.key, func(predecessor uint64) ([]byte, error) {
+		return listenerwire.EncodeCatchup(keyRecordOf(predecessor, change.sets))
+	})
+	if err != nil {
+		return fmt.Errorf("the record of %s: %w", change.key, err)
+	}
+	if len(change.sets) == 0 {
+		delete(a.inForce, change.key)
+		delete(a.entries, change.key)
+	} else {
+		a.inForce[change.key], a.entries[change.key] = change.sets, seq
+	}
+	a.indexed = false
+	return nil
+}
+
+// writeIndex stores the authority index of the writer's entries, each key in ascending order (write),
+// which the pass record after it names.
+func (a *AuthorityWriter) writeIndex(ctx context.Context) error {
+	index := listenerwire.CatchupAuthorityIndex{Keys: make([]listenerwire.CatchupAuthorityIndexKey, 0, len(a.entries))}
+	for _, key := range slices.Sorted(maps.Keys(a.entries)) {
+		index.Keys = append(index.Keys, listenerwire.CatchupAuthorityIndexKey{Key: key, Seq: a.entries[key]})
+	}
+	body, err := listenerwire.EncodeCatchup(index)
+	if err != nil {
+		return fmt.Errorf("the authority index: %w", err)
+	}
+	seq, err := a.write(ctx, native.AuthorityIndexSubject, body)
+	if err != nil {
+		return err
+	}
+	a.index, a.indexed = seq, true
+	return nil
+}
+
+// writeChained stores on subject, a key's subject or the pass subject, the record encode makes
+// naming the subject's tip as its predecessor (write), storing a validation record first where the
+// writer's term holds no tip there (validate).
+func (a *AuthorityWriter) writeChained(ctx context.Context, subject string, encode func(predecessor uint64) ([]byte, error)) (uint64, error) {
+	if _, ok := a.tips[subject]; !ok {
+		if _, err := a.validate(ctx, subject); err != nil {
+			return 0, err
+		}
+	}
+	body, err := encode(a.tips[subject])
+	if err != nil {
+		return 0, err
+	}
+	return a.write(ctx, subject, body)
+}
+
+// validate stores a validation record on subject (Owner.storeValidation), expecting the last
+// message the stream's leader answers there, at Q, 0 for none, and answers that message, nil for
+// none: once the validation record is stored, Q is proved the subject's last, and the validation
+// record is the subject's tip. A store the expectation refuses, or one answered as a duplicate,
+// proves nothing: the read of the tip was stale, and the writer reads again and stores again,
+// maxAttempts times in all, then answers ErrUndecided, which discards the pass.
+func (a *AuthorityWriter) validate(ctx context.Context, subject string) (*bus.SubjectMessage, error) {
+	for range maxAttempts {
+		var last *bus.SubjectMessage
+		var expected uint64
+		msg, err := a.owner.h.client.LastBySubject(ctx, bus.Stream, subject)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+		case err != nil:
+			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
+		default:
+			last, expected = &msg, msg.Sequence
+		}
+		seq, err := a.owner.storeValidation(ctx, subject, expected)
+		if errors.Is(err, errValidationRefused) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		a.tips[subject] = seq
+		return last, nil
+	}
+	return nil, fmt.Errorf("%w: the validation record on %s proved no tip in %d attempts", ErrUndecided, subject, maxAttempts)
+}
+
+// errValidationRefused is a validation record's store whose answer proves no tip: a refusal of its
+// expectation, or a duplicate answer.
+var errValidationRefused = errors.New("store: the validation record's store proves no tip")
+
+// storeValidation stores a validation record on subject in ENVOY_NOTIFICATIONS: an empty body whose
+// one listenerwire.CatchupAuthorityValidationHeader value is expected (native.FormatSequence),
+// conditional on the subject's own last sequence being expected and on no fence, and carrying no
+// Nats-Msg-Id. It answers the sequence the stream stored it at. A refused expectation and a
+// duplicate answer, which names no store of this publish, are errValidationRefused. A stopped owner
+// stores nothing and answers its stop.
+func (o *Owner) storeValidation(ctx context.Context, subject string, expected uint64) (uint64, error) {
+	if err := o.Err(); err != nil {
+		return 0, err
+	}
+	header := nats.Header{
+		jetstream.ExpectedStreamHeader:                {bus.Stream},
+		jetstream.ExpectedLastSubjSeqHeader:           {strconv.FormatUint(expected, 10)},
+		listenerwire.CatchupAuthorityValidationHeader: {native.FormatSequence(expected)},
+	}
+	ack, err := o.h.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Header: header})
+	var refused *jetstream.APIError
+	switch {
+	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
+		return 0, fmt.Errorf("%w: %s's last sequence is no longer %d: %w", errValidationRefused, subject, expected, err)
+	case err != nil:
+		return 0, fmt.Errorf("store the validation record on %s: %w", subject, bus.Reconnecting(err))
+	case ack.Stream != bus.Stream:
+		return 0, fmt.Errorf("the validation record on %s was stored in %s, not %s", subject, ack.Stream, bus.Stream)
+	case ack.Duplicate:
+		return 0, fmt.Errorf("%w: answered as a duplicate at %d", errValidationRefused, ack.Sequence)
+	}
+	return ack.Sequence, nil
 }
 
 // write stores body on subject in ENVOY_NOTIFICATIONS, a control record of the owner's under its
-// copy fence (fencedControl), and answers the sequence it is stored at. A write the admission or
-// the stream refuses is its error, and a refusal by the copy fence stops the owner. A write whose
-// answer does not come is read back (readBack): found, it is stored; not found, it is stored again,
-// maxAttempts times in all.
+// copy fence (fencedControl), and answers the sequence it is stored at, which becomes the subject's
+// tip. A write the stream refuses is its error, and a refusal by the copy fence stops the owner. A
+// write whose answer does not come is read back (readBack): found, it is stored; not found, it is
+// stored again, maxAttempts times in all.
 func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
 	var lost error
 	for range maxAttempts {
-		fence, admitted, seq, err := a.owner.fencedControl(ctx, subject, body)
-		if admitted == nil {
+		fence, sent, seq, err := a.owner.fencedControl(ctx, subject, body)
+		if !sent {
 			return 0, err
 		}
 		var refusal *jetstream.APIError
 		switch {
 		case err == nil:
-			a.written[subject] = seq
+			a.tips[subject] = seq
 			return seq, nil
 		case errors.As(err, &refusal):
 			return 0, fmt.Errorf("the record on %s under the copy fence at %d was refused: %w", subject, fence.Seq, err)
@@ -486,64 +802,47 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 			return 0, fmt.Errorf("the record on %s had no answer (%w), and reading its subject back failed: %w", subject, err, readErr)
 		}
 		if landed {
-			admitted.Stored()
-			a.written[subject] = seq
+			a.tips[subject] = seq
 			return seq, nil
 		}
-		admitted.NotStored()
 		lost = err
 	}
 	return 0, fmt.Errorf("the record on %s had no answer and was not stored, %d times: %w", subject, maxAttempts, lost)
 }
 
-// controlAttempt makes one attempt at a control record of the owner's on subject in
-// ENVOY_NOTIFICATIONS, an authority change or pass record or a retirement request: an ordinary
-// write admitted through the owner's admission of the stream by its stored size, conditional on
-// fence, the owner's copy fence, and carrying no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence),
-// whose answer goes back to the admission (answer). A record the admission refuses is not
-// published: controlAttempt answers no admitted write, and the refusal. Otherwise it answers the
-// admitted write, which the caller marks stored or not once a read-back decides a publication whose
-// answer did not come, the sequence the record is stored at, and the publication's error.
-func (o *Owner) controlAttempt(ctx context.Context, fence Fence, subject string, body []byte) (*softlimit.Write, uint64, error) {
-	size := softlimit.StoredSize(subject, nats.Header{
-		jetstream.ExpectedStreamHeader:          {fence.Stream},
-		jetstream.ExpectedLastSubjSeqHeader:     {strconv.FormatUint(fence.Seq, 10)},
-		jetstream.ExpectedLastSubjSeqSubjHeader: {fence.Subject},
-	}, body)
-	admitted, err := o.cfg.Notifications.Admit(softlimit.Ordinary, "", size)
-	if err != nil {
-		return nil, 0, fmt.Errorf("admit the record on %s: %w", subject, err)
-	}
-	seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
-	answer(admitted, err)
-	return admitted, seq, err
-}
-
-// fencedControl makes one attempt at a control record on subject (controlAttempt) under the
-// owner's copy fence as the owner key records it, read and written under the owner's lock, so the
-// owner's own refresh (RefreshFences) never moves the fence in between; it answers the fence the
-// attempt named. A stopped owner writes nothing and answers its stop. A refusal by the fence stops
-// the owner (ErrFenceRefused): a later term's version or a restore replaced the owner's, so no
-// control record and no copy of the owner's may follow.
-func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) (Fence, *softlimit.Write, uint64, error) {
+// fencedControl makes one attempt at a control record of the owner's on subject in
+// ENVOY_NOTIFICATIONS, a key's authority record, the authority index, a pass record or a
+// retirement request, conditional on the owner's copy fence as the owner key records it and
+// carrying no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence). It reads the fence and writes
+// under the owner's lock, so the owner's own refresh (RefreshFences) never moves the fence in
+// between, and answers the fence the attempt named, whether it sent the record, the sequence the
+// record is stored at, and the publication's error. A stopped owner sends nothing and answers its
+// stop, and so does one whose replica's clock skew holds its writes (ClockSkew.Held), which
+// answers the hold. A refusal by the fence stops the owner (ErrFenceRefused): a later term's
+// version or a restore replaced the owner's, so no control record and no copy of the owner's may
+// follow.
+func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) (Fence, bool, uint64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.stopped != nil {
-		return Fence{}, nil, 0, o.stopped
+		return Fence{}, false, 0, o.stopped
+	}
+	if err := o.cfg.ClockSkew.Held(); err != nil {
+		return Fence{}, false, 0, err
 	}
 	fence := copyFenceOf(o.cfg.Partition)
 	fence.Seq = o.record.CopyFenceSeq
-	admitted, seq, err := o.controlAttempt(ctx, fence, subject, body)
+	seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
 	if errors.Is(err, bus.ErrWrongLastSequence) {
 		err = o.stopLocked(ErrFenceRefused, err)
 	}
-	return fence, admitted, seq, err
+	return fence, true, seq, err
 }
 
 // readBack reads the newest message on subject at ENVOY_NOTIFICATIONS' leader, after a write of
 // body under fence whose answer did not come, and reports whether it is that write: body under the
-// same copy fence, stored after the fence's version and after the writer's own newest record on
-// the subject; and its sequence.
+// same copy fence, stored after the fence's version and after the writer's own tip on the subject;
+// and its sequence.
 func (a *AuthorityWriter) readBack(ctx context.Context, subject string, body []byte, fence Fence) (bool, uint64, error) {
 	msg, err := a.owner.h.client.LastBySubject(ctx, fence.Stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
@@ -553,7 +852,7 @@ func (a *AuthorityWriter) readBack(ctx context.Context, subject string, body []b
 		return false, 0, err
 	}
 	header := nats.Header(msg.Header)
-	ours := msg.Sequence > fence.Seq && msg.Sequence > a.written[subject] && bytes.Equal(msg.Data, body) &&
+	ours := msg.Sequence > fence.Seq && msg.Sequence > a.tips[subject] && bytes.Equal(msg.Data, body) &&
 		header.Get(jetstream.ExpectedLastSubjSeqHeader) == strconv.FormatUint(fence.Seq, 10) &&
 		header.Get(jetstream.ExpectedLastSubjSeqSubjHeader) == fence.Subject
 	return ours, msg.Sequence, nil

@@ -5,15 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-	"strconv"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // fenceVersion is one stored version of a fence: its sequence and body.
@@ -22,103 +19,78 @@ type fenceVersion struct {
 	fence listenerwire.FanoutFence
 }
 
-// install stores a new version of f for version's term and holder, in a fence's order of writes:
-// it reads the fence's current version at the stream's leader, and refuses where that version is a
-// higher term's (ErrSuperseded); deletes every version older than the current one (deleteOlder), a
-// crashed owner's leftover among them; stores the new version, naming the current one in fence_seq
-// and carrying the fields of it that this release does not know, by compare-and-set on the
-// subject's last sequence being the current one's, or no version at all where the fence holds none;
-// and then deletes the version it replaced (deleteReplaced), never the current one, or leaves it
-// for the fence's next write, reported to log, where that delete fails. So a fence never holds a
-// third version. A store refused because the subject moved since the read reads again and writes
-// again, maxAttempts times in all. It answers the sequence it stored. Each delete before a store,
-// and each delete no answer comes back for, is spent from budget, which one takeover attempt's or
-// one refresh's installs share: past MaxLostDeleteAnswers the install fails unavailable
-// (ErrUnavailable) and sends no further delete, the replaced version's delete among them.
-//
-// Each store is a settling write from the stream's reserve, admitted through admission, the
-// owner's writer of f's stream: so at the stream's soft limit an owner still refreshes its fences
-// before the copy fence ages out, and a contender still installs both, while every ordinary write
-// of the partition waits. The store carries no Nats-Msg-Id and no TTL
+// install stores a new version of f for version's term and holder: it reads the fence's current
+// version at the stream's leader, and refuses where that version is a higher term's
+// (ErrSuperseded); then stores the new version, naming the current one in fence_seq and carrying
+// the fields of it that this release does not know, by compare-and-set on the subject's last
+// sequence being the current one's, or no version at all where the fence holds none. A store
+// refused because the subject moved since the read reads again and writes again, maxAttempts times
+// in all. It answers the sequence it stored. The store carries no Nats-Msg-Id and no TTL
 // (bus.Client.PublishIfLastSubjectSequence): a fence version must never be dropped as a duplicate
 // of a message another writer stored under an id it could predict, nor expire out of
 // ENVOY_MAILBOXES, which keeps every message without a TTL for ever.
 //
+// A copy-fence write deletes nothing. Every write the copy fence guards expects the subject's last
+// sequence, so an older version refuses it as surely as a deleted one, and each older version
+// leaves ENVOY_NOTIFICATIONS at the stream's age.
+//
+// A mailbox fence, whose versions ENVOY_MAILBOXES would keep for ever, never holds a third version:
+// before its store, install deletes every version older than the current one (deleteOlder), a
+// crashed owner's leftover among them, and the version a takeover replaced where its owner's
+// cleanup has not deleted it yet. The current one, the version the store replaces, it leaves
+// stored, and answers its sequence, 0 where it replaced none: its delete is the caller's
+// (deleteReplaced), a refresh's at once and a takeover's owner's after the partition's first copy
+// (Owner.CleanUpFence), so no delete wait comes before that copy but a leftover's. Each delete
+// before a store, and each delete no answer comes back for, is spent from budget, which one
+// takeover attempt's or one refresh's installs share: past MaxLostDeleteAnswers the install fails
+// unavailable (ErrUnavailable) and sends no further delete. Each delete is sent only under identity,
+// the stream identity the fence's holder took at its activation, or at its last recovery in place
+// (deleteVersion): a restore since then may hold another message at the version's sequence, and
+// stops the install restored (ErrRestored) with no delete sent.
+//
 // A Fence with no subject is one its holder does not hold, the router slot's mailbox fence:
 // install stores nothing for it and answers 0.
-func install(ctx context.Context, h handles, f Fence, version listenerwire.FanoutFence, admission *softlimit.Writer, budget *deleteBudget, log *slog.Logger) (uint64, error) {
+func install(ctx context.Context, h handles, f Fence, identity string, version listenerwire.FanoutFence, budget *deleteBudget) (stored, replaced uint64, err error) {
 	if f.Subject == "" {
-		return 0, nil
+		return 0, 0, nil
 	}
+	deletes := f.Stream == native.MailboxStream
 	var moved error
 	for range maxAttempts {
 		current, err := currentVersion(ctx, h.client, f)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		version.FenceSeq, version.Unknown = 0, nil
 		if current != nil {
 			if current.fence.Term > version.Term {
-				return 0, fmt.Errorf("%s holds term %d's version at %d: %w", f.Subject, current.fence.Term, current.seq, ErrSuperseded)
+				return 0, 0, fmt.Errorf("%s holds term %d's version at %d: %w", f.Subject, current.fence.Term, current.seq, ErrSuperseded)
 			}
-			if err := deleteOlder(ctx, h, f, current.seq, budget); err != nil {
-				return 0, err
+			if deletes {
+				if err := deleteOlder(ctx, h, f, identity, current.seq, budget); err != nil {
+					return 0, 0, err
+				}
 			}
 			version.FenceSeq, version.Unknown = current.seq, current.fence.Unknown
 		}
 		body, err := listenerwire.EncodeFanout(version)
 		if err != nil {
-			return 0, err
-		}
-		admitted, err := admission.Admit(softlimit.Settling, "", conditionedSize(f, body, version.FenceSeq))
-		if err != nil {
-			return 0, fmt.Errorf("admit a version of %s: %w", f.Subject, err)
+			return 0, 0, err
 		}
 		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", version.FenceSeq)
-		answer(admitted, err)
 		if errors.Is(err, bus.ErrWrongLastSequence) {
 			moved = err
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		if current != nil {
-			if err := deleteReplaced(ctx, h, f, current.seq, seq, budget); err != nil {
-				if errors.Is(err, ErrUnavailable) {
-					return 0, err
-				}
-				log.Warn("a fence's replaced version stays until its next write deletes it",
-					"fence", f.Subject, "stream", f.Stream, "replaced", current.seq, "stored", seq, "error", err)
-			}
+		if deletes {
+			replaced = version.FenceSeq
 		}
-		return seq, nil
+		return seq, replaced, nil
 	}
-	return 0, fmt.Errorf("%s moved before each of %d stores: %w", f.Subject, maxAttempts, moved)
-}
-
-// conditionedSize is the stored size of body on f's subject with the headers
-// bus.Client.PublishIfLastSubjectSequence sends it under: the expected stream, and last, the
-// expected last sequence of the subject.
-func conditionedSize(f Fence, body []byte, last uint64) uint64 {
-	return softlimit.StoredSize(f.Subject, nats.Header{
-		jetstream.ExpectedStreamHeader:      {f.Stream},
-		jetstream.ExpectedLastSubjSeqHeader: {strconv.FormatUint(last, 10)},
-	}, body)
-}
-
-// answer reports a publication's answer, err, to its admission: stored where it was stored,
-// not stored where the stream refused it (an API error, the wrong last sequence among them), and
-// neither where no answer came, which leaves the write counted until its retry or a read-back
-// resolves it.
-func answer(admitted *softlimit.Write, err error) {
-	var refusal *jetstream.APIError
-	switch {
-	case err == nil:
-		admitted.Stored()
-	case errors.As(err, &refusal):
-		admitted.NotStored()
-	}
+	return 0, 0, fmt.Errorf("%s moved before each of %d stores: %w", f.Subject, maxAttempts, moved)
 }
 
 // currentVersion is f's newest version, read at the stream's leader, or nil where the fence holds
@@ -153,10 +125,17 @@ func versionOf(f Fence, msg bus.SubjectMessage) (*fenceVersion, error) {
 // version of this fence is deleted, and each is spent from budget before it is sent. The reads end
 // only at an answer at or past below, the version the read before them returned: a "no message"
 // answer before it decides nothing (ErrUndecided), and the install that called it stores nothing,
-// as after a delete no answer comes back for, so a fence never holds a third version.
-func deleteOlder(ctx context.Context, h handles, f Fence, below uint64, budget *deleteBudget) error {
+// as after a delete no answer comes back for, so a fence never holds a third version. Where a
+// refused delete's read of the versions from the one it deleted on shows that one gone, that read's
+// answer is the next read's (deleteVersion).
+func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below uint64, budget *deleteBudget) error {
+	var read *versionsRead
 	for next := uint64(0); next < below; {
-		msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
+		if read == nil {
+			read = &versionsRead{}
+			read.msg, read.err = h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
+		}
+		msg, err := read.msg, read.err
 		if errors.Is(err, bus.ErrNoMessage) {
 			return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its current version at %d: %w", ErrUndecided, f.Subject, next, below, err)
 		}
@@ -169,7 +148,7 @@ func deleteOlder(ctx context.Context, h handles, f Fence, below uint64, budget *
 		if err := budget.spend(f, msg.Sequence, errBeforeStore); err != nil {
 			return err
 		}
-		if err := deleteVersion(ctx, h, f, msg, budget); err != nil {
+		if read, err = deleteVersion(ctx, h, f, identity, msg, budget); err != nil {
 			return err
 		}
 		next = msg.Sequence + 1
@@ -177,12 +156,21 @@ func deleteOlder(ctx context.Context, h handles, f Fence, below uint64, budget *
 	return nil
 }
 
+// versionsRead is the answer to a read at the stream's leader of a fence's versions from a sequence
+// on (bus.Client.NextBySubject): the first version at or after it, or the read's error.
+type versionsRead struct {
+	msg bus.SubjectMessage
+	err error
+}
+
 // deleteReplaced deletes the version of f at replaced, the one a store at stored replaced, once a
-// read at the stream's leader shows it still there; a version already gone needs nothing.
-func deleteReplaced(ctx context.Context, h handles, f Fence, replaced, stored uint64, budget *deleteBudget) error {
+// read at the stream's leader shows it still there; a version already gone needs nothing. The read
+// ends only at an answer at or past replaced: the version at stored is above it, so a "no message"
+// answer decides nothing (ErrUndecided).
+func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, replaced, stored uint64, budget *deleteBudget) error {
 	msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, replaced)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return nil
+		return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its version at %d: %w", ErrUndecided, f.Subject, replaced, stored, err)
 	}
 	if err != nil {
 		return err
@@ -190,41 +178,66 @@ func deleteReplaced(ctx context.Context, h handles, f Fence, replaced, stored ui
 	if msg.Sequence != replaced || msg.Sequence >= stored {
 		return nil
 	}
-	return deleteVersion(ctx, h, f, msg, budget)
+	_, err = deleteVersion(ctx, h, f, identity, msg, budget)
+	return err
 }
 
 // deleteVersion deletes msg, which a read at the stream's leader answered on f's subject, by its
-// sequence, once its body shows a version of the fence. A delete no answer comes back for is spent
-// from budget and, within it, sent again, since a second delete of a sequence the first removed is
-// answered "not found". A delete the stream refuses because the message is gone already, another
-// owner's cleanup or a delete whose answer was lost having taken it, is no failure: the read at the
-// leader that follows a refused delete decides.
-func deleteVersion(ctx context.Context, h handles, f Fence, msg bus.SubjectMessage, budget *deleteBudget) error {
+// sequence, once its body shows a version of the fence and a read of the stream at its leader
+// answers identity (sameIdentity). A delete no answer comes back for is spent from budget and,
+// within it, sent again, since a second delete of a sequence the first removed is answered "not
+// found"; it is sent with no identity read of its own, since a read of a stream whose leader does
+// not answer would wait the client's request bound rather than DeleteTimeout, and the budget would
+// no longer bound the takeover. A delete the stream refuses because the message is gone already,
+// another owner's cleanup or a delete whose answer was lost having taken it, is no failure: the
+// read at the leader of the versions from msg on that follows a refused delete decides, and where
+// it shows msg gone, deleteVersion answers it, the first version past msg or no message, which is
+// what a read from the sequence after msg answers.
+func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg bus.SubjectMessage, budget *deleteBudget) (*versionsRead, error) {
 	if _, err := versionOf(f, msg); err != nil {
-		return err
+		return nil, err
+	}
+	if err := sameIdentity(ctx, h, f, identity, msg.Sequence); err != nil {
+		return nil, err
 	}
 	for {
 		err := deleteBySequence(ctx, h.js, f.Stream, msg.Sequence)
 		if err == nil {
-			return nil
+			return nil, nil
 		}
 		if errors.Is(err, errNoAnswer) && ctx.Err() == nil {
 			if err := budget.spend(f, msg.Sequence, err); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		again, readErr := h.client.NextBySubject(ctx, f.Stream, f.Subject, msg.Sequence)
 		if errors.Is(readErr, bus.ErrNoMessage) || readErr == nil && again.Sequence != msg.Sequence {
-			return nil
+			return &versionsRead{msg: again, err: readErr}, nil
 		}
-		return fmt.Errorf("delete the version at %d of %s: %w", msg.Sequence, f.Subject, err)
+		return nil, fmt.Errorf("delete the version at %d of %s: %w", msg.Sequence, f.Subject, err)
 	}
 }
 
-// deleteBudget counts the fence deletes of one takeover attempt, or of one refresh, that can each
-// cost it a DeleteTimeout beyond the deletes of the versions its installs replace: each delete sent
-// before a store, and each delete no answer came back for.
+// sameIdentity reads f's stream's information at its leader and answers ErrRestored unless the
+// stream's identity is identity, the one f's holder holds: a restore since its holder took it may
+// hold another message at seq, the version the holder would delete.
+func sameIdentity(ctx context.Context, h handles, f Fence, identity string, seq uint64) error {
+	status, err := h.status(ctx, f.Stream, "")
+	if err != nil {
+		return fmt.Errorf("read the identity of %s before the delete of %s's version at %d: %w", f.Stream, f.Subject, seq, err)
+	}
+	if status.ID != identity {
+		return fmt.Errorf("%w: the identity of %s is %q, not %q, the one %s's holder holds; its version at %d is not deleted",
+			ErrRestored, f.Stream, status.ID, identity, f.Subject, seq)
+	}
+	return nil
+}
+
+// deleteBudget counts the fence deletes of one takeover attempt, of one refresh, or of one attempt
+// of an owner's cleanup (Owner.CleanUpFence), that can each cost it a DeleteTimeout: each delete
+// sent before a store, and each delete no answer came back for. A delete of the version a store
+// replaced, answered, counts for nothing.
 type deleteBudget struct{ n int }
 
 // spend counts a delete of the version at seq of f, before a store or left unanswered as why says,
@@ -255,9 +268,8 @@ type deleteRequest struct {
 }
 
 // deleteBySequence deletes the message of stream at seq: one request to
-// $JS.API.STREAM.MSG.DELETE.<stream>, the delete a fan-out storage connection is granted for both of
-// its streams, which the stream's leader answers. It waits DeleteTimeout at most for the answer, or
-// until ctx ends first, and fails errNoAnswer where none came.
+// $JS.API.STREAM.MSG.DELETE.<stream>, which the stream's leader answers. It waits DeleteTimeout at
+// most for the answer, or until ctx ends first, and fails errNoAnswer where none came.
 func deleteBySequence(ctx context.Context, js jetstream.JetStream, stream string, seq uint64) error {
 	body, err := json.Marshal(deleteRequest{Seq: seq, NoErase: true})
 	if err != nil {

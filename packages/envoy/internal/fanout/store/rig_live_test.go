@@ -8,7 +8,6 @@
 package store_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -85,43 +83,9 @@ func jetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
 	return js
 }
 
-// config is holder's configuration for partition, with the production intervals. A contender or
-// owner the helpers below make of it takes the admission of both streams that admitted gives it.
+// config is holder's configuration for partition, with the production intervals.
 func config(partition uint32, holder string) store.Config {
 	return store.Config{Partition: partition, Holder: holder}
-}
-
-// unboundedAdmission are the bounds of the admission admitted gives: a soft limit and writer bytes
-// no test of ownership or copies reaches, and a reading age longer than any test, so each write
-// is admitted as its class says and none is refused.
-var unboundedAdmission = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: 24 * time.Hour, WriterBytes: 1 << 50}
-
-// admitted is cfg with a writer of each stream where it has none, as the arm that runs an owner
-// gives it one, each under unboundedAdmission and read once through js, a connection as fan-out's
-// storage user, before the first write: that one reading stands for the whole test.
-func admitted(t *testing.T, js jetstream.JetStream, cfg store.Config) store.Config {
-	t.Helper()
-	client := &bus.Client{Conn: js.Conn()}
-	for _, admission := range []struct {
-		writer **softlimit.Writer
-		stream string
-	}{{&cfg.Mailboxes, native.MailboxStream}, {&cfg.Notifications, bus.Stream}} {
-		if *admission.writer != nil {
-			continue
-		}
-		w, err := softlimit.New(admission.stream, unboundedAdmission, func(ctx context.Context) (uint64, error) {
-			status, err := client.StreamStatus(ctx, admission.stream, "")
-			return status.Bytes, err
-		})
-		if err != nil {
-			t.Fatalf("a writer of %s: %v", admission.stream, err)
-		}
-		if err := w.Read(testnats.Context(t)); err != nil {
-			t.Fatalf("read %s's bytes: %v", admission.stream, err)
-		}
-		*admission.writer = w
-	}
-	return cfg
 }
 
 // fanout is a connection as fan-out's storage user through member, its JetStream, and the proxy
@@ -133,23 +97,22 @@ func (w *world) fanout(t *testing.T, member int) (*natsgo.Conn, jetstream.JetStr
 }
 
 // contender is cfg's contender on a connection of its own through member, with that connection's
-// JetStream and proxy, and the admission admitted gives it.
+// JetStream and proxy.
 func (w *world) contender(t *testing.T, member int, cfg store.Config) (*store.Contender, jetstream.JetStream, *testnats.Proxy) {
 	t.Helper()
 	conn, js, proxy := w.fanout(t, member)
-	c, err := store.NewContender(testnats.Context(t), conn, admitted(t, js, cfg))
+	c, err := store.NewContender(testnats.Context(t), conn, cfg)
 	if err != nil {
 		t.Fatalf("a contender for partition %d as %s: %v", cfg.Partition, cfg.Holder, err)
 	}
 	return c, js, proxy
 }
 
-// acquire is cfg's owner, acquired in all its steps on a connection of its own through member,
-// with the admission admitted gives it.
+// acquire is cfg's owner, acquired in all its steps on a connection of its own through member.
 func (w *world) acquire(t *testing.T, member int, cfg store.Config) (*store.Owner, jetstream.JetStream, *testnats.Proxy) {
 	t.Helper()
 	conn, js, proxy := w.fanout(t, member)
-	owner, err := store.Acquire(testnats.Context(t), conn, admitted(t, js, cfg))
+	owner, err := store.Acquire(testnats.Context(t), conn, cfg)
 	if err != nil {
 		t.Fatalf("acquire partition %d as %s: %v", cfg.Partition, cfg.Holder, err)
 	}
@@ -572,7 +535,7 @@ func stateValue(t *testing.T, cut uint64) []byte {
 func contextKey(t *testing.T, partition uint32) string {
 	t.Helper()
 	_, ctx := mailbox(t, partition)
-	return "context." + sid(partition) + "." + ctx
+	return store.ContextPrefix(partition) + sid(partition) + "." + ctx
 }
 
 // stateAt reads key of envoy_fanout at its leader, and whether it holds a value.

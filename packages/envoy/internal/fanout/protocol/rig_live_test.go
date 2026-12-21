@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contextstate"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -403,31 +404,129 @@ func markersIn(writes []protocol.Write, names map[string]string) []string {
 	return out
 }
 
-// authorityChange is partition 0's change record of repository owner/repo, whose set is projects.
+// authorityChange is partition 0's record of the key of owner/repo, whose one repository's set is
+// projects, none for no set, naming the repository in lower case on its key's subject and no
+// message before it: a record a test steps alone, whose chain no read walks.
 func authorityChange(t *testing.T, seq uint64, storedAt time.Time, owner, repo string, projects ...string) protocol.Source {
+	t.Helper()
+	return keyRecordSource(t, seq, 0, storedAt, owner, repo, projects...)
+}
+
+// keyRecordSource is partition 0's record of the key of owner/repo at seq naming the message at
+// predecessor before it, whose one repository's set is projects, none for no set.
+func keyRecordSource(t *testing.T, seq, predecessor uint64, storedAt time.Time, owner, repo string, projects ...string) protocol.Source {
 	t.Helper()
 	subject, err := native.RepositoryAuthoritySubject(owner, repo)
 	if err != nil {
 		t.Fatalf("native.RepositoryAuthoritySubject: %v", err)
 	}
-	key := strings.TrimPrefix(subject, native.AuthorityRecordPrefix)
-	owner, repo, _ = strings.Cut(key, ".")
-	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupRepositoryAuthorityRecord{
-		Owner: owner, Repo: repo, Projects: slices.Sorted(slices.Values(projects)),
-	})
+	rec := listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: predecessor, Repositories: []listenerwire.CatchupAuthorityRepository{}}
+	if len(projects) > 0 {
+		rec.Repositories = append(rec.Repositories, listenerwire.CatchupAuthorityRepository{
+			Owner: strings.ToLower(owner), Repo: strings.ToLower(repo), Projects: slices.Sorted(slices.Values(projects)),
+		})
+	}
+	data, err := listenerwire.EncodeCatchup(rec)
 	if err != nil {
-		t.Fatalf("EncodeCatchup(an authority change): %v", err)
+		t.Fatalf("EncodeCatchup(an authority record): %v", err)
 	}
 	src := source(seq, subject, storedAt)
 	src.Data = data
 	return src
 }
 
+// validationRecord is a validation record at seq on subject, a key's authority subject or the pass
+// subject, naming the message at named.
+func validationRecord(seq, named uint64, subject string, storedAt time.Time) protocol.Source {
+	src := source(seq, subject, storedAt)
+	src.Header = map[string][]string{listenerwire.CatchupAuthorityValidationHeader: {native.FormatSequence(named)}}
+	return src
+}
+
+// authorityLog is partition 0's authority records as its writer stores them in a test's stream:
+// each key's record names the message before it on its key's subject, each pass record the one
+// before it, and each pass record is stored right after the index of each key's newest record with
+// a set, which it names. sources is each message it stored, in stored order.
+type authorityLog struct {
+	t       *testing.T
+	tips    map[string]uint64
+	entries map[string]uint64
+	sources []protocol.Source
+}
+
+func newAuthorityLog(t *testing.T) *authorityLog {
+	return &authorityLog{t: t, tips: map[string]uint64{}, entries: map[string]uint64{}}
+}
+
+// change stores at seq the record of owner/repo's key, whose one repository's set is projects,
+// none for no set.
+func (l *authorityLog) change(seq uint64, storedAt time.Time, owner, repo string, projects ...string) protocol.Source {
+	l.t.Helper()
+	subject, err := native.RepositoryAuthoritySubject(owner, repo)
+	if err != nil {
+		l.t.Fatalf("native.RepositoryAuthoritySubject: %v", err)
+	}
+	src := keyRecordSource(l.t, seq, l.tips[subject], storedAt, owner, repo, projects...)
+	key := strings.TrimPrefix(subject, native.AuthorityRecordPrefix)
+	l.tips[subject] = seq
+	if len(projects) == 0 {
+		delete(l.entries, key)
+	} else {
+		l.entries[key] = seq
+	}
+	l.sources = append(l.sources, src)
+	return src
+}
+
+// pass stores at seq the index of each key's newest record with a set, and at seq+1 the pass
+// record naming it, of read projects as succeeded and failed ones as failed. It answers both, the
+// index first.
+func (l *authorityLog) pass(seq uint64, storedAt time.Time, read, failed []string) []protocol.Source {
+	l.t.Helper()
+	index := listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}}
+	for _, key := range slices.Sorted(maps.Keys(l.entries)) {
+		index.Keys = append(index.Keys, listenerwire.CatchupAuthorityIndexKey{Key: key, Seq: l.entries[key]})
+	}
+	data, err := listenerwire.EncodeCatchup(index)
+	if err != nil {
+		l.t.Fatalf("EncodeCatchup(an authority index): %v", err)
+	}
+	indexed := source(seq, native.AuthorityIndexSubject, storedAt)
+	indexed.Data = data
+	pass := passRecordNaming(l.t, seq+1, l.tips[native.AuthorityPassSubject], seq, storedAt, read, failed)
+	l.tips[native.AuthorityPassSubject] = seq + 1
+	l.sources = append(l.sources, indexed, pass)
+	return []protocol.Source{indexed, pass}
+}
+
+// githubEvent is a GitHub event stored at seq on subject, whose payload is payload
+// (fanouttest.GitHubEvent).
+func githubEvent(t *testing.T, seq uint64, subject string, storedAt time.Time, payload string) protocol.Source {
+	t.Helper()
+	src := source(seq, subject, storedAt)
+	src.Data = fanouttest.GitHubEvent(t, subject, payload)
+	return src
+}
+
+// widgetPush is a push event of acme/widget stored at seq, on its subject and naming it.
+func widgetPush(t *testing.T, seq uint64, storedAt time.Time) protocol.Source {
+	t.Helper()
+	return githubEvent(t, seq, "notifications.github.acme.widget.push", storedAt, fanouttest.RepositoryPayload("acme/widget"))
+}
+
 // passRecord is partition 0's pass record naming read projects as succeeded and failed ones as
-// failed.
+// failed, no pass before it, and an index the test does not store: a record a test steps alone,
+// which no read decides by.
 func passRecord(t *testing.T, seq uint64, storedAt time.Time, read, failed []string) protocol.Source {
 	t.Helper()
-	var lines []listenerwire.CatchupPassProject
+	return passRecordNaming(t, seq, 0, 1, storedAt, read, failed)
+}
+
+// passRecordNaming is partition 0's pass record at seq naming the pass record at predecessor and
+// the index at index, and read projects as succeeded and failed ones as failed.
+func passRecordNaming(t *testing.T, seq, predecessor, index uint64, storedAt time.Time, read, failed []string) protocol.Source {
+	t.Helper()
+	lines := []listenerwire.CatchupPassProject{}
 	for _, project := range read {
 		lines = append(lines, listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded})
 	}
@@ -435,7 +534,7 @@ func passRecord(t *testing.T, seq uint64, storedAt time.Time, read, failed []str
 		lines = append(lines, listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassFailed})
 	}
 	slices.SortFunc(lines, func(a, b listenerwire.CatchupPassProject) int { return strings.Compare(a.Project, b.Project) })
-	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{Projects: lines})
+	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{PredecessorSeq: predecessor, AuthorityIndexSeq: index, Projects: lines})
 	if err != nil {
 		t.Fatalf("EncodeCatchup(a pass record): %v", err)
 	}

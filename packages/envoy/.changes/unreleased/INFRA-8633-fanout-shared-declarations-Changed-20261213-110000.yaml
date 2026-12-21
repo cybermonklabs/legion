@@ -6,9 +6,8 @@ body: |-
   recovery, the rebuild, the copy writer and the protocol core's agent-input cut use
   `listenerwire.RecoveryChain` and `listenerwire.RecoveryLink` (`Path`, `Links`, `Map`,
   `FirstStored`). `store.Chain`, its walk, `store.RecoveryMetadataPrefix` and
-  `protocol.RecoveryLink` with its chain interface are gone. Each soft-limit writer of a fan-out
-  owner, of the router and of the tests reads the stream's stored bytes from
-  `StreamStatus(...).Bytes`; `store.LeaderBytes` is gone. A copy's stated sender and publication id
+  `protocol.RecoveryLink` with its chain interface are gone; `store.LeaderBytes` is gone. A copy's
+  stated sender and publication id
   come from `native.StatedSender` and `native.SourcePublicationID`, so a body that is no supported
   envelope states no sender, and a Nats-Msg-Id that is not UTF-8 takes the source's first-stored
   position and counts once in `msg_id_refused`.

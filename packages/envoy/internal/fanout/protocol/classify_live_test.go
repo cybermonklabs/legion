@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -70,6 +71,7 @@ func TestEachClassificationRowDecidesItsSubjects(t *testing.T) {
 			{native.ContextSyncSubject, protocol.Classification{Class: protocol.ClassServiceRecord}},
 			{mustSubject(native.RepositoryAuthoritySubject("Acme", "a.b")), protocol.Classification{Class: protocol.ClassAuthorityChange, Key: "acme.a_b"}},
 			{native.AuthorityPassSubject, protocol.Classification{Class: protocol.ClassAuthorityPass}},
+			{native.AuthorityIndexSubject, protocol.Classification{Class: protocol.ClassOwnRecord}},
 			{native.AgentInputCutSubject, protocol.Classification{Class: protocol.ClassCutBarrier}},
 			{mustSubject(native.SessionMailboxSubject(sid, ctx)), protocol.Classification{Class: protocol.ClassOwnRecord}},
 			{native.MailboxFenceSubject(3), protocol.Classification{Class: protocol.ClassOwnRecord}},
@@ -153,8 +155,8 @@ func reasonOnly(got, want protocol.Classification) string {
 
 // A context that follows every subject a session may name and every subject at all, of a scope that
 // sees the project, gets no copy of anything fan-out writes itself: its copies and markers, both
-// fences, the keys of its state and liveness buckets, and its wakes and readiness reports. A topic
-// source beside them is copied, so the context would have taken them.
+// fences, the authority index, the keys of its state and liveness buckets, and its wakes and
+// readiness reports. A topic source beside them is copied, so the context would have taken them.
 func TestFanoutsOwnRecordsAreNeverRoutedAsSources(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := onePartition(t, protocol.Config{})
@@ -164,6 +166,7 @@ func TestFanoutsOwnRecordsAreNeverRoutedAsSources(t *testing.T) {
 			mailbox(t, sid, ctx),
 			native.MailboxFenceSubject(0),
 			native.CopyFenceSubject(0),
+			native.AuthorityIndexSubject,
 			"$KV." + topology.FanoutStateBucket + ".owner.0",
 			"$KV." + topology.FanoutStateBucket + ".checkpoint.0",
 			"$KV." + topology.FanoutStateBucket + ".context." + sid + "." + ctx,
@@ -203,11 +206,7 @@ func TestTheCILaneIsNeverCopied(t *testing.T) {
 	})
 }
 
-// A sender notice is known by its subject family alone, notifications.envoy.kept.session.<project>.<sid>:
-// it is direct mail of <sid> in each of its contexts, whatever their scopes, and its copies are the
-// only settling writes. A source that carries a notice's header or body on the sender's agent
-// subject or on a topic is an ordinary source, and the kept family's other lanes and a notice
-// subject of the wrong form copy nothing.
+// A notice's body and publisher headers cannot redirect it from its kept-session subject.
 func TestOnlyTheKeptSessionFamilyIsASenderNotice(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := onePartition(t, protocol.Config{})
@@ -218,7 +217,12 @@ func TestOnlyTheKeptSessionFamilyIsASenderNotice(t *testing.T) {
 		step(t, p, registration(t, 3, "ses_other", ctxID(3), scope("INFRA"), "notifications.team.>"))
 
 		notice := source(10, "notifications.envoy.kept.session.INFRA."+sender, at(10))
+		notice.Data = fanouttest.SenderNotice(t, "ses_other")
+		notice.Header = map[string][]string{native.HeaderOriginSubject: {contracts.AgentSubject("INFRA", "ses_other")}}
 		got := step(t, p, notice)
+		if got.Unreadable != nil {
+			t.Fatalf("a valid sender notice was refused: %v", got.Unreadable)
+		}
 		if got.Class != protocol.ClassSenderNotice {
 			t.Fatalf("the notice is classed %s, want %s", got.Class, protocol.ClassSenderNotice)
 		}
@@ -226,13 +230,13 @@ func TestOnlyTheKeptSessionFamilyIsASenderNotice(t *testing.T) {
 			t.Fatalf("the notice is copied to %q, want each context of its sender", to)
 		}
 		for _, w := range writesOf(got.Writes, protocol.WriteCopy) {
-			if !w.Settling || w.OriginProject != "INFRA" {
-				t.Errorf("the notice's copy to %s is settling %t with origin project %q, want settling with INFRA", names[w.Context], w.Settling, w.OriginProject)
+			if w.OriginProject != "INFRA" {
+				t.Errorf("the notice's copy to %s has origin project %q, want INFRA", names[w.Context], w.OriginProject)
 			}
 		}
 
 		noticeHeader := map[string][]string{"Envoy-Notice": {"kept"}, "Nats-Msg-Id": {"envoy-role-notice:1"}}
-		noticeBody := []byte(`{"kind":"expiry_notice","session":"` + sender + `"}`)
+		noticeBody := notice.Data
 		lookAlikes := []protocol.Source{
 			{StreamID: streamA, Seq: 11, Subject: contracts.AgentSubject("INFRA", sender), StoredAt: at(11), Header: noticeHeader, Data: noticeBody},
 			{StreamID: streamA, Seq: 12, Subject: "notifications.team.kept", StoredAt: at(12), Header: noticeHeader, Data: noticeBody},
@@ -244,11 +248,6 @@ func TestOnlyTheKeptSessionFamilyIsASenderNotice(t *testing.T) {
 			result := step(t, p, src)
 			if result.Class == protocol.ClassSenderNotice {
 				t.Errorf("%s with a notice's header and body is classed a sender notice", src.Subject)
-			}
-			for _, w := range writesOf(result.Writes, protocol.WriteCopy) {
-				if w.Settling {
-					t.Errorf("%s's copy to %s is a settling write", src.Subject, names[w.Context])
-				}
 			}
 		}
 	})

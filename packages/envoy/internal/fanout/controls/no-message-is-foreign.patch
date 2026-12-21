@@ -1,18 +1,16 @@
-Control no-message-is-foreign of fanout-v-engine, case (dl7): a duplicate answer whose read of
-the answered sequence answers no message counts as a foreign duplicate, so the copy is stored again
-under a nonce beside the copy the stream holds.
-It must fail TestADuplicateReadThatAnswersNoMessageStoresNoCopyUnderANonce:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestADuplicateReadThatAnswersNoMessageStoresNoCopyUnderANonce$' ./internal/fanout/store/
+Control no-message-is-foreign of fanout-v-engine, case (dl7): an unconfirmed duplicate read is
+counted as a foreign collision even though no subject or identity was read.
+It must fail TestADuplicateReadThatAnswersNoMessageRepublishesUnderAPersistedNonce:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestADuplicateReadThatAnswersNoMessageRepublishesUnderAPersistedNonce$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -427,7 +427,8 @@ func (w *CopyWriter) storeUnder(ctx cont
+@@ -435,7 +435,7 @@
  	msg, err := w.client.MessageAt(ctx, native.MailboxStream, ack.Sequence)
  	switch {
- 	case errors.Is(err, bus.ErrNoMessage):
--		return 0, fmt.Errorf("store: %w: the read of the message %s on %s was answered as a duplicate of, at %d, answered no message: %w", ErrUndecided, mw.id, mw.mailbox, ack.Sequence, err)
-+		// Control no-message-is-foreign: a no-message read of the answered sequence is a foreign
-+		// duplicate.
  	case err != nil:
- 		return 0, fmt.Errorf("store: read the message %s on %s was answered as a duplicate of, at %d: %w", mw.id, mw.mailbox, ack.Sequence, err)
- 	case msg.Subject == mw.mailbox && mw.ours(msg):
+-		w.unconfirmedDuplicates.Add(1)
++		w.foreignDuplicates.Add(1)
+ 		w.owner.log.Warn("a duplicate answer could not be identified; the source stays unsettled until its persisted-nonce republish is confirmed",
+ 			"mailbox", mw.mailbox, "copy_id", mw.id, "seq", ack.Sequence, "error", err)
+ 		return 0, fmt.Errorf("store: read duplicate %s on %s at %d: %w: %w", mw.id, mw.mailbox, ack.Sequence, errDuplicateUnconfirmed, err)

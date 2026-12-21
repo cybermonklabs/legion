@@ -38,6 +38,7 @@ var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its
 type subjectsPage struct {
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
+	Offset  int                    `json:"offset"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
 }

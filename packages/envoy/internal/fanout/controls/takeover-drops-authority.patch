@@ -1,0 +1,18 @@
+Control takeover-drops-authority of fanout-v-engine, case (dl1): the partition recovers its
+contexts but leaves the checkpointed project's current authority out of the core's state, so a
+GitHub source stored before the new owner's first pass is withheld rather than copied.
+It must fail TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness$/^the_checkpoint_read_is_fresh_and_the_state_read_stale$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -113,7 +113,8 @@
+ 		if err != nil {
+ 			return protocol.State{}, saved{}, err
+ 		}
+-		state.Authority[project] = value
++		// Control takeover-drops-authority: the core recovers no authority from its checkpoint.
++		_ = value
+ 		kept.authority[project] = encoded
+ 	}
+ 	return state, kept, nil

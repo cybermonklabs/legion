@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -84,7 +85,9 @@ func badRequest() *listenerwire.CatchupRefusal {
 // families and the daemon's agent-input family (restrictedLane); refuses a context whose subject
 // holds no record unknown and one whose record in force is a retirement retired; refuses
 // subject_not_visible a subject the context's scope does not see (subjectVisible); and answers
-// every other read with a page (readPage). A store read that fails is answered unavailable.
+// every other read with a page (readPage), which holds back each GitHub copy whose own repository
+// the key's set does not list for that scope (repositoryVisible). A store read that fails is
+// answered unavailable.
 func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest) (listenerwire.CatchupStoredReadAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupStoredReadAnswer, bool) {
 		return listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -100,9 +103,6 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	default:
 		return refuse(badRequest())
 	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupStoredReadAnswer{}, false
-	}
 	if restrictedLane(request.Subject) {
 		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRestrictedLane})
 	}
@@ -110,7 +110,7 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	if err != nil {
 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 	}
-	visible, err := s.subjectVisible(ctx, scope, &visibilities{}, sid, request.Subject)
+	visible, keep, err := s.subjectVisible(ctx, s.store, scope, &visibilities{}, sid, request.Subject)
 	if err != nil {
 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 	}
@@ -123,6 +123,7 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 		start:   readStart{since: request.Since, streamID: request.StreamID, afterSeq: request.AfterSeq},
 		wait:    time.Duration(request.WaitMs) * time.Millisecond,
 		max:     int(request.Max),
+		keep:    keep,
 	})
 	if err != nil {
 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
@@ -146,9 +147,6 @@ func (s *Service) serveDaemonRead(ctx context.Context, req *bus.ServiceRequest, 
 	token := strings.TrimPrefix(req.Subject(), daemonReadPrefix)
 	if subject, err := native.DaemonReadSubject(token); err != nil || subject != req.Subject() {
 		return refuse(badRequest())
-	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupDaemonReadAnswer{}, false
 	}
 	read := pageRead{
 		stream: native.MailboxStream,
@@ -197,95 +195,138 @@ func restrictedLane(subject string) bool {
 		native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside
 }
 
-// scopeOf is the scope of context cid of session sid, read from the authority parts its head in
-// force names (contextStateOf, authorityScope): a context with no registration in force is refused
-// as the tail check refuses it.
+// scopeOf is the scope of context cid of session sid, read from the authority parts of its
+// registration in force (inForce, authorityScope) on the replica's pinned connection: a context
+// with no registration in force is refused as inForce refuses it.
 func (s *Service) scopeOf(ctx context.Context, sid, cid string) (contextScope, error) {
-	state, err := s.contextStateOf(ctx, sid, cid)
+	conn, err := s.pinned()
 	if err != nil {
 		return contextScope{}, err
 	}
-	if err := state.refusal(); err != nil {
+	c, err := s.inForce(ctx, conn, sid, cid)
+	if err != nil {
 		return contextScope{}, err
 	}
-	return s.authorityScope(ctx, state.head)
+	return s.authorityScope(ctx, conn, c.head)
 }
 
-// subjectVisible reports whether a context of session sid under scope may read subject, reading
-// what the scope decision needs of a project's visibility into v (originVisibility). A subject
-// that reaches another session's private subject (bus.ReachesPrivateStreamSubject, read with no
-// roles) is not, nor is one that is no notification topic. A GitHub subject is visible as its
-// repository's authority says (repositoryVisible). Every other subject is visible when the scope
-// permits its project (contracts.SubjectProject), none for a subject of no project, with that
-// project's visibility.
-func (s *Service) subjectVisible(ctx context.Context, scope contextScope, v *visibilities, sid, subject string) (bool, error) {
+// subjectVisible reports whether a context of session sid under scope may read subject, and which of
+// the subject's items its read keeps, nil for every one, reading what the scope decision needs of a
+// project's visibility into v (originVisibility) on conn. A subject that reaches another session's
+// private subject (bus.ReachesPrivateStreamSubject, read with no roles) is not visible, nor is one
+// that is no notification topic. A GitHub subject is visible when its key's set in force lists a
+// repository the scope sees (visibleRepositories), and its read keeps the copies of those
+// repositories alone (repositoryVisible). Every other subject is visible when the scope permits its
+// project (contracts.SubjectProject), none for a subject of no project, with that project's
+// visibility.
+func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, sid, subject string) (bool, func(bus.SubjectMessage) bool, error) {
 	if bus.ReachesPrivateStreamSubject(sid, subject, nil) {
-		return false, nil
+		return false, nil, nil
 	}
 	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
-		return s.repositoryVisible(ctx, scope, v, subject)
+		repositories, err := s.visibleRepositories(ctx, conn, scope, v, subject)
+		if err != nil || len(repositories) == 0 {
+			return false, nil, err
+		}
+		return true, func(msg bus.SubjectMessage) bool { return s.repositoryVisible(repositories, msg.Data) }, nil
 	}
 	project, _, ok := contracts.SubjectProject(subject)
 	if !ok {
-		return false, nil
+		return false, nil, nil
 	}
 	if project == contracts.NoProject {
 		project = ""
 	}
-	visibility, err := s.originVisibility(ctx, v, project)
+	visibility, err := s.originVisibility(ctx, conn, v, project)
 	if err != nil {
-		return false, fmt.Errorf("read the visibility of project %s: %w", project, err)
+		return false, nil, fmt.Errorf("read the visibility of project %s: %w", project, err)
 	}
-	return scope.permits(project, subject, visibility), nil
+	return scope.permits(project, subject, visibility), nil, nil
 }
 
-// repositoryVisible reports whether a GitHub subject, notifications.github.<owner>.<repo>.…, is
-// visible under scope by its repository's authority, read at the leader of ENVOY_NOTIFICATIONS:
-// the set in force is the newest record of the repository's key
-// (native.RepositoryAuthoritySubject), and one of the projects it names must be one the scope
-// permits, with that project's visibility (originVisibility), and fresh. A project is fresh when
-// the newest pass record names, for it, a successful read stored at most passFreshness before the
-// read on the service's clock (lastRead): the pass record itself when its read there succeeded, or
-// the earlier pass record its failed read names as its last success. A key with no record, or whose
-// newest record names no project, is no set, and its subjects are refused alike whether or not a
-// message is stored on them.
-func (s *Service) repositoryVisible(ctx context.Context, scope contextScope, v *visibilities, subject string) (bool, error) {
+// visibleRepositories is each repository, owner/name, that the set in force of a GitHub subject's
+// key lists with a project the scope permits, with that project's visibility (originVisibility),
+// and fresh, read at the leader of ENVOY_NOTIFICATIONS on conn. The key is the subject's
+// notifications.github.<owner>.<repo> (native.RepositoryAuthoritySubject), and its set in force
+// the newest record of the key. A project is fresh when the newest pass record names, for it, a
+// successful read stored at most passFreshness before the read on the service's clock (lastRead):
+// the pass record itself when its read there succeeded, or the earlier pass record its failed read
+// names as its last success. A key with no record, or whose newest record lists no repository, is
+// no set, and its subjects are refused alike whether or not a message is stored on them.
+func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, subject string) ([]string, error) {
 	owner, rest, _ := strings.Cut(strings.TrimPrefix(subject, contracts.GithubTopicPrefix), ".")
 	repo, _, _ := strings.Cut(rest, ".")
 	key, err := native.RepositoryAuthoritySubject(owner, repo)
 	if err != nil {
-		return false, nil
+		return nil, nil
 	}
-	newest, err := s.store.LastBySubject(ctx, bus.Stream, key)
+	newest, err := conn.LastBySubject(ctx, bus.Stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	set, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](newest.Data)
 	if err != nil {
 		s.logger.Warn("catch-up read a repository authority record that does not decode, and takes it as no set", "subject", key, "seq", newest.Sequence, "error", err)
-		return false, nil
+		return nil, nil
 	}
 	oldest := s.now().Add(-passFreshness)
-	for _, project := range set.Projects {
-		visibility, err := s.originVisibility(ctx, v, project)
-		if err != nil {
-			return false, fmt.Errorf("read the visibility of project %s: %w", project, err)
-		}
-		if !scope.permits(project, subject, visibility) {
-			continue
-		}
-		read, err := s.lastRead(ctx, v, project)
-		if err != nil {
-			return false, err
-		}
-		if read != nil && !read.at.Before(oldest) {
-			return true, nil
+	var repositories []string
+	for _, repository := range set.Repositories {
+		for _, project := range repository.Projects {
+			visibility, err := s.originVisibility(ctx, conn, v, project)
+			if err != nil {
+				return nil, fmt.Errorf("read the visibility of project %s: %w", project, err)
+			}
+			if !scope.permits(project, subject, visibility) {
+				continue
+			}
+			read, err := s.lastRead(ctx, conn, v, project)
+			if err != nil {
+				return nil, err
+			}
+			if read != nil && !read.at.Before(oldest) {
+				repositories = append(repositories, repository.Owner+"/"+repository.Repo)
+				break
+			}
 		}
 	}
-	return false, nil
+	return repositories, nil
+}
+
+// GitHubWithheldSeries counts the GitHub copies a stored read holds back, by reason.
+const GitHubWithheldSeries = "envoy_catchup_github_withheld_total"
+
+// The reasons GitHubWithheldSeries counts a copy under, the edge's words for the same cases
+// (envoy_edge_github_withheld_total).
+const (
+	withheldNotInProject = "not_in_project"
+	withheldAmbiguousKey = "ambiguous_key"
+	withheldPrototypeKey = "prototype_key"
+)
+
+// repositoryVisible reports whether a stored read keeps a GitHub copy whose stored envelope is
+// data: when repositories, each owner/name, name the repository the event itself names
+// (githubevent.Repository, githubevent.Named). A subject writes a dot in a name as an underscore,
+// so acme/a.b and acme/a_b publish on one subject under one key, and the event, not its subject,
+// decides. A copy it does not keep is counted: not_in_project when the event names no repository
+// or one repositories do not name, ambiguous_key or prototype_key when the event names its payload
+// or repo under a key readers disagree on.
+func (s *Service) repositoryVisible(repositories []string, data []byte) bool {
+	owner, name, named, err := githubevent.Repository(data)
+	reason := withheldNotInProject
+	switch {
+	case errors.Is(err, githubevent.ErrPrototypeKey):
+		reason = withheldPrototypeKey
+	case err != nil:
+		reason = withheldAmbiguousKey
+	case named && githubevent.Named(repositories, owner, name):
+		return true
+	}
+	s.githubWithheld.Inc([2]string{"reason", reason})
+	return false
 }
 
 // readStart is a read's start, of which the request names exactly one: since, a server-stored
@@ -561,8 +602,6 @@ func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState
 	if before > 0 {
 		first, err := s.store.NextBySubject(ctx, r.stream, ">", state.first)
 		switch {
-		case errors.Is(err, bus.ErrNoMessage):
-			gapKind = native.GapKindRetention
 		case err != nil:
 			return 0, "", err
 		case !r.start.since.After(first.Time):
@@ -573,15 +612,10 @@ func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState
 	return cursor, gapKind, err
 }
 
-// cursorSince is the cursor of r's since start: the sequence before the first message of r's
-// subject stored at or after since, or the stream's last sequence when the subject holds none yet.
-// It halves the subject's sequences, one leader read for each step, since a stream stores its
-// messages in the order of their stored times.
+// cursorSince halves the subject's sequences, since the stream stores messages in stored-time
+// order. A missing answer proves neither the first matching item nor a safe cursor.
 func (s *Service) cursorSince(ctx context.Context, r pageRead, state streamState) (uint64, error) {
 	newest, err := s.store.LastBySubject(ctx, r.stream, r.subject)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return state.last, nil
-	}
 	if err != nil {
 		return 0, err
 	}

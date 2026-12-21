@@ -1,0 +1,24 @@
+Control nonce-purged-at-settle of fanout-v-ids, case (7): the owner purges each nonce key once its
+pending progress passes the key's source, before the checkpoint that covers the source commits, so
+a takeover in between finds no key for a copy it stores again.
+It must fail TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover, its count of the
+nonce keys after the source settles and before the covering checkpoint commits:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -257,7 +257,13 @@
+ 	}
+ 	o.pending.checkpoint, o.pending.sourceSeq, o.pending.sourceStream = encoded, checkpoint.SourceSeq, checkpoint.SourceStreamID
+ 	maps.Copy(o.pending.state, state)
+-	return nil
++	// Control nonce-purged-at-settle: each nonce key whose source the pending progress passes is
++	// purged now, before the checkpoint that covers it commits.
++	accepted := o.accepted
++	o.accepted = checkpoint.SourceSeq
++	err = o.purgeSettledNoncesLocked(ctx)
++	o.accepted = accepted
++	return err
+ }
+ 
+ // checkStateKey refuses key unless a state batch may write it: a key of envoy_fanout that is not

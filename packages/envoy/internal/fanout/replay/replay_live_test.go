@@ -7,12 +7,17 @@
 package replay_test
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/router"
@@ -22,6 +27,30 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/modelreplay"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv(modelreplay.TraceCacheEnv) != "" {
+		os.Exit(m.Run())
+	}
+	// Direct go test runs need the same source-keyed cache that the model runner supplies,
+	// otherwise the second arm generates every module again.
+	cache, err := os.MkdirTemp("", "fanout-replay-traces-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "create the replay trace cache:", err)
+		os.Exit(1)
+	}
+	if err := os.Setenv(modelreplay.TraceCacheEnv, cache); err != nil {
+		_ = os.RemoveAll(cache)
+		fmt.Fprintln(os.Stderr, "set the replay trace cache:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	if err := os.RemoveAll(cache); err != nil {
+		fmt.Fprintln(os.Stderr, "remove the replay trace cache:", err)
+		code = 1
+	}
+	os.Exit(code)
+}
 
 const model = "tests/models/delivery-promise/delivery_promise.qnt"
 
@@ -101,43 +130,51 @@ func TestARestoredOldFenceAgreesWithTheRestartTrace(t *testing.T) {
 	all := traces(t, "restartTrace")
 	for _, kind := range []string{"scan", "router"} {
 		t.Run(kind, func(t *testing.T) {
+			rigs := newRigs(t, durableOf(kind))
 			for _, trace := range all {
-				states := traceStates(t, trace)
-				if commits := specV17Expectations(states); len(commits) > 0 {
-					t.Skipf("heldForSpecV17: restartTrace/%s, expectation set by %v", trace.Name, commits)
-				}
-				replayStates(t, kind, trace.Name, states)
+				replayStates(t, kind, trace.Name, traceStates(t, trace), rigs.take(t))
 			}
 		})
 	}
 }
 
-// replayAll replays every trace of each row and trace module against the arm of kind, each in a
-// subtest of its own, under its module's subtest, on a rig of its own, and holds each trace
-// heldForSpecV17 names.
+// Each trace owns its connections and clocks, and a rig no other trace holds while it runs. Go's
+// -parallel bounds generation and replays together, so the arm's test starts at most that many
+// rigs; neither a slow freshness epoch nor a cluster start orders another trace.
 func replayAll(t *testing.T, kind string) {
 	start := time.Now()
-	ran := 0
-	var heldForSpecV17 []heldTrace
-	for _, module := range append(slices.Clone(rowModules), traceModules...) {
+	modules := append(slices.Clone(rowModules), traceModules...)
+	rigs := newRigs(t, durableOf(kind))
+	var ran atomic.Int64
+	t.Cleanup(func() {
+		t.Logf("replayed %d traces against the %s arm in %s", ran.Load(), kind, time.Since(start).Round(time.Millisecond))
+	})
+	for _, module := range modules {
 		t.Run(module, func(t *testing.T) {
-			for i, trace := range traces(t, module) {
+			t.Parallel()
+			began := time.Now()
+			all := traces(t, module)
+			t.Logf("loaded %d traces of %s in %s", len(all), module, time.Since(began).Round(time.Millisecond))
+			for i, trace := range all {
 				t.Run(strconv.Itoa(i)+"_"+trace.Name, func(t *testing.T) {
+					t.Parallel()
 					states := traceStates(t, trace)
-					if commits := specV17Expectations(states); len(commits) > 0 {
-						heldForSpecV17 = append(heldForSpecV17, heldTrace{module: module, trace: trace.Name, commits: commits})
-						t.Skipf("heldForSpecV17: %s/%s, expectation set by %v", module, trace.Name, commits)
-					}
-					ran++
+					ran.Add(1)
 					began := time.Now()
-					replayStates(t, kind, trace.Name, states)
+					replayStates(t, kind, trace.Name, states, rigs.take(t))
 					t.Logf("replayed %d states of %s in %s", len(states), trace.Name, time.Since(began).Round(time.Millisecond))
 				})
 			}
 		})
 	}
-	t.Logf("heldForSpecV17: %v", heldForSpecV17)
-	t.Logf("replayed %d traces against the %s arm in %s", ran, kind, time.Since(start).Round(time.Millisecond))
+}
+
+// durableOf is the durable on ENVOY_NOTIFICATIONS of the arm of kind, as provisioning makes it.
+func durableOf(kind string) jetstream.ConsumerConfig {
+	if kind == "router" {
+		return router.ConsumerConfig()
+	}
+	return scan.ConsumerConfig(0)
 }
 
 // position is a record of ENVOY_NOTIFICATIONS: its stream's identity and its sequence there.
@@ -152,6 +189,7 @@ type replay struct {
 	w       *world
 	arm     arm
 	kind    string
+	name    string
 	profile string
 	trace   []modelState
 	// records are the arm's record that stands for each record of the model's stream, by the
@@ -195,6 +233,9 @@ type replay struct {
 	// unrouted are the model records the router arm may acknowledge without any owner
 	// (unroutedSources).
 	unrouted map[int]bool
+	// excused are the model mailbox messages the comparison excused (excuse), by their
+	// position, each logged once.
+	excused map[int]bool
 }
 
 // traceStates are trace's states as the replay reads them.
@@ -210,35 +251,36 @@ func traceStates(t *testing.T, trace modelreplay.Trace) []modelState {
 	return states
 }
 
-// replayStates replays the trace name's states against the arm of kind.
-func replayStates(t *testing.T, kind, name string, states []modelState) {
+// replayStates replays the trace name's states against the arm of kind, on rg.
+func replayStates(t *testing.T, kind, name string, states []modelState, rg *rig) {
 	if states[0].action != "init" {
 		t.Fatalf("%s starts with %s, not init", name, states[0].action)
 	}
-	durable := scan.ConsumerConfig(0)
-	if kind == "router" {
-		durable = router.ConsumerConfig()
-	}
-	w := startWorld(t, durable)
+	started := time.Now()
+	w := startWorld(t, rg, durableOf(kind))
+	t.Logf("made the trace's stores in %s", time.Since(started).Round(time.Millisecond))
 	r := &replay{
-		t: t, w: w, kind: kind, profile: states[0].profile, trace: states,
+		t: t, w: w, kind: kind, name: name, profile: states[0].profile, trace: states,
 		baseline: map[uint64]bool{}, expired: map[uint64]bool{}, terms: map[uint64]int{}, orev: map[int]uint64{},
 		retired: map[int]bool{}, rebuilding: map[int]bool{}, starting: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
 		notificationSnaps: map[int]testnats.StreamSnapshot{}, stateSnaps: map[int]testnats.StreamSnapshot{},
 		restartedMailboxSnaps: map[int]mailboxSnap{}, restartedNotificationSnaps: map[int]testnats.StreamSnapshot{},
-		unrouted: unroutedSources(kind, states),
+		unrouted: unroutedSources(kind, states), excused: map[int]bool{},
 	}
 	if kind == "router" {
 		r.arm = newRouterArm(w)
 	} else {
 		r.arm = newScanArm(w)
 	}
+	started = time.Now()
 	r.setup()
+	t.Logf("set up profile %s in %s", r.profile, time.Since(started).Round(time.Millisecond))
 	if diff := r.compare(states[0]); diff != "" {
 		t.Fatalf("%s: the arm's state after the setup differs from the model's initial state of profile %s:\n%s", name, r.profile, diff)
 	}
 	for i := 1; i < len(states); i++ {
 		before, after := states[i-1], states[i]
+		started = time.Now()
 		row, ok := actions[after.action]
 		if !ok {
 			t.Fatalf("%s state %d: the model's action %s has no replay row", name, after.index, after.action)
@@ -249,6 +291,9 @@ func replayStates(t *testing.T, kind, name string, states []modelState) {
 		r.snapshotAfter(after)
 		if diff := r.compare(after); diff != "" {
 			t.Fatalf("%s state %d (%s, picks %v): the arm's state differs from the model's:\n%s", name, after.index, after.action, after.picks, diff)
+		}
+		if elapsed := time.Since(started); elapsed >= time.Second {
+			t.Logf("state %d (%s) took %s", after.index, after.action, elapsed.Round(time.Millisecond))
 		}
 	}
 }
@@ -303,7 +348,7 @@ func (r *replay) setup() {
 		if _, ok := r.arm.(*scanArm); ok {
 			r.must("run the setup's authority pass", r.arm.pass(1))
 		}
-		pass := r.w.awaitStored("the setup's authority pass", bus.Stream, native.AuthorityPassSubject, 0)
+		pass := r.w.awaitPass("the setup's authority pass", 0)
 		r.must("decide the setup's pass", r.settleAll(1))
 		waitPast(pass.Time, freshnessWindow+time.Second)
 	}
@@ -462,12 +507,13 @@ func (r *replay) snapshotAfter(after modelState) {
 }
 
 // armItems are the arm's mailbox messages that stand for model mailbox messages, in stream order:
-// every message of a model context's mailbox but the setup's baseline.
+// every message of a model context's mailbox but the setup's baseline and the term markers, which
+// the model leaves out.
 func (r *replay) armItems() []uint64 {
 	var seqs []uint64
 	for _, c := range modelContexts {
 		for _, m := range r.w.mailbox(c) {
-			if !r.baseline[m.seq] {
+			if !r.baseline[m.seq] && m.kind != native.MarkerTerm {
 				seqs = append(seqs, m.seq)
 			}
 		}
@@ -547,14 +593,49 @@ func (r *replay) modelOf(identity string, seq uint64) int {
 	return 0
 }
 
-// awaitAck waits briefly for the arm's durable's acknowledgement floor to reach seq: an
-// acknowledgement is a publish the server takes after the commit step that sent it returned.
-func (r *replay) awaitAck(seq uint64) uint64 {
+// awaitAck is the arm's durable's acknowledgement floor after a commit step, once the server has
+// taken each acknowledgement of the durable the arm sent: an acknowledgement is a publish the
+// server takes after the step that sent it returned, and once a connection's flush is answered its
+// proxy holds the subject of every publish it sent before. With none sent the floor is read at
+// once; one the server does not apply, as a hand-back of a delivery its subject cannot tell from an
+// acknowledgement, is waited for briefly.
+func (r *replay) awaitAck() uint64 {
+	r.t.Helper()
+	sent := uint64(0)
+	for _, c := range r.arm.connections() {
+		ctx, cancel := stepContext(r.t)
+		err := c.conn.FlushWithContext(ctx)
+		cancel()
+		if err != nil {
+			r.t.Fatalf("flush a storage connection of the arm: %v", err)
+		}
+		for _, subject := range c.proxy.TakeSubjects(r.t) {
+			if seq, ok := acknowledgedSource(subject, r.w.durable.Durable); ok {
+				sent = max(sent, seq)
+			}
+		}
+	}
 	floor := r.w.ackFloor()
 	deadline := time.Now().Add(2 * time.Second)
-	for floor < seq && time.Now().Before(deadline) {
+	for floor < sent && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 		floor = r.w.ackFloor()
 	}
 	return floor
+}
+
+// acknowledgedSource is the stream sequence an acknowledgement subject of consumer names, and
+// whether subject is one: nats-server's $JS.ACK.<stream>.<consumer>.<delivered>.<stream seq>.…, or
+// the form with the domain and the account's hash before the stream.
+func acknowledgedSource(subject, consumer string) (uint64, bool) {
+	tokens := strings.Split(subject, ".")
+	if len(tokens) < 2 || tokens[0] != "$JS" || tokens[1] != "ACK" {
+		return 0, false
+	}
+	i := slices.Index(tokens, consumer)
+	if i < 0 || i+2 >= len(tokens) {
+		return 0, false
+	}
+	seq, err := strconv.ParseUint(tokens[i+2], 10, 64)
+	return seq, err == nil
 }

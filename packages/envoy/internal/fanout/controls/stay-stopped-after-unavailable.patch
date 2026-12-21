@@ -1,29 +1,29 @@
 Control stay-stopped-after-unavailable of fanout-v-engine: an arm whose takeover reported NATS
 unavailable contends no more until it stops, so once the deletes are answered again no takeover
 installs the fences and the partition never resumes.
-It must fail the "reads each second, three answers lost" row and
+It must fail the "reads each second, a leftover, two answers lost" row and
 TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader, each in both arms:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_three_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_a_leftover,_two_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
   go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader$' ./internal/fanout/scan/ ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -336,6 +336,12 @@ func (a *Arm) contend(ctx context.Contex
- 				a.log.Info("the scan arm did not acquire a partition; it contends again next round",
- 					"partition", partition, "holder", a.cfg.Holder, "error", err)
- 			}
-+			// Control stay-stopped-after-unavailable: a takeover that reported NATS unavailable ends
-+			// the arm's contention until it stops, so answers that come back resume nothing.
-+			if errors.Is(err, store.ErrUnavailable) {
-+				<-ctx.Done()
-+				return
-+			}
- 			continue
+@@ -368,6 +368,11 @@
+ 		if ctx.Err() == nil {
+ 			a.log.Info("the scan arm did not acquire a partition; it contends again next round",
+ 				"partition", partition, "holder", a.cfg.Holder, "error", err)
  		}
- 		live[partition] = a.cfg.Holder
++		// Control stay-stopped-after-unavailable: a takeover that reported NATS unavailable ends
++		// the arm's contention until it stops, so answers that come back resume nothing.
++		if errors.Is(err, store.ErrUnavailable) {
++			<-ctx.Done()
++		}
+ 		return
+ 	}
+ 	a.mu.Lock()
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -195,6 +195,11 @@ func (a *Arm) startOwner(ctx context.Con
+@@ -187,6 +187,11 @@
  		if ctx.Err() == nil {
  			a.log.Info("the arm did not acquire a partition; it contends again next round", "partition", partition, "holder", a.cfg.Holder, "error", err)
  		}

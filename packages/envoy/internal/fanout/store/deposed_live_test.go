@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"errors"
+	"log/slog"
 	"slices"
 	"testing"
 
@@ -12,52 +13,54 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// (dl6) A fence install's read of the versions older than the fence's current one answers no
-// message, as a deposed leader whose prefix ends below them or a failed load answers it: the read
-// decides nothing (store.ErrUndecided), and the install stores nothing, as after a delete no answer
-// comes back for. A's refresh stopped after its store, leaving its older copy-fence version below
-// its newest; B takes the owner key, and its first copy-fence install's read from the fence's first
-// version answers no message. The fence then holds A's two versions alone, never a third of B's.
-// B's next install reads the older version, deletes it before its store, stores its own and deletes
-// the version it replaced: the fence holds B's version alone.
+// (dl6) A mailbox-fence install's read of the versions older than the fence's current one answers
+// no message, as a deposed leader whose prefix ends below them or a failed load answers it: the
+// read decides nothing (store.ErrUndecided), and the install stores nothing, as after a delete no
+// answer comes back for. A's refresh stopped after its store, leaving its older mailbox-fence
+// version below its newest; B takes the owner key and installs its copy fence, and its first
+// mailbox-fence install's read from the fence's first version answers no message. The fence then
+// holds A's two versions alone, never a third of B's. B's next install reads the older version,
+// deletes it before its store, stores its own and leaves the version it replaced, A's newest, for
+// its owner's cleanup after the partition's first copy: the fence holds A's newest and B's.
 func TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
-	subject := native.CopyFenceSubject(p)
+	subject := native.MailboxFenceSubject(p)
 	w.acquire(t, 0, config(p, holderA))
-	leftover, newest := fanouttest.StoreLeftover(t, w.ops.Leader(bus.Stream), w.ops.JetStream(bus.Stream), bus.Stream, subject)
+	leader := w.ops.Leader(native.MailboxStream)
+	leftover, newest := fanouttest.StoreLeftover(t, leader, w.ops.JetStream(native.MailboxStream), native.MailboxStream, subject)
 
 	b, _, proxy := w.contender(t, 1, config(p, holderB))
 	takeKey(t, b)
-	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(0, subject), 1)
-	installed := b.InstallCopyFence(testnats.Context(t))
-	fanouttest.RequireReplaced(t, "the read of the copy fence's older version", missing)
-	if got := fanouttest.FenceVersions(t, w.ops.Leader(bus.Stream), bus.Stream, subject); len(got) != 2 || got[0] != leftover || got[1] != newest {
-		t.Fatalf("after B's install whose read of the older version answered no message the copy fence holds versions at %v, want A's two alone, at %d and %d", got, leftover, newest)
+	if err := b.InstallCopyFence(testnats.Context(t)); err != nil {
+		t.Fatalf("B's copy fence: %v", err)
+	}
+	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.NextRead(0, subject), 1)
+	installed := b.InstallMailboxFence(testnats.Context(t))
+	fanouttest.RequireReplaced(t, "the read of the mailbox fence's older version", missing)
+	if got := fanouttest.FenceVersions(t, leader, native.MailboxStream, subject); len(got) != 2 || got[0] != leftover || got[1] != newest {
+		t.Fatalf("after B's install whose read of the older version answered no message the mailbox fence holds versions at %v, want A's two alone, at %d and %d", got, leftover, newest)
 	}
 	if !errors.Is(installed, store.ErrUndecided) {
-		t.Fatalf("B's copy-fence install whose read of the older version answered no message: %v, want it undecided", installed)
+		t.Fatalf("B's mailbox-fence install whose read of the older version answered no message: %v, want it undecided", installed)
 	}
 
-	if err := b.InstallCopyFence(testnats.Context(t)); err != nil {
-		t.Fatalf("B's copy-fence install once its read answers: %v", err)
+	if err := b.InstallMailboxFence(testnats.Context(t)); err != nil {
+		t.Fatalf("B's mailbox-fence install once its read answers: %v", err)
 	}
-	fanouttest.RequireNewVersionAlone(t, w.ops.Leader(bus.Stream), bus.Stream, subject, newest)
-	w.requireVersions(t, bus.Stream, subject, 2)
+	if got := w.requireVersions(t, native.MailboxStream, subject, 1, 2); got[0].seq != newest {
+		t.Fatalf("after B's install the mailbox fence holds %+v, want A's newest at %d and B's", got, newest)
+	}
 }
 
-// (dl7) A copy's store answered as a duplicate counts as stored only once a read of the answered
-// sequence returns the copy, and as a foreign duplicate only once it returns another message there:
-// a read that answers no message, as a deposed leader or a failed load answers it, decides nothing
-// (store.ErrUndecided). The copy of a source is stored; its store again is answered as a duplicate
-// of it, and the read of the answered sequence answers no message: the store is undecided, no nonce
-// key is created, no duplicate is counted foreign, and the mailbox holds the copy once. The next
-// store again reads the copy there and answers its sequence.
-func TestADuplicateReadThatAnswersNoMessageStoresNoCopyUnderANonce(t *testing.T) {
+// A missing exact read confirms neither ownership nor a collision. A raw-id attempt records one
+// nonce and republishes; later failures keep that nonce and leave the source unsettled.
+func TestADuplicateReadThatAnswersNoMessageRepublishesUnderAPersistedNonce(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
 	a, _, proxy := w.acquire(t, 0, config(p, holderA))
@@ -65,29 +68,34 @@ func TestADuplicateReadThatAnswersNoMessageStoresNoCopyUnderANonce(t *testing.T)
 	src := w.storedSource(t, w.source(t, p))
 	w.advanceTo(t, a, src.Seq-1)
 	write := copyTo(src, sid(p), ctxN(1))
-	stored, err := cw.Store(testnats.Context(t), write, src)
-	if err != nil {
-		t.Fatalf("the copy's store: %v", err)
-	}
-
+	stored := storeOne(t, cw, write, src)
 	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.SeqRead(stored), 1)
-	_, again := cw.Store(testnats.Context(t), write, src)
-	fanouttest.RequireReplaced(t, "the read of the sequence the duplicate answer named", missing)
-	w.requireOneMessage(t, write.Mailbox, stored)
-	if nonces := w.nonceKeys(t, p); len(nonces) != 0 {
-		t.Fatalf("after the duplicate read that answered no message partition %d's nonce keys are %+v, want none", p, nonces)
+	replacement := storeOne(t, cw, write, src)
+	fanouttest.RequireReplaced(t, "the duplicate's unconfirmed exact read", missing)
+	if replacement <= stored {
+		t.Fatalf("the unconfirmed duplicate settled at %d, want a new copy after %d", replacement, stored)
 	}
-	if got := cw.ForeignDuplicates(); got != 0 {
-		t.Fatalf("the writer counted %d duplicate answers of a foreign message, want none", got)
+	digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
+	copyID := copyIDOf(t, digest, write.Mailbox)
+	keys := w.nonceKeys(t, p)
+	nonce, ok := keys[copyID]
+	if len(keys) != 1 || !ok || len(nonce.Nonce) != 32 {
+		t.Fatalf("the republish left nonce keys %+v, want one durable nonce", keys)
 	}
-	if !errors.Is(again, store.ErrUndecided) {
-		t.Fatalf("the copy's store again, whose read of the duplicate answered no message: %v, want it undecided", again)
+	requireHeader(t, "the re-published logical copy", w.messageAt(t, native.MailboxStream, replacement), native.HeaderNatsMsgID, native.FanoutMsgIDPrefix+copyID+":"+nonce.Nonce)
+	if cw.ForeignDuplicates() != 0 || cw.UnconfirmedDuplicates() != 1 {
+		t.Fatalf("duplicate counts: foreign %d, unconfirmed %d; want 0 and 1", cw.ForeignDuplicates(), cw.UnconfirmedDuplicates())
 	}
-
-	if seq, err := cw.Store(testnats.Context(t), write, src); err != nil || seq != stored {
-		t.Fatalf("the copy's store again once the read answers: %d, %v; want the copy at %d", seq, err, stored)
+	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq-1 {
+		t.Fatalf("the writer advanced the source checkpoint to %d before its caller settled it", checkpoint.SourceSeq)
 	}
-	w.requireOneMessage(t, write.Mailbox, stored)
+	if again := storeOne(t, cw, write, src); again != replacement {
+		t.Fatalf("the persisted nonce stored again at %d, want %d", again, replacement)
+	}
+	messages := w.mailboxItems(t, write.Mailbox)
+	if len(messages) != 2 {
+		t.Fatalf("the mailbox holds %d application messages, want the original and one nonce retry", len(messages))
+	}
 }
 
 // (dl4) A rebuild passes its restore boundary, and stores rebuild_complete, only at a read that
@@ -147,4 +155,62 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 		"gap "+native.GapKindStreamReplaced,
 		copyAt(notifications, s2), copyAt(notifications, s3),
 		native.MarkerRebuildComplete)
+}
+
+func TestTheTakeoverListsItsPartitionPrefixesTogether(t *testing.T) {
+	w := startWorld(t)
+	conn, _, proxy := w.fanout(t, 0)
+	a, err := store.Acquire(testnats.Context(t), conn, config(0, holderA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, witness, err := a.WitnessCheckpoint(testnats.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testnats.Context(t)
+	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream), fanouttest.IndexRead(fanouttest.StateSubject("context.0.>")))
+	authority := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream), fanouttest.IndexRead(fanouttest.StateSubject("authority.0.>")))
+	done := make(chan error, 1)
+	go func() {
+		_, err := store.ReadState(ctx, &bus.Client{Conn: conn}, slog.Default(), witness, "context.0.", "authority.0.")
+		done <- err
+	}()
+	testwait.Receive(t, "context inventory while authority is unanswered", index.Held())
+	testwait.Receive(t, "authority inventory while context is unanswered", authority.Held())
+	index.Release()
+	authority.Release()
+	if err := testwait.Receive(t, "the complete snapshot", done); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheTakeoverDoesNotReadStateWrittenAboveItsWitness(t *testing.T) {
+	w := startWorld(t)
+	conn, _, proxy := w.fanout(t, 0)
+	a, err := store.Acquire(testnats.Context(t), conn, config(0, holderA))
+	if err != nil {
+		t.Fatalf("acquire the partition: %v", err)
+	}
+	_, witness, err := a.WitnessCheckpoint(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("witness the checkpoint: %v", err)
+	}
+	ctx := testnats.Context(t)
+	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream),
+		fanouttest.IndexRead(fanouttest.StateSubject("context.0.>")))
+	done := make(chan error, 1)
+	go func() {
+		_, err := store.ReadState(ctx, &bus.Client{Conn: conn}, slog.Default(), witness, "context.0.")
+		done <- err
+	}()
+	testwait.Receive(t, "the state's index request", index.Held())
+	if _, err := w.ops.Leader(fanouttest.StateStream).PublishIfLastSubjectSequence(ctx, fanouttest.StateStream,
+		bus.SubjectWrite{Subject: fanouttest.StateSubject("context.0.later"), Data: []byte("{}")}, "", 0); err != nil {
+		t.Fatalf("store state after the witness: %v", err)
+	}
+	index.Release()
+	if err := testwait.Receive(t, "the state read after a key moved above its witness", done); !errors.Is(err, store.ErrUndecided) {
+		t.Fatalf("the state read answered %v, want it undecided rather than taking state above witness %d", err, witness)
+	}
 }

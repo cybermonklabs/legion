@@ -1,0 +1,45 @@
+Control serial-takeover-reads of fanout-v-engine: a takeover sends each of its independent reads
+once the read before it is answered: the contender opens the liveness bucket once envoy_fanout's
+open is answered, and the copy writer reads each chain of recovery records, ENVOY_MAILBOXES'
+identity and ENVOY_NOTIFICATIONS' information one after another, so each read waits a round trip.
+It must fail TestATakeoverSendsItsIndependentReadsTogether:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestATakeoverSendsItsIndependentReadsTogether$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -75,6 +75,9 @@ func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew) (handles, error
+ 	var stateErr, livenessErr error
+ 	var opens sync.WaitGroup
+ 	opens.Go(func() { state, stateErr = js.KeyValue(ctx, topology.FanoutStateBucket) })
++	// Control serial-takeover-reads: the liveness bucket is opened once envoy_fanout's open is
++	// answered.
++	opens.Wait()
+ 	opens.Go(func() { liveness, livenessErr = js.KeyValue(ctx, topology.FanoutLivenessBucket) })
+ 	opens.Wait()
+ 	if stateErr != nil {
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -701,7 +701,11 @@ func (w *CopyWriter) readStreams(ctx context.Context) (streamsRead, error) {
+ 		var streamsErr, identityErr, tailErr error
+ 		var reads sync.WaitGroup
+ 		reads.Go(func() { read.streams, streamsErr = readRecoveryStreams(ctx, w.records) })
++		// Control serial-takeover-reads: each of the copy writer's reads is sent once the read
++		// before it is answered.
++		reads.Wait()
+ 		reads.Go(func() { read.identity, identityErr = readMailboxIdentity(ctx, w.owner.h) })
++		reads.Wait()
+ 		reads.Go(func() { read.tail, tailErr = w.owner.h.status(ctx, bus.Stream, "") })
+ 		reads.Wait()
+ 		if err := errors.Join(streamsErr, identityErr, tailErr); err != nil {
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -65,6 +65,9 @@ func readRecoveryStreams(ctx context.Context, records RecoveryRecords) (recovery
+ 		chain  *listenerwire.RecoveryChain
+ 	}{{bus.Stream, &out.notifications}, {native.MailboxStream, &out.mailboxes}, {stateStream, &out.state}} {
+ 		reads.Go(func() { *read.chain, errs[i] = records.Read(ctx, read.stream) })
++		// Control serial-takeover-reads: each chain is read once the read of the one before it is
++		// answered.
++		reads.Wait()
+ 	}
+ 	reads.Wait()
+ 	if err := errors.Join(errs...); err != nil {

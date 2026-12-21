@@ -1,0 +1,17 @@
+Control validation-as-empty-record of fanout-v-eligibility: the core reads a validation record on
+a key's authority subject as a record that lists no repository, so applying it takes every
+repository of the key out of its set, and a walk back along the key's chain stops at it with no
+set rather than passing over it to the record it names.
+It must fail TestAValidationRecordDecidesNothingAndReadersReachTheRecordItNames:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAValidationRecordDecidesNothingAndReadersReachTheRecordItNames$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -60,6 +60,7 @@
+ 	}
+ 	out := chainLink{subject: src.Subject, validation: link.Validation, names: link.Names}
+ 	if link.Validation {
++		out.validation, out.sets = false, map[string][]string{}
+ 		return out, nil
+ 	}
+ 	out.sets = make(map[string][]string, len(link.Record.Repositories))

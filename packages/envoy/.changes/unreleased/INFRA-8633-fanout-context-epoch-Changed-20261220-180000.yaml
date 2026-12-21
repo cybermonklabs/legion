@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  A fan-out owner, and the router, read the epoch of the `envoy_context_records` source from the
+  streams, by catch-up's rule: the epoch whose consumer `envoy_context_heads_<n>` ENVOY_NOTIFICATIONS'
+  source names now, checked against the epoch of the bucket's newest recovery record
+  (`store.ReadContextEpoch`). Each reads it at its activation and again at each recovery in place
+  after a writer hold, the router in its read after a hold. A restore of either stream attaches the
+  next epoch's consumer, so a live owner now takes the heads that consumer lands again after a
+  restore of ENVOY_NOTIFICATIONS alone. Before, an owner of the epoch configured at its start held
+  such a head until its next activation. `scan.Config.ContextEpoch` is gone. Catch-up's rule moved
+  to `contextstate.HeadEpochOf`, a derivation from the bucket's recovery chain and
+  ENVOY_NOTIFICATIONS' sources, which catch-up's landing and fan-out each call after their own
+  reads. The control `owner-keeps-configured-epoch` makes the notifications-restore replay traces
+  that land a registration again fail.
+time: 2026-12-20T18:00:00Z
+custom:
+    Issue: INFRA-8633

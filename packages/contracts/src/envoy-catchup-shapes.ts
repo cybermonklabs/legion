@@ -1,4 +1,7 @@
 import {
+  CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
+  CATCHUP_AUTHORITY_PROJECTS_MAX,
+  CATCHUP_AUTHORITY_REPOSITORIES_MAX,
   CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
@@ -93,6 +96,12 @@ export type CatchupFieldType =
   | { readonly of: "segment" }
   /** A project key (`PROJECT_KEY_PATTERN`). */
   | { readonly of: "project" }
+  /** A GitHub repository's owner as Dispatch answers it, in lower case
+   *  (CATCHUP_REPOSITORY_OWNER_PATTERN). */
+  | { readonly of: "repository_owner" }
+  /** A GitHub repository's name as Dispatch answers it, in lower case
+   *  (CATCHUP_REPOSITORY_NAME_PATTERN), neither `.` nor `..`. */
+  | { readonly of: "repository_name" }
   /** A subject with no wildcard: subject tokens joined by `.`, of at most SUBJECT_MAX_BYTES. */
   | { readonly of: "subject" }
   /** A followed subject: under `notifications.`, of at most SUBJECT_MAX_BYTES, its tokens
@@ -447,7 +456,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupTailResult: {
     kind: "body",
-    doc: "What a tail check answers: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context, and the restored_through of the restore that made the identity.",
+    doc: "What a tail check answers for a registered context: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context, the restored_through of the restore that made the identity, and the registration it answers for.",
     fields: [
       ...tailFields,
       {
@@ -467,8 +476,7 @@ export const CATCHUP_SHAPES = {
         name: "registration",
         go: "Registration",
         type: { of: "object", shape: "CatchupTailRegistration" },
-        optional: true,
-        doc: "When present, the registration in force, with its resolved pair, its captured triple and its first watermark.",
+        doc: "The registration in force, with its resolved pair, its captured triple and its first watermark.",
       },
     ],
   },
@@ -1420,21 +1428,21 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
-  CatchupRepositoryAuthorityRecord: {
-    kind: "record",
-    doc: "A change record of a repository's authority on notifications.envoy.authority.repository.<owner>.<repo>, which fan-out's owner of partition 0 writes: the projects whose last successful answer names the repository. An empty set is no set.",
+  CatchupAuthorityRepository: {
+    kind: "record_part",
+    doc: "One repository of an authority record's key, its owner and name as Dispatch answers them, with the projects whose last successful answer names it.",
     fields: [
       {
         name: "owner",
         go: "Owner",
-        type: { of: "segment" },
-        doc: "The repository's owner in the GitHub producers' lower-case encoding.",
+        type: { of: "repository_owner" },
+        doc: "The repository's owner, in lower case.",
       },
       {
         name: "repo",
         go: "Repo",
-        type: { of: "segment" },
-        doc: "The repository's name in the same encoding.",
+        type: { of: "repository_name" },
+        doc: "The repository's name, in lower case, each dot kept.",
       },
       {
         name: "projects",
@@ -1442,11 +1450,39 @@ export const CATCHUP_SHAPES = {
         type: {
           of: "list",
           item: { of: "project" },
-          minItems: 0,
+          minItems: 1,
+          maxItems: CATCHUP_AUTHORITY_PROJECTS_MAX,
           unique: true,
           sorted: true,
         },
-        doc: "The projects of the set, each once and in ascending order.",
+        doc: "The projects of the repository's set, each once and in ascending order. The record's repositories name at most CatchupAuthorityProjectsMax projects in all.",
+      },
+    ],
+  },
+  CatchupRepositoryAuthorityRecord: {
+    kind: "record",
+    protocol: 3,
+    doc: "A change record of a repository key's authority on notifications.envoy.authority.repository.<owner>.<repo>, which fan-out's owner of partition 0 writes: each repository whose owner and name the key's tokens write, a dot as _, with the projects of its set. No repository is no set. Protocol 2 replaced protocol 1's one owner, repo and projects with repositories, since two repositories can share one key. Protocol 3 added predecessor_seq.",
+    fields: [
+      {
+        name: "predecessor_seq",
+        go: "PredecessorSeq",
+        type: seq(0),
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the message stored just before this record on its subject, an authority record or a validation record (CatchupAuthorityValidationHeader), as the writer's acknowledgement of that message named it; 0 where the subject held none. A reader refuses one that is not below the record's own sequence (DecodeCatchupChained).",
+      },
+      {
+        name: "repositories",
+        go: "Repositories",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupAuthorityRepository" },
+          minItems: 0,
+          maxItems: CATCHUP_AUTHORITY_REPOSITORIES_MAX,
+          unique: true,
+          sorted: true,
+          by: "repo",
+        },
+        doc: "The repositories of the key, each once and in ascending order of name.",
       },
     ],
   },
@@ -1479,8 +1515,21 @@ export const CATCHUP_SHAPES = {
   },
   CatchupPassRecord: {
     kind: "record",
-    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass.",
+    protocol: 3,
+    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass. Protocol 2 added authority_index_seq; protocol 3 added predecessor_seq.",
     fields: [
+      {
+        name: "predecessor_seq",
+        go: "PredecessorSeq",
+        type: seq(0),
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the message stored just before this record on the pass subject, a pass record or a validation record (CatchupAuthorityValidationHeader), as the writer's acknowledgement of that message named it; 0 where the subject held none. A reader refuses one that is not below the record's own sequence (DecodeCatchupChained).",
+      },
+      {
+        name: "authority_index_seq",
+        go: "AuthorityIndexSeq",
+        type: seq(1),
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the authority index the pass stored before this record.",
+      },
       {
         name: "projects",
         go: "Projects",
@@ -1488,11 +1537,50 @@ export const CATCHUP_SHAPES = {
           of: "list",
           item: { of: "object", shape: "CatchupPassProject" },
           minItems: 0,
+          maxItems: CATCHUP_AUTHORITY_PROJECTS_MAX,
           unique: true,
           sorted: true,
           by: "project",
         },
-        doc: "Each project of the pass once, in ascending order of project.",
+        doc: "Each project of the pass once, in ascending order of project: at most CatchupAuthorityProjectsMax, the bound of an authority record's projects.",
+      },
+    ],
+  },
+  CatchupAuthorityIndexKey: {
+    kind: "record_part",
+    doc: "One key of the authority index and the sequence of its newest authority record.",
+    fields: [
+      {
+        name: "key",
+        go: "Key",
+        type: { of: "subject" },
+        doc: "The key, <owner>.<repo> as its authority records' subject notifications.envoy.authority.repository.<owner>.<repo> ends: the owner and the name in lower case, a dot of the name written _.",
+      },
+      {
+        name: "seq",
+        go: "Seq",
+        type: seq(1),
+        doc: "The sequence in ENVOY_NOTIFICATIONS of the key's newest authority record.",
+      },
+    ],
+  },
+  CatchupAuthorityIndex: {
+    kind: "record",
+    doc: "The authority index on notifications.envoy.authority.index, which fan-out's owner of partition 0 stores whenever a key's authority record changes and at its 24-hour rewrite, before the pass record that names it.",
+    fields: [
+      {
+        name: "keys",
+        go: "Keys",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupAuthorityIndexKey" },
+          minItems: 0,
+          maxItems: CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
+          unique: true,
+          sorted: true,
+          by: "key",
+        },
+        doc: "Each key whose set is in force, once and in ascending order.",
       },
     ],
   },
@@ -1972,6 +2060,7 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupContextRecord",
   "CatchupRepositoryAuthorityRecord",
   "CatchupPassRecord",
+  "CatchupAuthorityIndex",
   "CatchupDeadLetterRecord",
   "CatchupDeadLetterNotice",
   "CatchupBudgetRecord",
@@ -2100,11 +2189,14 @@ const UNAVAILABLE: CatchupResolutionResult = { outcome: "unavailable", row: 7 };
 /**
  * The shared vectors of `ResolveRegistration`, test-written from its rows: each input that gives
  * `unavailable` before the rows and that a valid encoding holds, each of rows 1 to 7, and each of
- * the fifth row's three ways. In every vector one recorded restore kept ENVOY_NOTIFICATIONS's
- * sequences through 33, so a pair at 30 under the identity before it is included, one at 35
- * excluded with B = 33, and a pair under the archive's identity unreached. An accepted identity
- * whose origin is missing or no stream identity has no valid encoding: those are refused
- * encodings (CATCHUP_RESOLUTION_REFUSALS), and the resolver's own test builds them directly.
+ * the fifth row's three ways. The resolver reads only the records that the rows it reaches need,
+ * so a corrupt or unread record gives `unavailable` only where a scan reaches it; a corrupt record
+ * just past the end of each scan pins where that scan ends. In every vector one recorded restore
+ * kept ENVOY_NOTIFICATIONS's sequences through 33, so a pair at 30 under the identity before it is
+ * included, one at 35 excluded with B = 33, and a pair under the archive's identity unreached. An
+ * accepted identity whose origin is missing or no stream identity has no valid encoding: those are
+ * refused encodings (CATCHUP_RESOLUTION_REFUSALS), and the resolver's own test builds them
+ * directly.
  */
 export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
   resolutionVector("row 0: a witness for another registration identity", UNAVAILABLE_BEFORE_ROWS, {
@@ -2122,25 +2214,32 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
     UNAVAILABLE_BEFORE_ROWS,
     { revision: null, followed: true }
   ),
-  resolutionVector("row 0: a corrupt record", UNAVAILABLE_BEFORE_ROWS, {
-    birth: KEPT,
-    witness: KEPT,
-    records: () => [{ seq: 51, revision: 14, head: null, corrupt: true }],
+  resolutionVector("row 0: a corrupt record that row 3's scan reads", UNAVAILABLE_BEFORE_ROWS, {
+    revision: null,
+    records: () => [{ seq: 51, revision: 12, head: null, corrupt: true }],
   }),
   resolutionVector("row 0: the recovery records not read whole", UNAVAILABLE_BEFORE_ROWS, {
     birth: KEPT,
     witness: KEPT,
     evidence: { history_read: false },
   }),
-  resolutionVector("row 0: the head subject not read whole", UNAVAILABLE_BEFORE_ROWS, {
-    birth: KEPT,
-    witness: KEPT,
+  resolutionVector("row 0: the head subject not read whole under row 3", UNAVAILABLE_BEFORE_ROWS, {
+    revision: null,
     evidence: { records_read: false },
   }),
   resolutionVector(
     "row 1: an included witness, every record expired",
     { outcome: "pair", row: 1, pair: KEPT },
     { birth: KEPT, witness: KEPT }
+  ),
+  resolutionVector(
+    "row 1: a confirmed registration reads no record, so a corrupt one decides nothing",
+    { outcome: "pair", row: 1, pair: KEPT },
+    {
+      birth: KEPT,
+      witness: KEPT,
+      records: () => [{ seq: 51, revision: 14, head: null, corrupt: true }],
+    }
   ),
   resolutionVector(
     "row 1: a witness under the current identity over an excluded birth pair",
@@ -2180,6 +2279,17 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
       revision: null,
       records: (head) => [{ seq: 30, revision: 12, head, corrupt: false }],
       evidence: { first_seq: 30, first_seq_again: 30 },
+    }
+  ),
+  resolutionVector(
+    "row 3: the scan ends at the own record, before a corrupt record",
+    { outcome: "pair", row: 3, pair: notificationPair(51, NOTIFICATIONS_NOW) },
+    {
+      revision: null,
+      records: (head) => [
+        { seq: 51, revision: 12, head, corrupt: false },
+        { seq: 52, revision: 13, head: null, corrupt: true },
+      ],
     }
   ),
   resolutionVector(
@@ -2236,6 +2346,19 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
       evidence: { first_seq: 34, first_seq_again: 34 },
     }
   ),
+  resolutionVector(
+    "row 4: the scan ends at the first carrying record above B, before a corrupt record",
+    { outcome: "pair", row: 4, pair: notificationPair(40, NOTIFICATIONS_NOW) },
+    {
+      birth: DROPPED,
+      witness: DROPPED,
+      records: (head) => [
+        { seq: 40, revision: 14, head, corrupt: false },
+        { seq: 41, revision: 15, head: null, corrupt: true },
+      ],
+      evidence: { first_seq: 34, first_seq_again: 34 },
+    }
+  ),
   resolutionVector("row 5 way 1: the first sequence is past B + 1", UNKNOWN, {
     birth: DROPPED,
     witness: DROPPED,
@@ -2251,6 +2374,18 @@ export const CATCHUP_RESOLUTION_VECTORS: readonly CatchupResolutionVector[] = [
     birth: DROPPED,
     evidence: { first_seq: 34, first_seq_again: 34 },
   }),
+  resolutionVector(
+    "row 5 way 2: a later record ends row 3's scan, before a corrupt record",
+    UNKNOWN,
+    {
+      birth: DROPPED,
+      records: (head) => [
+        { seq: 40, revision: 14, head, corrupt: false },
+        { seq: 41, revision: 15, head: null, corrupt: true },
+      ],
+      evidence: { first_seq: 34, first_seq_again: 34 },
+    }
+  ),
   resolutionVector("row 5 way 2: an unreached birth pair, no witness and no own record", UNKNOWN, {
     birth: ARCHIVED,
   }),

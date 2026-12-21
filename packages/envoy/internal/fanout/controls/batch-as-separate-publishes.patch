@@ -6,23 +6,22 @@ It must fail TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt:
 
 --- a/packages/envoy/internal/fanout/store/batch.go
 +++ b/packages/envoy/internal/fanout/store/batch.go
-@@ -60,8 +60,7 @@
- 	conn := js.Conn()
- 	for i, entry := range entries {
- 		header := nats.Header{}
+@@ -70,8 +70,6 @@
+ 		for key, values := range entry.header {
+ 			header[key] = values
+ 		}
 -		header.Set(batchIDHeader, batch)
 -		header.Set(batchSequenceHeader, strconv.Itoa(i+1))
-+		// Control batch-as-separate-publishes: each message of the state batch is a publish of its own.
  		header.Set(jetstream.ExpectedStreamHeader, stateStream)
  		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
  		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
-@@ -70,9 +69,6 @@
- 			header.Set(kvOperationHeader, kvOperationPurge)
+@@ -85,9 +83,6 @@
  			header.Set(jetstream.MsgRollup, jetstream.MsgRollupSubject)
  			header.Set(jetstream.MsgTTLHeader, entry.purgeTTL.String())
--		}
+ 		}
 -		if commit {
 -			header.Set(batchCommitHeader, "1")
- 		}
+-		}
  		msg := &nats.Msg{Subject: stateSubject(entry.key), Header: header, Data: entry.value}
  		if !commit && i > 0 {
+ 			if err := conn.PublishMsg(msg); err != nil {

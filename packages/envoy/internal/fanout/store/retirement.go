@@ -11,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -21,21 +20,17 @@ type retirementKey struct {
 	revision         uint64
 }
 
-type pendingRetirement struct {
-	fence     Fence
-	admission *softlimit.Write
-}
-
 // RequestRetirement requests retirement of sid's context cid at revision, the revision of its
 // head key the owner read. Catch-up, not this owner, commits the retirement if that revision
 // still holds. The request names this owner's term on notifications.envoy.retire.<partition>,
-// carries no Nats-Msg-Id, and is an ordinary write conditional on the owner's copy fence.
+// carries no Nats-Msg-Id, and is conditional on the owner's copy fence.
 //
 // An uncertain publication is read back at the stream's leader. If no equal record is found,
 // the owner renews its copy fence and reads again before resending: the first send then either
 // landed before the renewal and is found, or arrives too late and is refused by the new fence.
 // A caller whose context ends can resolve the same request on its next call. A copy-fence
-// refusal stops the owner; an admission refusal leaves the request for the caller to retry.
+// refusal stops the owner; any other refusal, a full stream among them, leaves the request for the
+// caller to retry.
 func (o *Owner) RequestRetirement(ctx context.Context, sid, cid string, revision uint64) (uint64, error) {
 	if o.cfg.Partition == RouterSlot {
 		return 0, errors.New("store: the router writes no retirement request")
@@ -54,8 +49,8 @@ func (o *Owner) RequestRetirement(ctx context.Context, sid, cid string, revision
 	key := retirementKey{session: sid, context: cid, revision: revision}
 	subject := native.RetirementRequestSubject(uint64(o.cfg.Partition))
 	for range maxAttempts {
-		if pending, exists := o.retirements[key]; exists {
-			if seq, err := o.resolveRetirement(ctx, subject, body, pending); err != nil {
+		if fence, exists := o.retirements[key]; exists {
+			if seq, err := o.resolveRetirement(ctx, subject, body, fence); err != nil {
 				return 0, err
 			} else if seq != 0 {
 				delete(o.retirements, key)
@@ -66,7 +61,7 @@ func (o *Owner) RequestRetirement(ctx context.Context, sid, cid string, revision
 		// Bound each publication independently so an unanswered send leaves time for leader
 		// reads and fence renewal within the caller's deadline.
 		attempt, cancel := context.WithTimeout(ctx, o.h.js.Options().DefaultTimeout)
-		fence, admitted, seq, err := o.fencedControl(attempt, subject, body)
+		fence, _, seq, err := o.fencedControl(attempt, subject, body)
 		cancel()
 		switch {
 		case err == nil:
@@ -75,38 +70,25 @@ func (o *Owner) RequestRetirement(ctx context.Context, sid, cid string, revision
 			return 0, err
 		}
 		if o.retirements == nil {
-			o.retirements = map[retirementKey]pendingRetirement{}
+			o.retirements = map[retirementKey]Fence{}
 		}
-		o.retirements[key] = pendingRetirement{fence: fence, admission: admitted}
+		o.retirements[key] = fence
 	}
 	return 0, fmt.Errorf("store: the retirement request of %s/%s at revision %d had no conclusive answer after %d attempts", sid, cid, revision, maxAttempts)
 }
 
 // resolveRetirement resolves a previous uncertain send without allowing an unfenced resend.
 // Its second leader read is after the renewal's acknowledgement, so no later arrival under
-// pending.fence can store an equal request after that read.
-func (o *Owner) resolveRetirement(ctx context.Context, subject string, body []byte, pending pendingRetirement) (uint64, error) {
-	seq, err := o.findRetirement(ctx, subject, body, pending.fence)
-	if err != nil {
-		return 0, err
-	}
-	if seq != 0 {
-		pending.admission.Stored()
-		return seq, nil
+// fence can store an equal request after that read.
+func (o *Owner) resolveRetirement(ctx context.Context, subject string, body []byte, fence Fence) (uint64, error) {
+	seq, err := o.findRetirement(ctx, subject, body, fence)
+	if err != nil || seq != 0 {
+		return seq, err
 	}
 	if err := o.RefreshFences(ctx); err != nil {
 		return 0, err
 	}
-	seq, err = o.findRetirement(ctx, subject, body, pending.fence)
-	if err != nil {
-		return 0, err
-	}
-	if seq != 0 {
-		pending.admission.Stored()
-	} else {
-		pending.admission.NotStored()
-	}
-	return seq, nil
+	return o.findRetirement(ctx, subject, body, fence)
 }
 
 // findRetirement scans the request subject, not just its newest value: a request for another

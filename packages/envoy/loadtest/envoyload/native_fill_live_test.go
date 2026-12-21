@@ -94,7 +94,7 @@ func fullStoreRows(t *testing.T, setup NativeSetup) {
 		t.Cleanup(func() { _ = recorder.Close() })
 		recorders, gates, urls = append(recorders, recorder), append(gates, gate), append(urls, "nats://"+recorder.Addr())
 	}
-	startFanoutProto(t, rig, setup, urls)
+	startFanoutProto(t, rig, setup, urls, fanoutBatchSetting+"="+strconv.Itoa(batch))
 	sessionProxy := testnats.StartProxy(t, rig.URLs()[2])
 	ledger := newNativeLedger(map[string][]string{})
 	ops, err := NewNATSNativeOps(NATSNativeOpsConfig{

@@ -1,13 +1,16 @@
 package natsgrant_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -53,4 +56,75 @@ func TestOnlyDispatchsGrantPublishesItsOwnUnfollowEndpoint(t *testing.T) {
 	prefix, err := listenerwire.CatchupDispatchReplyPrefix(bus.ListenerSpelling(own))
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(prefix, natsgrant.ReplyRoot+"."), "Dispatch's reply prefix %s is not under %s", prefix, natsgrant.ReplyRoot)
+}
+
+// No store-account grant of grantTable may publish a session's catch-up request: for each verb of
+// listenerwire.AllCatchupVerbs, every grant but the ones session users hold, which reach catch-up
+// through the session account's import, has a closed publish direction and no publish allow entry
+// that collides with envoy.catchup.v1.<verb>.session.>, so a forged request with an _R_. reply
+// cannot come from inside the store account. No grant but the Operator(*) rows may publish on the
+// replay's family either. The checker itself refuses an open direction and an allow entry that
+// reaches either family.
+func TestNoStoreAccountGrantPublishesASessionRequestOrTheReplay(t *testing.T) {
+	t.Parallel()
+	replay := native.CatchupPrefix + listenerwire.CatchupReplayVerb + ".>"
+	for name, grant := range grantTable(t) {
+		if name == "SessionPattern()" || strings.HasPrefix(name, "Session(") {
+			continue
+		}
+		for _, verb := range listenerwire.AllCatchupVerbs {
+			require.NoError(t, catchupGrantProblem(name, grant, sessionFamily(verb)))
+		}
+		if !strings.HasPrefix(name, "Operator(") {
+			require.NoError(t, catchupGrantProblem(name, grant, replay))
+		}
+	}
+
+	unfollow := sessionFamily(listenerwire.CatchupVerbUnfollow)
+	for _, row := range []struct {
+		entry, family string
+		reaches       bool
+	}{
+		{">", unfollow, true},
+		{"envoy.>", unfollow, true},
+		{"envoy.catchup.v1.*.session.>", unfollow, true},
+		{"envoy.catchup.v1.unfollow.session.ses_a.*", unfollow, true},
+		{"envoy.catchup.v1.unfollow.dispatch.*", unfollow, false},
+		{"envoy.catchup.v1.read.daemon.*", unfollow, false},
+		{"envoy.catchup.v1.replay.operator.*", replay, true},
+		{"envoy.catchup.v1.*.operator.>", replay, true},
+		{"envoy.catchup.v1.read.>", replay, false},
+	} {
+		t.Run("control/"+row.entry+" against "+row.family, func(t *testing.T) {
+			err := catchupGrantProblem(row.entry, natsgrant.Permissions{Publish: []string{row.entry}, Subscribe: []string{"_INBOX.>"}}, row.family)
+			if row.reaches {
+				require.ErrorContains(t, err, fmt.Sprintf("publish allow entry %q overlaps %s", row.entry, row.family))
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+	t.Run("control/open publish direction", func(t *testing.T) {
+		require.EqualError(t, catchupGrantProblem("open", natsgrant.Permissions{Subscribe: []string{"_INBOX.>"}}, unfollow), "open: open publish direction")
+	})
+}
+
+// sessionFamily is every subject of verb under the session kind, envoy.catchup.v1.<verb>.session.>.
+func sessionFamily(verb listenerwire.CatchupVerb) string {
+	return native.CatchupPrefix + string(verb) + ".session.>"
+}
+
+// catchupGrantProblem is why grant, of name, may publish a subject of family: an open publish
+// direction, or a publish allow entry that collides with family, read as roomGrantProblem reads a
+// grant against dispatch.rooms.>. nil when it may publish none.
+func catchupGrantProblem(name string, grant natsgrant.Permissions, family string) error {
+	if direction, open := natsgrant.OpenDirection(grant); open {
+		return fmt.Errorf("%s: open %s direction", name, direction)
+	}
+	for _, entry := range grant.Publish {
+		if natsserver.SubjectsCollide(strings.Fields(entry)[0], family) {
+			return fmt.Errorf("%s: publish allow entry %q overlaps %s", name, entry, family)
+		}
+	}
+	return nil
 }

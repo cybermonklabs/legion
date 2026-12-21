@@ -1,0 +1,26 @@
+Control record-names-tip-read of fanout-v-eligibility: the term's first record on an authority
+subject or on the pass subject names the subject's last message as the owner read it at
+takeover, not the validation record that proved that read, so a walk back along the chain from
+it never meets the validation record.
+It must fail TestEachAuthoritySubjectsFirstRecordInATermNamesTheValidationRecordBeforeIt:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEachAuthoritySubjectsFirstRecordInATermNamesTheValidationRecordBeforeIt$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -732,14 +732,14 @@
+ 		default:
+ 			last, expected = &msg, msg.Sequence
+ 		}
+-		seq, err := a.owner.storeValidation(ctx, subject, expected)
++		_, err = a.owner.storeValidation(ctx, subject, expected)
+ 		if errors.Is(err, errValidationRefused) {
+ 			continue
+ 		}
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		a.tips[subject] = seq
++		a.tips[subject] = expected
+ 		return last, nil
+ 	}
+ 	return nil, fmt.Errorf("%w: the validation record on %s proved no tip in %d attempts", ErrUndecided, subject, maxAttempts)

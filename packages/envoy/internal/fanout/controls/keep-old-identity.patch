@@ -1,12 +1,12 @@
 Control keep-old-identity of fanout-v-engine: the copy writer keeps the ENVOY_MAILBOXES identity it
 read first through every writer hold, so a restore's new identity never reaches its copies.
 It must fail TestCopiesAfterARestoreNameTheNewIdentity:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestCopiesAfterARestoreNameTheNewIdentity$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestCopiesAfterARestoreNameTheNewIdentity$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -430,7 +430,8 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
- // read that fails leaves the writer with no identity, so it writes nothing until a read succeeds.
+@@ -639,7 +639,8 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
+ // so it writes nothing until a read succeeds.
  func (w *CopyWriter) readAfterHold(ctx context.Context) error {
  	reconnects, violation := w.holdMarks()
 -	if w.identity != "" && reconnects == w.reconnects && violation == w.violation {

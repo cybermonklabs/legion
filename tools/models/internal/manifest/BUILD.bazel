@@ -43,11 +43,16 @@ go_test(
         "//:go_work",  # keep
         "//:.github/ci-tools.yaml",  # keep
         "//packages/envoy:go.mod",  # keep
+        "//packages/envoy/cmd/dispatch:all_files",  # keep
+        "//packages/envoy/cmd/listener:all_files",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
+        "//packages/envoy/internal/dispatch/githubapp:all_files",  # keep
         "//packages/envoy/internal/fanout:tree",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
+        "//packages/envoy/internal/mergestate:all_files",  # keep
         "//packages/envoy/internal/softlimit:all_files",  # keep
         "//packages/envoy/internal/store:all_files",  # keep
+        "//packages/envoy/internal/webhook:all_files",  # keep
         "//packages/envoy/listenerwire/native:all_files",  # keep
         "//packages/envoy/modelreplay/deliverypromise:all_files",  # keep
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep

@@ -2,20 +2,20 @@ Control store-after-unanswered-delete of fanout-v-engine: a delete before a fenc
 never gets an answer is taken as done, so the takeover stores beside the version it could not
 delete, three versions.
 It must fail TestAnUnansweredDeleteBeforeAStoreStoresNothing:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestAnUnansweredDeleteBeforeAStoreStoresNothing$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnUnansweredDeleteBeforeAStoreStoresNothing$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -166,9 +166,9 @@ func deleteOlder(ctx context.Context, h
+@@ -148,9 +148,9 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
  		if err := budget.spend(f, msg.Sequence, errBeforeStore); err != nil {
  			return err
  		}
--		if err := deleteVersion(ctx, h, f, msg, budget); err != nil {
+-		if read, err = deleteVersion(ctx, h, f, identity, msg, budget); err != nil {
 -			return err
 -		}
 +		// Control store-after-unanswered-delete: a delete before a store that never gets an
 +		// answer is taken as done, and the store goes on.
-+		_ = deleteVersion(ctx, h, f, msg, budget)
++		read, _ = deleteVersion(ctx, h, f, identity, msg, budget)
  		next = msg.Sequence + 1
  	}
  	return nil

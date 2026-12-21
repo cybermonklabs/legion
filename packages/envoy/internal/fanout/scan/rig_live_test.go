@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -44,10 +44,6 @@ const project = "INFRA"
 
 // contextCap is the context cap the arms' copy writers keep.
 const contextCap = 8
-
-// unbounded are admission bounds no test of the arm's processing reaches: a soft limit and writer
-// bytes far past any stream a test fills, and a reading age longer than any test.
-var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, WriterBytes: 1 << 50}
 
 // world is a rig with fan-out's stores and the durables of partitions partitions, as its
 // operator, its test writer and the role-service stand-in reach it, with a stand-in of Cipher.
@@ -121,18 +117,15 @@ func jetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
 	return js
 }
 
-// config is holder's arm configuration on the world, with admission bounds settings of both
-// streams, partition 0's authority writer reading project from the stand-in of Cipher each half
-// second, and short contention and retry intervals.
-func (w *world) config(holder string, settings softlimit.Settings) scan.Config {
+// config is holder's arm configuration on the world, with partition 0's authority writer reading
+// project from the stand-in of Cipher each half second, and short contention and retry intervals.
+func (w *world) config(holder string) scan.Config {
 	return scan.Config{
-		Partitions:    w.partitions,
-		Holder:        holder,
-		Mailboxes:     settings,
-		Notifications: settings,
-		ContextCap:    contextCap,
-		ScopePermits:  native.ScopePermits,
-		Visibility:    privateProjects{},
+		Partitions:   w.partitions,
+		Holder:       holder,
+		ContextCap:   contextCap,
+		ScopePermits: native.ScopePermits,
+		Visibility:   privateProjects{},
 		Authority: store.AuthorityConfig{
 			Projects: []string{project}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"),
 			PassEvery: 500 * time.Millisecond,
@@ -387,11 +380,10 @@ func (w *world) directMail(t *testing.T, sid string) uint64 {
 	return w.publish(t, w.writer, &natsgo.Msg{Subject: contracts.AgentSubject(project, sid), Data: []byte(`{"test":"direct"}`)})
 }
 
-// notice stores, as the role-service stand-in, a sender notice of session sid on
-// notifications.envoy.kept.session.<project>.<sid>, and returns its sequence.
+// notice publishes as the role-service stand-in so the fixture crosses its real account grant.
 func (w *world) notice(t *testing.T, sid string) uint64 {
 	t.Helper()
-	return w.publish(t, w.role, &natsgo.Msg{Subject: bus.KeptTopicPrefix + "session." + project + "." + sid, Data: []byte(`{"kind":"expiry_notice"}`)})
+	return w.publish(t, w.role, &natsgo.Msg{Subject: contracts.KeptSessionSubjectPrefix + project + "." + sid, Data: fanouttest.SenderNotice(t, sid)})
 }
 
 // messagesOn is every message stream holds on subject, oldest first, read at the stream's leader.
@@ -431,11 +423,11 @@ func (w *world) copiedSources(t *testing.T, sid, ctx string) []uint64 {
 	return out
 }
 
-// markers is the kind of each marker in sid's mailbox in ctx, in the mailbox's order.
+// Content-free term markers are checked separately from the application's markers.
 func (w *world) markers(t *testing.T, sid, ctx string) []string {
 	t.Helper()
 	var out []string
-	for _, msg := range w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid, ctx)) {
+	for _, msg := range fanouttest.ApplicationMailboxItems(t, w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid, ctx))) {
 		if kind := natsgo.Header(msg.Header).Get(native.HeaderMarker); kind != "" {
 			out = append(out, kind)
 		}
@@ -536,15 +528,24 @@ func fillerSubject(t *testing.T, stream string) string {
 	return mailboxOf(t, "ses_filler", ctxN(1))
 }
 
-// fill stores filler in stream as the test writer, messages of 1 KiB to bytes in all, carrying it
-// past the soft limit the tests set, as other writers' messages carry a stream there.
-func (w *world) fill(t *testing.T, stream string, bytes int) {
+// fillUp stores filler in stream as the test writer until the stream refuses one byte more of it:
+// messages of 1 KiB, then of 64 B, then of 1 B, each until the stream's byte limit refuses one, so
+// the stream holds less room than any copy or marker takes, as other writers' messages fill it.
+func (w *world) fillUp(t *testing.T, stream string) {
 	t.Helper()
-	subject, body := fillerSubject(t, stream), make([]byte, 1<<10)
-	for range bytes / len(body) {
-		ack, err := w.writer.Publish(testnats.Context(t), subject, body)
-		if err != nil || ack.Stream != stream {
-			t.Fatalf("store filler on %s: %+v, %v; want it in %s", subject, ack, err, stream)
+	subject := fillerSubject(t, stream)
+	for _, size := range []int{1 << 10, 64, 1} {
+		for {
+			ack, err := w.writer.Publish(testnats.Context(t), subject, make([]byte, size))
+			if err != nil {
+				if !strings.Contains(err.Error(), "maximum bytes exceeded") {
+					t.Fatalf("store filler on %s: %v; want it stored or refused at %s's byte limit", subject, err, stream)
+				}
+				break
+			}
+			if ack.Stream != stream {
+				t.Fatalf("filler on %s was stored in %s, not %s", subject, ack.Stream, stream)
+			}
 		}
 	}
 }
@@ -562,13 +563,4 @@ func (w *world) purgeFiller(t *testing.T, stream string) {
 			t.Fatalf("delete %s's filler at %d: %v", stream, msg.Sequence, err)
 		}
 	}
-}
-
-// awaitAlert waits until the reading of fill reaches its soft limit.
-func awaitAlert(t *testing.T, stream string, fill func() softlimit.Fill) {
-	t.Helper()
-	testwait.Until(t, stream+"'s reading to reach its soft limit", func() (softlimit.Fill, bool) {
-		f := fill()
-		return f, f.AtAlert()
-	})
 }

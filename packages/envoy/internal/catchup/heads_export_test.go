@@ -7,6 +7,6 @@ func AwaitHeadLandingForTest(ctx context.Context, s *Service, sid, cid string) (
 	if err != nil {
 		return 0, false, err
 	}
-	landed, err := s.awaitLanding(ctx, s.store, h)
+	landed, err := s.awaitLanding(ctx, s.store, h, landingStep2)
 	return landed.seq, landed.stale, err
 }

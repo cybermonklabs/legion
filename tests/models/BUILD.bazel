@@ -2,16 +2,22 @@ load("//bazel/sh:defs.bzl", "step_test")
 
 # The files the manifest names beside this package's own, which the models command reads to
 # validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script and the tool installer.
+# airlock axioms script and the tool installer. The stall-notice-envoy model's code paths are held
+# by their packages' all_files.
 _MANIFEST_READS = [
     ":tree",
     "//.github/actions/install-model-tools:all_files",
     "//:go_work",
+    "//packages/envoy/cmd/dispatch:all_files",
+    "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/internal/cipher/proxyrules:tree",
+    "//packages/envoy/internal/dispatch/githubapp:all_files",
     "//packages/envoy/internal/fanout:tree",
     "//packages/envoy/internal/fold:all_files",
+    "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/softlimit:all_files",
     "//packages/envoy/internal/store:all_files",
+    "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/fixturelock:tree",
@@ -46,7 +52,9 @@ step_test(
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
-        "delivery-promise",
+        "delivery-promise/quint",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_replay
+        "delivery-promise/replay",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_direct
         "delivery-promise-notifications-restore-direct",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_topic
@@ -87,6 +95,10 @@ step_test(
         "fixture",
         # //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch
         "role-epoch",
+        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
+        "stall-notice-envoy/go-tests",
+        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
+        "stall-notice-envoy/quint",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
     tags = ["no-sandbox"],
@@ -129,11 +141,28 @@ exports_files(
     ],
 )
 
+# The stall-notice-envoy files internal/mergestate's tests read: the model and its instances,
+# which the replays run, the namespace trace module the canonical-discovery replay runs, and the
+# README and the manifest, which the README check compares.
+# keep
+filegroup(
+    name = "stall_notice_envoy",
+    srcs = [
+        "manifest.json",
+        "stall-notice-envoy/README.md",
+        "stall-notice-envoy/namespace_replay.qnt",
+        "stall-notice-envoy/stall_notice_envoy.qnt",
+        "stall-notice-envoy/stall_notice_envoy_checks.qnt",
+    ],
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
+)
+
 # The script each formal-model leg's target runs (matrix-leg.sh run).
 exports_files(
     ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",

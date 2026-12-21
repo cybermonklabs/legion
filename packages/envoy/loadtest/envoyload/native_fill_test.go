@@ -165,7 +165,7 @@ func TestTheFullStoreBurstReadsBatchFromTheRunsFanoutSettings(t *testing.T) {
 		refused  bool
 	}{
 		{nil, scan.DefaultBatch, false},
-		{map[string]string{"ENVOY_FANOUT_READING_AGE": "1h"}, scan.DefaultBatch, false},
+		{map[string]string{"ENVOY_FANOUT_DRAIN_LIMIT": "30s"}, scan.DefaultBatch, false},
 		{map[string]string{fanoutBatchSetting: "128"}, 128, false},
 		{map[string]string{fanoutBatchSetting: "0"}, 0, true},
 		{map[string]string{fanoutBatchSetting: "many"}, 0, true},

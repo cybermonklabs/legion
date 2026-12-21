@@ -1,6 +1,10 @@
 import { PROJECT_KEY_PATTERN } from "../src/dispatch-tools-constants";
 import {
+  CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
+  CATCHUP_AUTHORITY_PROJECTS_MAX,
+  CATCHUP_AUTHORITY_REPOSITORIES_MAX,
+  CATCHUP_AUTHORITY_VALIDATION_HEADER,
   CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES,
   CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_ENTRY_MAX_BYTES,
@@ -44,6 +48,8 @@ import {
   CATCHUP_REFUSAL_REASONS,
   CATCHUP_REPLAY_HEADER,
   CATCHUP_REPLAY_VERB,
+  CATCHUP_REPOSITORY_NAME_PATTERN,
+  CATCHUP_REPOSITORY_OWNER_PATTERN,
   CATCHUP_REQUEST_MAX_BYTES,
   CATCHUP_RESOLUTION_OUTCOMES,
   CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
@@ -205,6 +211,8 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   word: "catchupWord",
   segment: "catchupSegment",
   project: "catchupProject",
+  repository_owner: "catchupRepositoryOwner",
+  repository_name: "catchupRepositoryName",
   subject: "catchupSubject",
   topic: "catchupTopic",
   enum: "catchupEnum",
@@ -256,7 +264,7 @@ function comment(text: string, indent = ""): string {
 const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
   body: "Compatibility: a field added later is optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
   record:
-    "Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field, which is optional, takes a new protocol version.",
+    "Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field takes a new protocol version, which may require that field, since a decoder of an earlier protocol refuses the record.",
   context_value:
     "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a value that gains a field, which is optional, takes a new v.",
   budget_record:
@@ -586,6 +594,17 @@ const (
 	CatchupAuthorityPartMaxBytes          = ${CATCHUP_AUTHORITY_PART_MAX_BYTES}
 )
 
+// The bounds of a repository authority record and of the authority index: the most repositories a
+// record lists, the most projects they name in all, and the most keys the index lists. Generated from
+// CATCHUP_AUTHORITY_REPOSITORIES_MAX, CATCHUP_AUTHORITY_PROJECTS_MAX and
+// CATCHUP_AUTHORITY_INDEX_KEYS_MAX, whose comment gives each reason; catchup_live_test.go builds
+// the largest legal record and index.
+const (
+	CatchupAuthorityRepositoriesMax = ${CATCHUP_AUTHORITY_REPOSITORIES_MAX}
+	CatchupAuthorityProjectsMax     = ${CATCHUP_AUTHORITY_PROJECTS_MAX}
+	CatchupAuthorityIndexKeysMax    = ${CATCHUP_AUTHORITY_INDEX_KEYS_MAX}
+)
+
 // CatchupTailRegistrationMaxBytes is the most bytes a tail result's registration member adds to
 // it, its key included. Generated from CATCHUP_TAIL_REGISTRATION_MAX_BYTES, whose comment gives the
 // size of its largest legal value; catchup_live_test.go measures it.
@@ -610,6 +629,14 @@ const (
 // CatchupReplayHeader is the header each replay frame carries beside the frame headers, whose
 // value is the operator identity the replay subject names. Generated from CATCHUP_REPLAY_HEADER.
 const CatchupReplayHeader = ${JSON.stringify(CATCHUP_REPLAY_HEADER)}
+
+// CatchupAuthorityValidationHeader is the header of a validation record, a message with an empty
+// body on a repository key's authority subject or on the pass subject that fan-out's owner of
+// partition 0 stores in each owner term before its first record there: its one value is the
+// subject's last sequence the owner read and expected, as native.FormatSequence writes it, 0 where
+// the subject held no message. DecodeCatchupChained reads it. Generated from
+// CATCHUP_AUTHORITY_VALIDATION_HEADER, whose comment gives the record whole.
+const CatchupAuthorityValidationHeader = ${JSON.stringify(CATCHUP_AUTHORITY_VALIDATION_HEADER)}
 
 // CatchupDeadLetterNoticeSource is the envelope source of a dead letter's notice to its sender,
 // and CatchupDeadLetterDedupePrefix the prefix of its dedupe key (CatchupDeadLetterDedupeKey).
@@ -673,6 +700,13 @@ var (
 
 // catchupProjectKeyPattern is PROJECT_KEY_PATTERN of src/dispatch-tools-constants.ts.
 var catchupProjectKeyPattern = regexp.MustCompile(\`${PROJECT_KEY_PATTERN.source}\`)
+
+// catchupRepositoryOwnerPattern and catchupRepositoryNamePattern are
+// CATCHUP_REPOSITORY_OWNER_PATTERN and CATCHUP_REPOSITORY_NAME_PATTERN of src/envoy-catchup.ts.
+var (
+	catchupRepositoryOwnerPattern = regexp.MustCompile(\`${CATCHUP_REPOSITORY_OWNER_PATTERN.source}\`)
+	catchupRepositoryNamePattern  = regexp.MustCompile(\`${CATCHUP_REPOSITORY_NAME_PATTERN.source}\`)
+)
 
 // catchupShapes is the field table of each shape, by its type's name. Generated from
 // CATCHUP_SHAPES.

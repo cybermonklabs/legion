@@ -1,18 +1,21 @@
-Control delete-without-leader-read of fanout-v-engine: a refresh deletes the version at the sequence
-the owner recorded, by that sequence alone, with no read at the stream's leader first, so after a
-restart of the stream it deletes whatever message holds that sequence now.
+Control delete-without-leader-read of fanout-v-engine: a refresh deletes the mailbox-fence version
+at the sequence the owner recorded, by that sequence alone, with no read at the stream's leader
+first, so after a restart of the stream it deletes whatever message holds that sequence now.
 It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects, a fence-version row:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -389,6 +389,9 @@ func (o *Owner) RefreshFences(ctx contex
+@@ -440,6 +440,12 @@ func (o *Owner) refreshStores(ctx context.Context) error {
  		{copyFenceOf(o.cfg.Partition), &record.CopyFenceSeq},
  		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
  	} {
-+		// Control delete-without-leader-read: the refresh deletes the version at the sequence the
-+		// owner recorded, by that sequence alone, with no read at the stream's leader first.
-+		_ = deleteBySequence(ctx, o.h.js, fence.f.Stream, *fence.seq)
++		// Control delete-without-leader-read: the refresh deletes the mailbox-fence version at the
++		// sequence the owner recorded, by that sequence alone, with no read at the stream's leader
++		// first.
++		if fence.f.Stream != bus.Stream {
++			_ = deleteBySequence(ctx, o.h.js, fence.f.Stream, *fence.seq)
++		}
  		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
- 		seq, err := install(ctx, o.h, fence.f, version, o.cfg.admission(fence.f.Stream), &deletes, o.log)
- 		if err != nil {
+ 		seq, replaced, err := o.installLocked(ctx, fence.f, version, &deletes)
+ 		switch {

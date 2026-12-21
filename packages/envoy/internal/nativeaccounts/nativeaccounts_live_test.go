@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -115,5 +117,74 @@ func TestTheFanoutUserMayWriteTheRegistrationConfirmation(t *testing.T) {
 	// nats.go keeps that refusal as the connection's last error.
 	if last := conn.LastError(); last == nil || !strings.Contains(last.Error(), "Publish to \""+topicKey+"\"") {
 		t.Fatalf("the publish on %s as fan-out's storage user: last error %v, want the server's permissions refusal", topicKey, last)
+	}
+}
+
+func TestOnlyFanoutMayReadTheLivenessMessageAtItsLeader(t *testing.T) {
+	const request = "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"
+	bucketName := "envoy_fanout_liveness"
+
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
+	ops := rig.ConnectOperators(t, 0)
+	fanouttest.Stores(t, ops, fanouttest.Options{})
+	ctx := testnats.Context(t)
+	bucket, err := ops.JetStream(fanouttest.LivenessStream).KeyValue(ctx, bucketName)
+	if err != nil {
+		t.Fatalf("open the liveness bucket: %v", err)
+	}
+	conn, proxy := rig.ConnectFanout(t, 1)
+	for _, operation := range []string{"DEL", "PURGE"} {
+		t.Run(operation, func(t *testing.T) {
+			key := "marker_" + operation
+			if _, err := bucket.Put(ctx, key, []byte("live")); err != nil {
+				t.Fatalf("store the liveness key: %v", err)
+			}
+			var err error
+			if operation == "DEL" {
+				err = bucket.Delete(ctx, key)
+			} else {
+				err = bucket.Purge(ctx, key)
+			}
+			if err != nil {
+				t.Fatalf("store the %s marker: %v", operation, err)
+			}
+			subject := fanouttest.LivenessSubject(key)
+			recorded := proxy.RecordAnswers(request, fanouttest.LastRead(subject))
+			msg, err := (&bus.Client{Conn: conn}).LastBySubject(testnats.Context(t), fanouttest.LivenessStream, subject)
+			if err != nil {
+				t.Fatalf("fan-out's leader read of the %s marker: %v", operation, err)
+			}
+			if got := natsgo.Header(msg.Header).Get("KV-Operation"); got != operation {
+				t.Fatalf("fan-out's leader read returned operation %q, want %s", got, operation)
+			}
+			if len(recorded.Answers()) != 1 {
+				t.Fatalf("the proxy recorded %d leader answers, want one", len(recorded.Answers()))
+			}
+		})
+	}
+
+	for _, row := range []struct {
+		name    string
+		user    testnats.CatchupUser
+		subject string
+	}{
+		{"wrong stream", rig.Fanout, "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"},
+		{"consumer API", rig.Fanout, "$JS.API.CONSUMER.INFO.KV_envoy_fanout_liveness.any"},
+		{"writer identity", rig.Writer, request},
+		{"role-service identity", rig.RoleService, request},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn := rig.Connect(t, 1, row.user)
+			if err := conn.Publish(row.subject, []byte("{}")); err != nil {
+				t.Fatalf("send the disallowed request: %v", err)
+			}
+			if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the disallowed request: %v", err)
+			}
+			if err := conn.LastError(); !errors.Is(err, natsgo.ErrPermissionViolation) ||
+				!strings.Contains(err.Error(), `Publish to "`+row.subject+`"`) {
+				t.Fatalf("the request on %s answered %v, want its permissions refusal", row.subject, err)
+			}
+		})
 	}
 }

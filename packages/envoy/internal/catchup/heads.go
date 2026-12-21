@@ -26,22 +26,22 @@ const (
 	// (contextstate.ReadSourceOrigin). The server refuses it on every publish that is not a
 	// source's, so it is how a head record proves it came from the bucket.
 	streamSourceHeader = "Nats-Stream-Source"
-	// headSourceConsumerPrefix begins the name of each epoch's durable consumer of the bucket's
-	// stream, through which ENVOY_NOTIFICATIONS sources the head keys: envoy_context_heads_<epoch>.
-	headSourceConsumerPrefix = "envoy_context_heads_"
 )
 
 // head is what a context's head key holds, read at the leader of the bucket's stream: its last
-// revision (0 for a key that holds no message), and either a delete or purge marker, a creation
-// record, a head value, or nothing.
+// revision (0 for a key that holds no message) and that message's stored time, and either a delete
+// or purge marker, a creation record, a head value, or nothing.
 type head struct {
 	sid, cid string
 	revision uint64
+	at       time.Time
 	marker   bool
 	creation *listenerwire.CatchupContextCreation
 	value    *listenerwire.CatchupContextHead
 	// body is the value's bytes as read, which a challenge's binding hashes.
 	body []byte
+	// anchor is positive source progress read under this head revision and recovery epoch.
+	anchor landingAnchor
 }
 
 // registered reports whether the head holds a registration in force: a value whose status is
@@ -127,7 +127,7 @@ func (s *Service) readHead(ctx context.Context, conn *bus.Client, sid, cid strin
 	if err != nil {
 		return head{}, fmt.Errorf("read the head key %s: %w", key, err)
 	}
-	h.revision = msg.Sequence
+	h.revision, h.at = msg.Sequence, msg.Time
 	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
 		h.marker = true
 		return h, nil
@@ -219,10 +219,12 @@ func notificationsSourcePrefix(ctx context.Context, conn *bus.Client) (string, e
 	return sourcePrefix(status.Sources), nil
 }
 
-// corruptHeadRecord is a sourced record whose body does not decode. Classification keeps its
-// position as evidence, where every other reader fails on it.
+// corruptHeadRecord is a sourced record whose body does not decode, at its sequence and source
+// revision, through epoch. Classification keeps its position as evidence, where every other reader
+// fails on it.
 type corruptHeadRecord struct {
 	seq, revision uint64
+	epoch         string
 	cause         error
 }
 
@@ -243,7 +245,7 @@ func headRecordOf(msg bus.SubjectMessage, apiPrefix string) (headRecord, bool, e
 	}
 	var err error
 	if r.value, r.creation, err = decodeHeadValue(msg.Data); err != nil {
-		return headRecord{}, false, corruptHeadRecord{seq: msg.Sequence, revision: revision, cause: fmt.Errorf("the record %d of %s: %w", msg.Sequence, msg.Subject, err)}
+		return headRecord{}, false, corruptHeadRecord{seq: msg.Sequence, revision: revision, epoch: epoch, cause: fmt.Errorf("the record %d of %s: %w", msg.Sequence, msg.Subject, err)}
 	}
 	return r, true, nil
 }
@@ -283,9 +285,9 @@ func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject stri
 
 // firstRecordOf is the first record on subject at or after from that names the change change: its
 // own record, or a record that repeats it once the stream no longer holds that (ownRecordOf).
-func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, error) {
+func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, error) {
 	for attempt := 0; ; attempt++ {
-		r, found, stale, err := s.indexedRecordOf(ctx, conn, subject, change, from)
+		r, found, stale, err := s.indexedRecordOf(ctx, conn, h, subject, change, from)
 		if !stale || attempt > 0 {
 			return r, found, err
 		}
@@ -295,8 +297,8 @@ func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, subject, 
 // ownRecordOf is change's own record on subject at or after from (ownRecord). Its own record comes
 // before every record that repeats it, so when the first record that names change is a repeat, the
 // stream no longer holds the record at which change took effect, and change has no record.
-func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, error) {
-	r, found, err := s.firstRecordOf(ctx, conn, subject, change, from)
+func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, error) {
+	r, found, err := s.firstRecordOf(ctx, conn, h, subject, change, from)
 	if err != nil || !found || !ownRecord(r.value, r.revision) {
 		return headRecord{}, false, err
 	}
@@ -305,7 +307,9 @@ func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, subject, ch
 
 // indexedRecordOf is firstRecordOf through the replica's index. stale reports a hit the stream no
 // longer holds as the index named it: the index of subject is dropped, and the caller searches again.
-func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, bool, error) {
+// A hit that answers "no message" is passed over only once the stream's first sequence, read after
+// the miss under the same identity, is above it; otherwise the search fails.
+func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, bool, error) {
 	status, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return headRecord{}, false, false, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
@@ -315,7 +319,7 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, subject
 	defer records.mu.Unlock()
 	records.prepare(status.FirstSequence, status.LastSequence)
 	prefix := sourcePrefix(status.Sources)
-	indexErr := s.indexRecords(ctx, conn, subject, records, prefix)
+	indexErr := s.indexRecords(ctx, conn, h, subject, records, prefix)
 	s.recordIndex.resize(subject, records, records.count())
 	for _, seq := range records.changes[change] {
 		if seq < from {
@@ -323,7 +327,16 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, subject
 		}
 		msg, err := conn.MessageAt(ctx, bus.Stream, seq)
 		if errors.Is(err, bus.ErrNoMessage) {
-			continue
+			// "No message" proves no absence: a load error and a leader that lost its quorum give it
+			// too. A stale first sequence is never above the true one, so one above seq does.
+			after, err := conn.StreamStatus(ctx, bus.Stream, "")
+			if err != nil {
+				return headRecord{}, false, false, fmt.Errorf("read the state of %s after the record %d of %s read as none: %w", bus.Stream, seq, subject, err)
+			}
+			if after.ID == status.ID && after.FirstSequence > seq {
+				continue
+			}
+			return headRecord{}, false, false, fmt.Errorf("the record %d of %s read as none, at or above the first sequence %d of %s", seq, subject, after.FirstSequence, after.ID)
 		}
 		if err != nil {
 			return headRecord{}, false, false, fmt.Errorf("read the record %d of %s: %w", seq, subject, err)

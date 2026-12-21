@@ -112,6 +112,7 @@ func NotificationsSubjects() []string {
 		native.RetirePrefix+">",
 		native.AuthorityRecordPrefix+">",
 		native.AuthorityPassSubject,
+		native.AuthorityIndexSubject,
 		native.DeadLetterPrefix+">",
 		native.AgentInputCutSubject,
 		PrivateWakeLane,
@@ -259,12 +260,13 @@ func contextSource(placement Placement) []Crossing {
 //     registration's confirmation alone;
 //   - its reads of envoy_presence and envoy_session_positions (readerCrossings);
 //   - envoy_fanout's writes (compare-and-set puts and atomic batches), direct gets, information and
-//     the stored-message reads its leader answers, the liveness bucket's writes, direct gets and
-//     information, and the direct gets and information of envoy_private_projects;
-//   - and, each an Addition: deletes of single messages of both streams, by sequence, for the fence
-//     versions it replaces; and a project's wake on its public lane, PublicWakeLane, and on its
-//     private one, PrivateWakeLane. No crossing carries its publish to the shared wake lane,
-//     bus.LegionWakeTopic.
+//     the stored-message reads its leader answers; the liveness bucket's writes, direct gets,
+//     information and leader-answered stored-message reads; and the direct gets and information of
+//     envoy_private_projects;
+//   - and, each an Addition: deletes of single messages of ENVOY_MAILBOXES, by sequence, for the
+//     mailbox-fence versions it replaces, and none of ENVOY_NOTIFICATIONS, whose copy-fence versions
+//     leave by age; and a project's wake on its public lane, PublicWakeLane, and on its private one,
+//     PrivateWakeLane. No crossing carries its publish to the shared wake lane, bus.LegionWakeTopic.
 func fanoutCrossings(into string, durables []string, partitions uint32, placement Placement) []Crossing {
 	notifications, mailboxes := bus.Stream, native.MailboxStream
 	contextRecords := "KV_" + native.ContextRecordsBucket
@@ -296,12 +298,12 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
 			native.RetirePrefix+">",
 			native.AuthorityRecordPrefix+">",
 			native.AuthorityPassSubject,
+			native.AuthorityIndexSubject,
 			jetStreamAPI+"STREAM.INFO."+notifications,
 			jetStreamAPI+"STREAM.MSG.GET."+notifications,
 		),
 		added(from(mailboxes, OneAnswer, jetStreamAPI+"STREAM.MSG.DELETE."+mailboxes)),
 		added(from(notifications, OneAnswer,
-			jetStreamAPI+"STREAM.MSG.DELETE."+notifications,
 			PublicWakeLane,
 			PrivateWakeLane,
 		)),
@@ -327,17 +329,18 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
 	return slices.Concat(crossings,
 		from(state, OneAnswer,
 			"$KV."+topology.FanoutStateBucket+".>",
-			jetStreamAPI+"DIRECT.GET."+state,
 			jetStreamAPI+"DIRECT.GET."+state+".>",
 			jetStreamAPI+"STREAM.INFO."+state,
 			jetStreamAPI+"STREAM.MSG.GET."+state,
 		),
+		from(state, Streamed, jetStreamAPI+"DIRECT.GET."+state),
 		from(liveness, OneAnswer,
 			"$KV."+topology.FanoutLivenessBucket+".>",
 			jetStreamAPI+"DIRECT.GET."+liveness,
 			jetStreamAPI+"DIRECT.GET."+liveness+".>",
 			jetStreamAPI+"STREAM.INFO."+liveness,
 		),
+		added(from(liveness, OneAnswer, jetStreamAPI+"STREAM.MSG.GET."+liveness)),
 		from(privateProjects, OneAnswer,
 			jetStreamAPI+"DIRECT.GET."+privateProjects,
 			jetStreamAPI+"DIRECT.GET."+privateProjects+".>",

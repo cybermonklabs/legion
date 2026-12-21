@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -18,11 +19,20 @@ import (
 // replica runs a pass at least once an hour. A pass stores again each needed key other than a head
 // key once it is older than 48 hours, so a change, which stores again each key older than 24 hours
 // before it commits, never relies on a key the collector can take at 72 hours. It collects a
-// context's keys that nothing needs once they are older than 72 hours, in four steps whose order is
-// the safety argument: the keys' revisions, then the head in force, then a collection record
-// conditional on the head's revision, which refuses every commit prepared before it, then each
-// delete conditional on the revision step 1 read, the head key last. A delete is a marker with
-// Nats-TTL, so the marker itself leaves within the deletion age.
+// context's keys that nothing needs once they are older than 72 hours, in five steps over every
+// context its scan meets: the scan reads the keys and their revisions; the second step proves by
+// reads that each met head has landed; one fallback sync proves the rest; the fourth step reads each
+// proved context again, writes a collection record conditional on the head's revision, which
+// refuses every commit prepared before it, and deletes each chosen key conditional on the revision
+// it read again; the fifth deletes each due head once its collection record has landed. A pass
+// waits at most twice, at the third and the fifth step, and a context that fails is left to the next
+// pass rather than ending the pass. A delete is a marker with Nats-TTL, so the marker itself leaves
+// within the deletion age.
+//
+// Each step's writes on one context go on the replica's pinned connection, which the step takes for
+// that context as one attempt, after it reads the bucket's identity again on it: a restore between
+// the scan and the step, or a connection that ends during it, leaves the context to the next pass,
+// so no write prepared before a restore lands at a revision the restore reused.
 //
 // The head key is the only key that names the context of the keys beside it, so its deletion takes
 // the collector's side of the fence of fence.go: an append conditional on the bucket stream's last
@@ -38,78 +48,213 @@ const (
 	messageTTLHeader = "Nats-TTL"
 )
 
-// collector is one replica's collection, with the ages it judges keys by and the connection it makes
-// every call on: the storage client for a pass, and the pinned connection of the registration
-// attempt whose admission count runs it (collectContext), so that attempt spans one connection.
+// CollectionPassesUnfinishedSeries counts the collection passes still running at their hour mark,
+// each once, however many hours it then runs.
+const CollectionPassesUnfinishedSeries = "envoy_catchup_collection_passes_unfinished_total"
+
+// errGenerationChanged is a step on one context that read a bucket identity other than the one its
+// pass's scan read: a restore came between, and the pass leaves the context to the next pass.
+var errGenerationChanged = errors.New("the bucket's identity differs from the one the pass's scan read")
+
+// collector is one replica's collection, with the ages it judges keys by.
 type collector struct {
 	s          *Service
-	conn       *bus.Client
 	refreshAge time.Duration
 	deleteAge  time.Duration
 	every      time.Duration
 	markerTTL  string
 }
 
-// collector is the replica's collection at the ages of R7, on the storage client.
+// collector is the replica's collection at the ages of R7.
 func (s *Service) collector() collector {
-	return collector{s: s, conn: s.store, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: collectionEvery, markerTTL: collectionMarkerTTL}
+	return collector{s: s, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: collectionEvery, markerTTL: collectionMarkerTTL}
 }
 
-// runCollection runs a collection pass at once and then once every hour until ctx ends, when it
-// returns nil. A pass that fails is logged; the next starts again from the bucket's first key.
+// runCollection runs collection passes until ctx ends, when it returns nil (run). A pass that fails
+// is logged; the next starts again from the bucket's first key.
 func (s *Service) runCollection(ctx context.Context) error {
 	return s.collector().run(ctx)
 }
 
-// collectContext collects the context whose head the caller read as h, with every call on conn.
-// force says the caller found that the stream no longer holds the record of h's retirement, so
-// that retirement counts as older than the deletion age while the head in force is still that
-// retirement.
-func (s *Service) collectContext(ctx context.Context, conn *bus.Client, h head, force bool) error {
-	c := s.collector()
-	c.conn = conn
-	return c.context(ctx, h, force)
-}
-
-func (c collector) run(ctx context.Context) error {
-	ticker := time.NewTicker(c.every)
-	defer ticker.Stop()
-	for {
-		if err := c.pass(ctx); err != nil && ctx.Err() == nil {
-			c.s.logger.Warn("catch-up's collection pass ended early; the next pass starts again from the bucket's first key", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-	}
-}
-
-// pass reads the bucket's stream at its leader from its first sequence through the messages stored
-// more than refreshAge ago, and collects each context one of them belongs to.
-func (c collector) pass(ctx context.Context) error {
-	cutoff := c.s.now().Add(-c.refreshAge)
-	status, err := c.conn.StreamStatus(ctx, contextRecordsStream, "")
-	if err != nil {
-		return fmt.Errorf("read the sequences of %s: %w", contextRecordsStream, err)
-	}
-	named, err := c.headKeys(ctx)
+// collectContext collects the context whose head the caller read as h in a pass of that context
+// alone, every read and write on conn: the pinned connection of the registration attempt whose
+// admission count runs it, so that attempt spans one connection. It dates a retirement as every pass
+// does, and answers why a step left the context, a landing wait that passed landing_wait among them.
+func (s *Service) collectContext(ctx context.Context, conn *bus.Client, h head) error {
+	p, err := s.collector().scanContext(ctx, conn, func() (*bus.Client, error) { return conn, nil }, h.sid, h.cid)
 	if err != nil {
 		return err
 	}
+	return p.steps(ctx)
+}
+
+// run starts a pass at once, and each next one every after the start of the pass before, by the
+// service's clock, or at once when that pass ran past its hour mark (markedPass).
+func (c collector) run(ctx context.Context) error {
+	for {
+		start := c.s.now()
+		late, err := c.markedPass(ctx)
+		if err != nil && ctx.Err() == nil {
+			c.s.logger.Warn("catch-up's collection pass ended early; the next pass starts again from the bucket's first key", "error", err)
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if wait := c.every - c.s.now().Sub(start); !late && wait > 0 {
+			next, stop := c.s.hooks.timer(ctx, wait)
+			select {
+			case <-ctx.Done():
+				stop()
+				return nil
+			case <-next:
+			}
+			stop()
+		}
+	}
+}
+
+// markedPass runs one pass with its hour mark, a timer of every, and reports whether the mark fired
+// while the pass still ran: then the pass is counted once in CollectionPassesUnfinishedSeries and
+// goes on to its end. A pass that ends first stops the mark.
+func (c collector) markedPass(ctx context.Context) (bool, error) {
+	mark, stop := c.s.hooks.timer(ctx, c.every)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- c.pass(ctx) }()
+	select {
+	case err := <-done:
+		return false, err
+	case <-mark:
+		c.s.unfinishedPasses.Inc()
+		return true, <-done
+	}
+}
+
+// pass runs one collection pass over the whole bucket. Only a failed scan ends it; each context a
+// step leaves is logged, and the next pass meets it again.
+func (c collector) pass(ctx context.Context) error {
+	p, err := c.scan(ctx)
+	if err != nil {
+		return err
+	}
+	_ = p.steps(ctx)
+	if p.unnamed > 0 {
+		return fmt.Errorf("%d context-record keys have no identifiable head", p.unnamed)
+	}
+	return nil
+}
+
+// collectionState is how far a pass has taken one context it met.
+type collectionState uint8
+
+const (
+	// collectionMet is a context the scan met whose head no step has proved yet.
+	collectionMet collectionState = iota
+	// collectionProved is a context whose head the second or the third step proved.
+	collectionProved
+	// collectionRecorded is a context whose due head holds the pass's collection record, which the
+	// fifth step deletes.
+	collectionRecorded
+	// collectionDone is a context the pass has finished with.
+	collectionDone
+	// collectionLeft is a context a step left to the next pass.
+	collectionLeft
+)
+
+// collectedKey is one key the scan read: its key and subject, the revision and time it holds, and
+// what the key is.
+type collectedKey struct {
+	key      string
+	subject  string
+	revision uint64
+	at       time.Time
+	kind     string
+	digest   string
+	part     uint64
+}
+
+// collection is one context a pass met: the time the scan read its keys at, the keys it found older
+// than refreshAge, young the count of those it found holding a value no older than that, each of
+// which keeps the head key, the head the steps decide from, the bucket source's API prefix the
+// second step's reads of ENVOY_NOTIFICATIONS found, under which the fourth step reads the head
+// subject's records, and the head that holds the pass's collection record.
+type collection struct {
+	sid, cid string
+	scanned  time.Time
+	keys     []collectedKey
+	young    int
+	h        head
+	prefix   string
+	recorded *head
+	state    collectionState
+}
+
+// collectionPass is one collection pass: the client its scan and its waits read on, the connection
+// each step takes for one context, the bucket's identity the scan read, the contexts it met in the
+// order it met them, and whether one of its waits timed out, after which it waits no more.
+type collectionPass struct {
+	c        collector
+	scanConn *bus.Client
+	attempt  func() (*bus.Client, error)
+	identity string
+	contexts []*collection
+	unnamed  int
+	timedOut bool
+}
+
+// steps runs the second to the fifth step, and answers why each left context was left.
+func (p *collectionPass) steps(ctx context.Context) error {
+	return errors.Join(p.prove(ctx), p.fallback(ctx), p.collect(ctx), p.deleteHeads(ctx))
+}
+
+// leave leaves a to the next pass, logs why, and answers it.
+func (p *collectionPass) leave(a *collection, step string, err error) error {
+	a.state = collectionLeft
+	p.c.s.logger.Warn("catch-up's collection pass leaves a context to the next pass", "session", a.sid, "context", a.cid, "step", step, "error", err)
+	return fmt.Errorf("%s of %s.%s: %w", step, a.sid, a.cid, err)
+}
+
+// scan is step 1 of a pass over the whole bucket, on the replica's reconnecting client: it reads the
+// bucket's stream at its leader from its first sequence through the messages stored more than
+// refreshAge ago, then on to its last sequence with the head-key filter alone, and meets each context
+// a key of the first read belongs to and each head of the second that holds a creation record or a
+// retirement carrying collect, so the next pass meets a context whose keys a pass deleted before its
+// head. h.sync and each generation key belong to no context. It reads each met context's keys
+// (read), and creates the generation key of the bucket's current generation (generationKey).
+func (c collector) scan(ctx context.Context) (*collectionPass, error) {
+	s := c.s
+	p := &collectionPass{c: c, scanConn: s.store, attempt: s.pinned}
+	if err := p.generationKey(ctx); err != nil && ctx.Err() == nil {
+		s.logger.Warn("catch-up's collection pass did not create the generation key; the next pass reads it again", "error", err)
+	}
+	cutoff := s.now().Add(-c.refreshAge)
+	status, err := p.scanConn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
+		return nil, fmt.Errorf("read the sequences of %s: %w", contextRecordsStream, err)
+	}
+	p.identity = status.ID
+	named, err := c.headKeys(ctx, p.scanConn)
+	if err != nil {
+		return nil, err
+	}
 	prefix := keyPrefix()
-	due := map[string]head{}
-	var order []string
-	unnamed := 0
-	var firstErr error
-	for from := status.FirstSequence; from <= status.LastSequence; {
-		msg, err := c.conn.NextBySubject(ctx, contextRecordsStream, prefix+">", from)
+	met := map[string]bool{}
+	var order []head
+	meet := func(h head, ckey string) {
+		if !met[ckey] {
+			met[ckey] = true
+			order = append(order, h)
+		}
+	}
+	from := status.FirstSequence
+	for from <= status.LastSequence {
+		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, prefix+">", from)
 		if errors.Is(err, bus.ErrNoMessage) {
+			from = status.LastSequence + 1
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("read %s from %d: %w", contextRecordsStream, from, err)
+			return nil, fmt.Errorf("read %s from %d: %w", contextRecordsStream, from, err)
 		}
 		if msg.Sequence > status.LastSequence || !msg.Time.Before(cutoff) {
 			break
@@ -118,46 +263,87 @@ func (c collector) pass(ctx context.Context) error {
 		if markerMessage(msg) {
 			continue
 		}
+		key := strings.TrimPrefix(msg.Subject, prefix)
+		if _, generation := listenerwire.ParseCatchupGenerationKey(key); generation || key == native.ContextSyncKey {
+			continue
+		}
 		h, ckey, ok := headKeyOf(msg.Subject)
 		if !ok {
-			key := strings.TrimPrefix(msg.Subject, prefix)
-			if key == native.ContextSyncKey {
-				continue
-			}
 			ckey, _, _ = strings.Cut(key, ".")
 			if h, ok = named[ckey]; !ok {
-				unnamed++
+				p.unnamed++
 				continue
 			}
 		}
-		if _, seen := due[ckey]; !seen {
-			due[ckey] = h
-			order = append(order, ckey)
+		meet(h, ckey)
+	}
+	heads := prefix + native.ContextHeadKeyToken + ".*.*"
+	for from <= status.LastSequence {
+		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, heads, from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the heads of %s from %d: %w", contextRecordsStream, from, err)
+		}
+		if msg.Sequence > status.LastSequence {
+			break
+		}
+		from = msg.Sequence + 1
+		h, ckey, ok := headKeyOf(msg.Subject)
+		if !ok || markerMessage(msg) {
+			continue
+		}
+		if value, creation, err := decodeHeadValue(msg.Data); err == nil && collected(value, creation) {
+			meet(h, ckey)
 		}
 	}
-	if unnamed > 0 {
-		firstErr = fmt.Errorf("%d context-record keys have no identifiable head", unnamed)
-	}
-	for _, ckey := range order {
-		h := due[ckey]
-		if err := c.context(ctx, h, false); err != nil {
-			if ctx.Err() != nil || errors.Is(err, errLandingWait) {
-				return err
+	for _, h := range order {
+		a, err := p.read(ctx, h.sid, h.cid)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
-			if firstErr == nil {
-				firstErr = err
-			}
-			c.s.logger.Warn("catch-up's collection pass passed over a context it could not collect", "session", h.sid, "context", h.cid, "error", err)
+			s.logger.Warn("catch-up's collection pass could not read a context's keys; the next pass meets it again", "session", h.sid, "context", h.cid, "error", err)
+			continue
 		}
+		p.contexts = append(p.contexts, a)
 	}
-	return firstErr
+	return p, nil
+}
+
+// collected reports whether a head value is one a scan meets past its cutoff: a creation record or
+// a retirement that carries a collection's collect.
+func collected(value *listenerwire.CatchupContextHead, creation *listenerwire.CatchupContextCreation) bool {
+	if creation != nil {
+		return creation.Collect != nil
+	}
+	return value != nil && value.Status == listenerwire.CatchupStatusRetired && value.Collect != nil
+}
+
+// scanContext is step 1 of a pass of the context cid of session sid alone, which creates no
+// generation key: the bucket's identity and the context's keys, read on scanConn. Each later step
+// takes its connection from attempt.
+func (c collector) scanContext(ctx context.Context, scanConn *bus.Client, attempt func() (*bus.Client, error), sid, cid string) (*collectionPass, error) {
+	p := &collectionPass{c: c, scanConn: scanConn, attempt: attempt}
+	status, err := scanConn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
+		return nil, fmt.Errorf("read the identity of %s: %w", contextRecordsStream, err)
+	}
+	p.identity = status.ID
+	a, err := p.read(ctx, sid, cid)
+	if err != nil {
+		return nil, err
+	}
+	p.contexts = []*collection{a}
+	return p, nil
 }
 
 // Reading subject names instead of revisions keeps a head identifiable when a concurrent update
 // replaces its sole stored message between pages.
-func (c collector) headKeys(ctx context.Context) (map[string]head, error) {
+func (c collector) headKeys(ctx context.Context, conn *bus.Client) (map[string]head, error) {
 	filter := keyPrefix() + native.ContextHeadKeyToken + ".*.*"
-	status, err := c.conn.StreamStatus(ctx, contextRecordsStream, filter)
+	status, err := conn.StreamStatus(ctx, contextRecordsStream, filter)
 	if err != nil {
 		return nil, fmt.Errorf("enumerate context head keys: %w", err)
 	}
@@ -170,84 +356,27 @@ func (c collector) headKeys(ctx context.Context) (map[string]head, error) {
 	return named, nil
 }
 
-// context collects the context of h in its four steps. A collection record that another write
-// came before ends the attempt with no delete, and so does a head key that a refresh found deleted.
-func (c collector) context(ctx context.Context, h head, force bool) error {
-	a, err := c.read(ctx, h)
-	if err != nil {
-		return err
-	}
-	if err := a.prepare(ctx, force); err != nil {
-		if isCollectionConflict(err) {
-			return nil
-		}
-		return err
-	}
-	if err := a.commit(ctx); err != nil {
-		if isCollectionConflict(err) {
-			return nil
-		}
-		return err
-	}
-	return a.remove(ctx)
-}
-
-// isCollectionConflict reports whether a collection record lost to another write of its head key.
-func isCollectionConflict(err error) bool {
-	return errors.Is(err, errHeadMoved)
-}
-
-// collectedKey is one key step 1 read: its key and subject, the revision and time it holds, and
-// what the key is.
-type collectedKey struct {
-	key      string
-	subject  string
-	revision uint64
-	at       time.Time
-	kind     string
-	digest   string
-	part     uint64
-}
-
-// collection is one attempt on one context: what step 1 read, the head step 2 decided from, the
-// keys it chose, and the head that holds its collection record. young counts the keys step 1 found
-// holding a value no older than refreshAge, each of which keeps the head key.
-type collection struct {
-	c            collector
-	sid, cid     string
-	now          time.Time
-	deleteBefore time.Time
-	callerChange string
-	keys         []collectedKey
-	young        int
-	headKey      *collectedKey
-	h            head
-	chosen       []collectedKey
-	dropHead     bool
-	recorded     *head
-}
-
-// read is step 1: it reads at the leader each key of h's context, keeping those older than
-// refreshAge, and the head key's revision when it is older than deleteAge.
-func (c collector) read(ctx context.Context, h head) (*collection, error) {
-	ckey, err := native.ContextCkey(h.sid, h.cid)
+// read reads at the leader on the scan's client each key of the context cid of session sid, keeping
+// those older than refreshAge, with their revisions and stored times, and counting the rest.
+func (p *collectionPass) read(ctx context.Context, sid, cid string) (*collection, error) {
+	ckey, err := native.ContextCkey(sid, cid)
 	if err != nil {
 		return nil, err
 	}
-	now := c.s.now()
-	a := &collection{c: c, sid: h.sid, cid: h.cid, now: now, deleteBefore: now.Add(-c.deleteAge), callerChange: h.change()}
+	now := p.c.s.now()
+	a := &collection{sid: sid, cid: cid, scanned: now}
 	prefix := keyPrefix()
-	last, err := c.s.bucketLast(ctx, c.conn)
+	last, err := p.c.s.bucketLast(ctx, p.scanConn)
 	if err != nil {
 		return nil, err
 	}
 	for from := uint64(1); from <= last; {
-		msg, err := c.conn.NextBySubject(ctx, contextRecordsStream, prefix+ckey+".>", from)
+		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, prefix+ckey+".>", from)
 		if errors.Is(err, bus.ErrNoMessage) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read the keys of %s.%s from %d: %w", h.sid, h.cid, from, err)
+			return nil, fmt.Errorf("read the keys of %s.%s from %d: %w", sid, cid, from, err)
 		}
 		if msg.Sequence > last {
 			break
@@ -256,98 +385,367 @@ func (c collector) read(ctx context.Context, h head) (*collection, error) {
 		if markerMessage(msg) {
 			continue
 		}
-		if a.now.Sub(msg.Time) <= c.refreshAge {
+		if now.Sub(msg.Time) <= p.c.refreshAge {
 			a.young++
 			continue
 		}
-		if k, ok := contextKeyOf(h.sid, h.cid, strings.TrimPrefix(msg.Subject, prefix), msg); ok {
+		if k, ok := contextKeyOf(sid, cid, strings.TrimPrefix(msg.Subject, prefix), msg); ok {
 			a.keys = append(a.keys, k)
 		}
-	}
-	key, err := native.ContextHeadKey(h.sid, h.cid)
-	if err != nil {
-		return nil, err
-	}
-	msg, err := c.conn.LastBySubject(ctx, contextRecordsStream, prefix+key)
-	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-	case err != nil:
-		return nil, fmt.Errorf("read the head key %s: %w", key, err)
-	case !markerMessage(msg) && a.now.Sub(msg.Time) > c.deleteAge:
-		a.headKey = &collectedKey{key: key, subject: msg.Subject, revision: msg.Sequence, at: msg.Time, kind: native.ContextHeadKeyToken}
 	}
 	return a, nil
 }
 
-// prepare is step 2: it reads the head key at the leader, waits for its landing, confirms an
-// unconfirmed registration, decides from that head which keys step 1 read are needed, stores
-// again each needed one still older than refreshAge by the fenced store (storeFenced), and chooses
-// each unneeded one older than deleteAge. A head key that a refresh finds deleted is errHeadMoved.
-func (a *collection) prepare(ctx context.Context, force bool) error {
-	s, conn := a.c.s, a.c.conn
+// generationKey creates, on the pinned connection, the key of the bucket's current generation when
+// it holds no message: an empty body by a create at revision 0, with no admission, since the key
+// matches neither filter of the bucket's source. Nothing writes it again or deletes it.
+func (p *collectionPass) generationKey(ctx context.Context) error {
+	s := p.c.s
+	conn, err := s.pinned()
+	if err != nil {
+		return err
+	}
+	status, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
+		return fmt.Errorf("read the identity of %s: %w", contextRecordsStream, err)
+	}
+	key, err := listenerwire.CatchupGenerationKey(status.ID)
+	if err != nil {
+		return err
+	}
+	subject := keyPrefix() + key
+	if _, err := conn.LastBySubject(ctx, contextRecordsStream, subject); !errors.Is(err, bus.ErrNoMessage) {
+		return err
+	}
+	s.hooks.bucketWrites(ctx, subject)
+	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	defer cancel()
+	if _, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, key, nil, 0); err != nil && !errors.Is(err, bus.ErrWrongLastSequence) {
+		return fmt.Errorf("create the generation key %s: %w", key, err)
+	}
+	return nil
+}
+
+// prove is step 2: for each met context, one attempt reads the head key and proves its landing by
+// reads alone (resolutionEvidence: the head subject's newest record of an epoch that counts, or the
+// last sourced revision at or above the head's), and writes, on a proved head that its class
+// confirms, the confirmation or the witness record (settle), then proves the rewritten head by the
+// same reads. It writes neither on a head that carries lost or on a retirement. A head it cannot
+// prove stays met for the third step; a failed read, or a bucket identity other than the scan's,
+// leaves the context to the next pass.
+func (p *collectionPass) prove(ctx context.Context) error {
+	var left []error
+	for _, a := range p.contexts {
+		if a.state != collectionMet {
+			continue
+		}
+		if err := p.proveOne(ctx, a); err != nil {
+			left = append(left, p.leave(a, "proving its landing", err))
+		}
+	}
+	return errors.Join(left...)
+}
+
+func (p *collectionPass) proveOne(ctx context.Context, a *collection) error {
+	s := p.c.s
+	conn, err := p.attempt()
+	if err != nil {
+		return err
+	}
+	_, subject, err := headSubjects(a.sid, a.cid)
+	if err != nil {
+		return err
+	}
 	for {
 		h, err := s.readHead(ctx, conn, a.sid, a.cid)
 		if err != nil {
 			return err
 		}
-		landed, err := s.awaitLanding(ctx, conn, h)
-		if err != nil {
+		read := s.resolutionEvidence(ctx, conn, h, subject, "", func(ev contextstate.Evidence, records contextstate.Records) {
+			Classify(ClassInput{Creation: h.creation, Evidence: ev, Records: records})
+		})
+		if read.failure != nil {
+			return read.failure
+		}
+		if read.ev.Generation != p.identity {
+			return errGenerationChanged
+		}
+		a.h, a.prefix = h, read.prefix
+		if !read.ev.Landed {
+			return nil
+		}
+		class := Classify(ClassInput{Creation: h.creation, Evidence: read.ev, Records: read.records})
+		if class.Kind != ClassRegistered || !class.Confirms() {
+			a.state = collectionProved
+			return nil
+		}
+		if err := s.settle(ctx, conn, classification{head: h, class: class}); err != nil && !errors.Is(err, errHeadMoved) {
 			return err
 		}
-		if landed.stale {
-			continue
-		}
-		if h.registered() && !h.confirmed() {
-			if _, err := s.confirm(ctx, conn, h, landed); err != nil && !errors.Is(err, errHeadMoved) {
-				return err
-			}
-			continue
-		}
-		a.h = h
-		break
 	}
-	a.now = s.now()
-	needed, headNeeded, err := a.needs(ctx, force)
+}
+
+// fallback is step 3: each context the second step left unproved that holds a key the scan found
+// older than deleteAge, or whose head is due, joins the pass's one fallback sync (fallbackSync) on an
+// attempt of its own; once that sync has landed, the second step's reads prove each joined head
+// written before it. A sync that does not land within landing_wait leaves them to the next pass, and
+// the pass waits no more.
+func (p *collectionPass) fallback(ctx context.Context) error {
+	var unproved []*collection
+	for _, a := range p.contexts {
+		if a.state == collectionMet {
+			unproved = append(unproved, a)
+		}
+	}
+	if len(unproved) == 0 {
+		return nil
+	}
+	leaveAll := func(contexts []*collection, err error) error {
+		left := make([]error, 0, len(contexts))
+		for _, a := range contexts {
+			left = append(left, p.leave(a, "the fallback sync", err))
+		}
+		return errors.Join(left...)
+	}
+	conn, err := p.attempt()
+	if err != nil {
+		return leaveAll(unproved, err)
+	}
+	now := p.c.s.now()
+	var joined []*collection
+	for _, a := range unproved {
+		join := p.holdsOldKey(a)
+		if !join {
+			due, err := p.headDue(ctx, conn, a, now)
+			if err != nil {
+				return leaveAll(unproved, err)
+			}
+			join = due
+		}
+		if join {
+			joined = append(joined, a)
+		}
+	}
+	if len(joined) == 0 {
+		return nil
+	}
+	landed, err := p.c.s.fallbackSync(ctx, conn)
+	if err != nil {
+		return leaveAll(joined, err)
+	}
+	if !landed {
+		p.timedOut = true
+		return leaveAll(joined, fmt.Errorf("%w: the fallback sync did not land", errLandingWait))
+	}
+	var left []error
+	for _, a := range joined {
+		if err := p.proveOne(ctx, a); err != nil {
+			left = append(left, p.leave(a, "proving its landing after the fallback sync", err))
+		}
+	}
+	return errors.Join(left...)
+}
+
+// holdsOldKey reports whether the scan found a key of a older than deleteAge.
+func (p *collectionPass) holdsOldKey(a *collection) bool {
+	for _, k := range a.keys {
+		if a.scanned.Sub(k.at) > p.c.deleteAge {
+			return true
+		}
+	}
+	return false
+}
+
+// headDue reports whether a's head may go, decided from the head in force: a creation record once
+// its revision is older than deleteAge or once it carries collect, and a retirement once it took
+// effect more than deleteAge ago (retirementPassed).
+func (p *collectionPass) headDue(ctx context.Context, conn *bus.Client, a *collection, now time.Time) (bool, error) {
+	switch {
+	case a.h.creation != nil:
+		return a.h.creation.Collect != nil || now.Sub(a.h.at) > p.c.deleteAge, nil
+	case a.h.value != nil && a.h.value.Status == listenerwire.CatchupStatusRetired:
+		return p.retirementPassed(ctx, conn, a, now)
+	}
+	return false, nil
+}
+
+// collect is step 4: for each proved context, one attempt reads again the bucket's identity, the head
+// key, and the revision and stored time of each key the scan found older than deleteAge, and decides
+// from those reads alone. A head newer than the one proved is proved by its own record or by the last
+// sourced revision, else the context is left. Each needed key the scan found older than refreshAge
+// is stored again (storeFenced) only while the head holds the revision decided from; each unneeded
+// key whose revision is the scan's and whose stored time read again is older than deleteAge is
+// chosen. It writes the collection record, conditional on the head's revision, as a settling write,
+// and deletes the chosen keys, each conditional on the revision it read again. A refused record, a
+// bucket identity other than the scan's or a connection that ends leaves the context.
+func (p *collectionPass) collect(ctx context.Context) error {
+	var left []error
+	for _, a := range p.contexts {
+		if a.state != collectionProved {
+			continue
+		}
+		if err := p.collectOne(ctx, a); err != nil {
+			left = append(left, p.leave(a, "collecting its keys", err))
+		}
+	}
+	return errors.Join(left...)
+}
+
+func (p *collectionPass) collectOne(ctx context.Context, a *collection) error {
+	s := p.c.s
+	conn, err := p.attempt()
 	if err != nil {
 		return err
 	}
-	a.chosen = nil
-	for _, k := range a.keys {
-		switch {
-		case needed(k):
-			if err := s.storeFenced(ctx, conn, a.sid, a.cid, k.key, nil, a.c.refreshAge); err != nil {
-				if errors.Is(err, errNoLiveHead) {
-					return errHeadMoved
-				}
-				return fmt.Errorf("refresh needed context key %s: %w", k.key, err)
-			}
-		case k.at.Before(a.deleteBefore):
-			a.chosen = append(a.chosen, k)
+	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
+		return fmt.Errorf("read the identity of %s: %w", contextRecordsStream, err)
+	}
+	if bucket.ID != p.identity {
+		return errGenerationChanged
+	}
+	h, err := s.readHead(ctx, conn, a.sid, a.cid)
+	if err != nil {
+		return err
+	}
+	if h.revision != a.h.revision {
+		landed, err := p.landedByReads(ctx, conn, h, bucket)
+		if err != nil {
+			return err
+		}
+		if !landed {
+			return fmt.Errorf("the head read again at %d, after the proved %d, has not landed", h.revision, a.h.revision)
 		}
 	}
-	a.dropHead = !headNeeded && a.headKey != nil && a.headKey.revision == a.h.revision && a.young == 0 && len(a.chosen) == len(a.keys)
+	a.h = h
+	now := s.now()
+	needed, storeAgain, headNeeded, err := p.needs(ctx, conn, a, now)
+	if err != nil {
+		return err
+	}
+	var chosen []collectedKey
+	kept := 0
+	for _, k := range a.keys {
+		if needed(k) {
+			kept++
+			if !storeAgain {
+				continue
+			}
+			if err := s.storeFenced(ctx, conn, a.sid, a.cid, k.key, nil, p.c.refreshAge, h.revision); err != nil {
+				return fmt.Errorf("store again the needed key %s: %w", k.key, err)
+			}
+			continue
+		}
+		if a.scanned.Sub(k.at) <= p.c.deleteAge {
+			kept++
+			continue
+		}
+		again, held, err := p.keyAgain(ctx, conn, k)
+		switch {
+		case err != nil:
+			return err
+		case !held:
+		case again.revision != k.revision || now.Sub(again.at) <= p.c.deleteAge:
+			kept++
+		default:
+			chosen = append(chosen, again)
+		}
+	}
+	dropHead := !headNeeded && a.young == 0 && kept == 0 && (h.creation != nil && (h.creation.Collect != nil || now.Sub(h.at) > p.c.deleteAge) || h.value != nil)
+	keys := uint64(len(chosen))
+	if dropHead {
+		keys++
+	}
+	if keys == 0 {
+		a.state = collectionDone
+		return nil
+	}
+	recorded, err := p.record(ctx, conn, h, keys)
+	if err != nil {
+		return err
+	}
+	deleted := 0
+	for _, k := range chosen {
+		gone, err := p.deleteKey(ctx, conn, k)
+		if err != nil {
+			return err
+		}
+		if gone {
+			deleted++
+		}
+	}
+	s.logger.Info("catch-up collected a context's keys", "session", a.sid, "context", a.cid, "keys", deleted)
+	a.state = collectionDone
+	if dropHead {
+		a.recorded, a.state = &recorded, collectionRecorded
+	}
 	return nil
 }
 
-// needs is which of the context's keys the head in force needs, and whether it needs its head key.
-// A head with no value names no key: a creation record's change was abandoned or has not
-// committed, and a marker or no message holds no commit. A retirement older than deleteAge needs
-// nothing. Any other head needs its authority parts, the texts of its follows and of its
-// registration's accepted set, and the texts that a commit of the last deleteAge touched.
-func (a *collection) needs(ctx context.Context, force bool) (func(collectedKey) bool, bool, error) {
+// landedByReads reports whether h, a head the fourth step read after the one proved, has landed, by
+// the second step's reads alone, under both streams' recovery state read before and after them.
+func (p *collectionPass) landedByReads(ctx context.Context, conn *bus.Client, h head, bucket bus.StreamStatus) (bool, error) {
+	_, subject, err := headSubjects(h.sid, h.cid)
+	if err != nil {
+		return false, err
+	}
+	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return false, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
+	}
+	epoch, err := headEpochOf(bucket, notifications)
+	if err != nil {
+		return false, err
+	}
+	landed, _, err := p.c.s.headLanded(ctx, conn, h, subject, epoch)
+	if err != nil || !landed {
+		return false, err
+	}
+	if _, err := p.c.s.unchangedEpoch(ctx, ctx, conn, epoch, landing{}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// keyAgain reads k's key again at the leader: its revision and stored time now, and held false when
+// it holds no value any more.
+func (p *collectionPass) keyAgain(ctx context.Context, conn *bus.Client, k collectedKey) (collectedKey, bool, error) {
+	msg, err := conn.LastBySubject(ctx, contextRecordsStream, k.subject)
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+		return collectedKey{}, false, nil
+	case err != nil:
+		return collectedKey{}, false, fmt.Errorf("read the key %s again: %w", k.key, err)
+	case markerMessage(msg):
+		return collectedKey{}, false, nil
+	}
+	k.revision, k.at = msg.Sequence, msg.Time
+	return k, true, nil
+}
+
+// needs is which of the context's keys the head in force needs, whether the step stores a needed key
+// again, and whether the head needs its head key. A head with no value names no key: a creation
+// record's change was abandoned or has not committed, and a marker or no message holds no commit. A
+// retirement older than deleteAge needs nothing, and a younger one keeps what it needs but stores
+// none of it again, so a retired context's keys age from the retirement on. Any other head needs its
+// authority parts, the texts of its follows and of its registration's accepted set, and the texts
+// that a commit of the last deleteAge touched.
+func (p *collectionPass) needs(ctx context.Context, conn *bus.Client, a *collection, now time.Time) (needed func(collectedKey) bool, storeAgain, headNeeded bool, err error) {
 	none := func(collectedKey) bool { return false }
 	v := a.h.value
 	if v == nil {
-		return none, a.h.creation == nil, nil
+		return none, false, a.h.creation == nil, nil
 	}
+	storeAgain = true
 	if v.Status == listenerwire.CatchupStatusRetired {
-		passed, err := a.retirementPassed(ctx, force)
+		passed, err := p.retirementPassed(ctx, conn, a, now)
 		if err != nil {
-			return nil, true, err
+			return nil, false, true, err
 		}
 		if passed {
-			return none, false, nil
+			return none, false, false, nil
 		}
+		storeAgain = false
 	}
 	keep := map[string]bool{}
 	for _, digest := range v.Follows {
@@ -358,8 +756,8 @@ func (a *collection) needs(ctx context.Context, force bool) (func(collectedKey) 
 	}
 	for _, k := range a.keys {
 		if k.kind == native.ContextTopicKeyToken && !keep[k.digest] {
-			if err := a.touched(ctx, keep); err != nil {
-				return nil, true, err
+			if err := p.touched(ctx, conn, a, now, keep); err != nil {
+				return nil, false, true, err
 			}
 			break
 		}
@@ -372,58 +770,141 @@ func (a *collection) needs(ctx context.Context, force bool) (func(collectedKey) 
 			return k.part < v.Parts
 		}
 		return false
-	}, true, nil
+	}, storeAgain, true, nil
 }
 
-// retirementPassed reports whether the retirement in force took effect more than deleteAge ago: its
-// first record that is no collection record was stored before then, or the stream no longer holds
-// it, as the caller of a forced collection found for the same retirement.
-func (a *collection) retirementPassed(ctx context.Context, force bool) (bool, error) {
-	if force && a.callerChange != "" && a.h.change() == a.callerChange {
-		return true, nil
+// retirementDating is what a pass dates the retirement in force by: the stored time of its record on
+// the head subject, zero where the pass found none; whether the pass proved that record gone, by a
+// later record of the head subject at or above the retirement's revision; the stored time of the
+// head key's own last message in the bucket; ENVOY_NOTIFICATIONS's first sequence; and
+// restored_through of its latest restore, 0 when it has no recovery record.
+type retirementDating struct {
+	record          time.Time
+	gone            bool
+	headWritten     time.Time
+	firstSeq        uint64
+	restoredThrough uint64
+}
+
+// passed reports whether the retirement took effect more than deleteAge before now: by its record
+// where the pass found it; else when the head key's own last message is older than deleteAge; or,
+// once the record is proved gone, when the stream's first sequence is above restored_through + 1, so
+// the latest restore's first sourced record has left by age. A record the pass did not find and
+// did not prove gone may be one a read answered "no message" for, which the first sequence says
+// nothing of. Otherwise the head waits.
+func (d retirementDating) passed(now time.Time, deleteAge time.Duration) bool {
+	switch {
+	case !d.record.IsZero():
+		return now.Sub(d.record) > deleteAge
+	case now.Sub(d.headWritten) > deleteAge:
+		return true
+	}
+	return d.gone && d.firstSeq > d.restoredThrough+1
+}
+
+// retirementPassed reports whether the retirement in force took effect more than deleteAge ago
+// (retirementDating). It searches the head subject for the retirement's record from the
+// registration's pair mapped through ENVOY_NOTIFICATIONS's recovery chain, as the resolver's fourth
+// row maps it, or from sequence 1 when the chain does not reach the pair's registration_stream. A
+// collection record repeats the retirement and dates nothing; it, or any record at or above the
+// retirement's revision met first, proves the retirement's own record gone.
+func (p *collectionPass) retirementPassed(ctx context.Context, conn *bus.Client, a *collection, now time.Time) (bool, error) {
+	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return false, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(bus.Stream, notifications.ID, notifications.Metadata)
+	if err != nil {
+		return false, fmt.Errorf("read the recovery records of %s: %w", bus.Stream, err)
+	}
+	d := retirementDating{headWritten: a.h.at, firstSeq: notifications.FirstSequence}
+	if restore, ok := chain.Restore(); ok {
+		d.restoredThrough = restore.RestoredThrough
 	}
 	_, subject, err := headSubjects(a.sid, a.cid)
 	if err != nil {
 		return false, err
 	}
-	prefix, err := notificationsSourcePrefix(ctx, a.c.conn)
-	if err != nil {
-		return false, err
+	retired := a.h.revision
+	if revision := a.h.value.Change.Identity.Revision; revision != nil {
+		retired = *revision
 	}
-	for from := recordSearchStart(a.h); ; {
-		record, found, err := a.c.s.nextRecord(ctx, a.c.conn, subject, from, prefix)
+	for from := retirementSearchStart(chain, a.h.value.Registration); ; {
+		record, found, err := p.c.s.nextRecord(ctx, conn, subject, from, sourcePrefix(notifications.Sources))
 		if err != nil {
 			return false, err
 		}
 		if !found {
-			return true, nil
+			break
 		}
 		from = record.seq + 1
 		if record.change() == a.h.change() && record.value.Collect == nil {
-			return a.now.Sub(record.at) > a.c.deleteAge, nil
+			d.record = record.at
+			break
+		}
+		if record.revision >= retired {
+			// The retirement's own record, at its revision, comes before every record above it.
+			d.gone = true
+			break
 		}
 	}
+	return d.passed(now, p.c.deleteAge), nil
+}
+
+// retirementSearchStart is where the search for the record of a retirement under the registration
+// reg begins on its head subject: reg's pair mapped through chain to its identity now, or sequence 1
+// when the chain reaches no identity whose registration_stream is reg's, or reg names no pair.
+func retirementSearchStart(chain listenerwire.RecoveryChain, reg listenerwire.CatchupHeadRegistration) uint64 {
+	if reg.Seq == nil {
+		return 1
+	}
+	identities := []string{chain.Identity}
+	for _, link := range chain.Links() {
+		identities = append(identities, link.From, link.To)
+	}
+	for _, identity := range identities {
+		if stream, err := native.RegistrationStream(identity); err != nil || stream != reg.Stream {
+			continue
+		}
+		if mapped, ok := chain.Map(identity, *reg.Seq); ok {
+			return max(mapped, 1)
+		}
+	}
+	return 1
 }
 
 // touched adds to keep each topic a commit of the last deleteAge touched, read from the head
-// subject's records at the leader of ENVOY_NOTIFICATIONS. A record that repeats the change before
-// it, a confirmation or a collection record took no effect as a change.
-func (a *collection) touched(ctx context.Context, keep map[string]bool) error {
+// subject's records at the leader of ENVOY_NOTIFICATIONS up to its last record, read first: a read
+// that answers "no message" below that record fails, since "no message" proves no record absent.
+// Every commit writes the head key, so a head key whose own last message is older than deleteAge
+// holds no commit of that age, and needs no read. A record that repeats the change before it, a
+// confirmation or a collection record took no effect as a change.
+func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *collection, now time.Time, keep map[string]bool) error {
+	if now.Sub(a.h.at) > p.c.deleteAge {
+		return nil
+	}
 	_, subject, err := headSubjects(a.sid, a.cid)
 	if err != nil {
 		return err
 	}
-	prefix, err := notificationsSourcePrefix(ctx, a.c.conn)
+	last, err := conn.LastBySubject(ctx, bus.Stream, subject)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the last record of %s: %w", subject, err)
 	}
 	previous := ""
-	for from := uint64(1); ; {
-		r, found, err := a.c.s.nextRecord(ctx, a.c.conn, subject, from, prefix)
-		if err != nil || !found {
+	for from := uint64(1); from <= last.Sequence; {
+		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		if err != nil {
+			return fmt.Errorf("read the records of %s from %d, below its last record at %d: %w", subject, from, last.Sequence, err)
+		}
+		from = msg.Sequence + 1
+		r, ok, err := headRecordOf(msg, a.prefix)
+		if err != nil {
 			return err
 		}
-		from = r.seq + 1
+		if !ok {
+			continue
+		}
 		if r.value == nil {
 			previous = ""
 			continue
@@ -432,79 +913,43 @@ func (a *collection) touched(ctx context.Context, keep map[string]bool) error {
 		confirmation := v.Change.Kind == listenerwire.CatchupChangeRegistration && v.Registration.Seq != nil
 		commit := v.Change.ID != previous && v.Collect == nil && !confirmation
 		previous = v.Change.ID
-		if commit && a.now.Sub(r.at) <= a.c.deleteAge {
+		if commit && now.Sub(r.at) <= p.c.deleteAge {
 			for _, topic := range v.Change.Topics {
 				keep[topic.T] = true
 			}
 		}
 	}
+	return nil
 }
 
-// commit is step 3: it writes the collection record, conditional on the revision step 2 read, as a
-// settling write. A head value keeps every member, lost included, and counts the keys about to go;
-// a head with no value takes a creation record with collect. Nothing chosen writes nothing.
-func (a *collection) commit(ctx context.Context) error {
-	keys := uint64(len(a.chosen))
-	if a.dropHead {
-		keys++
-	}
-	if keys == 0 {
-		return nil
-	}
-	recorded := a.h
+// record writes the collection record of keys keys over h, conditional on h's revision, as a settling
+// write, and answers the head that holds it. A head value keeps every member, lost included; a head
+// with no value takes a creation record with collect. A write that came first is errHeadMoved.
+func (p *collectionPass) record(ctx context.Context, conn *bus.Client, h head, keys uint64) (head, error) {
+	recorded := h
 	collect := &listenerwire.CatchupHeadCollect{Keys: keys}
 	var err error
-	if a.h.value != nil {
-		value := a.h.kept()
+	if h.value != nil {
+		value := h.kept()
 		value.Collect = collect
-		recorded.revision, err = a.c.s.writeHead(ctx, a.c.conn, a.h, value, softlimit.Settling, nil, 0)
+		recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)
 		recorded.value = &value
 	} else {
 		creation := listenerwire.CatchupContextCreation{Create: true, Collect: collect}
-		recorded.revision, err = a.c.writeCreation(ctx, a.h, creation)
+		recorded.revision, err = p.c.writeCreation(ctx, conn, h, creation)
 		recorded.creation, recorded.marker = &creation, false
 	}
-	if err != nil {
-		return err
-	}
-	a.recorded = &recorded
-	return nil
+	return recorded, err
 }
 
-// remove is step 4: each chosen key goes by a deletion marker conditional on the revision step 1
-// read, and once every one of those deletes is resolved, the head key last, once its collection
-// record has landed (removeHead). A refused delete is a key a later write has kept. Without a
-// collection record of its own it deletes nothing.
-func (a *collection) remove(ctx context.Context) error {
-	if a.recorded == nil {
-		return nil
-	}
-	deleted := 0
-	for _, k := range a.chosen {
-		gone, err := a.deleteKey(ctx, k)
-		if err != nil {
-			return err
-		}
-		if gone {
-			deleted++
-		}
-	}
-	headDeleted, err := a.removeHead(ctx)
-	if err != nil {
-		return err
-	}
-	a.c.s.logger.Info("catch-up collected a context's keys", "session", a.sid, "context", a.cid, "keys", deleted, "head", headDeleted)
-	return nil
-}
-
-// deleteKey deletes k by a deletion marker conditional on the revision step 1 read, and reports
-// whether the key's value is gone. A delete whose acknowledgement does not come within
-// recordAttemptWait is resolved by reading the key at the leader: still at that revision, it is
-// sent again; at a later one, a marker or a later write landed.
-func (a *collection) deleteKey(ctx context.Context, k collectedKey) (bool, error) {
+// deleteKey deletes k by a deletion marker conditional on k's revision, and reports whether the
+// key's value is gone. A delete whose acknowledgement does not come within recordAttemptWait is
+// resolved by reading the key at the leader: still at that revision, it is sent again; at a later
+// one, a marker or a later write landed.
+func (p *collectionPass) deleteKey(ctx context.Context, conn *bus.Client, k collectedKey) (bool, error) {
 	for {
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		_, err := a.c.conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: a.c.markerHeader()}, "", k.revision)
+		_, err := conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: k.subject, Header: p.c.markerHeader()}, "", k.revision)
 		cancel()
 		switch {
 		case err == nil:
@@ -514,7 +959,7 @@ func (a *collection) deleteKey(ctx context.Context, k collectedKey) (bool, error
 		case !errors.Is(err, bus.ErrUnacknowledged):
 			return false, fmt.Errorf("delete the key %s at %d: %w", k.key, k.revision, err)
 		}
-		msg, err := a.c.conn.LastBySubject(ctx, contextRecordsStream, k.subject)
+		msg, err := conn.LastBySubject(ctx, contextRecordsStream, k.subject)
 		switch {
 		case errors.Is(err, bus.ErrNoMessage):
 			return true, nil
@@ -526,81 +971,159 @@ func (a *collection) deleteKey(ctx context.Context, k collectedKey) (bool, error
 	}
 }
 
-// removeHead deletes the head key after its collection record has landed, as a settling write
-// charged at the marker's record in ENVOY_NOTIFICATIONS, by the collector's side of the fence
-// (fence.go). It reads the bucket stream's last sequence G with the context's keys, and each key's
-// last message (emptyPrefix), then the head key, all at the leader, and appends the marker
-// conditional on both G and the collection record's revision R only when no key holds a value and
-// the head key still holds that record at R. A key that holds a value, a failed read or a moved
-// head keeps the head key for a later pass. A refused append starts again from a new G and new
-// reads, never from the earlier ones; an unacknowledged one is resolved by reading the head key.
-func (a *collection) removeHead(ctx context.Context) (bool, error) {
-	if !a.dropHead {
-		return false, nil
+// deleteHeads is step 5, once in each pass: while a due head holds the pass's collection record, it
+// waits once until the last sourced revision reaches the pass's last collection record, at most
+// landing_wait, or only reads it after a wait of the pass timed out. Each due head whose record is
+// at or below that revision then goes (removeHead); one above it keeps its collect, and the next
+// scan meets it.
+func (p *collectionPass) deleteHeads(ctx context.Context) error {
+	var due []*collection
+	var last uint64
+	for _, a := range p.contexts {
+		if a.state == collectionRecorded {
+			due = append(due, a)
+			last = max(last, a.recorded.revision)
+		}
 	}
-	landed, err := a.c.s.awaitLanding(ctx, a.c.conn, *a.recorded)
-	if err != nil || landed.stale {
-		return false, err
+	if len(due) == 0 {
+		return nil
+	}
+	sourced, err := p.sourcedThrough(ctx, last)
+	var left []error
+	for _, a := range due {
+		switch {
+		case err != nil:
+			left = append(left, p.leave(a, "deleting its head", err))
+		case a.recorded.revision > sourced:
+			p.c.s.logger.Info("catch-up keeps a head whose collection record has not landed; the next pass meets it", "session", a.sid, "context", a.cid, "revision", a.recorded.revision, "sourced", sourced)
+			left = append(left, fmt.Errorf("deleting the head of %s.%s: %w: its collection record at %d is above the last sourced revision %d", a.sid, a.cid, errLandingWait, a.recorded.revision, sourced))
+		default:
+			if err := p.removeHead(ctx, a); err != nil {
+				left = append(left, p.leave(a, "deleting its head", err))
+			}
+		}
+	}
+	return errors.Join(left...)
+}
+
+// sourcedThrough is the last sourced revision, read on the scan's client, and read again until it
+// reaches revision, at most landing_wait: the fifth step's one wait, which a pass whose earlier wait
+// timed out does not make.
+func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (uint64, error) {
+	s := p.c.s
+	epoch, err := s.currentHeadEpoch(ctx, p.scanConn)
+	if err != nil {
+		return 0, err
+	}
+	read := func(ctx context.Context) (uint64, error) {
+		sourced, anchor, err := epoch.lastSourced(ctx, p.scanConn)
+		if err != nil {
+			return 0, err
+		}
+		if anchor.seq == 0 {
+			return 0, nil
+		}
+		if _, err := s.unchangedEpoch(ctx, ctx, p.scanConn, epoch, landing{}); err != nil {
+			return 0, err
+		}
+		return sourced, nil
+	}
+	sourced, err := read(ctx)
+	if err != nil || sourced >= revision || p.timedOut {
+		return sourced, err
+	}
+	landed, err := s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
+		var err error
+		sourced, err = read(wait)
+		return sourced >= revision, err
+	})
+	if !landed {
+		p.timedOut = true
+	}
+	return sourced, err
+}
+
+// removeHead deletes a's head key on an attempt of its own, as a settling write charged at the
+// marker's record in ENVOY_NOTIFICATIONS, by the collector's side of the fence (fence.go). It reads
+// the bucket's identity, then the bucket stream's last sequence G with the context's keys, and each
+// key's last message (emptyPrefix), then the head key, all at the leader, and appends the marker
+// conditional on both G and the collection record's revision R only when no key holds a value and the
+// head key still holds that record at R. A key that holds a value or a moved head keeps the head key
+// for a later pass. A refused append starts again from a new G and new reads, never from the earlier
+// ones; an unacknowledged one is resolved by reading the head key.
+func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
+	s := p.c.s
+	a.state = collectionDone
+	conn, err := p.attempt()
+	if err != nil {
+		return err
+	}
+	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
+		return fmt.Errorf("read the identity of %s: %w", contextRecordsStream, err)
+	}
+	if bucket.ID != p.identity {
+		return errGenerationChanged
 	}
 	key, err := native.ContextHeadKeySubject(a.sid, a.cid)
 	if err != nil {
-		return false, err
+		return err
 	}
-	charge, err := a.c.markerCharge(a.sid, a.cid)
+	charge, err := p.c.markerCharge(a.sid, a.cid)
 	if err != nil {
-		return false, err
+		return err
 	}
 	for {
-		g, empty, err := a.emptyPrefix(ctx)
+		g, empty, err := p.emptyPrefix(ctx, conn, a)
 		if err != nil || !empty {
-			return false, err
+			return err
 		}
-		h, err := a.c.s.readHead(ctx, a.c.conn, a.sid, a.cid)
+		h, err := s.readHead(ctx, conn, a.sid, a.cid)
 		if err != nil || h.revision != a.recorded.revision {
-			return false, err
+			return err
 		}
-		if _, err := a.c.s.admit(ctx, softlimit.Settling, charge); err != nil {
-			return false, err
+		if _, err := s.admit(ctx, softlimit.Settling, charge); err != nil {
+			return err
 		}
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		_, err = a.c.conn.PublishIfLastSubjectAndStreamSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: a.c.markerHeader()}, a.recorded.revision, g)
+		_, err = conn.PublishIfLastSubjectAndStreamSequence(attempt, contextRecordsStream, bus.SubjectWrite{Subject: key, Header: p.c.markerHeader()}, a.recorded.revision, g)
 		cancel()
 		switch {
 		case err == nil:
-			return true, nil
+			s.logger.Info("catch-up collected a context's head key", "session", a.sid, "context", a.cid)
+			return nil
 		case errors.Is(err, bus.ErrWrongLastSequence):
 			continue
 		case !errors.Is(err, bus.ErrUnacknowledged):
-			return false, fmt.Errorf("delete the head key %s at %d and the stream's last sequence %d: %w", key, a.recorded.revision, g, err)
+			return fmt.Errorf("delete the head key %s at %d and the stream's last sequence %d: %w", key, a.recorded.revision, g, err)
 		}
-		h, err = a.c.s.readHead(ctx, a.c.conn, a.sid, a.cid)
-		if err != nil {
-			return false, err
-		}
-		if h.revision != a.recorded.revision {
-			return h.marker, nil
+		h, err = s.readHead(ctx, conn, a.sid, a.cid)
+		if err != nil || h.revision != a.recorded.revision {
+			return err
 		}
 	}
 }
 
 // emptyPrefix reads at the leader of the bucket's stream its last sequence G and every key under
 // the context's <ckey>, in one answer (StreamStatus), then each key's last message, and reports G
-// and whether no key holds a value: a delete or purge marker holds none, nor does a key whose
-// marker has expired. One answer gives the last sequence and the keys the stream held at it, so
-// the read covers every message through G, and a key stored after G moves G.
-func (a *collection) emptyPrefix(ctx context.Context) (uint64, bool, error) {
+// and whether no key holds a value: a delete or purge marker holds none. A listed key whose read
+// answers "no message" counts as holding one, since the read proves no absence; one whose marker
+// expired after the listing keeps the head until a pass that no longer lists it. One answer gives
+// the last sequence and the keys the stream held at it, so the read covers every message through
+// G, and a key stored after G moves G.
+func (p *collectionPass) emptyPrefix(ctx context.Context, conn *bus.Client, a *collection) (uint64, bool, error) {
 	ckey, err := native.ContextCkey(a.sid, a.cid)
 	if err != nil {
 		return 0, false, err
 	}
-	status, err := a.c.conn.StreamStatus(ctx, contextRecordsStream, keyPrefix()+ckey+".>")
+	status, err := conn.StreamStatus(ctx, contextRecordsStream, keyPrefix()+ckey+".>")
 	if err != nil {
 		return 0, false, fmt.Errorf("read the keys of %s.%s: %w", a.sid, a.cid, err)
 	}
 	for subject := range status.Subjects {
-		msg, err := a.c.conn.LastBySubject(ctx, contextRecordsStream, subject)
+		msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
 		if errors.Is(err, bus.ErrNoMessage) {
-			continue
+			return status.LastSequence, false, nil
 		}
 		if err != nil {
 			return 0, false, fmt.Errorf("read the key %s: %w", subject, err)
@@ -612,9 +1135,9 @@ func (a *collection) emptyPrefix(ctx context.Context) (uint64, bool, error) {
 	return status.LastSequence, true, nil
 }
 
-// writeCreation writes creation, a creation record with collect, to h's key conditional on h's
-// revision, as a settling write.
-func (c collector) writeCreation(ctx context.Context, h head, creation listenerwire.CatchupContextCreation) (uint64, error) {
+// writeCreation writes creation, a creation record with collect, to h's key on conn, conditional on
+// h's revision, as a settling write.
+func (c collector) writeCreation(ctx context.Context, conn *bus.Client, h head, creation listenerwire.CatchupContextCreation) (uint64, error) {
 	body, err := listenerwire.EncodeCatchup(creation)
 	if err != nil {
 		return 0, err
@@ -630,7 +1153,10 @@ func (c collector) writeCreation(ctx context.Context, h head, creation listenerw
 	if _, err := c.s.admit(ctx, softlimit.Settling, charge); err != nil {
 		return 0, err
 	}
-	revision, err := c.conn.UpdateKey(ctx, native.ContextRecordsBucket, key, body, h.revision)
+	c.s.hooks.bucketWrites(ctx, keyPrefix()+key)
+	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	defer cancel()
+	revision, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
 	if errors.Is(err, bus.ErrWrongLastSequence) {
 		return 0, errHeadMoved
 	}

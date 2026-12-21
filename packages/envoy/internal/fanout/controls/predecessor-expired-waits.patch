@@ -1,0 +1,19 @@
+Control predecessor-expired-waits of fanout-v-engine, case (dl17): a predecessor proven expired
+stays undecided instead of naming zero and allowing the next copy.
+It must fail TestAnExpiredPredecessorNamesTimeZero:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAnExpiredPredecessorNamesTimeZero$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -536,3 +536,3 @@
+ 	if seq < info.State.FirstSeq {
+-		return true, nil
++		return false, nil
+ 	}
+@@ -539,5 +539,5 @@
+ 	for _, deleted := range info.State.Deleted {
+ 		if deleted == seq {
+-			return true, nil
++			return false, nil
+ 		}
+ 	}

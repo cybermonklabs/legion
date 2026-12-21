@@ -93,7 +93,7 @@ func checkListenerDurableKey(key string) error {
 // daemons': its fresh names are <logical>~<random>, its fixed name the logical name, each of its
 // consumers carries the logical name under LogicalMetadataKey, and its keys are the ones CheckKey
 // passes. FamilyNaming narrows the keys to the family's own: Dispatch's two durables, or a
-// daemon's legion-go-<project>-<kind>.
+// daemon's legion-go-<project>-<kind> and its hand-off consumer's legion-go-<token>-answers.
 func LogicalNaming() Naming {
 	logical := func(logical string) string { return logical }
 	return Naming{Prefix: logical, Fixed: logical, Metadata: func(logical string) map[string]string {
@@ -102,8 +102,8 @@ func LogicalNaming() Naming {
 }
 
 // daemonKinds are the kinds of durable a Legion daemon opens for its project,
-// legion-go-<project>-<kind>: its intake's dispatch, github, wake and ready consumers.
-var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
+// legion-go-<project>-<kind>: its intake's dispatch, github, wake, kept and ready consumers.
+var daemonKinds = []string{"dispatch", "github", "wake", "kept", "ready"}
 
 // checkDispatchKey refuses, as ErrInvalidKey naming it, a key of Dispatch's store that is neither of
 // Dispatch's durables.
@@ -114,29 +114,39 @@ func checkDispatchKey(logical string) error {
 	return nil
 }
 
-// daemonKey is the key rule of the store of project's daemon: legion-go-<project>-<kind> for a kind
-// of daemonKinds, which CheckKey passes; any other key, another project's durable among them, is
-// ErrInvalidKey naming it.
+// daemonKey fences the intake's project-key names and the hand-off consumer's project-token name.
+// The hand-off token keeps only lowercase ASCII letters and digits from the project, unlike the
+// other durables, which keep the project as written.
 func daemonKey(project string) func(logical string) error {
+	token := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, strings.ToLower(project))
 	return func(logical string) error {
 		for _, kind := range daemonKinds {
 			if logical == daemonDurablePrefix+project+"-"+kind {
 				return CheckKey(logical)
 			}
 		}
-		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s",
-			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds, ", "))
+		if token != "" && logical == daemonDurablePrefix+token+"-answers" {
+			return CheckKey(logical)
+		}
+		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s, or %s%s-answers",
+			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds, ", "), daemonDurablePrefix, token)
 	}
 }
 
 // FamilyNaming is the naming of logical's consumers in the store of family: in the session family's
 // store, DurableNaming for a key with DurableKey's prefix, over a listener's durable alone, and
 // SessionNaming for any other; in Dispatch's, LogicalNaming over Dispatch's two durables alone; in a
-// daemon's (DaemonFamily), LogicalNaming over legion-go-<project>-<kind> of its own project alone. A
-// family no store keeps is ErrInvalidFamily, and a key the family's CheckKey refuses ErrInvalidKey,
-// each naming it: a key of another family's (the listener's durable, another project's daemon, the
-// DurableKey of a daemon's or Dispatch's durable) or no key at all is no key of family's store,
-// however its record reads.
+// daemon's (DaemonFamily), LogicalNaming over legion-go-<project>-<kind> of its own project and
+// its hand-off consumer's legion-go-<token>-answers alone, token the project's lowercase letters and
+// digits (daemonKey). A family no store keeps is ErrInvalidFamily, and a key the family's CheckKey
+// refuses ErrInvalidKey, each naming it: a key of another family's (the listener's durable, another
+// project's daemon, the DurableKey of a daemon's or Dispatch's durable) or no key at all is no key
+// of family's store, however its record reads.
 func FamilyNaming(family, logical string) (Naming, error) {
 	if err := CheckStoreFamily(family); err != nil {
 		return Naming{}, err

@@ -456,7 +456,7 @@ export const FANOUT_SHAPES = {
   },
   FanoutContextState: {
     kind: "record",
-    doc: "The value of envoy_fanout's key context.<sid>.<ctx>, which names the context's session and its ctx: the head in force of the context's head key in envoy_context_records as the partition's owner applied it at its own source position (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the revision and epoch of the newest head the owner read, and the context's absence clock. It holds digests and a count, never a topic's text or the authority's bytes, which the owner reads again from envoy_context_records by them, and no follow history: fan-out reads the follow state at an earlier source position from the head records after it.",
+    doc: "The value of envoy_fanout's key context.<partition>.<sid>.<ctx>, or the router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in envoy_context_records at the writer's checkpoint (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the revision and epoch of the newest head read, and the context's absence clock. It holds digests and a count, never a topic's text or the authority's bytes, which the reader loads from envoy_context_records, and no follow history.",
     fields: [
       {
         name: "status",

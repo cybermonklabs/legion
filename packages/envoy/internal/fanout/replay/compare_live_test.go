@@ -61,7 +61,8 @@ type view struct {
 	// mailbox aside: the model's rebuild stores repeats a receiver answers as already applied, and
 	// the arm's copy ids may leave them out. Consecutive stream_replaced markers are one, and so are
 	// consecutive rebuild_complete markers: the model's restore of both streams writes one marker of
-	// each kind where the arm writes one for each stream's recovery record.
+	// each kind where the arm writes one for each stream's recovery record. The arm's term markers,
+	// which the model leaves out, are weighed by their own rule (termMarkerDiffs).
 	mailboxes map[string][]entry
 }
 
@@ -70,7 +71,11 @@ func (r *replay) compare(st modelState) string {
 	if r.absorbed && st.fanout.rebuildTo > 0 {
 		return ""
 	}
-	m, a := r.modelView(st), r.armView(st)
+	mailboxes := map[string][]mailboxMessage{}
+	for _, c := range modelContexts {
+		mailboxes[c] = r.w.mailbox(c)
+	}
+	m, a := r.modelView(st), r.armView(st, mailboxes)
 	var diffs []string
 	add := func(field string, model, arm any) {
 		if fmt.Sprint(model) != fmt.Sprint(arm) {
@@ -95,9 +100,138 @@ func (r *replay) compare(st modelState) string {
 	add("a rebuild runs", m.rebuilding, a.rebuilding)
 	add("processes", m.roles, a.roles)
 	for _, c := range modelContexts {
-		add("mailbox of "+c, m.mailboxes[c], a.mailboxes[c])
+		for _, diff := range termMarkerDiffs(mailboxes[c]) {
+			diffs = append(diffs, fmt.Sprintf("  term markers of %s: %s", c, diff))
+		}
+		model := m.mailboxes[c]
+		if fmt.Sprint(model) != fmt.Sprint(a.mailboxes[c]) {
+			if kept, excused := r.excuse(st, c, a.mailboxes[c]); excused != nil {
+				model = kept
+				for _, q := range excused {
+					if !r.excused[q] {
+						r.excused[q] = true
+						r.t.Logf("%s state %d: excused resolver-era observation: context %s, model mailbox message %d, %s; the arm's mailbox holds no such message",
+							r.name, st.index, c, q, r.excusable(st, c)[q])
+					}
+				}
+			}
+		}
+		add("mailbox of "+c, model, a.mailboxes[c])
 	}
 	return strings.Join(diffs, "\n")
+}
+
+// termMarkerDiffs are where a context's mailbox, msgs in stream order, departs from the term-marker
+// rule: an owner writes a term marker before its term's first write on a mailbox subject, and
+// before its first write there after a restore that gave ENVOY_MAILBOXES another identity. So a
+// term marker lies between each two stored writes of different writers (mailboxMessage.writer),
+// and before a subject's first write, and none lies between two writes of one writer. A term
+// marker no write follows before the next marker or the subject's end comes before a write the
+// stream did not keep: one the mailbox fence refused, one its duplicate window held, or one a
+// restore or an expiry took.
+func termMarkerDiffs(msgs []mailboxMessage) []string {
+	var diffs []string
+	var prev *mailboxMessage
+	marker := uint64(0)
+	for i := range msgs {
+		m := &msgs[i]
+		if m.kind == native.MarkerTerm {
+			marker = m.seq
+			continue
+		}
+		first := prev == nil || prev.writer != m.writer
+		switch {
+		case first && marker == 0:
+			diffs = append(diffs, fmt.Sprintf("the %s at %d, its writer's (%s) first write on the subject, has no term marker before it", m.kind, m.seq, m.writer))
+		case !first && marker != 0:
+			diffs = append(diffs, fmt.Sprintf("the term marker at %d lies between two writes of one writer (%s), at %d and %d", marker, m.writer, prev.seq, m.seq))
+		}
+		prev, marker = m, 0
+	}
+	return diffs
+}
+
+// excusable are the model mailbox messages of context c at st, by their model position, that the
+// comparison excuses where the arm's mailbox lacks them, each with what it is: the stream_replaced
+// marker that lateReplacedMarker stored, and the registration marker and each copy of a
+// registration whose record the source landed again after a restore lost it (relanded).
+func (r *replay) excusable(st modelState, c string) map[int]string {
+	// Both are resolver-era observations, which fan-out makes only once it adopts catch-up's
+	// resolver: the model marks a context by its head at the restore, and gives a re-landed
+	// registration the pair of the record that landed again.
+	out := map[int]string{}
+	if q, p := lateMarker(r.trace, st.index, c); q > 0 {
+		out[q] = fmt.Sprintf("the stream_replaced marker that lateReplacedMarker stored after the registration at model record %d", p)
+	}
+	for i, it := range st.items {
+		if it.ctx != c {
+			continue
+		}
+		switch it.kind {
+		case "register":
+			if relanded(st, it.src) {
+				out[i+1] = fmt.Sprintf("the registration marker of model record %d, the registration the source landed again for the lost record %d", it.src, st.stream[it.src-1].rev)
+			}
+		case "copy":
+			if p := inForce(st, c, it.src); p > 0 && relanded(st, p) {
+				out[i+1] = fmt.Sprintf("the copy of model record %d that the registration at model record %d takes, a registration the source landed again for the lost record %d", it.src, p, st.stream[p-1].rev)
+			}
+		}
+	}
+	return out
+}
+
+// relanded reports whether model record p is a registration that the source landed again after a
+// restore of ENVOY_NOTIFICATIONS lost its record: its revision names the lost record, where every
+// other registration's names its own position.
+func relanded(st modelState, p int) bool {
+	e := st.stream[p-1]
+	return e.kind == "register" && e.rev != p
+}
+
+// excuse is context c's mailbox as the model holds it at st with each excusable message that arm,
+// the arm's mailbox, lacks left out, and the positions of those it left out, where that mailbox is
+// arm; nil otherwise.
+func (r *replay) excuse(st modelState, c string, arm []entry) ([]entry, []int) {
+	excusable := r.excusable(st, c)
+	var entries []entry
+	var excused []int
+	for i, it := range st.items {
+		if it.ctx != c || it.expired {
+			continue
+		}
+		e := entry{it.kind, it.src}
+		if _, ok := excusable[i+1]; ok && !slices.Contains(arm, e) {
+			excused = append(excused, i+1)
+			continue
+		}
+		entries = append(entries, e)
+	}
+	kept := weigh(entries)
+	if len(excused) == 0 || fmt.Sprint(kept) != fmt.Sprint(arm) {
+		return nil, nil
+	}
+	return kept, excused
+}
+
+// lateMarker is the model mailbox position of context c's stream_replaced marker that
+// lateReplacedMarker stored by state through, and the registration record it follows, the record
+// that copy step handled; 0 for none. A copy step stores a stream_replaced marker only there
+// (promise's copyStep), always after the trace's one restore, so its position stands from then on.
+func lateMarker(states []modelState, through int, c string) (q, p int) {
+	for i := 1; i < len(states) && states[i].index <= through; i++ {
+		before, s := states[i-1], states[i]
+		if s.action != "copyStep" {
+			continue
+		}
+		for j := len(before.items); j < len(s.items); j++ {
+			if s.items[j].ctx == c && s.items[j].kind == native.GapKindStreamReplaced {
+				t, _ := s.pickInt("t")
+				return j + 1, before.fanout.procs[t].cur
+			}
+		}
+	}
+	return 0, 0
 }
 
 // unroutedThrough reports whether each model record after from, through to, is one the router arm
@@ -197,8 +331,9 @@ func (r *replay) modelView(st modelState) view {
 }
 
 // armView is the arm's state as the comparison weighs it in the model's terms, beside the model's
-// state st: after a commit step its acknowledgement floor is waited for up to st's.
-func (r *replay) armView(st modelState) view {
+// state st, with each context's mailbox as mailboxes holds it: after a commit step its
+// acknowledgement floor is read once the server has taken the acknowledgements the arm sent.
+func (r *replay) armView(st modelState, mailboxes map[string][]mailboxMessage) view {
 	v := view{revisions: map[int]bool{}, roles: map[int]string{}, mailboxes: map[string][]entry{}}
 	identity := r.identity()
 	if data, rev, ok := r.w.stateKey("owner.0"); ok {
@@ -220,13 +355,9 @@ func (r *replay) armView(st modelState) view {
 		}
 		v.checkpoint = live(st, r.modelAt(cp.SourceStreamID, cp.SourceSeq))
 	}
-	want := uint64(0)
-	if p := live(st, st.fanout.acked); p > 0 {
-		want, _ = r.seqIn(p, identity)
-	}
 	floor := r.w.ackFloor()
 	if st.action == "commitStep" {
-		floor = r.awaitAck(want)
+		floor = r.awaitAck()
 	}
 	v.acked = r.modelAt(identity, floor)
 	v.ackedOwn = st.action == "commitStep" && floor != r.floor
@@ -272,8 +403,8 @@ func (r *replay) armView(st modelState) view {
 	}
 	for _, c := range modelContexts {
 		var entries []entry
-		for _, m := range r.w.mailbox(c) {
-			if !r.baseline[m.seq] {
+		for _, m := range mailboxes[c] {
+			if !r.baseline[m.seq] && m.kind != native.MarkerTerm {
 				entries = append(entries, r.entryOf(c, m))
 			}
 		}

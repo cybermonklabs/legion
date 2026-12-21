@@ -106,19 +106,9 @@ func overheadWrite(t *testing.T) (string, natsgo.Header, []byte) {
 	return subject, header, data
 }
 
-// fanoutRows runs, as subtests of t, the rows of the "Ordinary admission" table that go through
-// fan-out: its sender-notice and agent-input rows. fanout_live_test.go sets it, so this file names
-// nothing of fan-out and builds beside the admitter alone, where those rows do not run.
-var fanoutRows func(t *testing.T)
-
-// Every row of the "Ordinary admission" table. The rows of the writer's own rule run in a synctest
-// bubble against a stand-in leader whose answers the row sets: a reading's age runs on the
-// bubble's monotonic clock from the instant its request was sent. The sender-notice and
-// agent-input rows run on a three-server cluster with ENVOY_MAILBOXES past every partition owner's
-// soft limit, each row in a partition of its own, through a driver of the protocol core and the
-// copy writer that keeps a refused source unsettled; the last row takes the filler away, so
-// capacity returns for every row's waiting source. Those rows are fan-out's, run through
-// fanoutRows.
+// Every row of the "Ordinary admission" table that the writer's own rule decides. Each row runs in
+// a synctest bubble against a stand-in leader whose answers the row sets: a reading's age runs on
+// the bubble's monotonic clock from the instant its request was sent.
 func TestOrdinaryAdmissionDecidesEachCase(t *testing.T) {
 	logic := func(name string, row func(t *testing.T, l *leader, w *softlimit.Writer)) {
 		t.Run(name, func(t *testing.T) {
@@ -255,10 +245,6 @@ func TestOrdinaryAdmissionDecidesEachCase(t *testing.T) {
 		read(t, w)
 		requireUnreflected(t, w, "after a reading sent after the verified answer", 0)
 	})
-
-	if fanoutRows != nil {
-		fanoutRows(t)
-	}
 }
 
 // ctxN is the n-th context id: 64 lowercase hexadecimal characters, the form native.ContextID

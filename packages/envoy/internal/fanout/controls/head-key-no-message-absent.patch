@@ -1,0 +1,15 @@
+Control head-key-no-message-absent of fanout-v-engine: the head-record adapter takes a "no message"
+answer to a key's read as the key absent, with no read of the stream's information, so a source
+before a lost head whose key a stale server answered no message for is counted context_lost.
+It must fail TestAHeadKeyThatAnswersNoMessageIsAbsentOnlyByItsStreamsInformationAtTheHeadsRevision:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAHeadKeyThatAnswersNoMessageIsAbsentOnlyByItsStreamsInformationAtTheHeadsRevision$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -99,2 +99,6 @@
+ 	msg, err := b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
++	// Control head-key-no-message-absent: a "no message" answer is the key absent.
++	if errors.Is(err, bus.ErrNoMessage) {
++		return nil, false, nil
++	}
+ 	if errors.Is(err, bus.ErrNoMessage) {

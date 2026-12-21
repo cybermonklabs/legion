@@ -1,0 +1,220 @@
+{
+  "description": "Messages of an authority subject, notifications.envoy.authority.repository.<owner>.<repo>, and of the pass subject, notifications.envoy.authority.pass, as each language's chained decoder reads them: the record type the subject holds, the message's own sequence, the values of its Envoy-Authority-Validation header, its body, and the answer, whether the message is a validation record and the sequence it names, or null where the decoder refuses it.",
+  "type": "CatchupAuthorityChain",
+  "rows": [
+    {
+      "name": "a validation record on a subject that held no message",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 5,
+      "validation": [
+        "0"
+      ],
+      "body": "",
+      "want": {
+        "validation": true,
+        "names": 0
+      }
+    },
+    {
+      "name": "a validation record naming the message just before it",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 5,
+      "validation": [
+        "4"
+      ],
+      "body": "",
+      "want": {
+        "validation": true,
+        "names": 4
+      }
+    },
+    {
+      "name": "a validation record on the pass subject",
+      "type": "CatchupPassRecord",
+      "seq": 9,
+      "validation": [
+        "7"
+      ],
+      "body": "",
+      "want": {
+        "validation": true,
+        "names": 7
+      }
+    },
+    {
+      "name": "an authority record on a subject that held no message",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 3,
+      "validation": [],
+      "body": "{\"protocol\":3,\"predecessor_seq\":0,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]}]}",
+      "want": {
+        "validation": false,
+        "names": 0
+      }
+    },
+    {
+      "name": "an authority record naming the validation record before it",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 6,
+      "validation": [],
+      "body": "{\"protocol\":3,\"predecessor_seq\":5,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]}]}",
+      "want": {
+        "validation": false,
+        "names": 5
+      }
+    },
+    {
+      "name": "a pass record on a subject that held no message",
+      "type": "CatchupPassRecord",
+      "seq": 3,
+      "validation": [],
+      "body": "{\"protocol\":3,\"predecessor_seq\":0,\"authority_index_seq\":2,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"}]}",
+      "want": {
+        "validation": false,
+        "names": 0
+      }
+    },
+    {
+      "name": "a pass record naming the validation record before it",
+      "type": "CatchupPassRecord",
+      "seq": 10,
+      "validation": [],
+      "body": "{\"protocol\":3,\"predecessor_seq\":9,\"authority_index_seq\":2,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"}]}",
+      "want": {
+        "validation": false,
+        "names": 9
+      }
+    },
+    {
+      "name": "a validation record whose body is {}",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 5,
+      "validation": [
+        "4"
+      ],
+      "body": "{}",
+      "want": null
+    },
+    {
+      "name": "a validation header beside an authority record",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 5,
+      "validation": [
+        "4"
+      ],
+      "body": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]}]}",
+      "want": null
+    },
+    {
+      "name": "two validation header values",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 5,
+      "validation": [
+        "4",
+        "4"
+      ],
+      "body": "",
+      "want": null
+    },
+    {
+      "name": "a validation value with a leading zero",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 5,
+      "validation": [
+        "04"
+      ],
+      "body": "",
+      "want": null
+    },
+    {
+      "name": "a negative validation value",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 5,
+      "validation": [
+        "-1"
+      ],
+      "body": "",
+      "want": null
+    },
+    {
+      "name": "a validation value with a plus sign",
+      "type": "CatchupPassRecord",
+      "seq": 5,
+      "validation": [
+        "+3"
+      ],
+      "body": "",
+      "want": null
+    },
+    {
+      "name": "an empty validation value",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 5,
+      "validation": [
+        ""
+      ],
+      "body": "",
+      "want": null
+    },
+    {
+      "name": "a validation value equal to its own sequence",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 5,
+      "validation": [
+        "5"
+      ],
+      "body": "",
+      "want": null
+    },
+    {
+      "name": "a validation value above its own sequence",
+      "type": "CatchupPassRecord",
+      "seq": 5,
+      "validation": [
+        "6"
+      ],
+      "body": "",
+      "want": null
+    },
+    {
+      "name": "an authority record whose predecessor_seq is its own sequence",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 6,
+      "validation": [],
+      "body": "{\"protocol\":3,\"predecessor_seq\":6,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]}]}",
+      "want": null
+    },
+    {
+      "name": "a pass record whose predecessor_seq is its own sequence",
+      "type": "CatchupPassRecord",
+      "seq": 10,
+      "validation": [],
+      "body": "{\"protocol\":3,\"predecessor_seq\":10,\"authority_index_seq\":2,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"}]}",
+      "want": null
+    },
+    {
+      "name": "an authority record of protocol 2",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 6,
+      "validation": [],
+      "body": "{\"protocol\":2,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]}]}",
+      "want": null
+    },
+    {
+      "name": "an empty body with no validation header",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 6,
+      "validation": [],
+      "body": "",
+      "want": null
+    },
+    {
+      "name": "a message at sequence 0",
+      "type": "CatchupRepositoryAuthorityRecord",
+      "seq": 0,
+      "validation": [],
+      "body": "{\"protocol\":3,\"predecessor_seq\":0,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]}]}",
+      "want": null
+    }
+  ]
+}

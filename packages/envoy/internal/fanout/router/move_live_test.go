@@ -75,7 +75,7 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 	w := startWorldOf(t, 1, fanouttest.Options{}, fanouttest.BeforeTheCut())
 	sid := w.sessionIn(t, "ses_moved", 0)
 	w.register(t, sid, ctxN(1), alpha)
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	routerConn, routerProxy := w.rig.ConnectFanout(t, 0, reconnecting()...)
 	r, err := router.ActivateRouter(testnats.Context(t), routerConn, cfg)
 	if err != nil {

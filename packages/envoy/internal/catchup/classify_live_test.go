@@ -70,6 +70,42 @@ func TestResolveReadsItsEvidenceFromTheCluster(t *testing.T) {
 	}
 }
 
+// Rows 1 and 2 decide a confirmed registration from its descriptor and the recovery records, so a
+// follow under one classifies with no read of the head subject's records, however many it retains.
+func TestAFollowUnderAConfirmedRegistrationClassifiesWithNoHeadSubjectScan(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("server", 0, replicaConfig{})
+	c := r.contextOf(0, rigSession, 0)
+	c.registered()
+	for range 10 {
+		c.followed(alphaTopic)
+		c.unfollowed(alphaTopic)
+	}
+	c.followed(alphaTopic)
+	h := r.writer.Head(c.sid, c.ctx).Value
+	if h == nil || h.Change.Kind != listenerwire.CatchupChangeFollow || h.Registration.Witness == nil {
+		t.Fatalf("the head after the follows is %+v, want a follow under a confirmed registration", h)
+	}
+	retained := len(c.records())
+	a := r.start("classifier", 2, replicaConfig{})
+	scan := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+c.contextSubject()+`"`)
+	defer scan.Release()
+	done := make(chan asked[catchup.Class], 1)
+	go func() {
+		v, err := catchup.ClassifyForTest(testnats.Context(t), a.service, c.sid, c.ctx)
+		done <- asked[catchup.Class]{answer: v, err: err}
+	}()
+	select {
+	case <-scan.Held():
+		t.Fatalf("the classification read the head subject's records, of which it retains %d", retained)
+	case got := <-done:
+		if got.err != nil || got.answer.Kind != catchup.ClassRegistered || got.answer.Resolution.Row != 1 {
+			t.Fatalf("class = %+v, %v; want registered by the witness (resolver row 1)", got.answer, got.err)
+		}
+		t.Logf("classified a follow over %d retained head-subject records with no read of them", retained)
+	}
+}
+
 func TestClassifyReadsEachRowFromTheClustersOwnState(t *testing.T) {
 	for _, row := range []struct {
 		name string

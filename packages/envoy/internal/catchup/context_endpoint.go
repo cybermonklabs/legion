@@ -16,9 +16,6 @@ func (e *contextServiceError) Error() string { return e.word }
 
 func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Context, *bus.ServiceRequest) error {
 	return func(ctx context.Context, req *bus.ServiceRequest) error {
-		if req.Reply() == "" {
-			return nil
-		}
 		sid, cid, ok := sessionContext(req.Subject(), verb)
 		if !ok || len(req.Data()) == 0 || len(req.Data()) > native.ContextPartRequestMaxBytes {
 			return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)

@@ -73,9 +73,12 @@ func ownerRetirementChange(request listenerwire.CatchupOwnerRetirementRequest) s
 
 // ownerRetirement commits an owner's retirement of the context request names, on the head revision
 // it names, while that revision holds a registration: one that carries lost too, whose retirement
-// keeps lost and confirms nothing, since no reader confirms a lost head's registration. Each turn
-// of its loop is an attempt on the pinned connection standing at the turn's start, while the
-// delivery's pull and acknowledgement stay on the storage client.
+// keeps lost and confirms nothing, since no reader confirms a lost head's registration. The request
+// is void on a head revision above the named one, a later write, or on the named one holding no
+// registration. A read below it, "no message" included, is retried: a stale copy answers an older
+// head, and "no message" proves no absence. Each turn of its loop is an attempt on the pinned
+// connection standing at the turn's start, while the delivery's pull and acknowledgement stay on
+// the storage client.
 func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.CatchupOwnerRetirementRequest) error {
 	change := ownerRetirementChange(request)
 	for {
@@ -92,7 +95,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 		}
 		if h.change() == change && h.value.Retirement != nil &&
 			h.value.Retirement.Term == request.Term && h.value.Retirement.Revision == request.Revision {
-			landed, err := s.awaitLanding(ctx, conn, h)
+			landed, err := s.awaitLanding(ctx, conn, h, landingRetirement)
 			if err != nil {
 				return err
 			}
@@ -101,10 +104,13 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 			}
 			return nil
 		}
-		if h.revision != request.Revision || h.value == nil || h.value.Status != listenerwire.CatchupStatusRegistered {
+		switch {
+		case h.revision < request.Revision:
+			return fmt.Errorf("the head key of %s.%s reads revision %d, below the revision %d the request names", request.SessionID, request.ContextID, h.revision, request.Revision)
+		case h.revision > request.Revision || h.value == nil || h.value.Status != listenerwire.CatchupStatusRegistered:
 			return nil
 		}
-		landed, err := s.awaitLanding(ctx, conn, h)
+		landed, err := s.awaitLanding(ctx, conn, h, landingRetirement)
 		if err != nil {
 			return err
 		}
@@ -120,7 +126,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 				return err
 			}
 			h = confirmed
-			if _, err := s.awaitLanding(ctx, conn, h); err != nil {
+			if _, err := s.awaitLanding(ctx, conn, h, landingRetirement); err != nil {
 				return err
 			}
 		}
@@ -142,7 +148,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 			return fmt.Errorf("commit owner retirement: %w", err)
 		}
 		h.value, h.revision = &value, revision
-		landed, err = s.awaitLanding(ctx, conn, h)
+		landed, err = s.awaitLanding(ctx, conn, h, landingRetirement)
 		if err != nil {
 			return err
 		}

@@ -9,7 +9,9 @@ _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 # keep
 GO_LIST = [
     "TestOnlyTheDispatchServiceGetsTheRoomSubjects",
+    "TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream",
     "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
+    "TestTheServiceAdmitsNoClientThatMaySubscribeTheCILane",
 ]
 
 _HUB_TIMEOUT = _STORM + [
@@ -98,6 +100,7 @@ go_test(
         "stepdown_test.go",
         "storm_process_test.go",
         "storm_test.go",
+        "stream_owners_test.go",
         "tokens_test.go",
     ],
     # The storms that hold a hub to its real authorization timeout (_HUB_TIMEOUT) run in

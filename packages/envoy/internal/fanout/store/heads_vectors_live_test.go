@@ -17,7 +17,9 @@ const sourceVectorsFile = "../../contextstate/testdata/source_origin.json"
 // vectorBucket is a ContextBucket whose source names prefix, and which holds no value.
 type vectorBucket struct{ prefix string }
 
-func (vectorBucket) Value(context.Context, string) ([]byte, bool, error) { return nil, false, nil }
+func (vectorBucket) Value(context.Context, string, uint64) ([]byte, bool, error) {
+	return nil, false, nil
+}
 
 func (b vectorBucket) SourcePrefix(context.Context) (string, error) { return b.prefix, nil }
 

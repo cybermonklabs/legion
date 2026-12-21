@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -54,15 +54,7 @@ const (
 	gamma = "notifications.team.gamma"
 )
 
-// unbounded are admission bounds no test of the arm's routing reaches: a soft limit and writer
-// bytes far past any stream a test fills, and a reading age longer than any test.
-var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, WriterBytes: 1 << 50}
-
-// held are the admission bounds of an owner a test holds at the mailbox soft limit: a soft limit of
-// 64 KiB, a reading age ten times the second between two readings, and writer bytes of 64 KiB.
-var held = softlimit.Settings{SoftLimit: 64 << 10, ReadingAge: 10 * time.Second, WriterBytes: 64 << 10}
-
-// hardLimit is each stream's byte limit in a soft-limit test, far above the held soft limit.
+// hardLimit is ENVOY_MAILBOXES' byte limit in a test that fills the stream up.
 const hardLimit = 1 << 20
 
 // world is a rig with fan-out's stores and the router's durable, as its operator and its test
@@ -129,19 +121,17 @@ func jetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
 	return js
 }
 
-// config is holder's arm configuration on the world, with admission bounds settings of both
-// streams, partition 0's authority writer reading project from the stand-in of Cipher each second,
-// and short contention, retry and route intervals.
-func (w *world) config(holder string, settings softlimit.Settings) router.Config {
+// config is holder's arm configuration on the world, with partition 0's authority writer reading
+// project from the stand-in of Cipher each second, and short contention, retry and route
+// intervals.
+func (w *world) config(holder string) router.Config {
 	return router.Config{
 		Config: scan.Config{
-			Partitions:    w.partitions,
-			Holder:        holder,
-			Mailboxes:     settings,
-			Notifications: settings,
-			ContextCap:    contextCap,
-			ScopePermits:  native.ScopePermits,
-			Visibility:    privateProjects{},
+			Partitions:   w.partitions,
+			Holder:       holder,
+			ContextCap:   contextCap,
+			ScopePermits: native.ScopePermits,
+			Visibility:   privateProjects{},
 			Authority: store.AuthorityConfig{
 				Projects: []string{project}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"),
 				PassEvery: time.Second,
@@ -154,7 +144,7 @@ func (w *world) config(holder string, settings softlimit.Settings) router.Config
 }
 
 // running is a router, an owner or an arm running on a connection of its own until the test ends,
-// it crashes or it drains; an arm's connection runs through proxy.
+// it crashes or it drains; an arm's or owners' connection runs through proxy.
 type running struct {
 	what   string
 	conn   *natsgo.Conn
@@ -186,6 +176,19 @@ func (r *running) stop(t *testing.T) {
 		if err := testwait.Receive(t, r.what+" to end its run", r.done); err != nil && !errors.Is(err, context.Canceled) {
 			t.Logf("%s ended its run with %v", r.what, err)
 		}
+	}
+}
+
+// requireRunning fails the test at once where a loop of r has ended, naming why: a wait for what
+// only a running loop does then ends without waiting out its bound.
+func (r *running) requireRunning(t *testing.T) {
+	t.Helper()
+	select {
+	case err := <-r.done:
+		// stop receives once for each loop.
+		r.done <- err
+		t.Fatalf("%s ended its run with %v", r.what, err)
+	default:
 	}
 }
 
@@ -233,7 +236,7 @@ func (w *world) startOwners(t *testing.T, member int, cfg router.Config, partiti
 			partitions = append(partitions, p)
 		}
 	}
-	conn, _ := w.rig.ConnectFanout(t, member)
+	conn, proxy := w.rig.ConnectFanout(t, member)
 	var owners []*router.Owner
 	var loops []func(context.Context) error
 	for _, p := range partitions {
@@ -252,7 +255,9 @@ func (w *world) startOwners(t *testing.T, member int, cfg router.Config, partiti
 		}
 		return errors.Join(errs...)
 	}
-	return owners, start(t, "the owners of "+cfg.Holder, conn, drain, loops...)
+	r := start(t, "the owners of "+cfg.Holder, conn, drain, loops...)
+	r.proxy = proxy
+	return owners, r
 }
 
 // startArm runs cfg's arm on a connection of its own through member. Once the test ends and the
@@ -423,11 +428,11 @@ func (w *world) copiedSources(t *testing.T, sid, ctx string) []uint64 {
 	return out
 }
 
-// markers is the kind of each marker in sid's mailbox in ctx, in the mailbox's order.
+// Content-free term markers are checked separately from the application's markers.
 func (w *world) markers(t *testing.T, sid, ctx string) []string {
 	t.Helper()
 	var out []string
-	for _, msg := range w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid, ctx)) {
+	for _, msg := range fanouttest.ApplicationMailboxItems(t, w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid, ctx))) {
 		if kind := natsgo.Header(msg.Header).Get(native.HeaderMarker); kind != "" {
 			out = append(out, kind)
 		}
@@ -562,15 +567,25 @@ func fillerSubject(t *testing.T) string {
 	return mailboxOf(t, "ses_filler", ctxN(1))
 }
 
-// fill stores filler in ENVOY_MAILBOXES as the test writer, messages of 1 KiB to bytes in all,
-// carrying it past the held soft limit, as other writers' messages carry a stream there.
-func (w *world) fill(t *testing.T, bytes int) {
+// fillUp stores filler in ENVOY_MAILBOXES as the test writer until the stream refuses one byte more
+// of it: messages of 1 KiB, then of 64 B, then of 1 B, each until the stream's byte limit refuses
+// one, so the stream holds less room than any copy or marker takes, as other writers' messages fill
+// it.
+func (w *world) fillUp(t *testing.T) {
 	t.Helper()
-	subject, body := fillerSubject(t), make([]byte, 1<<10)
-	for range bytes / len(body) {
-		ack, err := w.writer.Publish(testnats.Context(t), subject, body)
-		if err != nil || ack.Stream != native.MailboxStream {
-			t.Fatalf("store filler on %s: %+v, %v; want it in %s", subject, ack, err, native.MailboxStream)
+	subject := fillerSubject(t)
+	for _, size := range []int{1 << 10, 64, 1} {
+		for {
+			ack, err := w.writer.Publish(testnats.Context(t), subject, make([]byte, size))
+			if err != nil {
+				if !strings.Contains(err.Error(), "maximum bytes exceeded") {
+					t.Fatalf("store filler on %s: %v; want it stored or refused at %s's byte limit", subject, err, native.MailboxStream)
+				}
+				break
+			}
+			if ack.Stream != native.MailboxStream {
+				t.Fatalf("filler on %s was stored in %s, not %s", subject, ack.Stream, native.MailboxStream)
+			}
 		}
 	}
 }
@@ -588,13 +603,4 @@ func (w *world) purgeFiller(t *testing.T) {
 			t.Fatalf("delete %s's filler at %d: %v", native.MailboxStream, msg.Sequence, err)
 		}
 	}
-}
-
-// awaitMailboxAlert waits until o's reading of ENVOY_MAILBOXES reaches its soft limit.
-func awaitMailboxAlert(t *testing.T, o *router.Owner) {
-	t.Helper()
-	testwait.Until(t, native.MailboxStream+"'s reading to reach its soft limit", func() (softlimit.Fill, bool) {
-		f, _ := o.Fill()
-		return f, f.AtAlert()
-	})
 }

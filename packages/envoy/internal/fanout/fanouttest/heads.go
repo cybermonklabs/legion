@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -56,6 +57,10 @@ type Heads struct {
 	// names (listenerwire.CatchupHeadIdentity), and mailboxes ENVOY_MAILBOXES' identity, which each
 	// registration's watermark names.
 	origin, mailboxes string
+	// epoch is the epoch of the bucket's source attached last, and external whether the source
+	// reads the bucket through nativeaccounts.ContextSourceAPIPrefix.
+	epoch    uint64
+	external bool
 }
 
 // ContextHeads is ContextHeadsOf the first epoch, with envoy_context_records in the store account
@@ -111,15 +116,32 @@ func ContextHeadsOf(t testing.TB, ops Operators, epoch uint64, account string) *
 	if origin == "" {
 		t.Fatalf("%s in %s names no stream identity", store.ContextRecordsStream, account)
 	}
+	sum := sha256.Sum256([]byte(info.Config.Metadata[bus.StreamIDMetadataKey]))
+	mailboxes, err := ops.JetStream(native.MailboxStream).Stream(ctx, native.MailboxStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
+	h := &Heads{t: t, kv: kv, records: &bus.Client{Conn: recordsConn}, notifications: &bus.Client{Conn: notificationsConn}, stream: hex.EncodeToString(sum[:]),
+		origin: origin, mailboxes: mailboxes.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey],
+		external: account != ops.placement.Of(bus.Stream)}
+	h.attach(epoch, bucketStream.CachedInfo().State.LastSeq+1)
+	return h
+}
+
+// attach makes the durable consumer store.ContextHeadsConsumer(epoch) of the bucket's stream from
+// start, and gives ENVOY_NOTIFICATIONS the bucket's source through it in place of every source it
+// held (ContextHeadsOf).
+func (h *Heads) attach(epoch, start uint64) {
+	h.t.Helper()
 	consumer, deliver := store.ContextHeadsConsumer(epoch), headsDeliverSubject(epoch)
 	keys := "$KV." + native.ContextRecordsBucket + "."
-	apiRequest(t, recordsConn, "$JS.API.CONSUMER.DURABLE.CREATE."+store.ContextRecordsStream+"."+consumer, map[string]any{
+	apiRequest(h.t, h.records.Conn, "$JS.API.CONSUMER.DURABLE.CREATE."+store.ContextRecordsStream+"."+consumer, map[string]any{
 		"stream_name": store.ContextRecordsStream,
 		"config": map[string]any{
 			"durable_name":    consumer,
 			"deliver_subject": deliver,
 			"deliver_policy":  "by_start_sequence",
-			"opt_start_seq":   bucketStream.CachedInfo().State.LastSeq + 1,
+			"opt_start_seq":   start,
 			"ack_policy":      "flow_control",
 			"flow_control":    true,
 			"idle_heartbeat":  time.Second,
@@ -130,7 +152,7 @@ func ContextHeadsOf(t testing.TB, ops Operators, epoch uint64, account string) *
 	var current struct {
 		Config map[string]any `json:"config"`
 	}
-	apiAnswer(t, notificationsConn, "$JS.API.STREAM.INFO."+bus.Stream, nil, &current)
+	apiAnswer(h.t, h.notifications.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil, &current)
 	source := map[string]any{
 		"name":     store.ContextRecordsStream,
 		"consumer": map[string]any{"name": consumer, "deliver_subject": deliver},
@@ -139,18 +161,50 @@ func ContextHeadsOf(t testing.TB, ops Operators, epoch uint64, account string) *
 			map[string]any{"src": native.ContextSyncKeySubject, "dest": native.ContextSyncSubject},
 		},
 	}
-	if account != ops.placement.Of(bus.Stream) {
+	if h.external {
 		source["external"] = map[string]any{"api": nativeaccounts.ContextSourceAPIPrefix}
 	}
 	current.Config["sources"] = []any{source}
-	apiRequest(t, notificationsConn, "$JS.API.STREAM.UPDATE."+bus.Stream, current.Config)
-	sum := sha256.Sum256([]byte(info.Config.Metadata[bus.StreamIDMetadataKey]))
-	mailboxes, err := ops.JetStream(native.MailboxStream).Stream(ctx, native.MailboxStream)
-	if err != nil {
-		t.Fatalf("read %s: %v", native.MailboxStream, err)
+	apiRequest(h.t, h.notifications.Conn, "$JS.API.STREAM.UPDATE."+bus.Stream, current.Config)
+	h.epoch = epoch
+}
+
+// DetachEpoch deletes the durable consumer of the epoch attached last, as a restore retires the
+// source it replaces before writers resume: a restored ENVOY_NOTIFICATIONS, whose configuration
+// still names that consumer, takes nothing more through it, so only the next epoch's source
+// (AttachNextEpoch, AttachNextEpochAfterBucket) lands what the restore lost.
+func (h *Heads) DetachEpoch() {
+	h.t.Helper()
+	apiRequest(h.t, h.records.Conn, "$JS.API.CONSUMER.DELETE."+store.ContextRecordsStream+"."+store.ContextHeadsConsumer(h.epoch), nil)
+}
+
+// AttachNextEpoch attaches the bucket's source of the epoch after the one attached last, from the
+// revision after the newest ENVOY_NOTIFICATIONS holds a head or sync record of, as a restore of
+// either stream attaches the next epoch's source: the source lands again the bucket's newest value
+// of each head key written after that revision, which a restore of ENVOY_NOTIFICATIONS lost.
+func (h *Heads) AttachNextEpoch() {
+	h.t.Helper()
+	start := uint64(1)
+	newest, err := h.notifications.LastBySubject(testnats.Context(h.t), bus.Stream, native.ContextPrefix+">")
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+	case err != nil:
+		h.t.Fatalf("read the newest head record of %s: %v", bus.Stream, err)
+	default:
+		start = SourcedRevision(h.t, newest.Header) + 1
 	}
-	return &Heads{t: t, kv: kv, records: &bus.Client{Conn: recordsConn}, notifications: &bus.Client{Conn: notificationsConn}, stream: hex.EncodeToString(sum[:]),
-		origin: origin, mailboxes: mailboxes.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]}
+	h.attach(h.epoch+1, start)
+}
+
+// AttachNextEpochAfterBucket attaches the bucket's source of the epoch after the one attached last,
+// from the revision after the bucket's last: the source lands only values written from now on.
+func (h *Heads) AttachNextEpochAfterBucket() {
+	h.t.Helper()
+	status, err := h.records.StreamStatus(testnats.Context(h.t), store.ContextRecordsStream, "")
+	if err != nil {
+		h.t.Fatalf("read %s: %v", store.ContextRecordsStream, err)
+	}
+	h.attach(h.epoch+1, status.LastSequence+1)
 }
 
 // apiRequest sends body to JetStream's API on subject as conn and fails the test on an error
@@ -289,7 +343,63 @@ func (c *HeadContext) RegisterTransfer(transfer listenerwire.CatchupHeadTransfer
 	return c.register(&transfer, topics...)
 }
 
+// CommitRegistration commits a registration of the context accepting topics as Register does, and
+// stops before Register's confirmation, so the registration's owner confirms it
+// (store.Owner.ConfirmRegistration). It returns the sequence the commit's sourced head landed at,
+// the registration's cut.
+func (c *HeadContext) CommitRegistration(topics ...string) uint64 {
+	c.h.t.Helper()
+	cut, _ := c.commitRegistration(nil, topics...)
+	return cut
+}
+
 func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topics ...string) uint64 {
+	c.h.t.Helper()
+	cut, head := c.commitRegistration(transfer, topics...)
+	change := head.Registration.ID
+	// The confirmation rewrites the commit's record, so its identity names the commit's revision.
+	commit := c.revision
+	confirmed := head
+	confirmed.Registration.Identity.Revision, confirmed.Change.Identity.Revision = &commit, &commit
+	confirmed.Registration.Seq, confirmed.Registration.Stream = &cut, c.h.stream
+	key, err := native.ContextHeadKey(c.SID, c.Ctx)
+	if err != nil {
+		c.h.t.Fatalf("the head key of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	value, err := listenerwire.EncodeCatchup(confirmed)
+	if err != nil {
+		c.h.t.Fatalf("encode the confirmation of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	revision, err := c.h.kv.Update(testnats.Context(c.h.t), key, value, c.revision)
+	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+		// The real owner can confirm while this writer waits for the commit to be sourced.
+		subject, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
+		if err != nil {
+			c.h.t.Fatalf("the head-key subject of %s/%s: %v", c.SID, c.Ctx, err)
+		}
+		msg, err := c.h.records.LastBySubject(testnats.Context(c.h.t), store.ContextRecordsStream, subject)
+		if err != nil {
+			c.h.t.Fatalf("read the refused confirmation of %s/%s at the leader: %v", c.SID, c.Ctx, err)
+		}
+		stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+		if err != nil || stored.Registration.ID != change || stored.Change.ID != change ||
+			stored.Registration.Seq == nil || *stored.Registration.Seq != cut || stored.Registration.Stream != c.h.stream {
+			c.h.t.Fatalf("the head of %s/%s after a refused confirmation does not confirm registration %s at %d in %s: %s, %v",
+				c.SID, c.Ctx, change, cut, c.h.stream, msg.Data, err)
+		}
+		revision, confirmed = msg.Sequence, stored
+	} else if err != nil {
+		c.h.t.Fatalf("confirm the registration of %s/%s on revision %d: %v", c.SID, c.Ctx, c.revision, err)
+	}
+	c.revision, c.head = revision, &confirmed
+	c.landed(revision)
+	return cut
+}
+
+// commitRegistration commits a registration of the context accepting topics and activating
+// transfer, nil for none, a creation record first where the head key holds no value, and returns
+// the sequence the commit's sourced head landed at and the head it committed.
+func (c *HeadContext) commitRegistration(transfer *listenerwire.CatchupHeadTransfer, topics ...string) (uint64, listenerwire.CatchupContextHead) {
 	c.h.t.Helper()
 	before := c.followed()
 	accepted := map[string]bool{}
@@ -324,44 +434,7 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 	if c.head == nil {
 		c.create()
 	}
-	cut := c.Write(head)
-	// The confirmation rewrites the commit's record, so its identity names the commit's revision.
-	commit := c.revision
-	confirmed := head
-	confirmed.Registration.Identity.Revision, confirmed.Change.Identity.Revision = &commit, &commit
-	confirmed.Registration.Seq, confirmed.Registration.Stream = &cut, c.h.stream
-	key, err := native.ContextHeadKey(c.SID, c.Ctx)
-	if err != nil {
-		c.h.t.Fatalf("the head key of %s/%s: %v", c.SID, c.Ctx, err)
-	}
-	value, err := listenerwire.EncodeCatchup(confirmed)
-	if err != nil {
-		c.h.t.Fatalf("encode the confirmation of %s/%s: %v", c.SID, c.Ctx, err)
-	}
-	revision, err := c.h.kv.Update(testnats.Context(c.h.t), key, value, c.revision)
-	if errors.Is(err, jetstream.ErrKeyExists) {
-		// The real owner can confirm while this writer waits for the commit to be sourced.
-		subject, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
-		if err != nil {
-			c.h.t.Fatalf("the head-key subject of %s/%s: %v", c.SID, c.Ctx, err)
-		}
-		msg, err := c.h.records.LastBySubject(testnats.Context(c.h.t), store.ContextRecordsStream, subject)
-		if err != nil {
-			c.h.t.Fatalf("read the refused confirmation of %s/%s at the leader: %v", c.SID, c.Ctx, err)
-		}
-		stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
-		if err != nil || stored.Registration.ID != change || stored.Change.ID != change ||
-			stored.Registration.Seq == nil || *stored.Registration.Seq != cut || stored.Registration.Stream != c.h.stream {
-			c.h.t.Fatalf("the head of %s/%s after a refused confirmation does not confirm registration %s at %d in %s: %s, %v",
-				c.SID, c.Ctx, change, cut, c.h.stream, msg.Data, err)
-		}
-		revision, confirmed = msg.Sequence, stored
-	} else if err != nil {
-		c.h.t.Fatalf("confirm the registration of %s/%s on revision %d: %v", c.SID, c.Ctx, c.revision, err)
-	}
-	c.revision, c.head = revision, &confirmed
-	c.landed(revision)
-	return cut
+	return c.Write(head), head
 }
 
 // create stores the creation record in the context's head key, which holds no value, as step 2
@@ -454,6 +527,14 @@ func (c *HeadContext) Write(head listenerwire.CatchupContextHead) uint64 {
 	return c.landed(revision)
 }
 
+// Landed waits until ENVOY_NOTIFICATIONS holds the sourced head of the context's head key at the
+// revision this writer wrote last, and returns its sequence: after a restore of the stream that
+// lost it, the sequence the next epoch's source landed it at again (Heads.AttachNextEpoch).
+func (c *HeadContext) Landed() uint64 {
+	c.h.t.Helper()
+	return c.landed(c.revision)
+}
+
 // landed waits until ENVOY_NOTIFICATIONS holds the sourced head of the context's head key at
 // revision, read at the stream's leader, and returns its sequence.
 func (c *HeadContext) landed(revision uint64) uint64 {
@@ -488,4 +569,63 @@ func nonNil(touches []listenerwire.CatchupHeadTouch) []listenerwire.CatchupHeadT
 		return []listenerwire.CatchupHeadTouch{}
 	}
 	return touches
+}
+
+// TopicKey is the key of session sid's context ctx's text of topic in envoy_context_records.
+func TopicKey(t testing.TB, sid, ctx, topic string) string {
+	t.Helper()
+	digest, err := native.TopicDigest(topic)
+	if err != nil {
+		t.Fatalf("the digest of %s: %v", topic, err)
+	}
+	key, err := native.ContextTopicKey(sid, ctx, digest)
+	if err != nil {
+		t.Fatalf("the text key of %s of %s/%s: %v", topic, sid, ctx, err)
+	}
+	return key
+}
+
+// NoMessageForKey has proxy answer the next n reads of key's newest message in envoy_context_records'
+// stream, or every one until its Release where n is testnats.UntilReleased, with no message, as a
+// deposed leader or a failed load answers them (testnats.Proxy.NoMessageAnswers).
+func NoMessageForKey(t testing.TB, proxy *testnats.Proxy, key string, n int) *testnats.ReplacedAnswers {
+	t.Helper()
+	return proxy.NoMessageAnswers(t, "$JS.API.STREAM.MSG.GET."+store.ContextRecordsStream,
+		`"last_by_subj":"$KV.`+native.ContextRecordsBucket+`.`+key+`"`, n)
+}
+
+// SourcedRevision is the revision of the head key that a head the bucket's source stored names in
+// header, its Nats-Stream-Source's second field.
+func SourcedRevision(t testing.TB, header map[string][]string) uint64 {
+	t.Helper()
+	value := natsgo.Header(header).Get("Nats-Stream-Source")
+	fields := strings.Fields(value)
+	if len(fields) < 2 {
+		t.Fatalf("the Nats-Stream-Source %q names no revision", value)
+	}
+	revision, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil {
+		t.Fatalf("the Nats-Stream-Source %q names the revision %q: %v", value, fields[1], err)
+	}
+	return revision
+}
+
+// KeyUnavailable is the attributes, by name, of each error record of records that reports key of
+// envoy_context_records unavailable (store.ErrKeyUnavailable), in the order logged.
+func KeyUnavailable(records []slog.Record, key string) []map[string]slog.Value {
+	var out []map[string]slog.Value
+	for _, record := range records {
+		if record.Level != slog.LevelError {
+			continue
+		}
+		attrs := map[string]slog.Value{}
+		record.Attrs(func(attr slog.Attr) bool {
+			attrs[attr.Key] = attr.Value
+			return true
+		})
+		if err, ok := attrs["error"].Any().(error); ok && errors.Is(err, store.ErrKeyUnavailable) && attrs["key"].String() == key {
+			out = append(out, attrs)
+		}
+	}
+	return out
 }

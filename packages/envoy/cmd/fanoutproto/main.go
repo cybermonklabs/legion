@@ -4,7 +4,8 @@
 // for partitions, or the read-once router arm (internal/fanout/router), which contends for the
 // router and for partitions. It reads its settings from one table (settings) and nothing else of
 // its environment, and serves no port: the benchmark reads its costs from the NATS servers, and it
-// logs its counts.
+// logs its counts and the gauge of its clock's skew against the servers'
+// (envoy_fanout_clock_skew_seconds).
 package main
 
 import (
@@ -30,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/serviceboot"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -163,21 +163,64 @@ func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logg
 	return a, nil
 }
 
-// logCounts logs what a's owners, and a router arm's routers, counted, and what it runs.
+// logCounts logs what a's owners, and a router arm's routers, counted, what it runs, each
+// partition's largest readings (maxima), and the replica's newest reading of its clock's skew
+// (clockSkew).
 func logCounts(logger *slog.Logger, a layoutArm) {
 	switch a := a.(type) {
 	case *scan.Arm:
 		c := a.Counts()
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "stored", c.Stored, "receipts", c.Receipts,
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
-			"foreign_duplicates", c.ForeignDuplicates, "msg_id_refused", c.MsgIDRefused)
+			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
+			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
+			maxima(c.Maxima), clockSkew(a.ClockSkew()))
 	case *router.Arm:
 		c := a.Counts()
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "routing", a.Routing(), "stored", c.Stored,
 			"routes", c.Routes, "router_terms", c.RouterTerms, "receipts", c.Receipts,
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
-			"foreign_duplicates", c.ForeignDuplicates, "msg_id_refused", c.MsgIDRefused)
+			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
+			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
+			maxima(c.Maxima), clockSkew(a.ClockSkew()))
 	}
+}
+
+// maxima are the attributes of m, inline, each a JSON object from partition to the largest
+// reading of its owners, {} where the replica ran none: max_unsettled, the most decided sources
+// not settled at once; max_above_checkpoint, the most above the committed checkpoint at once,
+// which ENVOY_FANOUT_BATCH bounds; max_commit_lag_ms, the longest an owner held a full window
+// after the window's first source settled, until a commit passed it; max_commits_per_second, the
+// most checkpoint commits within one second; max_live_nonces, the most nonce keys holding a value
+// at once; and max_nonce_markers, the most purge markers of nonce keys an owner had stored within
+// their one-second TTL, one for each key it purged, which the bucket holds until that TTL removes
+// them (store.Peaks).
+func maxima(m scan.Maxima) slog.Attr {
+	return slog.Group("",
+		byPartition("max_unsettled", m.MaxUnsettled),
+		byPartition("max_above_checkpoint", m.MaxAboveCheckpoint),
+		byPartition("max_commit_lag_ms", m.MaxCommitLagMillis),
+		byPartition("max_commits_per_second", m.MaxCommitsPerSecond),
+		byPartition("max_live_nonces", m.MaxLiveNonces),
+		byPartition("max_nonce_markers", m.MaxNonceMarkers))
+}
+
+// byPartition is the attribute key of readings by partition, {} for none.
+func byPartition(key string, readings map[uint32]int) slog.Attr {
+	if readings == nil {
+		readings = map[uint32]int{}
+	}
+	return slog.Any(key, readings)
+}
+
+// clockSkew is the gauge envoy_fanout_clock_skew_seconds: skew's newest reading, server minus
+// fan-out, in seconds, and no attribute before its first reading.
+func clockSkew(skew *store.ClockSkew) slog.Attr {
+	reading, ok := skew.Reading()
+	if !ok {
+		return slog.Attr{}
+	}
+	return slog.Float64("envoy_fanout_clock_skew_seconds", reading.Skew.Seconds())
 }
 
 // dial is a connection to v's NATS servers as the identity whose user nkey seed v's credentials
@@ -202,22 +245,17 @@ func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
 }
 
 // armConfig is the owners' configuration of v, which the router arm's router runs with too: its
-// partition count and holder, the soft limits, τ and B_w of both streams, the context cap, the
-// agent-input cut, partition 0's authority writer reading v's projects from Cipher as the
-// projected token the token file holds, and the contracts' scope predicate with the private
-// projects bucket's visibility; every interval the store's and the arm's own constant. Each owner
-// reads envoy_context_records through the store's head-record adapter, from the first epoch of
-// the bucket's source.
+// partition count and holder, its Batch, the context cap, the agent-input cut, partition 0's
+// authority writer reading v's projects from Cipher as the projected token the token file holds, and
+// the contracts' scope predicate with the private projects bucket's visibility; every interval the
+// store's and the arm's own constant. Each owner reads envoy_context_records through the store's
+// head-record adapter, from the first epoch of the bucket's source.
 func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Config {
-	admission := func(softLimit, writerBytes uint64) softlimit.Settings {
-		return softlimit.Settings{SoftLimit: softLimit, ReadingAge: v.readingAge, WriterBytes: writerBytes}
-	}
 	return scan.Config{
 		Partitions:      v.partitions,
 		Holder:          v.holder,
-		Mailboxes:       admission(v.mailboxesSoftLimit, v.mailboxesWriterBytes),
-		Notifications:   admission(v.notificationsSoftLimit, v.notificationsWriterBytes),
 		ContextCap:      v.contextCap,
+		Batch:           v.batch,
 		ScopePermits:    native.ScopePermits,
 		Visibility:      &privateProjects{js: js},
 		AgentInputAfter: v.agentInputAfter,

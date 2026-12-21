@@ -26,8 +26,9 @@ var errIncompleteSubjectList = errors.New("the stream's subject list did not add
 // created, the first and last sequences it holds, its stored bytes (Bytes), its configuration
 // metadata (Metadata), the largest message it takes (MaxMessageSize, 0 or less for the server's
 // max payload), whether it allows a per-message TTL (Nats-TTL), the streams it sources (Sources),
-// and, for a read under a filter, the count of messages it holds on each subject under that filter.
-// A bucket's status is its stream's, KV_<bucket>.
+// when the leader built the answer by its own clock (ServerTime, the answer's ts, zero from a
+// server that sends none), and, for a read under a filter, the count of messages it holds on each
+// subject under that filter. A bucket's status is its stream's, KV_<bucket>.
 type StreamStatus struct {
 	ID               string
 	Created          time.Time
@@ -38,6 +39,7 @@ type StreamStatus struct {
 	MaxMessageSize   int32
 	AllowsMessageTTL bool
 	Sources          []StreamSource
+	ServerTime       time.Time
 	Subjects         map[string]uint64
 }
 
@@ -51,11 +53,13 @@ type StreamSource struct {
 }
 
 // streamStatusPage is one STREAM.INFO answer StreamStatus reads: the page of the stream's subject
-// list it holds (subjectsPage) beside the stream's creation and configuration.
+// list it holds (subjectsPage) beside the stream's creation and configuration, and the leader's
+// time of the answer.
 type streamStatusPage struct {
 	subjectsPage
-	Created time.Time `json:"created"`
-	Config  *struct {
+	Created    time.Time `json:"created"`
+	ServerTime time.Time `json:"ts"`
+	Config     *struct {
 		MaxMsgSize  int32             `json:"max_msg_size"`
 		AllowMsgTTL bool              `json:"allow_msg_ttl"`
 		Metadata    map[string]string `json:"metadata"`
@@ -192,6 +196,7 @@ func (page *streamStatusPage) status() StreamStatus {
 		MaxMessageSize:   page.Config.MaxMsgSize,
 		AllowsMessageTTL: page.Config.AllowMsgTTL,
 		Sources:          sources,
+		ServerTime:       page.ServerTime,
 	}
 }
 

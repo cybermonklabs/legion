@@ -318,7 +318,8 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	// request of a start is (refusedBy): the jetstream API has no context to wrap, so the send is.
 	// The send is waited for beside the watch of conn (watchedOn), so an open whose reply the
 	// connection's loss cut off answers ErrRequestLostWithConnection at the loss rather than at
-	// its bound, and a start that sends again (readAgain) sends once the connection is back.
+	// its bound, an open nats.go refuses while it reconnects answers ErrReconnecting, and a start
+	// that sends again (readAgain) sends once the connection is back.
 	open := func() (jetstream.KeyValue, error) {
 		ctx, cancel := clock.WithShownTimeout(owner.ownClock(), ctx, owner.ownBucketReadTimeout())
 		defer cancel()
@@ -337,7 +338,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		watch, err = open()
 	}
 	if err != nil {
-		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), Reconnecting(err))
+		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
 }
@@ -1206,13 +1207,17 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 // client that owned conn when the handle was built (watchedRequest), until ctx ends: an answer the
 // loss of conn cut off is ErrRequestLostWithConnection at the loss, on a running client, its close
 // included (closedUnder), and nats.ErrConnectionClosed on a stopped one. Nothing waits for the
-// connection before the send: a call made while nats.go reconnects conn is refused at once, which
-// the call's own naming reads as ErrReconnecting (kvAnswer, Reconnecting). A loss that call answers
-// already, a call of another place made inside it (an edge listener's stream message reads,
-// namedRequests), is returned as it is (boundedBeside). So the watch is taken wherever the call
-// runs, inside BoundedOn and BoundedOnConnection too, whose closures carry no context a marker
-// could ride on: those read the inner loss as their own, and their answered result does not
-// change. A handle on a connection no client owns (owner nil) makes call as it is.
+// connection before the send: a call made while nats.go reconnects conn is refused at once, and
+// both returns name that refusal ErrReconnecting (Reconnecting), so every call of a bucket's
+// handle answers it by that name, a watcher's stop among them, and the named error still unwraps
+// to nats.go's refusal. The name is not read from conn's state (namedOn): that read waits for
+// nats.go's connection lock through a reconnect's handshake, and a watcher's stop, made under a
+// context that never ends, must answer at the loss. A loss that call answers already, a call of
+// another place made inside it (an edge listener's stream message reads, namedRequests), is
+// returned as it is (boundedBeside). So the watch is taken wherever the call runs, inside
+// BoundedOn and BoundedOnConnection too, whose closures carry no context a marker could ride on:
+// those read the inner loss as their own, and their answered result does not change. A handle on
+// a connection no client owns (owner nil) makes call with no watch.
 //
 // A handle whose client has replaced conn makes call with no watch, as one whose client serves with
 // another connection by the time the watch reads it does (watchOwnedConnection): a client replaces
@@ -1227,14 +1232,15 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 // ends.
 func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call func() (T, error)) (T, error) {
 	if owner == nil || alreadyWatched(ctx) || ctx.Err() != nil {
-		return call()
+		value, err := call()
+		return value, Reconnecting(err)
 	}
 	current := clientOwning(conn)
 	value, err := watchedBy(namedRequests{conn: conn}, ctx, current, call)
 	if closeAnswer(err) && (current != owner || clientOwning(conn) != owner) {
 		err = owner.lostIfClosed(err, conn, current != owner)
 	}
-	return value, onHandle(err, conn)
+	return value, Reconnecting(onHandle(err, conn))
 }
 
 // watched is call, a request kv makes of its bucket or its stream, as a request waited for beside
@@ -1818,10 +1824,9 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 // Status reads the bucket's status through the legacy handle, which waits out that handle's
 // JetStream MaxWait: the open-time read of a bucket's TTL and a store's health probe, whose
 // openers chose that wait. A read held to RequestTimeout instead is ReadStreamState. A read while
-// the bus reconnects fails as ErrReconnecting (Reconnecting).
+// the bus reconnects fails as ErrReconnecting (watchedOn).
 func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
-	status, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, kv.legacy.Status))
-	return status, Reconnecting(err)
+	return refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, kv.legacy.Status))
 }
 
 // Bounded is call, a bucket call on conn that takes no context, as a caller holding ctx waits for
@@ -2028,7 +2033,7 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w: %w", kv.Bucket(), nats.ErrStreamNotFound, err)
 	}
 	if err != nil {
-		return StreamState{}, Reconnecting(err)
+		return StreamState{}, err
 	}
 	info := stream.CachedInfo()
 	return StreamState{

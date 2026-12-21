@@ -4,7 +4,10 @@ package catchuptest
 
 import (
 	"cmp"
+	"maps"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -36,6 +39,12 @@ type Writer struct {
 	// ENVOY_CATCHUP_CONTEXT_CAP of the program's environment Environ writes, ContextCap, which the
 	// service of each test runs under.
 	contextCap int
+	// mu guards keys and index, the authority index PassRecord stores: keys is the sequence of the
+	// newest authority record AuthorityRecord stored of each key whose set it lists a repository,
+	// by the key, <owner>.<repo>, and index the sequence of the index stored since, 0 for none.
+	mu    sync.Mutex
+	keys  map[string]uint64
+	index uint64
 }
 
 // NewWriter is a Writer on its own connection to member 0 of cluster.
@@ -200,6 +209,33 @@ func (w *Writer) RegistrationMarker(sid, ctx string, registrationSeq uint64) uin
 	})
 	if err != nil {
 		w.t.Fatalf("the header of a registration marker: %v", err)
+	}
+	header := natsgo.Header(headers.Map())
+	// No fan-out runs here to fence, as SessionCopy says.
+	header.Del(native.HeaderNatsExpectedLastSubjectSequence)
+	header.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+	return w.store(&natsgo.Msg{Subject: mailbox, Header: header})
+}
+
+// ContextUnknownMarker stores in context ctx's mailbox of session sid fan-out's context_unknown gap
+// marker naming the context other and the loss identity loss, with the header fan-out writes
+// (native.BuildFanoutMarkerHeader) less its mailbox fence, and returns the sequence the stream
+// stored it at.
+func (w *Writer) ContextUnknownMarker(sid, ctx, other, loss string) uint64 {
+	w.t.Helper()
+	mailbox, err := native.SessionMailboxSubject(sid, ctx)
+	if err != nil {
+		w.t.Fatalf("the mailbox of a context_unknown marker: %v", err)
+	}
+	headers, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
+		Kind:            native.GapKindContextUnknown,
+		MailboxSubject:  mailbox,
+		MailboxStreamID: w.MailboxIdentity(),
+		GapContext:      other,
+		GapLoss:         loss,
+	})
+	if err != nil {
+		w.t.Fatalf("the header of a context_unknown marker: %v", err)
 	}
 	header := natsgo.Header(headers.Map())
 	// No fan-out runs here to fence, as SessionCopy says.
@@ -395,6 +431,18 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	}
 	landed := w.Landed(r.SessionID, r.ContextID, head.Revision)
 	value := *head.Value
+	// A change carries the registration as the service's kept value does, each null revision
+	// written as the revision it names, so the resolver can read the registration's identity under
+	// the later change.
+	revision := head.Revision
+	if value.Registration.Identity.Revision == nil {
+		value.Registration.Identity.Revision = &revision
+	}
+	if witness := value.Registration.Witness; witness != nil && witness.Identity.Revision == nil {
+		kept := *witness
+		kept.Identity.Revision = &revision
+		value.Registration.Witness = &kept
+	}
 	value.StatusBefore = value.Status
 	value.Collect = nil
 	change := listenerwire.CatchupHeadChange{ID: cmp.Or(r.Change, id.New()), Identity: listenerwire.CatchupHeadIdentity{Origin: w.ContextRecordsIdentity()}}
@@ -600,13 +648,14 @@ func (w *Writer) Transfer(transfer native.Transfer, followed ...string) uint64 {
 	return revision
 }
 
-// AuthorityRecord stores r on its repository's authority subject, native.RepositoryAuthoritySubject
-// of r.Owner and r.Repo, as fan-out's owner of partition 0 stores a change record of a
-// repository's set, and returns the sequence the stream stored it at. It is a test-written record
-// of fan-out's format: no fan-out writes one yet, so it carries no copy fence.
-func (w *Writer) AuthorityRecord(r listenerwire.CatchupRepositoryAuthorityRecord) uint64 {
+// AuthorityRecord stores r on the authority subject of the key of owner and repo,
+// native.RepositoryAuthoritySubject, as fan-out's owner of partition 0 stores a change record of a
+// key's set, and returns the sequence the stream stored it at. It is a test-written record of
+// fan-out's format: no fan-out writes one yet, so it carries no copy fence. The next PassRecord
+// stores the authority index again first.
+func (w *Writer) AuthorityRecord(owner, repo string, r listenerwire.CatchupRepositoryAuthorityRecord) uint64 {
 	w.t.Helper()
-	subject, err := native.RepositoryAuthoritySubject(r.Owner, r.Repo)
+	subject, err := native.RepositoryAuthoritySubject(owner, repo)
 	if err != nil {
 		w.t.Fatalf("the subject of a repository authority record: %v", err)
 	}
@@ -614,15 +663,53 @@ func (w *Writer) AuthorityRecord(r listenerwire.CatchupRepositoryAuthorityRecord
 	if err != nil {
 		w.t.Fatalf("encode a repository authority record: %v", err)
 	}
-	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+	seq := w.store(&natsgo.Msg{Subject: subject, Data: data})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.keys == nil {
+		w.keys = map[string]uint64{}
+	}
+	if len(r.Repositories) == 0 {
+		delete(w.keys, strings.TrimPrefix(subject, native.AuthorityRecordPrefix))
+	} else {
+		w.keys[strings.TrimPrefix(subject, native.AuthorityRecordPrefix)] = seq
+	}
+	w.index = 0
+	return seq
+}
+
+// AuthorityIndex stores x on the authority index's subject, as fan-out's owner of partition 0
+// stores it, and returns the sequence the stream stored it at.
+func (w *Writer) AuthorityIndex(x listenerwire.CatchupAuthorityIndex) uint64 {
+	w.t.Helper()
+	data, err := listenerwire.EncodeCatchup(x)
+	if err != nil {
+		w.t.Fatalf("encode an authority index: %v", err)
+	}
+	return w.store(&natsgo.Msg{Subject: native.AuthorityIndexSubject, Data: data})
 }
 
 // PassRecord stores r on native.AuthorityPassSubject, as fan-out's owner of partition 0 stores the
 // record of one authority pass, and returns the sequence the stream stored it at, which a later
 // pass names as a project's last success. It is a test-written record of fan-out's format, as
-// AuthorityRecord's is.
+// AuthorityRecord's is. A record that names no authority index names the one the writer stored
+// last, and fan-out's order holds: before the first pass record, and before the first after an
+// authority record, the writer stores the index of each key whose newest record it stored lists a
+// repository.
 func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
 	w.t.Helper()
+	if r.AuthorityIndexSeq == 0 {
+		w.mu.Lock()
+		if w.index == 0 {
+			index := listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}}
+			for _, key := range slices.Sorted(maps.Keys(w.keys)) {
+				index.Keys = append(index.Keys, listenerwire.CatchupAuthorityIndexKey{Key: key, Seq: w.keys[key]})
+			}
+			w.index = w.AuthorityIndex(index)
+		}
+		r.AuthorityIndexSeq = w.index
+		w.mu.Unlock()
+	}
 	data, err := listenerwire.EncodeCatchup(r)
 	if err != nil {
 		w.t.Fatalf("encode a pass record: %v", err)

@@ -1,0 +1,20 @@
+Control fence-delete-without-reads of fanout-v-engine: a takeover's owner deletes the mailbox-fence
+version its store replaced by that version's sequence alone, with neither a read of it at
+ENVOY_MAILBOXES' leader nor a read of the stream's identity before the delete.
+It must fail TestATakeoversFenceDeletesFollowTheirReadsAndItsStateItsCheckpointProof in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 160s -run '^TestATakeoversFenceDeletesFollowTheirReadsAndItsStateItsCheckpointProof$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/fence.go
++++ b/packages/envoy/internal/fanout/store/fence.go
+@@ -154,6 +154,11 @@
+ // ends only at an answer at or past replaced: the version at stored is above it, so a "no message"
+ // answer decides nothing (ErrUndecided).
+ func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, replaced, stored uint64, budget *deleteBudget) error {
++	// Control fence-delete-without-reads: a mailbox fence's replaced version is deleted by its
++	// sequence alone, with no read of it at the stream's leader nor of the stream's identity before.
++	if f.Stream == native.MailboxStream {
++		return deleteBySequence(ctx, h.js, f.Stream, replaced)
++	}
+ 	msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, replaced)
+ 	if errors.Is(err, bus.ErrNoMessage) {
+ 		return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its version at %d: %w", ErrUndecided, f.Subject, replaced, stored, err)

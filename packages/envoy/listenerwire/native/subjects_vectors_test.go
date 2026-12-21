@@ -140,6 +140,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"daemonReplyPrefix":              oneText(native.DaemonReplyPrefix),
 	"agentSubject":                   twoTexts(func(project, sid string) (string, error) { return contracts.AgentSubject(project, sid), nil }),
 	"authorityPassSubject":           func([]any) (string, error) { return native.AuthorityPassSubject, nil },
+	"authorityIndexSubject":          func([]any) (string, error) { return native.AuthorityIndexSubject, nil },
 	"agentInputCutSubject":           func([]any) (string, error) { return native.AgentInputCutSubject, nil },
 }
 

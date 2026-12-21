@@ -1,19 +1,19 @@
-Control delete-other of fanout-v-engine: after a fence's store, the write deletes the message stored
-just below the new version, by its sequence, whatever subject it is on.
+Control delete-other of fanout-v-engine: after a fence's store that replaced a version, the write
+deletes the message stored just below the new version, by its sequence, whatever subject it is on.
 It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects, a fence-version row:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -83,6 +83,11 @@ func install(ctx context.Context, h hand
+@@ -84,6 +84,11 @@
  		if err != nil {
- 			return 0, err
+ 			return 0, 0, err
  		}
-+		// Control delete-other: after its store, the write deletes the message stored just below
-+		// the new version, whatever it is.
-+		if seq > 1 {
++		if current != nil {
++			// Control delete-other: after a store that replaced a version, the write deletes the
++			// message stored just below the new version, whatever it is.
 +			_ = deleteBySequence(ctx, h.js, f.Stream, seq-1)
 +		}
- 		if current != nil {
- 			if err := deleteReplaced(ctx, h, f, current.seq, seq, budget); err != nil {
- 				if errors.Is(err, ErrUnavailable) {
+ 		if deletes {
+ 			replaced = version.FenceSeq
+ 		}

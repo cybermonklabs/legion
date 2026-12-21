@@ -3,10 +3,15 @@
 package store_test
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -15,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -26,6 +32,8 @@ type idForm string
 const (
 	// idDerived is envoy-fanout: and the write's copy or marker id.
 	idDerived idForm = "envoy-fanout: and its copy or marker id"
+	// idNonced is envoy-fanout:, the write's marker id, ":" and a fresh 32-hex nonce.
+	idNonced idForm = "envoy-fanout:, its marker id and a fresh nonce"
 	// idNone is no Nats-Msg-Id at all.
 	idNone idForm = "none"
 )
@@ -46,11 +54,12 @@ type writeKindRow struct {
 
 // Every kind of write fan-out makes, in its closed list (fanouttest.WriteKinds), has a row naming
 // its id form and its condition, and a write of each kind, made through the code that writes it and
-// read back at its stream's leader, carries that id form and that condition: a session copy and
-// each marker kind under envoy-fanout: and its copy or marker id, conditional on the partition's
-// mailbox fence; each fence record with no Nats-Msg-Id, conditional on its own subject's last
-// sequence; and authority change, pass and retirement request records with no Nats-Msg-Id,
-// conditional on the partition's copy fence. The registration confirmation waits for its writer.
+// read back at its stream's leader, carries that id form and that condition: application copies
+// and markers expect the partition's mailbox fence; a content-free term marker instead expects its
+// own mailbox subject's last sequence and adds a fresh nonce to its id. Fence records carry no
+// Nats-Msg-Id and expect their own subject's last sequence, as a validation record of an authority
+// subject does. Authority records, the authority index, pass records and retirement requests carry
+// no Nats-Msg-Id and expect the partition's copy fence.
 func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -81,6 +90,8 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			}),
 		}
 	}
+	// fence reads the newest version of the fence on subject: the copy fence keeps the versions it
+	// replaced until age takes them.
 	fence := func(stream string, subject func(uint64) string) writeKindRow {
 		return writeKindRow{
 			form: idNone, condition: "its own subject's last sequence",
@@ -88,20 +99,41 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 				if err := a.RefreshFences(testnats.Context(t)); err != nil {
 					t.Fatalf("refresh the fences: %v", err)
 				}
-				v := w.requireVersions(t, stream, subject(p), 1)[0]
+				versions := w.versions(t, stream, subject(p))
+				if len(versions) == 0 {
+					t.Fatalf("%s in %s holds no version after the refresh", subject(p), stream)
+				}
+				v := versions[len(versions)-1]
 				return w.messageAt(t, stream, v.seq), "", "", v.fence.FenceSeq
 			},
 		}
 	}
 	cipher := startCipher(t, project)
 	cipher.dispatch.answer(project, "acme/kinds")
-	authority := authorityWriter(t, a, cipher, store.AuthorityConfig{}, project)
-	// authorityWrite makes one authority pass and answers the record of it that pick chooses.
+	// authorityWrite makes the first pass of a new authority writer, which stores a validation
+	// record, a record of each key and the index, and answers the message of it that pick chooses,
+	// with the condition it expects: the copy fence's, or for a validation record its own subject's
+	// at the sequence it names.
 	authorityWrite := func(pick func(records []authorityRecord) authorityRecord) func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
 		return func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
 			after := w.lastSeq(t)
-			pass(t, authority)
-			return pick(w.authorityRecords(t, after)).msg, "", native.CopyFenceSubject(p), a.CopyFence().Seq
+			pass(t, authorityWriter(t, a, cipher, store.AuthorityConfig{}, project))
+			rec := pick(w.authorityRecords(t, after))
+			if rec.validation {
+				return rec.msg, "", "", rec.names
+			}
+			return rec.msg, "", native.CopyFenceSubject(p), a.CopyFence().Seq
+		}
+	}
+	first := func(want func(authorityRecord) bool) func(records []authorityRecord) authorityRecord {
+		return func(records []authorityRecord) authorityRecord {
+			for _, rec := range records {
+				if want(rec) {
+					return rec
+				}
+			}
+			t.Fatalf("the pass stored no message of the kind: %+v", records)
+			return authorityRecord{}
 		}
 	}
 	const confirmationHeld = "its writer, which writes the head key again with the registration's position before the owner applies the registration, is not written yet"
@@ -130,15 +162,33 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 		"repository_withheld marker": marker(
 			store.Marker{Kind: native.GapKindRepositoryWithheld, Gap: source.Position()},
 			native.FanoutMarker{Kind: native.GapKindRepositoryWithheld, GapStreamID: notifications, GapFirstSeq: source.Seq}),
+		"term marker": {
+			form: idNonced, condition: "its own mailbox subject's last sequence",
+			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
+				ctx := ctxN(2)
+				termMailbox := mailboxOf(t, sidB, ctx)
+				storeOne(t, cw, copyTo(source, sidB, ctx), source)
+				first := w.messagesOn(t, native.MailboxStream, termMailbox)[0]
+				return &first, markerIDOf(t, native.FanoutMarker{Kind: native.MarkerTerm, MailboxSubject: termMailbox}), termMailbox, 0
+			},
+		},
 		"copy-fence record":    fence(bus.Stream, native.CopyFenceSubject),
 		"mailbox-fence record": fence(native.MailboxStream, native.MailboxFenceSubject),
 		"authority change": {
 			form: idNone, condition: "the partition's copy fence",
-			write: authorityWrite(func(records []authorityRecord) authorityRecord { return records[0] }),
+			write: authorityWrite(first(func(rec authorityRecord) bool { return rec.key != "" && !rec.validation })),
+		},
+		"validation record": {
+			form: idNone, condition: "its own subject's last sequence",
+			write: authorityWrite(first(func(rec authorityRecord) bool { return rec.validation })),
+		},
+		"authority index": {
+			form: idNone, condition: "the partition's copy fence",
+			write: authorityWrite(first(func(rec authorityRecord) bool { return rec.index != nil })),
 		},
 		"pass record": {
 			form: idNone, condition: "the partition's copy fence",
-			write: authorityWrite(func(records []authorityRecord) authorityRecord { return records[len(records)-1] }),
+			write: authorityWrite(first(func(rec authorityRecord) bool { return rec.pass != nil })),
 		},
 		"retirement request": {
 			form: idNone, condition: "the partition's copy fence",
@@ -172,6 +222,11 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 				if !slices.Equal(msgID, []string{native.FanoutMsgIDPrefix + id}) {
 					t.Errorf("the %s carries Nats-Msg-Id %q, want %s", kind, msgID, native.FanoutMsgIDPrefix+id)
 				}
+			case idNonced:
+				nonce, nonced := strings.CutPrefix(strings.Join(msgID, ""), native.FanoutMsgIDPrefix+id+":")
+				if len(msgID) != 1 || !nonced || len(nonce) != 32 {
+					t.Errorf("the %s carries Nats-Msg-Id %q, want %s%s: and a 32-hex nonce", kind, msgID, native.FanoutMsgIDPrefix, id)
+				}
 			case idNone:
 				if hasID {
 					t.Errorf("the %s carries Nats-Msg-Id %q, want none", kind, msgID)
@@ -188,91 +243,216 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	}
 }
 
-// A duplicate answer counts as stored only once the leader read of the answered sequence finds the
-// write's own message. A test session has the role-service stand-in store a role copy under
-// envoy-fanout: and the copy id of a copy fan-out will store into session B's mailbox. Fan-out's
-// store of the copy is answered as a duplicate of it; the owner creates the copy's nonce key, which
-// names the source as the one that settles it, before the copy is stored again under the copy id
-// and that nonce, which the test holds back to read the key first; the event is counted; and B's
-// mailbox holds the copy once. A retry of the store goes under the recorded nonce and finds the
-// copy, so B still holds it once, and the checkpoint that passes the source purges the key.
+// Stream-wide deduplication can name a role copy on another subject, including one removed before
+// the identity read. Neither answer identifies the session copy.
 func TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce(t *testing.T) {
-	w := startWorld(t)
-	const p = 0
-	a, _, proxy := w.acquire(t, 0, config(p, holderA))
-	cw := writerOf(t, a, 0)
-	src := w.storedSource(t, w.source(t, p))
-	w.advanceTo(t, a, src.Seq-1)
+	for _, removed := range []bool{false, true} {
+		name := "foreign_still_present"
+		if removed {
+			name = "foreign_deleted_before_exact_read"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := startWorld(t)
+			const p = 0
+			a, _, proxy := w.acquire(t, 0, config(p, holderA))
+			cw := writerOf(t, a, 0)
+			src := w.storedSource(t, w.source(t, p))
+			w.advanceTo(t, a, src.Seq-1)
+			write := copyTo(src, sid(p), ctxN(1))
+			digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
+			copyID := copyIDOf(t, digest, write.Mailbox)
+			foreign := w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
+			read := proxy.Withhold(fanouttest.MessageGet(native.MailboxStream), fanouttest.SeqRead(foreign))
+			t.Cleanup(read.Release)
+			held := proxy.Withhold(write.Mailbox, native.FanoutMsgIDPrefix+copyID+":")
+			t.Cleanup(held.Release)
+			type stored struct {
+				seq uint64
+				err error
+			}
+			ctx, cancel := context.WithTimeout(testnats.Context(t), 10*time.Second)
+			defer cancel()
+			done := make(chan stored, 1)
+			go func() {
+				seq, err := cw.Store(ctx, write, src)
+				done <- stored{seq, err}
+			}()
+			testwait.Receive(t, "the duplicate's exact identity read", read.Held())
+			if removed {
+				stream, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(t), native.MailboxStream)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := stream.DeleteMsg(testnats.Context(t), foreign); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read.Release()
+			testwait.Until(t, "the copy's nonced republish or its store's end", func() (int, bool) {
+				select {
+				case <-held.Held():
+					return 0, true
+				default:
+				}
+				return len(done), len(done) != 0
+			})
+			select {
+			case <-held.Held():
+			default:
+				result := <-done
+				t.Fatalf("the unconfirmed duplicate answered %d, %v without a nonced republish", result.seq, result.err)
+			}
+			nonces := w.nonceKeys(t, p)
+			recorded, ok := nonces[copyID]
+			if len(nonces) != 1 || !ok || len(recorded.Nonce) != 32 || recorded.SettleSeq != src.Seq {
+				t.Fatalf("before the republish the nonce keys are %+v, want %s's fresh nonce settled by %d", nonces, copyID, src.Seq)
+			}
+			if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq-1 {
+				t.Fatalf("the unconfirmed duplicate advanced the checkpoint to %d, want %d", checkpoint.SourceSeq, src.Seq-1)
+			}
+			if copies := w.mailboxItems(t, write.Mailbox); len(copies) != 0 {
+				t.Fatalf("the held republish left %d application copies, want none", len(copies))
+			}
+			term := fanouttest.LastOn(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, write.Mailbox)
+			requireTermMarker(t, term, write.Mailbox, 0)
+			held.Release()
+			first := testwait.Receive(t, "the copy's nonced republish", done)
+			if first.err != nil || first.seq == foreign {
+				t.Fatalf("the republish answered %d, %v, want its own stored sequence, not %d", first.seq, first.err, foreign)
+			}
+			msg := w.requireOneMessage(t, write.Mailbox, first.seq)
+			header := natsgo.Header(msg.Header)
+			if got, want := header.Get(jetstream.MsgIDHeader), native.FanoutMsgIDPrefix+copyID+":"+recorded.Nonce; got != want {
+				t.Fatalf("the republish carries id %q, want %q", got, want)
+			}
+			if got := header.Get(native.HeaderPublicationDigest); got != digest.String() {
+				t.Fatalf("the republish carries digest %q, want %s", got, digest)
+			}
+			pred, ok := native.ParseMailboxPredecessor(header.Get(native.HeaderMailboxPredecessor))
+			if !ok || pred.Seq != term.Sequence || pred.Seq == foreign {
+				t.Fatalf("the republish names predecessor %+v, want term marker %d, never unknown sequence %d", pred, term.Sequence, foreign)
+			}
+			wantForeign, wantUnknown := uint64(1), uint64(0)
+			if removed {
+				wantForeign, wantUnknown = 0, 1
+			}
+			if cw.ForeignDuplicates() != wantForeign || cw.UnconfirmedDuplicates() != wantUnknown {
+				t.Fatalf("duplicate counts: foreign %d, unconfirmed %d; want %d and %d", cw.ForeignDuplicates(), cw.UnconfirmedDuplicates(), wantForeign, wantUnknown)
+			}
+			if again := storeOne(t, cw, write, src); again != first.seq {
+				t.Fatalf("the retry stored at %d, want confirmed copy %d", again, first.seq)
+			}
+			w.requireOneMessage(t, write.Mailbox, first.seq)
+			w.advanceTo(t, a, src.Seq)
+			if keys := w.nonceKeys(t, p); len(keys) != 0 {
+				t.Fatalf("the settled source left nonce keys %+v", keys)
+			}
+		})
+	}
+}
 
-	write := copyTo(src, sid(p), ctxN(1))
+func TestALostNoncedAcknowledgementKeepsItsNonceAcrossATakeover(t *testing.T) {
+	w := startWorld(t)
+	a, _, proxy := w.acquire(t, 0, config(0, holderA))
+	cw := writerOf(t, a, 0)
+	src := w.storedSource(t, w.source(t, 0))
+	w.advanceTo(t, a, src.Seq-1)
+	write := copyTo(src, sid(0), ctxN(1))
 	digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
 	copyID := copyIDOf(t, digest, write.Mailbox)
-	foreign := w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
-
-	held := proxy.Withhold(write.Mailbox, native.FanoutMsgIDPrefix+copyID+":")
-	type stored struct {
-		seq uint64
-		err error
+	w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
+	lost := proxy.LoseAnswers(write.Mailbox, native.FanoutMsgIDPrefix+copyID+":", 1, 0)
+	attempt, cancel := context.WithTimeout(testnats.Context(t), 2*time.Second)
+	_, err := cw.Store(attempt, write, src)
+	cancel()
+	if err == nil {
+		t.Fatal("the lost nonced acknowledgement settled the source")
 	}
-	done := make(chan stored, 1)
-	go func() {
-		seq, err := cw.Store(testnats.Context(t), write, src)
-		done <- stored{seq, err}
-	}()
-	// The store either holds at its store again, or ends without one, which fails the test at once.
-	testwait.Until(t, "the copy's store again under a nonce, or the store's end", func() (int, bool) {
-		select {
-		case <-held.Held():
-			return 0, true
-		default:
+	fanouttest.RequireLost(t, "the first nonced copy's acknowledgement", lost)
+	originals := w.mailboxItems(t, write.Mailbox)
+	if len(originals) != 1 {
+		t.Fatalf("A's mailbox holds %d copies, want its unacknowledged nonced copy", len(originals))
+	}
+	nonce := w.nonceKeys(t, 0)[copyID]
+	if len(nonce.Nonce) != 32 {
+		t.Fatalf("A left nonce %+v, want its durable fresh nonce", nonce)
+	}
+	var logs logtest.Recorder
+	cfg := config(0, holderB)
+	cfg.Logger = slog.New(&logs)
+	b, _, bProxy := w.acquire(t, 1, cfg)
+	bw := writerOf(t, b, 0)
+	answers := bProxy.RecordAnswers(write.Mailbox, native.FanoutMsgIDPrefix+copyID+":")
+	confirmed := bProxy.RecordAnswers(fanouttest.MessageGet(native.MailboxStream), fanouttest.SeqRead(originals[0].Sequence))
+	missing := bProxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.SeqRead(originals[0].Sequence), 2)
+	for attempt := uint64(1); attempt <= 2; attempt++ {
+		seq, err := bw.Store(testnats.Context(t), write, src)
+		if seq != 0 || !errors.Is(err, store.ErrUndecided) {
+			t.Fatalf("unconfirmed nonced attempt %d answered %d, %v, want unsettled", attempt, seq, err)
 		}
-		return len(done), len(done) > 0
-	})
-	select {
-	case <-held.Held():
-	default:
-		r := <-done
-		t.Fatalf("the copy's store answered %d, %v with no store again under a nonce", r.seq, r.err)
+		if got := bw.UnconfirmedDuplicates(); got != attempt {
+			t.Fatalf("unconfirmed attempt count %d, want %d", got, attempt)
+		}
+		if persisted := w.nonceKeys(t, 0)[copyID]; persisted.Nonce != nonce.Nonce || persisted.SettleSeq != nonce.SettleSeq {
+			t.Fatalf("attempt %d changed nonce %+v to %+v", attempt, nonce, persisted)
+		}
+		if checkpoint, _ := w.checkpoint(t, 0); checkpoint.SourceSeq != src.Seq-1 {
+			t.Fatalf("the unconfirmed nonced copy advanced the checkpoint to %d, want %d", checkpoint.SourceSeq, src.Seq-1)
+		}
+		w.requireOneMessage(t, write.Mailbox, originals[0].Sequence)
+		term := fanouttest.LastOn(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, write.Mailbox)
+		requireTermMarker(t, term, write.Mailbox, originals[0].Sequence)
 	}
-	nonces := w.nonceKeys(t, p)
-	recorded, ok := nonces[copyID]
-	if len(nonces) != 1 || !ok || recorded.SettleSeq != src.Seq {
-		t.Fatalf("while the copy's store again is held, partition %d's nonce keys are %+v, want the copy id %s's alone, settled by the source at %d", p, nonces, copyID, src.Seq)
+	fanouttest.RequireReplaced(t, "the successor's unconfirmed nonced duplicate reads", missing)
+	warnings := 0
+	for _, record := range logs.Records() {
+		mailbox, copied := "", ""
+		record.Attrs(func(attr slog.Attr) bool {
+			switch attr.Key {
+			case "mailbox":
+				mailbox = attr.Value.String()
+			case "copy_id":
+				copied = attr.Value.String()
+			}
+			return true
+		})
+		if record.Level == slog.LevelWarn && mailbox == write.Mailbox && copied == copyID {
+			warnings++
+		}
 	}
-	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq-1 {
-		t.Fatalf("while the copy's store again is held, the checkpoint is at %d, want %d", checkpoint.SourceSeq, src.Seq-1)
+	if warnings != 2 || bw.ForeignDuplicates() != 0 {
+		t.Fatalf("unconfirmed attempts logged %d warnings and counted %d foreign collisions, want 2 and 0", warnings, bw.ForeignDuplicates())
 	}
-	nonce := recorded.Nonce
-	held.Release()
-	first := testwait.Receive(t, "the copy's store", done)
-	if first.err != nil {
-		t.Fatalf("the copy's store: %v", first.err)
+	seq := storeOne(t, bw, write, src)
+	if seq != originals[0].Sequence {
+		t.Fatalf("B stored another copy at %d instead of confirming A's %d", seq, originals[0].Sequence)
 	}
-	msg := w.requireOneMessage(t, write.Mailbox, first.seq)
-	header := natsgo.Header(msg.Header)
-	if got := header.Get(jetstream.MsgIDHeader); got != native.FanoutMsgIDPrefix+copyID+":"+nonce {
-		t.Fatalf("B's copy carries Nats-Msg-Id %q, want %s:%s", got, native.FanoutMsgIDPrefix+copyID, nonce)
+	if persisted := w.nonceKeys(t, 0)[copyID]; persisted.Nonce != nonce.Nonce || persisted.SettleSeq != nonce.SettleSeq {
+		t.Fatalf("B changed nonce %+v to %+v", nonce, persisted)
 	}
-	if got := header.Get(native.HeaderPublicationDigest); got != digest.String() {
-		t.Fatalf("B's copy carries the digest %q, want %s", got, digest)
+	reply := answers.Answers()
+	var ack jetstream.PubAck
+	if len(reply) != 3 || len(confirmed.Answers()) != 3 {
+		t.Fatalf("B made %d nonced attempts and %d exact reads, want three of each", len(reply), len(confirmed.Answers()))
 	}
-	w.requireStored(t, native.MailboxStream, "the role copy", foreign)
-	if got := cw.ForeignDuplicates(); got != 1 {
-		t.Fatalf("the writer counted %d duplicate answers of a foreign message, want 1", got)
+	for _, response := range reply {
+		if err := json.Unmarshal(response.Data, &ack); err != nil || !ack.Duplicate || ack.Sequence != seq {
+			t.Fatalf("B did not reuse A's nonce: answer %s, ack %+v, error %v", response.Data, ack, err)
+		}
 	}
-
-	again, err := cw.Store(testnats.Context(t), write, src)
-	if err != nil || again != first.seq {
-		t.Fatalf("the copy's store again: %d, %v; want the copy at %d", again, err, first.seq)
+	if bw.UnconfirmedDuplicates() != 2 {
+		t.Fatalf("a confirmed read changed the unconfirmed count to %d", bw.UnconfirmedDuplicates())
 	}
-	w.requireOneMessage(t, write.Mailbox, first.seq)
-	if got := cw.ForeignDuplicates(); got != 1 {
-		t.Fatalf("the writer counted %d duplicate answers of a foreign message after the retry, want 1", got)
-	}
-
-	w.advanceTo(t, a, src.Seq)
-	if nonces := w.nonceKeys(t, p); len(nonces) != 0 {
-		t.Fatalf("once the checkpoint passes the source, partition %d's nonce keys are %+v, want none", p, nonces)
+	msg := w.requireOneMessage(t, write.Mailbox, seq)
+	requireHeader(t, "B's recovered nonced copy", msg, jetstream.MsgIDHeader, native.FanoutMsgIDPrefix+copyID+":"+nonce.Nonce)
+	requireHeader(t, "B's recovered logical digest", msg, native.HeaderPublicationDigest, digest.String())
+	term := fanouttest.LastOn(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, write.Mailbox)
+	requireTermMarker(t, term, write.Mailbox, originals[0].Sequence)
+	later := w.storedSource(t, w.source(t, 0))
+	next := storeOne(t, bw, copyTo(later, sid(0), ctxN(1)), later)
+	pred, ok := native.ParseMailboxPredecessor(natsgo.Header(w.messageAt(t, native.MailboxStream, next).Header).Get(native.HeaderMailboxPredecessor))
+	if !ok || pred.Seq != term.Sequence {
+		t.Fatalf("the copy after confirming A's older nonced duplicate names %+v, want B's term marker %d", pred, term.Sequence)
 	}
 }
 
@@ -401,7 +581,7 @@ func TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds(t *testing.T) {
 		seqs = append(seqs, stored)
 	}
 	var got []uint64
-	for _, msg := range w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid(p), ctxN(1))) {
+	for _, msg := range w.mailboxItems(t, mailboxOf(t, sid(p), ctxN(1))) {
 		got = append(got, msg.Sequence)
 	}
 	if !slices.Equal(got, seqs) {
@@ -417,7 +597,8 @@ func TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds(t *testing.T) {
 // processes the source again from the checkpoint before it: the copies A stored are found under
 // their recorded nonces and stored no second time, the held copy is stored under its recorded
 // nonce, and B stores the other 149 under nonces of its own, counting each duplicate answer. Every
-// mailbox holds its copy once, and once B's checkpoint passes the source, every nonce key is gone.
+// mailbox holds its copy once. Once B's progress passes the source, every one of the 300 nonce keys
+// stays until the checkpoint that covers the source commits, and once it commits every key is gone.
 func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -483,7 +664,15 @@ func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testin
 		t.Fatalf("partition %d holds %d nonce keys before its checkpoint passes the source, want %d", p, got, duplicates)
 	}
 
-	w.advanceTo(t, b, src.Seq)
+	if err := b.Advance(testnats.Context(t), w.checkpointAt(t, src.Seq), nil); err != nil {
+		t.Fatalf("advance B to the checkpoint at the source %d: %v", src.Seq, err)
+	}
+	if got := len(w.nonceKeys(t, p)); got != duplicates {
+		t.Fatalf("partition %d holds %d nonce keys once the source settled and before the checkpoint that covers it commits, want %d", p, got, duplicates)
+	}
+	if err := b.Checkpoint(testnats.Context(t)); err != nil {
+		t.Fatalf("commit B's checkpoint at the source %d: %v", src.Seq, err)
+	}
 	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq {
 		t.Fatalf("B's checkpoint is at %d, want the source at %d", checkpoint.SourceSeq, src.Seq)
 	}

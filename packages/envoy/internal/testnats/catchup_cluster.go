@@ -59,6 +59,10 @@ type CatchupClusterConfig struct {
 	ResponseThreshold time.Duration
 	// DaemonTokens are the Legion project tokens each given a daemon user in the store account.
 	DaemonTokens []string
+	// DispatchIdentities are Dispatch's identities, each a machine id already in the listener's
+	// spelling (bus.ListenerSpelling, which testnats cannot import), each given a Dispatch user in
+	// the store account.
+	DispatchIdentities []string
 	// SessionIDs are the session ids each given a session user in the session account.
 	SessionIDs []string
 	// StoreUsers are further users of the store account, each held to exactly its grant: the users
@@ -114,7 +118,9 @@ type CatchupCluster struct {
 	// JetStream's answers and under notifications.: a stored read's event-driven wait subscribes the
 	// one subject it reads, never a wildcard, so a publish there tells it to read the store again.
 	Storage CatchupUser
-	// Operator may publish and subscribe to anything.
+	// Operator may subscribe to anything and publish anything but a session's requests, each subject
+	// of listenerwire.CatchupSessionExports, so no store-account identity forges a request that the
+	// service takes as a session's.
 	Operator CatchupUser
 	// Writer is the test's writer of stored state: it publishes into every store, ENVOY_NOTIFICATIONS
 	// and ENVOY_MAILBOXES under notifications., the queue subjects and the KV subjects, and to
@@ -123,6 +129,8 @@ type CatchupCluster struct {
 	// daemons are the daemon users, by project token, each with its reply prefix as its inbox
 	// prefix.
 	daemons map[string]CatchupUser
+	// dispatches are the Dispatch users, by identity, each with its reply prefix as its inbox prefix.
+	dispatches map[string]CatchupUser
 	// sessions are the session users, by session id.
 	sessions map[string]CatchupUser
 }
@@ -133,10 +141,14 @@ type CatchupCluster struct {
 //   - CatchupStoreAccount, with JetStream, holds the users of CatchupCluster's fields, each of
 //     config.StoreUsers, held to its grant, one daemon user for each of config.DaemonTokens, which
 //     publishes only its trusted read (native.DaemonReadSubject) and subscribes only to its reply
-//     prefix (native.DaemonReplyPrefix), and the no_auth_user AwaitReady connects as, which may
-//     only ask JetStream for the account's information. No user of it but the operator, and a
-//     store user whose grant names them, may subscribe to catchupImportReplies or >. It exports
-//     each subject of listenerwire.CatchupSessionExports as a service whose response threshold is
+//     prefix (native.DaemonReplyPrefix), one Dispatch user for each of config.DispatchIdentities,
+//     which publishes only its removal endpoint (listenerwire.CatchupDispatchUnfollowSubject) and
+//     subscribes only to its reply prefix (listenerwire.CatchupDispatchReplyPrefix), and the
+//     no_auth_user AwaitReady connects as, which may only ask JetStream for the account's
+//     information. No user of it but the operator, and a store user whose grant names them, may
+//     subscribe to catchupImportReplies or >, and the operator may publish no subject of
+//     listenerwire.CatchupSessionExports. It exports each subject of
+//     listenerwire.CatchupSessionExports as a service whose response threshold is
 //     config.ResponseThreshold, the sessions' direct subjects (catchupSendSubjects) as a service,
 //     and the live subjects (native.SessionLivePrefix) as a stream.
 //   - CatchupSessionAccount, with JetStream disabled, holds one session user for each of
@@ -155,12 +167,13 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 		t.Fatalf("a catch-up cluster's response threshold is a duration above 0, not %v", config.ResponseThreshold)
 	}
 	c := &CatchupCluster{
-		Answerer: newCatchupUser(t, ""),
-		Storage:  newCatchupUser(t, ""),
-		Operator: newCatchupUser(t, ""),
-		Writer:   newCatchupUser(t, ""),
-		daemons:  map[string]CatchupUser{},
-		sessions: map[string]CatchupUser{},
+		Answerer:   newCatchupUser(t, ""),
+		Storage:    newCatchupUser(t, ""),
+		Operator:   newCatchupUser(t, ""),
+		Writer:     newCatchupUser(t, ""),
+		daemons:    map[string]CatchupUser{},
+		dispatches: map[string]CatchupUser{},
+		sessions:   map[string]CatchupUser{},
 	}
 	for _, token := range config.DaemonTokens {
 		prefix, err := native.DaemonReplyPrefix(token)
@@ -171,6 +184,16 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 			t.Fatalf("a catch-up cluster's daemon tokens name %q twice", token)
 		}
 		c.daemons[token] = newCatchupUser(t, prefix)
+	}
+	for _, identity := range config.DispatchIdentities {
+		prefix, err := listenerwire.CatchupDispatchReplyPrefix(identity)
+		if err != nil {
+			t.Fatalf("a catch-up cluster's Dispatch user: %v", err)
+		}
+		if _, ok := c.dispatches[identity]; ok {
+			t.Fatalf("a catch-up cluster's Dispatch identities name %q twice", identity)
+		}
+		c.dispatches[identity] = newCatchupUser(t, prefix)
 	}
 	for _, sid := range config.SessionIDs {
 		if !native.ValidNativeSessionID(sid) {
@@ -205,6 +228,17 @@ func (c *CatchupCluster) Daemon(t testing.TB, token string) CatchupUser {
 		t.Fatalf("the catch-up cluster has no daemon user for project token %q", token)
 	}
 	return daemon
+}
+
+// Dispatch is the Dispatch user of identity, a machine id in the listener's spelling, whose
+// connections take its reply prefix.
+func (c *CatchupCluster) Dispatch(t testing.TB, identity string) CatchupUser {
+	t.Helper()
+	dispatch, ok := c.dispatches[identity]
+	if !ok {
+		t.Fatalf("the catch-up cluster has no Dispatch user for identity %q", identity)
+	}
+	return dispatch
 }
 
 // Session is the session user of sid for its context ctx: the session's one user, whose
@@ -243,7 +277,7 @@ func (c *CatchupCluster) Connect(t testing.TB, member int, user CatchupUser, opt
 func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig) string {
 	t.Helper()
 	live := native.SessionLivePrefix + ">"
-	var exports, imports, sessionRequests []string
+	var exports, imports, sessionRequests, sessionExports []string
 	for _, export := range listenerwire.CatchupSessionExports {
 		if export.ResponseThresholdSetting != listenerwire.CatchupResponseThresholdSetting {
 			t.Fatalf("the session export %s takes its response threshold from %s, which a catch-up cluster is not given", export.Subject, export.ResponseThresholdSetting)
@@ -255,6 +289,7 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 		exports = append(exports, fmt.Sprintf("{ service: %q, response_threshold: %q }", export.Subject, config.ResponseThreshold.String()))
 		imports = append(imports, fmt.Sprintf("{ service: { account: %q, subject: %q }, to: %q }", CatchupStoreAccount, export.Subject, export.Subject))
 		sessionRequests = append(sessionRequests, under)
+		sessionExports = append(sessionExports, export.Subject)
 	}
 	exports = append(exports, fmt.Sprintf("{ stream: %q }", live))
 	imports = append(imports, fmt.Sprintf("{ stream: { account: %q, subject: %q } }", CatchupStoreAccount, live))
@@ -291,7 +326,7 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 				"$KV." + native.ContextRecordsBucket + ".>",
 			},
 			[]string{jetStreamInboxes, "notifications.>"}),
-		fmt.Sprintf("{ nkey: %q }", c.Operator.Public),
+		fmt.Sprintf("{ nkey: %q, permissions: { publish: { deny: [%s] } } }", c.Operator.Public, quoted(sessionExports)),
 		userEntry(c.Writer.Public,
 			[]string{"notifications.>", topology.CatchupRequestsSubjects, "$KV.>", "$JS.API.>"},
 			[]string{jetStreamInboxes}),
@@ -307,6 +342,14 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 	}
 	for _, user := range config.StoreUsers {
 		store = append(store, userEntry(user.User.Public, user.Publish, user.Subscribe))
+	}
+	for _, identity := range config.DispatchIdentities {
+		endpoint, err := listenerwire.CatchupDispatchUnfollowSubject(identity)
+		if err != nil {
+			t.Fatalf("a catch-up cluster's Dispatch user: %v", err)
+		}
+		dispatch := c.dispatches[identity]
+		store = append(store, userEntry(dispatch.Public, []string{endpoint}, []string{dispatch.InboxPrefix + ".>"}))
 	}
 	var sessions []string
 	for _, sid := range config.SessionIDs {

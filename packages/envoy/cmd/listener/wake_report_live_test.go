@@ -53,7 +53,7 @@ func TestTheListenerPublishesItsWakeReportsAsTheSharedType(t *testing.T) {
 	// with its at in place of %d.
 	texts := map[string]string{
 		listenerwire.WakeKindRoleMessage + " " + sentRole:   `{"kind":"role_message","role":"` + sentRole + `","at":%d}`,
-		listenerwire.WakeKindRoleMessage + " " + sweptRole:  `{"kind":"role_message","role":"` + sweptRole + `","at":%d}`,
+		listenerwire.WakeKindRoleMessage + " " + sweptRole:  `{"kind":"role_message","role":"` + sweptRole + `","at":%d,"kept":true}`,
 		listenerwire.WakeKindAgentMessage + " " + sentAgent: `{"kind":"agent_message","session":"` + sentAgent + `","at":%d}`,
 		listenerwire.WakeKindAgentMessage + " " + delivered: `{"kind":"agent_message","session":"` + delivered + `","at":%d}`,
 		listenerwire.WakeKindFollowedTopic + " " + follower: `{"kind":"followed_topic","session":"` + follower + `","topic":"` + followTopic + `","at":%d}`,
@@ -70,7 +70,7 @@ func TestTheListenerPublishesItsWakeReportsAsTheSharedType(t *testing.T) {
 	rig.deps.wakes = reporter
 	logger := logging.New("test")
 	now := time.Now()
-	reportRoleWake(rig.deps, logger, sentRole)
+	reportRoleWake(rig.deps, logger, sentRole, false)
 	publishSweptRoleWake(reporting, heldToTheGiveUp(t), client, logger, rig.deps.wakesWithoutProject, sweptRole, now)
 	reportAgentWake(rig.deps, logger, sentAgent, "sent-message", legionEntryRead{})
 	deliveredProject := agentWakeProject(reporting, heldToTheGiveUp(t), rig.deps.handoff, delivered, legionEntryRead{})

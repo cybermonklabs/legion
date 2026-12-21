@@ -7,6 +7,7 @@
     "notifications.envoy.context.>",
     "notifications.envoy.authority.repository.>",
     "notifications.envoy.authority.pass",
+    "notifications.envoy.authority.index",
     "notifications.envoy.fanout.owner.>",
     "notifications.envoy.deadletter.>",
     "notifications.envoy.agentinput.cut",
@@ -151,6 +152,11 @@
       "fn": "authorityPassSubject",
       "args": [],
       "want": "notifications.envoy.authority.pass"
+    },
+    {
+      "fn": "authorityIndexSubject",
+      "args": [],
+      "want": "notifications.envoy.authority.index"
     },
     {
       "fn": "agentInputCutSubject",

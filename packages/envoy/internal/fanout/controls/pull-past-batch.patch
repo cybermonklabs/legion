@@ -1,0 +1,19 @@
+Control pull-past-batch of fanout-v-soft-limit: the scan arm's owner pulls a whole Batch each time
+its taken sources are decided, however many decided sources sit above its committed checkpoint, so
+its durable delivers past Batch sources above that checkpoint while a full stream refuses their
+copies.
+It must fail TestAPartitionHoldsAtMostBatchSourcesUnsettled:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPartitionHoldsAtMostBatchSourcesUnsettled$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1070,7 +1070,8 @@ func (p *Partition) uncommitted() int { return len(p.window) }
+ 
+ // room is how many more sources the owner may take: Config.Batch less the sources it holds above
+ // its committed checkpoint and those it has taken and not decided yet.
+-func (p *Partition) room() int { return p.batch() - p.uncommitted() - len(p.incoming) }
++// Control pull-past-batch: the owner takes a whole Batch whatever it holds above its checkpoint.
++func (p *Partition) room() int { return p.batch() }
+ 
+ // decideNext decides the first source the owner has taken and not decided yet, which joins the
+ // window.

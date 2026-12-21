@@ -229,7 +229,7 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 			commit, err := s.unregistered(ctx, conn, h, request.Change, false)
 			return commit, nil, err
 		}
-		landed, err := s.awaitLanding(ctx, conn, h)
+		landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
 		if err != nil {
 			return native.ContextCommitAnswer{}, nil, err
 		}

@@ -1,16 +1,17 @@
-Control checkpoint-before-copies of fanout-v-soft-limit: the scan arm moves its checkpoint past a
-sender notice once its first copy is stored, before every copy of it is.
-It must fail TestTheCheckpointPassesANoticeOnlyAfterBothCopiesAreStored:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheCheckpointPassesANoticeOnlyAfterBothCopiesAreStored$' ./internal/fanout/scan/
+Control checkpoint-before-copies of fanout-v-soft-limit: the scan arm moves its checkpoint to the
+first unsettled source itself, before its copies are stored, so a checkpoint covers a source whose
+copies a full stream refused.
+It must fail TestOnceCapacityReturnsEveryWriteStoresInSourceOrder:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestOnceCapacityReturnsEveryWriteStoresInSourceOrder$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1323,6 +1323,10 @@ func (p *Partition) store(ctx context.Context, o *owed) error {
+@@ -1392,6 +1392,10 @@
  // position it holds: the state before the first source after it that may have changed it, or the
  // core's state where none did.
  func (p *Partition) checkpointState() (uint64, snapshot) {
-+	// Control checkpoint-before-copies: the checkpoint passes a notice once one copy is stored.
-+	if len(p.queue) > 0 && p.queue[0].notice && p.queue[0].stored > 0 {
++	// Control checkpoint-before-copies: the checkpoint covers the first unsettled source.
++	if len(p.queue) > 0 {
 +		return p.queue[0].src.Seq, snapshot{state: p.core.State(), presence: p.presenceAt}
 +	}
  	for _, o := range p.queue {

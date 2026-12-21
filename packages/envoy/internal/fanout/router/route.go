@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -34,7 +33,8 @@ func stateSubject(key string) string { return "$KV." + topology.FanoutStateBucke
 
 // Router is the read-once arm's router at one term: the store's owner of the router slot, its
 // durable, its index of follows and the sources it routed since its last checkpoint. Its steps
-// (CopyStep, CommitStep, Run) run on one goroutine at a time.
+// (CopyStep, CommitStep, Run) run on one goroutine at a time; while Run routes, its lanes send the
+// copy steps beside it, sharing with it only what mu guards.
 type Router struct {
 	cfg   Config
 	log   *slog.Logger
@@ -53,32 +53,46 @@ type Router struct {
 	reconnects          uint64
 	violation           error
 
-	// running ends the router's intervals and its writer's readings; halted is closed once they have
-	// ended.
+	// running ends the router's intervals; halted is closed once they have ended.
 	running  context.Context
 	halt     context.CancelFunc
 	halted   chan struct{}
 	haltOnce sync.Once
 
-	// heads is the head-record adapter, reading envoy_context_records through client, and
-	// contexts each context's state as the router's index holds it, by the rule in force.
-	heads    *store.HeadRecords
-	contexts map[protocol.ContextKey]protocol.ContextState
+	// heads is the head-record adapter, reading envoy_context_records through client, of the epoch
+	// readAfterHold read last, and contexts each context's state as the router's index holds it, by
+	// the rule in force.
+	heads       *store.HeadRecords
+	contexts    map[protocol.ContextKey]protocol.ContextState
+	viewChanges []routingChange
 
 	// incoming are the sources taken from deliveries, or read from the stream where a delivery
 	// skipped them, in stream order, that the router has not routed yet; seen is the last sequence
-	// among them or routed.
+	// among them or routed, or that a read of skipped sources decided.
 	incoming []protocol.Source
 	seen     uint64
+	// behind are the delivered sources past the next one the router has not taken whose skipped
+	// sources a read has not decided yet, in stream order, and readAt when the router reads them
+	// again (takeBehind).
+	behind []protocol.Source
+	readAt time.Time
 	// deliveries are the durable's deliveries since the last CommitStep, each held by the router's
 	// owner there until a committed checkpoint covers it.
 	deliveries []delivery
 	// window are the sources routed since the last checkpoint that concern a partition, in stream
-	// order; last is the last source routed to each partition in this term; copied is the last
-	// source CopyStep routed, a source no partition concerns among them.
+	// order, confirmed or not; last is the last source routed to each partition in this term;
+	// copied is the last source at and below which every source routed, a source no partition
+	// concerns among them, is confirmed by each owner it concerns. The lanes read window under mu,
+	// and the router's goroutine changes it under mu while they run.
 	window []routedSource
 	last   map[uint32]uint64
 	copied uint64
+	// mu guards window while lanes run, and pending and the lanes' copy steps. lanes are Run's lanes
+	// while it runs, nil otherwise, and pending the sources Run routed that some owner they concern
+	// has not confirmed yet, in stream order, each with how many have not (advance).
+	mu      sync.Mutex
+	lanes   *lanes
+	pending []pendingSource
 	// committed is the router's last committed checkpoint, and once whether this term has
 	// committed one.
 	committed uint64
@@ -101,16 +115,23 @@ type routedSource struct {
 }
 
 // ActivateRouter acquires the router slot of cfg on conn, a connection as fan-out's storage user,
-// and returns the router ready for its first source. It makes its writer of ENVOY_NOTIFICATIONS,
-// through which its copy fence is admitted, and takes its first reading; acquires the slot in
-// every step (store.Acquire) and keeps the slot's intervals from then on, its liveness among them;
-// reads both streams' identities, its checkpoint, witnessed by an unchanged rewrite, and the
-// follows of every context the owners committed, up to that witness (recoverRouter); opens its
-// durable; and commits its first checkpoint, the one it recovered, so its later batches accept it.
+// and returns the router ready for its first source. It acquires the slot in every step
+// (store.Acquire) and keeps the slot's intervals from then on, its liveness among them; reads both
+// streams' identities, its checkpoint, witnessed by an unchanged rewrite, and the follows of every
+// context the owners committed, up to that witness (recoverRouter); opens its durable; and commits
+// its first checkpoint, the one it recovered, so its later batches accept it.
 func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, error) {
+	return activateRouter(ctx, conn, cfg, false)
+}
+
+// activateRouter is ActivateRouter; ifFree, it acquires the slot with store.AcquireIfFree, whose
+// first step checks the slot's liveness key again with its first reads, as the arm's acquisition
+// does.
+func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree bool) (*Router, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
+	cfg = cfg.withClockSkew()
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return nil, fmt.Errorf("router: open JetStream: %w", err)
@@ -121,7 +142,6 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 		running: running, halt: halt, halted: make(chan struct{}),
 		contexts: map[protocol.ContextKey]protocol.ContextState{}, last: map[uint32]uint64{},
 	}
-	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client}, cfg.ContextEpoch)
 	var runs sync.WaitGroup
 	go func() {
 		<-running.Done()
@@ -134,25 +154,14 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 			r.Close()
 		}
 	}()
-	writer, err := softlimit.New(bus.Stream, cfg.Notifications, func(ctx context.Context) (uint64, error) {
-		status, err := r.client.StreamStatus(ctx, bus.Stream, "")
-		return status.Bytes, err
-	})
-	if err != nil {
-		return nil, err
+	acquire := store.Acquire
+	if ifFree {
+		acquire = store.AcquireIfFree
 	}
-	if err := writer.Read(ctx); err != nil {
-		r.log.Warn("the router's first reading of its stream failed", "stream", bus.Stream, "error", err)
-	}
-	runs.Add(1)
-	go func() {
-		defer runs.Done()
-		_ = writer.Run(running)
-	}()
-	owner, err := store.Acquire(ctx, conn, store.Config{
+	owner, err := acquire(ctx, conn, store.Config{
 		Partition: store.RouterSlot, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, Notifications: writer,
+		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew,
 	})
 	if err != nil {
 		return nil, err
@@ -192,8 +201,10 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 // readAfterHold reads what a writer hold may have changed. It stops the router, which routes
 // nothing more, where a restore of envoy_fanout took the router's owner key back
 // (store.Owner.HoldsOwnerKey); it refreshes the source identity and recovery chain, since positions
-// above a restored tail name lost sources, not the new sources that reuse their sequences; and it
-// takes the router back to a checkpoint a restore of envoy_fanout put back (rewind).
+// above a restored tail name lost sources, not the new sources that reuse their sequences; it reads
+// the epoch of the bucket's source again (store.ReadContextEpoch), since a restore may have attached
+// the next epoch's consumer; and it takes the router back to a checkpoint a restore of envoy_fanout
+// put back (rewind).
 func (r *Router) readAfterHold(ctx context.Context) error {
 	reconnects, violation := r.conn.Stats().Reconnects, r.conn.LastError()
 	if !errors.Is(violation, nats.ErrPermissionViolation) {
@@ -204,6 +215,13 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 	}
 	if r.identity != "" {
 		if err := r.owner.HoldsOwnerKey(ctx); err != nil {
+			return err
+		}
+	}
+	if r.lanes != nil {
+		// What follows maps or takes back what the router routed: it waits for every copy step in
+		// flight, as it waits between two sources outside Run.
+		if err := r.lanes.drain(ctx); err != nil {
 			return err
 		}
 	}
@@ -219,6 +237,11 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	epoch, err := store.ReadContextEpoch(ctx, r.client)
+	if err != nil {
+		return err
+	}
+	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log}, epoch)
 	if r.identity != "" && chain.Identity != r.identity {
 		mapPosition := func(seq uint64) uint64 {
 			mapped, _ := chain.Map(r.identity, seq)
@@ -228,14 +251,21 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 		r.incoming = slices.DeleteFunc(r.incoming, func(src protocol.Source) bool {
 			return mapPosition(src.Seq) != src.Seq
 		})
+		r.behind = slices.DeleteFunc(r.behind, func(src protocol.Source) bool {
+			return mapPosition(src.Seq) != src.Seq
+		})
 		for i := range r.incoming {
 			r.incoming[i].StreamID = chain.Identity
+		}
+		for i := range r.behind {
+			r.behind[i].StreamID = chain.Identity
 		}
 		r.seen = r.copied
 		if n := len(r.incoming); n > 0 {
 			r.seen = r.incoming[n-1].Seq
 		}
 		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return mapPosition(w.seq) != w.seq })
+		r.viewChanges = slices.DeleteFunc(r.viewChanges, func(change routingChange) bool { return mapPosition(change.seq) != change.seq })
 		for p, seq := range r.last {
 			r.last[p] = mapPosition(seq)
 		}
@@ -255,23 +285,33 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 
 // rewind takes the router back to its checkpoint where a restore of envoy_fanout put back one
 // below the last it committed, under the stream identity it routes: each owner's checkpoint went
-// back with it, so the router routes again every source after it, one CopyStep each and in stream
-// order, read from the stream, since its durable acknowledged them and delivers none of them again.
-// It reads the checkpoint witnessed by an unchanged rewrite (store.Owner.WitnessCheckpoint), as at
-// its takeover: a deposed leader's older checkpoint, or none, would take it back too far or not at
-// all. Before its first commit there is nothing to take back.
+// back with it, so the router routes again every source after it, in stream order, read from the
+// stream, since its durable acknowledged them and delivers none of them again
+// (store.Owner.ReadSkipped): where that read does not decide each of them, the router routes none
+// of them yet, and the caller takes the whole step again. It reads the checkpoint witnessed by an
+// unchanged rewrite (store.Owner.WitnessCheckpoint), as at its takeover: a deposed leader's older
+// checkpoint, or none, would take it back too far or not at all. Before its first commit there is
+// nothing to take back.
 func (r *Router) rewind(ctx context.Context) error {
 	if r.committed == 0 {
 		return nil
 	}
-	checkpoint, _, err := r.owner.WitnessCheckpoint(ctx)
+	checkpoint, witness, err := r.owner.WitnessCheckpoint(ctx)
 	if err != nil || checkpoint.SourceStreamID != r.identity || checkpoint.SourceSeq >= r.committed {
 		return err
 	}
 	if err := r.owner.Rewind(*checkpoint); err != nil {
 		return err
 	}
-	again, err := r.owner.ReadSkipped(ctx, ">", checkpoint.SourceSeq, r.copied+1)
+	view, err := store.ReadState(ctx, r.client, r.log, witness, store.RoutingPrefix)
+	if err != nil {
+		return err
+	}
+	if err := r.restoreView(ctx, view); err != nil {
+		return err
+	}
+	r.viewChanges = nil
+	again, _, err := r.owner.ReadSkipped(ctx, ">", checkpoint.SourceSeq, r.copied+1)
 	if err != nil {
 		return err
 	}
@@ -287,15 +327,14 @@ func (r *Router) rewind(ctx context.Context) error {
 	return nil
 }
 
-// recoverRouter reads, at its takeover, the router's checkpoint at envoy_fanout's leader, witnessed
-// by an unchanged rewrite (store.Owner.WitnessCheckpoint), and the follows of every context the
-// owners committed, up to that witness (readFollows). It takes the checkpoint's source sequence as
-// its own, or 0 where the checkpoint names another identity of ENVOY_NOTIFICATIONS than the
-// stream's now, whose sequences a restore made another stream's. A read the rewrite cannot witness,
-// or a follows read that answers no message below the witness, decides nothing
-// (store.ErrUndecided), and the caller reads again.
+// recoverRouter recovers only the router's private checkpointed view. Where its checkpoint lies
+// below the sequence before ENVOY_NOTIFICATIONS' first, read at the stream's leader, every source
+// between them left the stream before any router routed it, and the router routes on from that
+// sequence: each route of its term names it as the last source routed to a partition until a
+// source is (Route.After), and the window holds it as a source of every partition, so the router's
+// checkpoint passes it only once each owner's has (CommitStep).
 func (r *Router) recoverRouter(ctx context.Context) error {
-	checkpoint, witness, err := r.owner.WitnessCheckpoint(ctx)
+	checkpoint, _, err := r.owner.TakeoverCheckpoint()
 	if err != nil {
 		return err
 	}
@@ -306,24 +345,31 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 		r.committed = 0
 	}
 	r.seen, r.copied = r.committed, r.committed
-	return r.readFollows(ctx, witness)
+	r.window, r.last = nil, map[uint32]uint64{}
+	status, err := r.cfg.ClockSkew.Read(ctx, r.client, bus.Stream, "")
+	if err != nil {
+		return fmt.Errorf("router: read %s's first sequence: %w", bus.Stream, err)
+	}
+	if floor := max(status.FirstSequence, 1) - 1; r.committed < floor {
+		r.log.Warn("the router's checkpoint lies below its stream's first source; it routes on from the sequence before that source",
+			"checkpoint", r.committed, "first", status.FirstSequence)
+		r.seen, r.copied = floor, floor
+		all := make([]uint32, r.cfg.Partitions)
+		for p := range all {
+			all[p] = uint32(p)
+			r.last[uint32(p)] = floor
+		}
+		r.window = []routedSource{{seq: floor, partitions: all}}
+	}
+	states, err := r.owner.RecoveredState()
+	if err != nil {
+		return err
+	}
+	return r.restoreView(ctx, states)
 }
 
-// readFollows fills the index of contexts from the context states of envoy_fanout, read at the
-// stream's leader up to witness, the router checkpoint's witness rewrite (store.ReadState), as the
-// owners committed them, each with its scope and its topics' texts read from envoy_context_records
-// (store.HeadRecords.Resume). An owner commits a context's state with a checkpoint at or past its
-// head, and the router's checkpoint passes no head before that owner's does, so every state an
-// owner committed for a head at or below the router's checkpoint lies below the router's last
-// checkpoint message, and so below its witness; the index also holds a head above it that an owner
-// applied already, which only names a partition the router routes again to an owner past the
-// source anyway.
-func (r *Router) readFollows(ctx context.Context, witness uint64) error {
-	const prefix = "context."
-	states, err := store.ReadState(ctx, r.client, witness, prefix)
-	if err != nil {
-		return fmt.Errorf("router: read the context states: %w", err)
-	}
+func (r *Router) restoreView(ctx context.Context, states map[string][]byte) error {
+	const prefix = store.RoutingPrefix
 	clear(r.contexts)
 	for _, name := range slices.Sorted(maps.Keys(states)) {
 		sid, ctxID, ok := strings.Cut(strings.TrimPrefix(name, prefix), ".")
@@ -367,9 +413,9 @@ func (r *Router) Counts() Counts {
 
 // CopyStep is the first of a source's two steps. It takes the router's next source (receive) and
 // routes it to the owner of each partition it concerns, which takes it after every source routed
-// to it before, decides it, stores every copy and marker its admission allows and confirms; it
-// returns once each has. Neither any checkpoint nor any acknowledgement moves: CommitStep moves
-// them. It returns once it has routed one source, or once ctx ends.
+// to it before, decides it, stores every copy and marker the stream accepts and confirms; it
+// returns once each has (routeAndWait). Neither any checkpoint nor any acknowledgement moves:
+// CommitStep moves them. It returns once it has routed one source, or once ctx ends.
 func (r *Router) CopyStep(ctx context.Context) error {
 	for {
 		if err := r.stopped(ctx); err != nil {
@@ -384,7 +430,13 @@ func (r *Router) CopyStep(ctx context.Context) error {
 		if len(r.incoming) > 0 {
 			src := r.incoming[0]
 			r.incoming = r.incoming[1:]
-			return r.route(ctx, src)
+			if err := r.routeAndWait(ctx, src); err != nil {
+				if stop := r.stopped(ctx); stop != nil {
+					return stop
+				}
+				return err
+			}
+			return nil
 		}
 		if err := r.receive(ctx, 1, r.cfg.checkpointEvery()); err != nil {
 			return err
@@ -393,16 +445,18 @@ func (r *Router) CopyStep(ctx context.Context) error {
 }
 
 // CommitStep is the second of a source's two steps. It asks the owner of each partition a routed
-// source concerns for a checkpoint through the last source routed, and waits for each: an owner
-// answers once its copies and a checkpoint that passes every source routed to it are durable, or,
-// where a source waits unsettled at a soft limit, with the checkpoint before it. An owner no source
-// since the router's last checkpoint concerns is asked once, and not again where it does not
-// answer within the route bound, so its checkpoint keeps beside the router's, which does not wait
-// on its answer. The router then commits its own checkpoint through the last source below the
-// first one an owner has not checkpointed, a source no partition concerns included, and holds each
-// delivery since the last CommitStep, acknowledging each the committed checkpoint covers
-// (store.Owner.Hold), and the rest at the commit that covers them. A step with nothing routed since
-// the last commits nothing, and still holds the deliveries.
+// source concerns for a checkpoint through copied, the last source below the first one some owner
+// it concerns has not confirmed, naming the last source the owner confirmed, and waits for each:
+// an owner answers once its copies and a checkpoint that passes every source it confirmed are
+// durable, or, where a source waits unsettled because a full stream refuses its copies, with the
+// checkpoint before it. An owner no source since the router's last checkpoint through copied
+// concerns is asked once, and not again where it does not answer within the route bound, so its
+// checkpoint keeps beside the router's, which does not wait on its answer. The router then commits
+// its own checkpoint through the last source below the first one an owner has not checkpointed, a
+// source no partition concerns included, and holds each delivery since the last CommitStep,
+// acknowledging each the committed checkpoint covers (store.Owner.Hold), and the rest at the
+// commit that covers them. A step with nothing routed since the last commits nothing, and still
+// holds the deliveries. Copy steps Run's lanes have in flight go on meanwhile.
 func (r *Router) CommitStep(ctx context.Context) error {
 	if err := r.stopped(ctx); err != nil {
 		return err
@@ -410,10 +464,20 @@ func (r *Router) CommitStep(ctx context.Context) error {
 	if err := r.readAfterHold(ctx); err != nil {
 		return err
 	}
+	after := make([]uint64, r.cfg.Partitions)
+	r.mu.Lock()
+	r.advance()
+	for p := range after {
+		after[p] = r.confirmedLast(uint32(p))
+	}
+	r.mu.Unlock()
 	through := r.copied
 	if !r.once || through != r.committed || len(r.window) > 0 {
 		need := map[uint32]uint64{}
 		for _, w := range r.window {
+			if w.seq > through {
+				break
+			}
 			for _, p := range w.partitions {
 				need[p] = w.seq
 			}
@@ -426,10 +490,10 @@ func (r *Router) CommitStep(ctx context.Context) error {
 		target := through
 		err := r.each(ctx, all, func(ctx context.Context, p uint32) error {
 			if need[p] == 0 {
-				r.commitOnce(ctx, p, target)
+				r.commitOnce(ctx, p, target, after[p])
 				return nil
 			}
-			c, err := r.commitTo(ctx, p, target)
+			c, err := r.commitTo(ctx, p, target, after[p])
 			checkpoints[p] = c
 			return err
 		})
@@ -447,7 +511,9 @@ func (r *Router) CommitStep(ctx context.Context) error {
 				return err
 			}
 		}
+		r.mu.Lock()
 		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return w.seq <= through })
+		r.mu.Unlock()
 	}
 	for len(r.deliveries) > 0 {
 		d := r.deliveries[0]
@@ -466,7 +532,7 @@ func (r *Router) CommitStep(ctx context.Context) error {
 // (store.Owner.Advance, store.Owner.Checkpoint), which acknowledges each held delivery it covers.
 func (r *Router) commit(ctx context.Context, through uint64) error {
 	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.identity, SourceSeq: through, MailboxStreamID: r.mailboxes}
-	if err := r.owner.Advance(ctx, checkpoint, nil); err != nil {
+	if err := r.commitView(ctx, through, checkpoint); err != nil {
 		return err
 	}
 	if err := r.owner.Checkpoint(ctx); err != nil {
@@ -486,14 +552,21 @@ func (r *Router) firstAbove(partition uint32, seq uint64) uint64 {
 	return r.copied + 1
 }
 
-// Run takes the router's two steps until ctx ends or its slot's owner stops, and answers why:
-// CopyStep for each source its last pull delivered, and CommitStep once each checkpoint interval.
-// A pull waits at most until the next checkpoint is due.
+// Run takes the router's steps until ctx ends or its slot's owner stops, and answers why: it routes
+// each source its last pull delivered on its lanes (route) while each lane has room, and takes
+// CommitStep once each checkpoint interval, whatever copy steps the lanes have in flight. A pull
+// waits at most until the next checkpoint is due; with sources taken and a lane with no room, the
+// router waits as long for a confirmation instead.
 func (r *Router) Run(ctx context.Context) error {
+	lanes := r.startLanes(ctx)
+	defer lanes.stop()
 	every := r.cfg.checkpointEvery()
 	commitAt := r.clock.Now().Add(every)
 	for {
 		if err := r.stopped(ctx); err != nil {
+			return err
+		}
+		if err := lanes.failed(); err != nil {
 			return err
 		}
 		if err := r.readAfterHold(ctx); err != nil {
@@ -502,12 +575,18 @@ func (r *Router) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		if len(r.incoming) == 0 {
-			if err := r.receive(ctx, r.cfg.batch(), max(commitAt.Sub(r.clock.Now()), 10*time.Millisecond)); err != nil {
+		wait := max(commitAt.Sub(r.clock.Now()), 10*time.Millisecond)
+		switch {
+		case len(r.incoming) == 0:
+			if err := r.receive(ctx, r.cfg.batch(), wait); err != nil {
+				return err
+			}
+		case !lanes.room():
+			if err := lanes.await(ctx, wait); err != nil {
 				return err
 			}
 		}
-		for len(r.incoming) > 0 && r.clock.Now().Before(commitAt) {
+		for len(r.incoming) > 0 && r.clock.Now().Before(commitAt) && lanes.room() {
 			src := r.incoming[0]
 			r.incoming = r.incoming[1:]
 			if err := r.route(ctx, src); err != nil {
@@ -526,12 +605,12 @@ func (r *Router) Run(ctx context.Context) error {
 	}
 }
 
-// Drain ends the router's term in order: it stops its intervals and its writer's readings, hands
-// back every delivery it has not acknowledged (release, store.Owner.Release), so the next router
-// receives each at once, and takes its liveness key out where it still names this term, so another
-// replica takes the router over at once. It commits nothing more: the owners a commit step asks may
-// be draining beside it, and the next router routes again each source routed since this one's last
-// checkpoint, which every owner past it answers at once.
+// Drain ends the router's term in order: it stops its intervals, hands back every delivery it has
+// not acknowledged (release, store.Owner.Release), so the next router receives each at once, and
+// takes its liveness key out where it still names this term, so another replica takes the router
+// over at once. It commits nothing more: the owners a commit step asks may be draining beside it,
+// and the next router routes again each source routed since this one's last checkpoint, which
+// every owner past it answers at once.
 func (r *Router) Drain(ctx context.Context) error {
 	r.Close()
 	<-r.halted
@@ -553,14 +632,14 @@ func (r *Router) Drain(ctx context.Context) error {
 	if err != nil || value.Holder != r.cfg.Holder || value.Term != r.owner.Term() {
 		return nil
 	}
-	if err := liveness.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyExists) {
+	if err := liveness.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("router: take its liveness out: %w", err)
 	}
 	return nil
 }
 
-// Close stops the router's intervals and its writer's readings. The router then renews nothing,
-// and its liveness key ages out.
+// Close stops the router's intervals. The router then renews nothing, and its liveness key ages
+// out.
 func (r *Router) Close() {
 	r.haltOnce.Do(r.halt)
 }
@@ -578,6 +657,16 @@ func (r *Router) stopped(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// ended is the slot owner's stop, or ctx's error once ctx ended, as stopped answers it, but it
+// hands back no delivery: the goroutines that send copy and commit steps (each, lanes) read it
+// beside the router's own, which alone holds the deliveries.
+func (r *Router) ended(ctx context.Context) error {
+	if err := r.owner.Err(); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 // release hands back each delivery since the last CommitStep, with no acknowledgement
 // (store.Delivery.Nak), so the next router receives it at once rather than after the durable's
 // acknowledgement wait.
@@ -590,13 +679,22 @@ func (r *Router) release() {
 	r.deliveries = nil
 }
 
-// receive pulls up to batch deliveries of the router's durable, waiting at most wait for the first
-// and taking the rest it has ready at once. Every delivery is kept for the next CommitStep to hold.
-// A delivery of a source the router has taken already is a delivery again, and adds nothing else;
-// a delivery past the next source it has not taken comes after sources a former router's
-// deliveries hold, which it reads from the stream directly (store.Owner.ReadSkipped) and takes
-// before it. A pull that ends with no delivery is no error.
+// receive takes the router's next sources. Where sources wait behind a gap whose read decided
+// nothing, it pulls nothing: it waits until readAt, at most wait, and then reads the gap again
+// (takeBehind). Otherwise it pulls up to batch deliveries of the router's durable, waiting at most
+// wait for the first and taking the rest it has ready at once, and takes each (take); a pull whose
+// delivery leaves sources behind a gap takes no more. A pull that ends with no delivery is no
+// error.
 func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) error {
+	if len(r.behind) > 0 {
+		if err := r.clock.Sleep(ctx, min(r.readAt.Sub(r.clock.Now()), wait)); err != nil {
+			return err
+		}
+		if r.clock.Now().Before(r.readAt) {
+			return nil
+		}
+		return r.takeBehind(ctx)
+	}
 	first, err := r.durable.Next(jetstream.FetchMaxWait(wait))
 	switch {
 	case errors.Is(err, nats.ErrTimeout) || errors.Is(err, jetstream.ErrNoMessages):
@@ -608,8 +706,7 @@ func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) err
 		r.log.Warn("a pull of the router's durable failed; it pulls again", "error", err)
 		return r.clock.Sleep(ctx, r.cfg.retryEvery())
 	}
-	taking, err := r.take(ctx, first, true)
-	if err != nil || batch <= 1 {
+	if err := r.take(ctx, first); err != nil || batch <= 1 || len(r.behind) > 0 {
 		return err
 	}
 	rest, err := r.durable.FetchNoWait(batch - 1)
@@ -621,7 +718,7 @@ func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) err
 		return nil
 	}
 	for msg := range rest.Messages() {
-		if taking, err = r.take(ctx, msg, taking); err != nil {
+		if err := r.take(ctx, msg); err != nil {
 			return err
 		}
 	}
@@ -634,37 +731,62 @@ func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) err
 	return nil
 }
 
-// take keeps msg, a delivery of the router's durable, for the next CommitStep to hold, and, while
-// taking, takes its source and any a former router's deliveries hold before it. It answers whether
-// it still takes sources: a read of skipped sources that fails takes none of this pull's later
-// ones, which a later delivery's read takes again.
-func (r *Router) take(ctx context.Context, msg jetstream.Msg, taking bool) (bool, error) {
+// take keeps msg, a delivery of the router's durable, for the next CommitStep to hold, and takes
+// its source after those a former router's deliveries hold before it (takeBehind). A delivery of a
+// source the router has taken already, or keeps behind a gap, is a delivery again, and adds
+// nothing else.
+func (r *Router) take(ctx context.Context, msg jetstream.Msg) error {
 	meta, err := msg.Metadata()
 	if err != nil {
 		r.log.Warn("a delivery of the router's durable carried no metadata", "subject", msg.Subject(), "error", err)
-		return taking, nil
+		return nil
 	}
 	seq := meta.Sequence.Stream
 	r.deliveries = append(r.deliveries, delivery{seq: seq, delivery: store.Delivery{Ack: msg.Ack, Nak: msg.Nak}})
-	if !taking || seq <= r.seen {
-		return taking, nil
+	if n := len(r.behind); seq <= r.seen || n > 0 && seq <= r.behind[n-1].Seq {
+		return nil
 	}
-	if seq > r.seen+1 {
-		skipped, err := r.owner.ReadSkipped(ctx, ">", r.seen, seq)
-		if err != nil {
-			if stop := r.stopped(ctx); stop != nil {
-				return false, stop
+	if len(r.behind) == 0 && seq == r.seen+1 {
+		r.incoming = append(r.incoming, r.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+		r.seen = seq
+		return nil
+	}
+	r.behind = append(r.behind, r.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+	if len(r.behind) > 1 {
+		return nil
+	}
+	return r.takeBehind(ctx)
+}
+
+// takeBehind takes each source behind, in order, each after the sources it skipped past the last
+// sequence the router took, which it reads from the stream directly (store.Owner.ReadSkipped). A
+// read that decides nothing, or fails, takes the sources it read before the first sequence it could
+// not decide, and leaves that source and those after it behind, to be read again a retry interval
+// later (receive): the router takes no later source meanwhile.
+func (r *Router) takeBehind(ctx context.Context) error {
+	for len(r.behind) > 0 {
+		src := r.behind[0]
+		if src.Seq > r.seen+1 {
+			skipped, through, err := r.owner.ReadSkipped(ctx, ">", r.seen, src.Seq)
+			for _, raw := range skipped {
+				r.incoming = append(r.incoming, r.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
 			}
-			r.log.Warn("the router could not read the sources a delivery skipped; it reads them at a later delivery", "after", r.seen, "before", seq, "error", err)
-			return false, nil
+			r.seen = through
+			if err != nil {
+				if stop := r.stopped(ctx); stop != nil {
+					return stop
+				}
+				r.log.Warn("the router could not read the sources a delivery skipped; it reads them again a retry interval later", "after", r.seen, "before", src.Seq, "error", err)
+				r.readAt = r.clock.Now().Add(r.cfg.retryEvery())
+				return nil
+			}
 		}
-		for _, raw := range skipped {
-			r.incoming = append(r.incoming, r.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
-		}
+		r.incoming = append(r.incoming, src)
+		r.seen = src.Seq
+		r.behind = r.behind[1:]
 	}
-	r.incoming = append(r.incoming, r.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
-	r.seen = seq
-	return true, nil
+	r.behind = nil
+	return nil
 }
 
 // sourceOf is a stored message of ENVOY_NOTIFICATIONS as the router takes it.
@@ -672,9 +794,28 @@ func (r *Router) sourceOf(seq uint64, subject string, storedAt time.Time, header
 	return protocol.Source{StreamID: r.identity, Seq: seq, Subject: subject, StoredAt: storedAt, Header: header, Data: data}
 }
 
-// route routes src to the owner of each partition it concerns (concerns), in parallel, and
-// returns once each has confirmed its copy step.
+// route puts src's copy step on the lane of each partition it concerns (concerns), after every
+// source routed to it before, and returns: the lanes send them (lanes), and advance moves copied
+// past src once each owner has confirmed its own.
 func (r *Router) route(ctx context.Context, src protocol.Source) error {
+	partitions, err := r.concerns(ctx, src)
+	if err != nil {
+		return err
+	}
+	r.stored.Add(1)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pending = append(r.pending, pendingSource{seq: src.Seq, left: len(partitions)})
+	for _, p := range partitions {
+		r.lanes.add(p, copyStep{seq: src.Seq, after: r.last[p]})
+	}
+	r.routed(src.Seq, partitions)
+	return nil
+}
+
+// routeAndWait routes src to the owner of each partition it concerns (concerns), to each at once,
+// and returns once each has confirmed its copy step.
+func (r *Router) routeAndWait(ctx context.Context, src protocol.Source) error {
 	partitions, err := r.concerns(ctx, src)
 	if err != nil {
 		return err
@@ -686,14 +827,20 @@ func (r *Router) route(ctx context.Context, src protocol.Source) error {
 	if err != nil {
 		return err
 	}
-	for _, p := range partitions {
-		r.last[p] = src.Seq
-	}
-	if len(partitions) > 0 {
-		r.window = append(r.window, routedSource{seq: src.Seq, partitions: partitions})
-	}
+	r.routed(src.Seq, partitions)
 	r.copied = src.Seq
 	return nil
+}
+
+// routed takes seq as the last source routed to each of partitions, the partitions it concerns,
+// and keeps it in the window where it concerns any.
+func (r *Router) routed(seq uint64, partitions []uint32) {
+	for _, p := range partitions {
+		r.last[p] = seq
+	}
+	if len(partitions) > 0 {
+		r.window = append(r.window, routedSource{seq: seq, partitions: partitions})
+	}
 }
 
 // concerns are the partitions src concerns, in ascending order: a context head's session's,
@@ -766,6 +913,13 @@ func (r *Router) follow(ctx context.Context, src protocol.Source, cls protocol.C
 		}
 		if st, applied := protocol.ApplyHead(before, known, *rec, src.Seq); known || applied {
 			r.contexts[key] = st
+			if value, ok := store.ContextStateValue(st, time.Time{}); ok {
+				encoded, err := listenerwire.EncodeFanout(value)
+				if err != nil {
+					return err
+				}
+				r.viewChanges = append(r.viewChanges, routingChange{seq: src.Seq, key: store.RoutingPrefix + key.Session + "." + key.Context, value: encoded})
+			}
 		}
 		return nil
 	}
@@ -806,7 +960,7 @@ func (r *Router) copyTo(ctx context.Context, partition uint32, seq, after uint64
 	for {
 		answer, err := r.ask(ctx, partition, Route{Step: StepCopy, Term: r.owner.Term(), StreamID: r.identity, Seq: seq, After: after})
 		if err != nil {
-			if stop := r.stopped(ctx); stop != nil {
+			if stop := r.ended(ctx); stop != nil {
 				return stop
 			}
 			continue
@@ -829,14 +983,15 @@ func (r *Router) copyTo(ctx context.Context, partition uint32, seq, after uint64
 	}
 }
 
-// commitTo asks partition's owner for a checkpoint through through, naming the last source routed
-// to it, until it answers with the checkpoint it committed; an owner behind that source is routed
-// again each source since the router's last checkpoint that concerns its partition first.
-func (r *Router) commitTo(ctx context.Context, partition uint32, through uint64) (uint64, error) {
+// commitTo asks partition's owner for a checkpoint through through, naming after, the last source
+// the owner confirmed, until it answers with the checkpoint it committed; an owner behind after is
+// routed again each source since the router's last checkpoint through after that concerns its
+// partition first.
+func (r *Router) commitTo(ctx context.Context, partition uint32, through, after uint64) (uint64, error) {
 	for {
-		answer, err := r.ask(ctx, partition, Route{Step: StepCommit, Term: r.owner.Term(), StreamID: r.identity, Seq: through, After: r.last[partition]})
+		answer, err := r.ask(ctx, partition, Route{Step: StepCommit, Term: r.owner.Term(), StreamID: r.identity, Seq: through, After: after})
 		if err != nil {
-			if stop := r.stopped(ctx); stop != nil {
+			if stop := r.ended(ctx); stop != nil {
 				return 0, stop
 			}
 			continue
@@ -845,7 +1000,7 @@ func (r *Router) commitTo(ctx context.Context, partition uint32, through uint64)
 		case StatusCommitted:
 			return answer.Seq, nil
 		case StatusBehind:
-			if err := r.reroute(ctx, partition, answer.Seq, through+1); err != nil {
+			if err := r.reroute(ctx, partition, answer.Seq, after+1); err != nil {
 				return 0, err
 			}
 		case StatusRefused:
@@ -859,10 +1014,11 @@ func (r *Router) commitTo(ctx context.Context, partition uint32, through uint64)
 	}
 }
 
-// commitOnce asks partition's owner once for a checkpoint through through, where no source since
-// the router's last checkpoint concerns the partition, and waits for no answer it does not get.
-func (r *Router) commitOnce(ctx context.Context, partition uint32, through uint64) {
-	if _, err := r.ask(ctx, partition, Route{Step: StepCommit, Term: r.owner.Term(), StreamID: r.identity, Seq: through, After: r.last[partition]}); err != nil && ctx.Err() == nil {
+// commitOnce asks partition's owner once for a checkpoint through through, naming after, the last
+// source the owner confirmed, where no source since the router's last checkpoint through through
+// concerns the partition, and waits for no answer it does not get.
+func (r *Router) commitOnce(ctx context.Context, partition uint32, through, after uint64) {
+	if _, err := r.ask(ctx, partition, Route{Step: StepCommit, Term: r.owner.Term(), StreamID: r.identity, Seq: through, After: after}); err != nil && ctx.Err() == nil {
 		r.log.Debug("an owner no routed source concerned did not answer a commit step", "partition", partition, "error", err)
 	}
 }
@@ -871,15 +1027,20 @@ func (r *Router) commitOnce(ctx context.Context, partition uint32, through uint6
 // the window above from and below before that concerns the partition, in order, each naming the
 // one before it.
 func (r *Router) reroute(ctx context.Context, partition uint32, from, before uint64) error {
-	prev := from
+	var again []uint64
+	r.mu.Lock()
 	for _, w := range r.window {
-		if w.seq <= from || w.seq >= before || !slices.Contains(w.partitions, partition) {
-			continue
+		if w.seq > from && w.seq < before && slices.Contains(w.partitions, partition) {
+			again = append(again, w.seq)
 		}
-		if err := r.copyTo(ctx, partition, w.seq, prev); err != nil {
+	}
+	r.mu.Unlock()
+	prev := from
+	for _, seq := range again {
+		if err := r.copyTo(ctx, partition, seq, prev); err != nil {
 			return err
 		}
-		prev = w.seq
+		prev = seq
 	}
 	if prev == from {
 		// Nothing of the window was routed again: wait a turn before the route that found the owner

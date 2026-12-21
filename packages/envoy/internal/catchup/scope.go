@@ -67,16 +67,17 @@ type passRead struct {
 // belongs to passes to the predicate (contextScope.permits): the visibility that the newest pass
 // record's line names for the project, Dispatch's read of it, whatever that pass's Cipher read of
 // the project gave, when the record was stored at most visibilityFreshness, or a test's window,
-// before the newest message ENVOY_NOTIFICATIONS holds, both read at the stream's leader. In every
-// other case it is unknown: a copy of no project, no pass record, one that names no line for the
-// project, a line that names no visibility, as where fan-out's read of the project's record failed,
-// and one stored longer before the newest message. Only the newest pass record decides: an older
-// one never stands in for it. A read that fails is the request's error.
-func (s *Service) originVisibility(ctx context.Context, v *visibilities, originProject string) (native.ProjectVisibility, error) {
+// before the newest message ENVOY_NOTIFICATIONS holds, both read at the stream's leader on conn. In
+// every other case it is unknown: a copy of no project, no pass record, one that names no line for
+// the project, a line that names no visibility, as where fan-out's read of the project's record
+// failed, and one stored longer before the newest message. Only the newest pass record decides, as
+// the catch-up spec's R1 rules: an older one never stands in for it. A read that fails is the
+// request's error.
+func (s *Service) originVisibility(ctx context.Context, conn *bus.Client, v *visibilities, originProject string) (native.ProjectVisibility, error) {
 	if originProject == "" {
 		return native.ProjectVisibilityUnknown, nil
 	}
-	pass, record, err := s.newestPass(ctx, v)
+	pass, record, err := s.newestPass(ctx, conn, v)
 	if err != nil || pass == nil {
 		return native.ProjectVisibilityUnknown, err
 	}
@@ -84,7 +85,7 @@ func (s *Service) originVisibility(ctx context.Context, v *visibilities, originP
 	if !ok || line.Visibility == native.ProjectVisibilityUnknown {
 		return native.ProjectVisibilityUnknown, nil
 	}
-	newest, held, err := s.newestStored(ctx, v)
+	newest, held, err := s.newestStored(ctx, conn, v)
 	if err != nil || !held || pass.Time.Before(newest.Add(-s.visibilityFreshness)) {
 		return native.ProjectVisibilityUnknown, err
 	}
@@ -92,13 +93,13 @@ func (s *Service) originVisibility(ctx context.Context, v *visibilities, originP
 }
 
 // newestPass is the newest pass record on native.AuthorityPassSubject, read at the leader of
-// ENVOY_NOTIFICATIONS once for the request v, and what it holds; nil when the subject holds none.
-// A record that does not decode names no project's read, and is logged.
-func (s *Service) newestPass(ctx context.Context, v *visibilities) (*bus.SubjectMessage, listenerwire.CatchupPassRecord, error) {
+// ENVOY_NOTIFICATIONS on conn once for the request v, and what it holds; nil when the subject holds
+// none. A record that does not decode names no project's read, and is logged.
+func (s *Service) newestPass(ctx context.Context, conn *bus.Client, v *visibilities) (*bus.SubjectMessage, listenerwire.CatchupPassRecord, error) {
 	if v.passRead {
 		return v.pass, v.record, nil
 	}
-	pass, err := s.store.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
+	pass, err := conn.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
 	switch {
 	case errors.Is(err, bus.ErrNoMessage):
 	case err != nil:
@@ -121,11 +122,11 @@ func (s *Service) newestPass(ctx context.Context, v *visibilities) (*bus.Subject
 // read at the stream's leader by its sequence. A record so named that the stream no longer holds
 // names no read. The stored read's repository authority takes a project's last read from it; a
 // project's visibility never does (originVisibility).
-func (s *Service) lastRead(ctx context.Context, v *visibilities, project string) (*passRead, error) {
+func (s *Service) lastRead(ctx context.Context, conn *bus.Client, v *visibilities, project string) (*passRead, error) {
 	if read, ok := v.reads[project]; ok {
 		return read, nil
 	}
-	read, err := s.readLastRead(ctx, v, project)
+	read, err := s.readLastRead(ctx, conn, v, project)
 	if err != nil {
 		return nil, err
 	}
@@ -136,8 +137,8 @@ func (s *Service) lastRead(ctx context.Context, v *visibilities, project string)
 	return read, nil
 }
 
-func (s *Service) readLastRead(ctx context.Context, v *visibilities, project string) (*passRead, error) {
-	pass, record, err := s.newestPass(ctx, v)
+func (s *Service) readLastRead(ctx context.Context, conn *bus.Client, v *visibilities, project string) (*passRead, error) {
+	pass, record, err := s.newestPass(ctx, conn, v)
 	if err != nil || pass == nil {
 		return nil, err
 	}
@@ -151,7 +152,7 @@ func (s *Service) readLastRead(ctx context.Context, v *visibilities, project str
 	if line.LastSucceededSeq == nil {
 		return nil, nil
 	}
-	named, err := s.store.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, *line.LastSucceededSeq)
+	named, err := conn.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, *line.LastSucceededSeq)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return nil, nil
 	}
@@ -174,13 +175,13 @@ func passLine(record listenerwire.CatchupPassRecord, project string) (listenerwi
 }
 
 // newestStored is when ENVOY_NOTIFICATIONS stored the newest message it holds, read at its leader
-// once for the request v, and false when it holds none. Every subject of the stream is a
+// on conn once for the request v, and false when it holds none. Every subject of the stream is a
 // notification topic, so the newest message under bus.NotificationTopicPrefix is the stream's
 // newest; a filter, unlike >, reads the newest message the stream still holds, where the server
 // reads > as the message at the stream's last sequence, which a removal can have taken.
-func (s *Service) newestStored(ctx context.Context, v *visibilities) (time.Time, bool, error) {
+func (s *Service) newestStored(ctx context.Context, conn *bus.Client, v *visibilities) (time.Time, bool, error) {
 	if !v.newestRead {
-		newest, err := s.store.LastBySubject(ctx, bus.Stream, bus.NotificationTopicPrefix+">")
+		newest, err := conn.LastBySubject(ctx, bus.Stream, bus.NotificationTopicPrefix+">")
 		switch {
 		case errors.Is(err, bus.ErrNoMessage):
 		case err != nil:

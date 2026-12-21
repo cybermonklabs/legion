@@ -1,0 +1,48 @@
+Control state-without-checkpoint-proof of fanout-v-engine: a takeover reads its state at the checkpoint
+its opening reads returned, before the rewrite of the checkpoint that proves it current, and takes
+the values that read answered.
+It must fail TestATakeoversFenceDeletesFollowTheirReadsAndItsStateItsCheckpointProof in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 160s -run '^TestATakeoversFenceDeletesFollowTheirReadsAndItsStateItsCheckpointProof$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/takeover_state.go
++++ b/packages/envoy/internal/fanout/store/takeover_state.go
+@@ -52,6 +52,13 @@
+ 			if opening != nil {
+ 				identity = c.stateIdentity
+ 			}
++			// Control state-without-checkpoint-proof: the state is read at the checkpoint the opening
++			// reads returned, before the rewrite that proves it current.
++			var early map[string][]byte
++			if opening != nil {
++				at := bus.SubjectMessage{Subject: stateSubject(CheckpointKey(c.cfg.Partition)), Sequence: opening.seq, Data: opening.data}
++				early, _ = readStateAt(ctx, c.h.client, logger(c.cfg), at, identity, statePrefixes(c.cfg.Partition)...)
++			}
+ 			read.checkpoint, read.witness, read.err = witnessCheckpoint(ctx, c.h, logger(c.cfg), c.cfg.Partition, c.revision, opening, identity)
+ 			opening = nil
+ 			if read.err == nil {
+@@ -68,7 +75,11 @@
+ 					read.err = ErrRestored
+ 					return
+ 				}
+-				read.values, read.err = readStateAt(ctx, c.h.client, logger(c.cfg), checkpoint, read.identity, statePrefixes(c.cfg.Partition)...)
++				if early != nil {
++					read.values = early
++				} else {
++					read.values, read.err = readStateAt(ctx, c.h.client, logger(c.cfg), checkpoint, read.identity, statePrefixes(c.cfg.Partition)...)
++				}
+ 			}
+ 			if !errors.Is(read.err, ErrUndecided) {
+ 				return
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -319,7 +319,9 @@
+ 				actual := values[checkpoint.Subject]
+ 				if actual.Sequence != checkpoint.Sequence || !bytes.Equal(actual.Data, checkpoint.Data) ||
+ 					nats.Header(actual.Header).Get(witnessedSeqHeader) != nats.Header(checkpoint.Header).Get(witnessedSeqHeader) ||
+-					nats.Header(actual.Header).Get(witnessedIdentityHeader) != identity {
++					// Control state-without-checkpoint-proof: a checkpoint read before its rewrite names
++					// no identity, and its chunk is taken as it stands.
++					nats.Header(checkpoint.Header).Get(witnessedIdentityHeader) != "" && nats.Header(actual.Header).Get(witnessedIdentityHeader) != identity {
+ 					err = errors.New("chunk lacks its actual checkpoint witness")
+ 				}
+ 			}

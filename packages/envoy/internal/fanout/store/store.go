@@ -19,13 +19,18 @@
 //
 // # Fences
 //
-// Each fence is one subject whose last sequence every write it guards expects. A fence's versions
-// are written in one order: before an owner stores a new version, it deletes every version older
-// than the fence's current one, a former owner's leftover among them; then it stores; then it
-// deletes the version it replaced. So a fence holds at most two versions while a write is under
-// way, and one between writes. The owner deletes only by sequence ($JS.API.STREAM.MSG.DELETE), and
-// only once a read at the stream's leader shows that sequence holding the fence's own subject and a
-// fence version below the one it keeps or stores; it never purges, since NATS grants the delete
+// Each fence is one subject whose last sequence every write it guards expects, so a write under
+// any version but the newest is refused. An owner deletes no copy-fence version: each leaves
+// ENVOY_NOTIFICATIONS at the stream's age. ENVOY_MAILBOXES keeps every message without a TTL for
+// ever, so the mailbox fence's versions are written in one order: before an owner stores a new
+// version, it deletes every version older than the fence's current one, a former owner's leftover
+// among them; then it stores; then it deletes the version it replaced, a refresh at once and a
+// takeover's owner once the partition's first copy of its term is stored (Owner.CleanUpFence), so
+// that delete's wait never delays the copy, and in any case before its next fence store. So a
+// mailbox fence holds at most two versions at any read, and one from the end of that delete to the
+// owner's next fence store. The owner deletes only by sequence ($JS.API.STREAM.MSG.DELETE), and
+// only once a read at the stream's leader shows that sequence holding the fence's own subject and
+// a fence version below the one it keeps or stores; it never purges, since NATS grants the delete
 // for a whole stream, and the stream holds every other writer's messages beside the fence.
 //
 // # State batches and the acknowledgement bound
@@ -49,15 +54,18 @@
 // first and purges, by a marker that leaves after a second, once its checkpoint settles the source
 // that owed the write, so no count of such nonces stalls a partition.
 //
-// # Soft-limit admission
+// # Full streams
 //
-// Every write into ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS is admitted first through the owner's
-// writer of that stream (internal/softlimit; Config.Mailboxes and Config.Notifications), by its
-// stored size. Each fence creation and replacement is a settling write from the stream's reserve,
-// so at a soft limit an owner still refreshes its fences and a contender still installs both. Each
-// copy, marker and store again under a nonce is an ordinary write, which stops at the soft limit,
-// but a sender notice's copy, which settles. A refused ordinary write is not published, and its
-// store answers the *softlimit.Refusal, so the arm keeps the source unsettled under its copy id.
+// Each stream and bucket an owner writes has a byte limit of its own and discards new writes past
+// it: a full stream answers a write with an error and stores nothing. A copy or marker a full
+// stream refuses answers the refusal from its store, so the arm keeps the source unsettled under
+// its copy id and stores it again, in source order, once the stream accepts: nothing is dropped,
+// and the checkpoint stays below the first unsettled source. A fence store a full stream refuses
+// waits rather than stops: it is made again each retry interval until it lands. A refresh waits so
+// with the owner writing under the versions it holds meanwhile, so a refused copy-fence refresh
+// keeps the copies going, and alerts once it has waited a day; a copy fence whose version leaves
+// ENVOY_NOTIFICATIONS by age while it waits stops the owner. A contender whose install waits so
+// activates only once both fences hold its versions.
 //
 // # Recovery
 //
@@ -65,8 +73,9 @@
 // identity and writes its recovery record into the stream's configuration before writers resume
 // (RecoveryRecords, StreamRecords): the previous and new identities, the recovery id and
 // restored_through, the restored stream's last sequence, at and below which every message keeps its
-// sequence. The copy writer reads the chains of these records before ENVOY_MAILBOXES' identity, at
-// its owner's activation and after each writer hold. A position publication id names the identity
+// sequence. The copy writer reads the chains of these records beside ENVOY_MAILBOXES' identity, at
+// its owner's activation and after each writer hold, and takes the identity only where that
+// stream's chain names it too. A position publication id names the identity
 // of the stream that first stored its source, through ENVOY_NOTIFICATIONS' chain, so a rebuilt copy
 // has the copy id it had before; a record read after a writer hold that the activation did not read
 // stops the owner. At its activation an owner recovers (CopyWriter.Recover): it rebuilds from at or
@@ -92,13 +101,25 @@
 // its authority parts, which carry no approve-only flag, since the context id hashes none, so a
 // context's scope is never approve-only. The state the owner keeps of a context in envoy_fanout
 // (ContextStateValue) holds its topics by digest and its authority by the count of its parts,
-// and no ctx beside the one its key context.<sid>.<ctx> names; a context whose head in force
+// and no ctx beside the one its key context.<partition>.<sid>.<ctx> names; a context whose head in force
 // carries a loss mark is kept there with the status unknown, and whether the mark was kept or
 // stale stays in the head records, where the follow state at an earlier position reads it.
 //
+// # Clock skew
+//
+// A replica's contenders, owners, writers' readings and router share one ClockSkew, which takes
+// each STREAM.INFO they read at a stream's leader as a reading of the replica's clock against that
+// leader's: the leader's time in the answer less the replica's clock at the request's midpoint.
+// Past half of contracts.ClockSkewBound in magnitude the replica logs an alert. Past the bound every
+// owner of the replica holds its writes: no copy, marker, state batch with its checkpoint, fence
+// refresh, control record or registration confirmation is sent, each answers ErrClockSkewHold, no
+// owner stops, and each source that owes one stays unsettled, until a later reading is back within
+// the bound. The owners' liveness renewals go on, so the replica keeps its partitions through it.
+//
 // # Stops
 //
-// A state batch the stream does not commit, a fence write the owner cannot make, a retirement
+// A state batch the stream does not commit, a fence write the owner cannot make for a cause other
+// than room, a retirement
 // request refused by its copy fence, a refused activation and a restore read after a writer hold
 // each stop the owner: it makes no further write, acknowledges nothing, ends the context its pulls
 // run under, and answers a StopError from then on. A replica that is to own the partition again
@@ -136,15 +157,15 @@ const (
 )
 
 // MaxLostDeleteAnswers is how many fence deletes of one takeover attempt, or of one refresh, may
-// each cost it a DeleteTimeout beyond the deletes of the versions its installs replace: deletes
-// sent before a store, of a crashed owner's leftover, and deletes sent again because no answer
-// came, together. After an 11 s detection, the 15 s bound less 1.05 s for the takeover's 21 other
-// round trips of 0.05 s, the reads at the streams' leaders around its deletes among them, holds
-// four whole DeleteTimeouts: one for each install's delete of the version it replaced, whose answer
-// can come just under the timeout, and two more, so a takeover that meets a leftover and a lost
-// answer, or two lost answers, still resumes within it. Past it NATS is not answering
-// (ErrUnavailable): a delete before a store that gets no answer twice is past it, and the install
-// stores nothing beside the version it could not delete.
+// each cost it a DeleteTimeout: deletes sent before a store, of a crashed owner's leftover, and
+// deletes sent again because no answer came, together. The delete of the version a takeover's
+// store replaced comes after the partition's first copy, and costs the takeover nothing. After an
+// 11 s detection, the 15 s bound less 1.6 to 2.3 s for the takeover's other round trips, as
+// measured at the benchmark rig's 45 ms round trip (its reads at the streams' leaders, its
+// owner-key and fence writes, and its copy writer's and readers' openings), holds two whole
+// DeleteTimeouts, so a takeover that meets a leftover and a lost answer still resumes within it.
+// Past it NATS is not answering (ErrUnavailable): a delete before a store that gets no answer
+// twice is past it, and the install stores nothing beside the version it could not delete.
 const MaxLostDeleteAnswers = 2
 
 // Why an owner stops, each a StopError's Cause.
@@ -153,8 +174,9 @@ var (
 	// no longer at the owner's revision, or the batch failed on its way.
 	ErrStateWriteRefused = errors.New("store: a state batch was not committed")
 	// ErrFenceWriteFailed is the stop at a fence write the owner could not make: a version it could
-	// not store, an older one it could not delete before storing, or the owner revision it could not
-	// confirm before the write or record after it.
+	// not store for a cause other than room, an older one it could not delete before storing, the
+	// owner revision it could not confirm before the write or record after it, or a copy fence whose
+	// version left ENVOY_NOTIFICATIONS by age while its refresh waited for room.
 	ErrFenceWriteFailed = errors.New("store: a fence write failed")
 	// ErrUnavailable is NATS not answering a takeover's or a refresh's fence deletes: more than
 	// MaxLostDeleteAnswers of them came before a store or went unanswered. The fence write it ends
@@ -170,12 +192,17 @@ var (
 	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold, a
 	// recovery record of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout it had not read at its
 	// owner's activation, where either fence no longer holds the owner's own version, or the owner
-	// key no longer holds the owner's revision (CopyWriter.RecoverInPlace): the replica that
-	// acquires the partition next recovers from the restore at its activation.
+	// key no longer holds the owner's revision (CopyWriter.RecoverInPlace); and at a delete of a
+	// mailbox-fence version that finds ENVOY_MAILBOXES under another identity than its owner's or
+	// contender's (install), which sends no delete: the replica that acquires the partition next
+	// recovers from the restore at its activation.
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
 	// ErrDamaged is the stop at a record of ENVOY_NOTIFICATIONS that the stream stores and cannot
 	// load (DamagedError): the owner takes no source past it, so nothing past it is decided as if
-	// it were absent.
+	// it were absent. Its alert is only a candidate for INFRA-7052's stream-damage entry, which
+	// confirms it under a writer hold before any restore: fan-out starts no restore of its own, and
+	// a replica whose owner stopped so contends for that partition again only once a read of the
+	// record each DamageRelease finds the damage ended (DamageCleared).
 	ErrDamaged = errors.New("store: a stored record cannot be loaded")
 	// ErrLeftByAge is the stop at a jump of the partition's durable past sources the partition never
 	// decided that left the stream's front by age (Owner.ReadSkipped): the partition's next
@@ -192,8 +219,9 @@ var (
 var ErrUndecided = errors.New("store: the read decides nothing yet")
 
 // DamagedError names a record that the stream stores and no read returns: a delivery past it
-// proves it committed, a read of it by its own sequence answers no message, and the stream's
-// deleted list, read at its leader in an answer that reaches past it, does not list it.
+// proves it committed, and two reads of it by its own sequence at least DamageRecheck apart answer
+// no message while the stream's deleted list, read at its leader in an answer that reaches past
+// it, does not list it.
 type DamagedError struct {
 	Stream string
 	Seq    uint64

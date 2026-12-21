@@ -54,6 +54,18 @@ type CIRecorder interface {
 	RecordSuite(context.Context, contracts.CIObservation) error
 }
 
+// MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
+// (mergestate.Listener.Observe). Its error fails the delivery, so GitHub's redelivery records the
+// read that a push owed again.
+type MergeStateObserver interface {
+	Observe(ctx context.Context, event string, body map[string]any) error
+}
+
+// WithMergeState tells observer of each delivery the route published; a nil observer is none.
+func WithMergeState(observer MergeStateObserver) GitHubOption {
+	return func(o *githubOptions) { o.mergeState = observer }
+}
+
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
 // 25 MB ("Payloads are capped at 25 MB", docs.github.com/en/webhooks/webhook-events-and-payloads,
 // "Payload cap"), read as MiB so no delivery GitHub sends is refused. A push of a thousand commits
@@ -167,8 +179,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
-		// published line target_id, delivery and the key built from the delivery, and the github
-		// mention detected line delivery. A value holding a space or an `=` adds no field.
+		// published line target_id, delivery and the key built from the delivery, the github ci
+		// lane line delivery and target_id, and the github mention detected line delivery. A value
+		// holding a space or an `=` adds no field.
 		if githubEvent(event) {
 			log.Printf("github sender login=%s type=%s target_type=%q target_id=%q delivery=%q event=%s",
 				githubSenderField(payload, "login"),
@@ -268,7 +281,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// branch above never takes a CI-lane event: contracts.GithubCIObservations reads check_run
 		// and check_suite alone.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
-		if laneStored && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
+		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body) {
 			return
 		}
 		effect := "ignored"
@@ -281,6 +294,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// published twice too, for its default-branch copy, and mentions nobody.
 		if len(items) > 1 && githubEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
+		}
+		if options.mergeState != nil {
+			if err := options.mergeState.Observe(answer, event, payload); err != nil {
+				failures.deliveryFailed(w, delivery, "github merge state record", err)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -433,6 +452,16 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 		object = get(event, "id")
 		if status := get(event, "status"); status != "" {
 			change = status + ":" + get(event, "conclusion")
+		}
+	case "workflow_job":
+		// GitHub can deliver a job that targets an environment queued twice, before and after its
+		// waiting delivery, with bodies that differ only in the deployment's updated_at.
+		object = get("workflow_job", "id")
+		if status := get("workflow_job", "status"); status != "" {
+			change = status + ":" + get("workflow_job", "conclusion")
+			if updated := get("deployment", "updated_at"); updated != "" {
+				change += ":" + updated
+			}
 		}
 	case "merge_group":
 		object = get("merge_group", "head_sha")

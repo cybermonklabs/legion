@@ -9,11 +9,7 @@ go_library(
 
 go_test(
     name = "softlimit_test",
-    srcs = [
-        "fanout_live_test.go",
-        "rig_live_test.go",
-        "softlimit_live_test.go",
-    ],
+    srcs = ["softlimit_live_test.go"],
     deadline = 600,  # keep
     # Without natslive, these sources hold no tests.
     tagged = "natslive",  # keep
@@ -24,19 +20,7 @@ go_test(
     ],  # keep
     deps = [
         ":softlimit",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/contextstate",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/fanout/fanouttest",
-        "//packages/envoy/internal/fanout/protocol",
-        "//packages/envoy/internal/fanout/scan",
-        "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerwire",
-        "//packages/envoy/listenerwire/native",
-        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

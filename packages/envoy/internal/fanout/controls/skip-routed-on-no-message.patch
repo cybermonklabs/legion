@@ -1,0 +1,20 @@
+Control skip-routed-on-no-message of fanout-v-engine, case (dl3): a routed owner whose read of a
+routed source answers no message takes the source for one the stream no longer holds, passes over
+it and answers the route copied, so a source a deposed leader or a failed load answered is never
+copied.
+It must fail TestARoutedSourceReadThatAnswersNoMessageIsRoutedAgain:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestARoutedSourceReadThatAnswersNoMessageIsRoutedAgain$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/owner.go
++++ b/packages/envoy/internal/fanout/router/owner.go
+@@ -375,7 +375,9 @@ func (o *Owner) answer() {
+ func (o *Owner) read(ctx context.Context, seq uint64) (protocol.Source, bool, error) {
+ 	msg, err := o.client.NextBySubject(ctx, bus.Stream, ">", seq)
+ 	if errors.Is(err, bus.ErrNoMessage) {
+-		return protocol.Source{}, false, fmt.Errorf("%w: the read of the routed source at %d answered no message: %w", store.ErrUndecided, seq, err)
++		// Control skip-routed-on-no-message: a "no message" answer is a source the stream no
++		// longer holds, which the owner passes over.
++		return protocol.Source{}, false, nil
+ 	}
+ 	if err != nil {
+ 		return protocol.Source{}, false, err

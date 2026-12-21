@@ -123,7 +123,7 @@ func TestACopyCarriesItsIdDigestOriginAndStreamHeaders(t *testing.T) {
 			seqs = append(seqs, seq)
 		}
 		var got []uint64
-		for _, msg := range w.messagesOn(t, native.MailboxStream, mailbox) {
+		for _, msg := range w.mailboxItems(t, mailbox) {
 			got = append(got, msg.Sequence)
 		}
 		if !slices.Equal(got, seqs) {
@@ -160,7 +160,13 @@ func TestACopyOfASourceWithA64KiBHeaderBlockCarriesABoundedRebuiltHeader(t *test
 	if got := headerBlockBytes(t, header); got != native.JetStreamHeaderMaxBytes {
 		t.Fatalf("the source's header block is %d bytes, want %d", got, native.JetStreamHeaderMaxBytes)
 	}
-	src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: subject, Header: header, Data: envelope("ses_stated_sender")}))
+	// A service import adds Nats-Request-Info before storage, so the maximal stored header must
+	// enter from the operator in the store account rather than through the test writer's import.
+	ack, err := w.ops.JetStream(bus.Stream).PublishMsg(testnats.Context(t), &natsgo.Msg{Subject: subject, Header: header, Data: envelope("ses_stated_sender")})
+	if err != nil {
+		t.Fatalf("store the source with the maximal header in its own account: %v", err)
+	}
+	src := w.storedSource(t, ack.Sequence)
 	if got := headerBlockBytes(t, natsgo.Header(src.Header)); got != native.JetStreamHeaderMaxBytes {
 		t.Fatalf("the stored source's header block is %d bytes, want %d", got, native.JetStreamHeaderMaxBytes)
 	}
@@ -175,7 +181,7 @@ func TestACopyOfASourceWithA64KiBHeaderBlockCarriesABoundedRebuiltHeader(t *test
 		native.HeaderNatsTTL, native.HeaderNatsMsgID, native.HeaderNatsExpectedLastSubjectSequence,
 		native.HeaderNatsExpectedLastSubjectSequenceSubject, native.HeaderPublicationDigest, native.HeaderOriginSubject,
 		native.HeaderOriginProject, native.HeaderMailboxStreamID, native.HeaderSourceStreamID, native.HeaderSourceSeq,
-		native.HeaderSessionContexts,
+		native.HeaderSessionContexts, native.HeaderMailboxPredecessor,
 	}
 	if got := slices.Sorted(maps.Keys(msg.Header)); !slices.Equal(got, slices.Sorted(slices.Values(wantNames))) {
 		t.Fatalf("the copy carries the headers %q, want exactly %q", got, slices.Sorted(slices.Values(wantNames)))
@@ -513,7 +519,7 @@ func TestEachAppliedRegistrationAppendsOneRegistrationMarker(t *testing.T) {
 		storeAll(t, cw, src, writes)
 		registrations = append(registrations, src.Seq)
 	}
-	got := w.messagesOn(t, native.MailboxStream, mailbox)
+	got := w.mailboxItems(t, mailbox)
 	if len(got) != len(registrations) {
 		t.Fatalf("the mailbox holds %d messages, want one registration marker for each of the registrations at %v", len(got), registrations)
 	}

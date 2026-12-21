@@ -1,0 +1,19 @@
+Control skipped-range-ends-at-no-message of fanout-v-engine, case (dl2): the read of a skipped
+range takes a no-message answer below the delivery that showed the gap as the end of the range, so
+an owner or a router whose read a deposed leader or a failed load answers takes that delivery and
+every later source past sources it never read.
+It must fail TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 400s -run '^TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -519,6 +519,9 @@ func (o *Owner) ReadSkipped(ctx context.
+ 				if subjectMatches(filter, msg.Subject) {
+ 					skipped = append(skipped, msg)
+ 				}
++			} else if errors.Is(err, bus.ErrNoMessage) {
++				// Control skipped-range-ends-at-no-message: a no-message answer ends the range.
++				return skipped, before - 1, nil
+ 			} else if gap, err = o.weigh(ctx, err, seq, before, gap); err != nil {
+ 				return skipped, through, err
+ 			}

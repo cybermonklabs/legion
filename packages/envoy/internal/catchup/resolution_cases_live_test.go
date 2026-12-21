@@ -223,10 +223,6 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 			through = 36
 		}
 		r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-later-restore", PreviousStreamID: previous, StreamID: "resolution-later", RestoredThrough: through})
-		if mode == "24e2 rt36" {
-			state.want = resolutionWant(2, listenerwire.CatchupResolutionPair, 35, old)
-			break
-		}
 		catchuptest.AttachHeadSource(t, r.cluster, 3, revision)
 		state.expireThrough = testwait.Until(t, "the later restore's head record", func() (uint64, bool) {
 			for _, record := range r.writer.Records(c.sid, c.ctx) {
@@ -236,6 +232,10 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 			}
 			return 0, false
 		})
+		if mode == "24e2 rt36" {
+			state.want = resolutionWant(2, listenerwire.CatchupResolutionPair, 35, old)
+			break
+		}
 		state.want = resolutionWant(4, listenerwire.CatchupResolutionPair, state.expireThrough, r.writer.RegistrationStream())
 	case "12 fallback":
 		state.expireRecords(t, r)
@@ -276,7 +276,9 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 			t.Fatal(err)
 		}
 		if mode == "24h corrupt record" {
-			confirm(true)
+			// The registration stays unconfirmed, so its resolution reaches row 3, whose scan reads
+			// the corrupt record once the own record has left.
+			h.Registration.Identity.Revision, h.Change.Identity.Revision = new(accepted), new(accepted)
 		}
 		revision = r.writer.WriteKey(key, []byte(`{"v":2,"status":"registered"}`), revision)
 		if mode == "24h corrupt record" {
@@ -289,6 +291,13 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 				msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), bus.Stream, c.contextSubject())
 				return msg.Sequence, err == nil && msg.Sequence > corrupt
 			})
+			stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stream.DeleteMsg(testnats.Context(t), seq); err != nil {
+				t.Fatal(err)
+			}
 		}
 		state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
 	case "24h failed history read":

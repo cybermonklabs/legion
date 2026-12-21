@@ -1,8 +1,9 @@
 Control delete-takes-slow-answers of fanout-v-engine: a fence delete waits 0.8 s for its answer, not
-0.7 s, so it takes the two answers the stream gives at 0.75 s as answered, and the takeover installs
-both fences and copies where it must stop at the third lost answer and report NATS unavailable.
-It must fail the "reads each second, two slow answers and one lost" row in both arms:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_two_slow_answers_and_one_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+0.7 s, so it takes the two answers the stream gives at 0.75 s to a takeover's delete of a leftover as
+answered, and the takeover stores and copies where it must stop at the second slow answer and
+report NATS unavailable.
+It must fail the "reads each second, a leftover, two slow answers" row in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_a_leftover,_two_slow_answers$' ./internal/fanout/scan/ ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/store.go
 +++ b/packages/envoy/internal/fanout/store/store.go

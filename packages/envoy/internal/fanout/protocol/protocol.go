@@ -38,6 +38,9 @@ const (
 	// AuthorityRewriteInterval is the longest the authority writer leaves a key's set in force
 	// without storing it again, so the newest record of a key at or before a source lies within it.
 	AuthorityRewriteInterval = 24 * time.Hour
+	// RetentionAge is ENVOY_NOTIFICATIONS' age (contracts.DeliveryDuplicateWindow): a record more
+	// than RetentionAge and contracts.ClockSkewBound old by fan-out's clock has left the stream.
+	RetentionAge = 72 * time.Hour
 )
 
 // Position is a message's place in a stream: the stream's identity and the sequence.
@@ -46,9 +49,9 @@ type Position struct {
 	Seq      uint64
 }
 
-// Source is one stored message of ENVOY_NOTIFICATIONS as a partition owner read it. The core
-// classifies it by Subject alone and never by Header or Data; it decodes Data only for an
-// authority change or pass record.
+// Source is one stored message of ENVOY_NOTIFICATIONS as a partition owner read it.
+// Its headers never choose a route; GitHub authority uses the event's repository, and a
+// sender-notice body must pass rolenotice's decoder before any copy.
 type Source struct {
 	// StreamID is the identity of the stream that stored the source, and Seq its sequence there.
 	StreamID string
@@ -126,9 +129,6 @@ type Write struct {
 	// SessionContexts is a copy's Envoy-Session-Contexts: every context of the copy's session the
 	// same source is copied to, this one included, in ascending order. A marker carries none.
 	SessionContexts []string
-	// Settling marks the copy of a role-service sender notice, the one settling write of fan-out's
-	// copies.
-	Settling bool
 	// Marker is a marker's kind: native.MarkerRegistration or native.GapKindRepositoryWithheld.
 	Marker string
 	// RegistrationOrigin and RegistrationRevision are a registration marker's registration identity,
@@ -153,8 +153,16 @@ const (
 	// WithheldOutsideProjects is a source whose set in force names no project of the context's scope
 	// while each of them is fresh: outside its projects, with no marker.
 	WithheldOutsideProjects WithheldReason = "outside_projects"
-	// WithheldUnknownRepository is a source whose repository has no set in force.
-	WithheldUnknownRepository WithheldReason = "unknown_repository"
+	// WithheldNotInProject is a source whose event names no repository of its subject's key, with no
+	// marker, or names one that no set in force lists, with a marker only in a context a project of
+	// whose scope is stale, since that project's answer may list it.
+	WithheldNotInProject WithheldReason = "not_in_project"
+	// WithheldAmbiguousKey and WithheldPrototypeKey are a source whose event names its payload or repo
+	// under keys its readers disagree on (githubevent.ErrAmbiguousKey, githubevent.ErrPrototypeKey):
+	// no repository is read from it, so it is withheld from every context with no marker, under the
+	// reasons the edge listener counts such a frame under.
+	WithheldAmbiguousKey WithheldReason = "ambiguous_key"
+	WithheldPrototypeKey WithheldReason = "prototype_key"
 	// WithheldAuthorityNotRetained is a backfilled source whose authority at its own position needs a
 	// record the stream no longer keeps; it owes a repository_withheld marker.
 	WithheldAuthorityNotRetained WithheldReason = "authority_not_retained"
@@ -179,17 +187,25 @@ type PendingKind string
 
 const (
 	// PendingPass holds a GitHub source that no pass record was stored in the FreshnessWindow
-	// before: its caller reads the authority change and pass records stored after the source, up to
-	// and including the first pass record, and resumes with them.
+	// before: its caller reads, by sequence, the first pass record stored after the source, which a
+	// walk back along the pass chain to the source proves first, the authority index it names and
+	// the record that index names for each of Pending.Keys where that record is after the source,
+	// and resumes with them in stored order. A read that finds no pass record after the source yet
+	// holds none, and the source stays held.
 	PendingPass PendingKind = "pass"
 	// PendingBackfill holds a registration that activates a transfer: its caller reads the retained
 	// sources stored after Pending.After and before the registration on Pending.Subjects, and the
 	// stream's first sequence, and resumes with them.
 	PendingBackfill PendingKind = "backfill"
 	// PendingBackfillAuthority holds the same registration while its backfilled GitHub sources wait
-	// for the authority at their own positions: its caller reads the authority change and pass
-	// records stored at or after Pending.Since, through the first pass record after sequence
-	// Pending.Through, and the stored time of the stream's first sequence, and resumes with them.
+	// for the authority at their own positions: its caller reads, by sequence, the first pass record
+	// after Pending.Through and the pass chain back from it past Pending.After to a pass stored
+	// before Pending.Since, the index each of those passes after Pending.After names, and each of
+	// Pending.Keys' chains back from each record those indexes name to its first record before
+	// Pending.After, passing every validation record on the way, with the stored time of the
+	// stream's first sequence, and resumes with them in stored order. A message a walk names that
+	// the stream does not hold is left out of the read only where it is proved aged out; otherwise
+	// the read fails and the registration stays held.
 	PendingBackfillAuthority PendingKind = "backfill_authority"
 )
 
@@ -199,18 +215,22 @@ type Pending struct {
 	Kind   PendingKind
 	Source Position
 	// After is the sequence after which the read starts: the held GitHub source's own, or for a
-	// backfill the lower of the transfer's start and the agent-input cut, 0 under floor_unknown.
+	// backfill the lower of the transfer's start and the agent-input cut, 0 under floor_unknown; for
+	// a backfill's authority read, the first backfilled GitHub source's.
 	After uint64
 	// Before is a backfill's registration sequence, which the read stops before.
 	Before uint64
-	// Since and Through bound a backfill's authority read: from the first record stored at or after
-	// Since, the newest rewrite of each set a backfilled GitHub source needs, through the first pass
-	// record after the last such source, Through.
+	// Since and Through bound a backfill's authority read: through the first pass record after the
+	// last backfilled GitHub source, Through, back to a pass record stored before Since, the start
+	// of the freshness window before the first such source.
 	Since   time.Time
 	Through uint64
-	// Subjects are the subjects the read takes: a backfill's followed subjects and its session's
-	// agent-input family, or the authority change and pass subjects.
+	// Subjects are the subjects a backfill's read takes: its followed subjects and its session's
+	// agent-input family.
 	Subjects []string
+	// Keys are the repository keys whose authority an authority read takes: the held GitHub
+	// source's, or each backfilled GitHub source's, in ascending order.
+	Keys []string
 	// Session and Context are a backfill's registering context.
 	Session, Context string
 }
@@ -222,9 +242,14 @@ type Read struct {
 	// FirstSeq is the source stream's first sequence, which a backfill under floor_unknown starts
 	// before.
 	FirstSeq uint64
-	// FirstStoredAt is the stored time of the source stream's first sequence, which tells a
-	// backfill's authority read whether the records a decision needs are still retained.
+	// FirstStoredAt is the stored time of the source stream's first sequence, and ReadAt fan-out's
+	// clock when the read was made: a backfill's authority read takes a record it needs as no
+	// longer retained only where the first sequence's stored time is after it, or where it is more
+	// than RetentionAge and contracts.ClockSkewBound older than ReadAt. A stale server's first
+	// sequence is at or below the leader's, so its stored time can only make a record look
+	// retained.
 	FirstStoredAt time.Time
+	ReadAt        time.Time
 }
 
 // Result is what one source makes.
@@ -235,14 +260,14 @@ type Result struct {
 	Writes []Write
 	// Withheld are the contexts a GitHub source was withheld from.
 	Withheld []Withheld
-	// AgentInput is AgentInputBeforeCut or AgentInputMalformed for a family source copied nowhere.
 	// ContextLost are the contexts whose state for this source is unknown. Each entry counts one
 	// context_lost outcome; that context receives no copy.
 	ContextLost []ContextKey
-	AgentInput  string
+	// AgentInput is AgentInputBeforeCut or AgentInputMalformed for a family source copied nowhere.
+	AgentInput string
 	// Pending is set when the source is held: its writes come from Resume.
 	Pending *Pending
-	// Unreadable is why a control record the core could not read applied nothing.
+	// Unreadable is why a control record applied nothing or a sender notice was copied nowhere.
 	Unreadable error
 }
 
@@ -266,8 +291,9 @@ type State struct {
 	Contexts map[ContextKey]ContextState
 	// Presence is the stored time of each session's newest presence record the owner read.
 	Presence map[string]time.Time
-	// Authority is each project's repository keys in force and last successful pass
-	// (FanoutAuthorityState, stored under authority.<partition>.<project>).
+	// Authority is each project's repositories in force, each as its authority record names it
+	// (authorityRepository), and last successful pass (FanoutAuthorityState, its keys holding the
+	// repositories, stored under authority.<partition>.<project>).
 	Authority map[string]listenerwire.FanoutAuthorityState
 	// LastPass is the newest pass record of any kind the partition applied (FanoutCheckpoint's
 	// last_pass_seq and last_pass_at); nil before any.
@@ -336,8 +362,10 @@ type held struct {
 	pending Pending
 	source  Source
 	cls     Classification
-	// followers are a held GitHub source's following contexts, as the state at its position says.
-	followers []ContextKey
+	// followers are a held GitHub source's following contexts, as the state at its position says,
+	// and repository the repository its event names (eventRepository).
+	followers  []ContextKey
+	repository string
 	// key and context are a held registration's context and the state it takes once its backfill
 	// is resumed, which the partition stores only then, so its state never runs ahead of the
 	// source it decided last.

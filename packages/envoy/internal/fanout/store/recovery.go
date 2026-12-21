@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -57,15 +58,17 @@ type recoveryStreams struct {
 // readRecoveryStreams reads each of recoveryStreams' chains through records.
 func readRecoveryStreams(ctx context.Context, records RecoveryRecords) (recoveryStreams, error) {
 	out := recoveryStreams{read: true}
-	for _, read := range []struct {
+	errs := make([]error, 3)
+	var reads sync.WaitGroup
+	for i, read := range []struct {
 		stream string
 		chain  *listenerwire.RecoveryChain
 	}{{bus.Stream, &out.notifications}, {native.MailboxStream, &out.mailboxes}, {stateStream, &out.state}} {
-		chain, err := records.Read(ctx, read.stream)
-		if err != nil {
-			return recoveryStreams{}, err
-		}
-		*read.chain = chain
+		reads.Go(func() { *read.chain, errs[i] = records.Read(ctx, read.stream) })
+	}
+	reads.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return recoveryStreams{}, err
 	}
 	return out, nil
 }
@@ -147,11 +150,12 @@ type Recovery struct {
 }
 
 // Recover is the partition's recovery at its owner's activation, read before the writer stores
-// anything: the chains of recovery records the writer read before ENVOY_MAILBOXES' identity, read
-// again first where a writer hold may have come since; the partition's checkpoint at envoy_fanout's
-// leader, witnessed (witnessCheckpoint), whose rewrite's sequence it answers as Witness; and
-// ENVOY_NOTIFICATIONS' first and last sequences at its leader. A checkpoint read the rewrite
-// cannot witness is ErrUndecided, and the caller reads again.
+// anything: the chains of recovery records the writer read beside ENVOY_MAILBOXES' identity, read
+// again first where a writer hold may have come since; the acquisition's checkpoint witnessed
+// after its owner-key CAS, whose rewrite's sequence it answers as Witness; and ENVOY_NOTIFICATIONS'
+// first and last sequences at its leader, from the information the writer read beside the chains
+// where this is the first recovery since that read, and read again otherwise. A changed
+// envoy_fanout identity stops the owner.
 //
 // A restore is owed where the checkpoint names another identity of ENVOY_NOTIFICATIONS or of
 // ENVOY_MAILBOXES than the stream's now, or where envoy_fanout's restore took the checkpoint back:
@@ -170,16 +174,20 @@ func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	}
 	w.mu.Lock()
 	err := w.readAfterHold(ctx)
-	streams := w.streams
+	streams, tail := w.streams, w.tail
+	w.tail = nil
 	w.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	read, witness, err := witnessCheckpoint(ctx, w.client, w.owner.cfg.Partition)
-	if err != nil {
-		return nil, err
+	read, witness, acquired := w.owner.acquiredCheckpoint()
+	if !acquired {
+		return nil, errors.New("store: recovery has no acquired checkpoint")
 	}
-	rec, err := w.recoverFrom(ctx, streams, read, nil)
+	if streams.state.Identity != w.owner.stateRead.identity {
+		return nil, w.owner.stop(ErrRestored, errors.New("state identity changed after acquisition"))
+	}
+	rec, err := w.recoverFrom(ctx, streams, tail, read, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -223,35 +231,37 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
 	}
 	w.mu.Lock()
 	err := w.acceptRestore(ctx)
-	streams := w.streams
+	streams, tail := w.streams, w.tail
+	w.tail = nil
 	w.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	read, err := readCheckpoint(ctx, w.client, w.owner.cfg.Partition)
+	read, err := readCheckpoint(ctx, w.client, w.owner.log, w.owner.cfg.Partition)
 	if err != nil {
 		return nil, err
 	}
-	return w.recoverFrom(ctx, streams, read, &reached)
+	return w.recoverFrom(ctx, streams, tail, read, &reached)
 }
 
-// recoverFrom is the recovery from streams, the chains the writer read, and read, the partition's
-// checkpoint: Recover's for a restarted owner, whose rebuild ends at its checkpoint, and
-// RecoverInPlace's for a live one, whose rebuild ends at reached. Past that boundary the owner
-// copies as it does any source.
-func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, read storedCheckpoint, reached *protocol.Position) (*Recovery, error) {
+// recoverFrom is the recovery from streams, the chains the writer read, tail, ENVOY_NOTIFICATIONS'
+// information read beside them, nil to read it now, and read, the partition's checkpoint: Recover's
+// for a restarted owner, whose rebuild ends at its checkpoint, and RecoverInPlace's for a live one,
+// whose rebuild ends at reached. Past that boundary the owner copies as it does any source.
+func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, tail *bus.StreamStatus, read storedCheckpoint, reached *protocol.Position) (*Recovery, error) {
 	checkpoint := read.value
-	tail, err := w.client.StreamStatus(ctx, bus.Stream, "")
-	if err != nil {
-		return nil, err
+	if tail == nil {
+		status, err := w.owner.h.status(ctx, bus.Stream, "")
+		if err != nil {
+			return nil, err
+		}
+		tail = &status
 	}
-	floor := tail.FirstSequence
-	if floor > 0 {
-		floor--
-	}
+	floor := max(tail.FirstSequence, 1) - 1
 	source := streams.notifications
 	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}}
 	restored := false
+	var err error
 	if checkpoint != nil {
 		if restored, err = w.recoverCheckpoint(ctx, rec, streams, *checkpoint, floor); err != nil {
 			return nil, err
@@ -262,7 +272,7 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, r
 		rec.Restores = append(rec.Restores, link)
 	}
 	if rec.After.Seq < floor {
-		rec.Gaps = append(rec.Gaps, Marker{Kind: native.GapKindRetention, Gap: protocol.Position{StreamID: source.Identity, Seq: rec.After.Seq + 1}})
+		rec.Gaps = append(rec.Gaps, retentionGap(source.Identity, rec.After.Seq+1))
 		rec.After.Seq = floor
 	}
 	rec.Through = rec.After.Seq
@@ -274,6 +284,29 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, r
 		rec.Through = max(mapBoundary(source, *boundary), rec.After.Seq)
 	}
 	return rec, nil
+}
+
+// RetentionFloor is the sequence before ENVOY_NOTIFICATIONS' first, read at the stream's leader:
+// every source at or below it has left the stream.
+func (w *CopyWriter) RetentionFloor(ctx context.Context) (uint64, error) {
+	tail, err := w.owner.h.status(ctx, bus.Stream, "")
+	if err != nil {
+		return 0, err
+	}
+	return max(tail.FirstSequence, 1) - 1, nil
+}
+
+// StoreRetentionGap stores, in each registered mailbox of the partition as arm's core holds it,
+// the retention marker recoverFrom owes where retention passed a checkpoint, for a live owner's gap
+// that starts at gap: every source from gap through one at or below RetentionFloor left the stream
+// before the owner took it.
+func (w *CopyWriter) StoreRetentionGap(ctx context.Context, arm RebuildArm, gap protocol.Position) error {
+	return w.storeInRegistered(ctx, arm, []Marker{retentionGap(gap.StreamID, gap.Seq)})
+}
+
+// retentionGap is the retention marker of a gap that starts at the source of identity at seq.
+func retentionGap(identity string, seq uint64) Marker {
+	return Marker{Kind: native.GapKindRetention, Gap: protocol.Position{StreamID: identity, Seq: seq}}
 }
 
 // mapBoundary is boundary, a source position, under chain's identity: unchanged under that

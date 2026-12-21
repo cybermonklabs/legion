@@ -1,0 +1,16 @@
+Control head-key-marker-present of fanout-v-engine: the head-record adapter takes a delete or purge
+marker that the stream's information lists, read as the subject's newest message after a "no
+message" answer, as the key present and unread, so it answers the key unavailable with an alert
+where the marker shows it absent.
+It must fail TestAHeadKeyWhoseStreamListsItsDeleteOrPurgeMarkerIsAbsentWithNoAlert:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAHeadKeyWhoseStreamListsItsDeleteOrPurgeMarkerIsAbsentWithNoAlert$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -111,2 +111,6 @@
+ 		msg, err = b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
++		// Control head-key-marker-present: a marker the index lists is the key present and unread.
++		if err == nil && nats.Header(msg.Header).Get(kvOperationHeader) != "" {
++			err = bus.ErrNoMessage
++		}
+ 		if errors.Is(err, bus.ErrNoMessage) {

@@ -22,6 +22,7 @@
     "notifications.envoy.context.>",
     "notifications.envoy.authority.repository.>",
     "notifications.envoy.authority.pass",
+    "notifications.envoy.authority.index",
     "notifications.envoy.fanout.owner.>",
     "notifications.envoy.deadletter.>",
     "notifications.envoy.agentinput.cut",
@@ -385,6 +386,7 @@
       "ok": true
     },
     { "subject": "notifications.envoy.authority.pass", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.authority.index", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.envoy.fanout.owner.0", "project": "_", "repo": "", "ok": true },
     {
       "subject": "notifications.envoy.deadletter.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",

@@ -1,0 +1,12 @@
+Control predecessor-from-count of fanout-v-engine, case (dl17): the writer increments its mailbox
+sequence from memory rather than taking the sequence in its publish acknowledgement.
+It must fail TestEachMailboxWriteNamesItsPredecessorAcrossATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEachMailboxWriteNamesItsPredecessorAcrossATakeover$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -461,3 +461,4 @@
+ 		w.tips[mw.mailbox] = w.acknowledgedTip(ack.Sequence, published)
++		w.tips[mw.mailbox] = w.acknowledgedTip(tip.seq+1, published)
+ 		return ack.Sequence, nil
+ 	}

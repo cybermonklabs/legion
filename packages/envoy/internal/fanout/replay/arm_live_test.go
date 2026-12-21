@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -54,9 +53,6 @@ const (
 	// router arm.
 	passEvery = time.Hour
 )
-
-// unbounded are admission bounds no replay reaches.
-var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, WriterBytes: 1 << 50}
 
 // arm is one prototype as a replay drives it. Model term t's process is the arm's owner of the
 // replay's acquisition for t, on a connection of its own; each operation is one the arm's code
@@ -99,6 +95,8 @@ type arm interface {
 	settled(term int) (uint64, bool)
 	// armTerm is the arm's term of model term, 0 before the replay acquired it.
 	armTerm(term int) uint64
+	// connections are the arm's storage connections, each through a proxy that records what it sent.
+	connections() []connection
 }
 
 // holder names model term's replica.
@@ -117,7 +115,7 @@ func connect(w *world, term int) (*natsgo.Conn, *testnats.Proxy) {
 // scanConfig is model term's scan arm configuration on w, on clk.
 func scanConfig(w *world, term int, clk *clocktest.Fake) scan.Config {
 	return scan.Config{
-		Partitions: 1, Holder: holder(term), Mailboxes: unbounded, Notifications: unbounded, ContextCap: 8,
+		Partitions: 1, Holder: holder(term), ContextCap: 8,
 		ScopePermits: native.ScopePermits, Visibility: privateProjects{}, FreshnessWindow: freshnessWindow,
 		Authority: store.AuthorityConfig{
 			Projects: []string{projectP}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), PassEvery: passEvery,
@@ -163,8 +161,13 @@ func (a *scanArm) contend(term int) error {
 	}
 	a.acq[term] = acq
 	a.w.t.Cleanup(acq.Close)
-	return acq.TakeOwnerKey(ctx)
+	return acq.TakeOwnerKey(acquisitionContext(a.w))
 }
+
+// acquisitionContext is the context of an acquisition's first step, the owner key: the read of the
+// partition's state that step starts goes on after it returns, until the activation joins it
+// (store.Contender.Activate), so it ends with the test or the acquisition's Close, not the step.
+func acquisitionContext(w *world) context.Context { return testnats.Context(w.t) }
 
 func (a *scanArm) step(term int, f func(context.Context, *scan.Acquisition) error) error {
 	acq, ok := a.acq[term]
@@ -374,6 +377,8 @@ func (a *scanArm) armTerm(term int) uint64 {
 	return 0
 }
 
+func (a *scanArm) connections() []connection { return values(a.conns) }
+
 // routerArm drives the read-once router arm: one router, activated in setup, routes every source
 // to the owner of partition 0, a router.Owner each model term's acquisition makes, whose Run serves
 // its routes. A model copy step completes when the owner has confirmed the router's route, and a
@@ -468,7 +473,7 @@ func (a *routerArm) contend(term int) error {
 	}
 	a.acq[term] = acq
 	a.w.t.Cleanup(acq.Close)
-	return acq.TakeOwnerKey(ctx)
+	return acq.TakeOwnerKey(acquisitionContext(a.w))
 }
 
 func (a *routerArm) step(term int, f func(context.Context, *router.OwnerAcquisition) error) error {
@@ -627,10 +632,8 @@ func (a *routerArm) pass(term int) error {
 	after := a.w.streamLast(bus.Stream)
 	a.advance(term, passEvery)
 	testwait.Until(a.w.t, fmt.Sprintf("term %d's owner's pass", term), func() (bool, bool) {
-		for _, msg := range a.w.messagesOn(bus.Stream, native.AuthorityPassSubject) {
-			if msg.Sequence > after {
-				return true, true
-			}
+		if _, found := a.w.passAfter(after); found {
+			return true, true
 		}
 		return false, o.Err() != nil
 	})
@@ -649,8 +652,7 @@ func (a *routerArm) checkAbsence(term int) error {
 }
 
 func (a *routerArm) hold() {
-	a.rconn.proxy.Cut()
-	for _, c := range a.conns {
+	for _, c := range a.connections() {
 		c.proxy.Cut()
 	}
 }
@@ -668,7 +670,7 @@ func (a *routerArm) heal() {
 	if checkpoint, identity := a.storedCheckpoint(); identity == info.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey] && checkpoint < a.committed {
 		a.routed, a.committed = checkpoint, checkpoint
 	}
-	for _, c := range append([]connection{a.rconn}, values(a.conns)...) {
+	for _, c := range a.connections() {
 		before := c.conn.Stats().Reconnects
 		c.proxy.Restore()
 		testwait.Until(a.w.t, "a held storage connection to reconnect", func() (uint64, bool) {
@@ -719,4 +721,8 @@ func (a *routerArm) armTerm(term int) uint64 {
 		return acq.Term()
 	}
 	return 0
+}
+
+func (a *routerArm) connections() []connection {
+	return append([]connection{a.rconn}, values(a.conns)...)
 }

@@ -1,0 +1,34 @@
+Control router-keeps-checkpoint-below-first of fanout-v-engine: a router whose checkpoint lies
+below ENVOY_NOTIFICATIONS' first sequence routes on from that checkpoint, so its read of the range
+its first delivery skipped finds a sequence below the stream's first and stops it, and every later
+term stops the same way.
+It must fail the fence proof's router row and TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAPausedOldHolderIsRefusedEveryWrite$/^router$/^copy_state_and_acknowledgements$' ./internal/fanout/fenceproof/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -348,21 +348,8 @@
+ 	}
+ 	r.seen, r.copied = r.committed, r.committed
+ 	r.window, r.last = nil, map[uint32]uint64{}
+-	status, err := r.cfg.ClockSkew.Read(ctx, r.client, bus.Stream, "")
+-	if err != nil {
+-		return fmt.Errorf("router: read %s's first sequence: %w", bus.Stream, err)
+-	}
+-	if floor := max(status.FirstSequence, 1) - 1; r.committed < floor {
+-		r.log.Warn("the router's checkpoint lies below its stream's first source; it routes on from the sequence before that source",
+-			"checkpoint", r.committed, "first", status.FirstSequence)
+-		r.seen, r.copied = floor, floor
+-		all := make([]uint32, r.cfg.Partitions)
+-		for p := range all {
+-			all[p] = uint32(p)
+-			r.last[uint32(p)] = floor
+-		}
+-		r.window = []routedSource{{seq: floor, partitions: all}}
+-	}
++	// Control router-keeps-checkpoint-below-first: the router routes on from its checkpoint,
++	// whatever the stream's first sequence.
+ 	states, err := r.owner.RecoveredState()
+ 	if err != nil {
+ 		return err

@@ -1,0 +1,18 @@
+Control sender-notice-count-replay of fanout-v-common: the owner counts refused sender notices
+again while rebuilding copies after a mailbox restore.
+It must fail TestTheScanArmRefusesMalformedSenderNoticesAndPassesTheirSources and
+TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheScanArmRefusesMalformedSenderNoticesAndPassesTheirSources$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1150,7 +1150,7 @@
+ 	if p.partition == 0 && !p.rebuilding {
+ 		p.stored.Add(1)
+ 	}
+-	if !p.rebuilding && result.Class == protocol.ClassSenderNotice && result.Unreadable != nil {
++	if result.Class == protocol.ClassSenderNotice && result.Unreadable != nil {
+ 		p.refusedSenderNotices.Add(1)
+ 	}
+ 	if result.Pending != nil {

@@ -1,0 +1,23 @@
+Control fences-after-state-read of fanout-v-engine: the copy fence's install waits for the raw-state
+branch to end, so the takeover pays the state read's round trips before the fence installs' rather
+than beside them.
+It must fail TestTheRawStateBranchEndsInsideTheFenceBranchAtA45msRoundTrip:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 150s -run '^TestTheRawStateBranchEndsInsideTheFenceBranchAtA45msRoundTrip$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -330,6 +330,14 @@
+ // control records (install), and deletes no older version. A fence that holds a higher term's
+ // version refuses it.
+ func (c *Contender) InstallCopyFence(ctx context.Context) error {
++	// Control fences-after-state-read: the fence branch starts once the raw-state branch has ended.
++	if c.stateRead != nil {
++		select {
++		case <-c.stateRead.done:
++		case <-ctx.Done():
++			return ctx.Err()
++		}
++	}
+ 	seq, _, err := c.install(ctx, copyFenceOf(c.cfg.Partition))
+ 	if err != nil {
+ 		return err

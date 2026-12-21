@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +179,7 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 			h := headValue()
 			h.Change.Kind = listenerwire.CatchupChangeFollow
 			h.Change.Identity.Revision = nil
-			e.Records = []listenerwire.CatchupResolutionRecord{{Seq: 39, Revision: 20, Head: &h}}
+			e.Records = []listenerwire.CatchupResolutionRecord{{Seq: 39, Revision: 11, Head: &h}}
 			own(e, 40)
 		}, 3, listenerwire.CatchupResolutionPair, 40, current},
 		{"row 4: excluded birth pair old35 (24d)", func(r *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
@@ -220,6 +221,13 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 		{"row 6: fallback (12)", func(_ *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
 			e.FirstSeq, e.FirstSeqAgain = 50, 52
 		}, 6, listenerwire.CatchupResolutionPair, 52, current},
+		{"row 7: a retained retirement record carries the registration (12, fourth run)", func(_ *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
+			e.Head.Status, e.Head.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered
+			e.Head.Change = listenerwire.CatchupHeadChange{ID: strings.Repeat("b", 32), Identity: listenerwire.CatchupHeadIdentity{Origin: "context-records-1"}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+			retirement := *e.Head
+			e.Records = []listenerwire.CatchupResolutionRecord{{Seq: 52, Revision: 14, Head: &retirement}}
+			e.FirstSeq, e.FirstSeqAgain = 50, 50
+		}, 7, listenerwire.CatchupResolutionUnavailable, 0, ""},
 		{"row 7: not landed (24d before the re-landed record)", func(_ *listenerwire.CatchupHeadRegistration, _ *listenerwire.CatchupHeadIdentity, e *contextstate.Evidence) {
 			e.Landed = false
 		}, 7, listenerwire.CatchupResolutionUnavailable, 0, ""},
@@ -244,6 +252,153 @@ func TestResolveRegistrationDecidesEachRow(t *testing.T) {
 				want.Pair = &listenerwire.CatchupHeadPair{Seq: c.seq, Stream: c.stream}
 			}
 			assertResolution(t, contextstate.ResolveRegistration(r, i, e), want)
+		})
+	}
+}
+
+// countingRecords answers from records, in stream order, and keeps how often it was asked and each
+// sequence it answered with.
+type countingRecords struct {
+	records []contextstate.Record
+	calls   int
+	read    []uint64
+}
+
+func (c *countingRecords) Next(from uint64) (contextstate.Record, bool, error) {
+	c.calls++
+	for _, r := range c.records {
+		if r.Seq >= from {
+			if !slices.Contains(c.read, r.Seq) {
+				c.read = append(c.read, r.Seq)
+			}
+			return r, true, nil
+		}
+	}
+	return contextstate.Record{}, false, nil
+}
+
+func current(r listenerwire.CatchupResolutionRecord) contextstate.Record {
+	return contextstate.Record{CatchupResolutionRecord: r, Current: true}
+}
+
+// corruptRecord is a record whose body does not decode: every read of it gives unavailable, so a
+// case that answers otherwise never read it.
+func corruptRecord(seq uint64) contextstate.Record {
+	return current(listenerwire.CatchupResolutionRecord{Seq: seq, Revision: 15, Corrupt: true})
+}
+
+// otherRecord is a record of a registration whose identity names another bucket generation, stored
+// through a current epoch or, where current is false, before the bucket's latest restore.
+func otherRecord(seq, revision uint64, isCurrent bool) contextstate.Record {
+	h := headValue()
+	h.Registration.Identity = listenerwire.CatchupHeadIdentity{Origin: "context-records-0", Revision: new(revision)}
+	h.Change.Identity = h.Registration.Identity
+	return contextstate.Record{CatchupResolutionRecord: listenerwire.CatchupResolutionRecord{Seq: seq, Revision: revision, Head: &h}, Current: isCurrent}
+}
+
+func TestResolveRegistrationReadsOnlyTheRecordsItsRowsReach(t *testing.T) {
+	old, now := stream(t, "old"), stream(t, "new")
+	own := func(seq uint64) contextstate.Record {
+		h := headValue()
+		h.Registration.Identity.Revision, h.Change.Identity.Revision = nil, nil
+		return current(listenerwire.CatchupResolutionRecord{Seq: seq, Revision: 12, Head: &h})
+	}
+	carrying := func(seq, revision uint64) contextstate.Record {
+		h := headValue()
+		return current(listenerwire.CatchupResolutionRecord{Seq: seq, Revision: revision, Head: &h})
+	}
+	birth := func(r *listenerwire.CatchupHeadRegistration, seq uint64, s string) { r.Seq, r.Stream = new(seq), s }
+	witness := func(r *listenerwire.CatchupHeadRegistration, seq uint64, s string) {
+		r.Witness = &listenerwire.CatchupHeadWitness{Identity: r.Identity, Seq: seq, Stream: s}
+	}
+	pairAt := func(row, seq uint64, s string) listenerwire.CatchupResolutionResult {
+		return listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionPair, Row: row, Pair: &listenerwire.CatchupHeadPair{Seq: seq, Stream: s}}
+	}
+	unknown := listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionUnknown, Row: 5}
+	cases := []struct {
+		name    string
+		edit    func(*listenerwire.CatchupHeadRegistration)
+		records []contextstate.Record
+		want    listenerwire.CatchupResolutionResult
+		read    []uint64
+	}{
+		{"row 1: a confirmed registration reads no record", func(r *listenerwire.CatchupHeadRegistration) {
+			birth(r, 30, old)
+			witness(r, 30, old)
+		}, []contextstate.Record{carrying(40, 14), corruptRecord(41)}, pairAt(1, 30, old), nil},
+		{"row 2: an included birth pair reads no record", func(r *listenerwire.CatchupHeadRegistration) {
+			birth(r, 30, old)
+		}, []contextstate.Record{carrying(40, 14), corruptRecord(41)}, pairAt(2, 30, old), nil},
+		{"row 3's scan ends at the own record", func(*listenerwire.CatchupHeadRegistration) {},
+			[]contextstate.Record{own(40), carrying(41, 14), corruptRecord(42)}, pairAt(3, 40, now), []uint64{40}},
+		{"row 3's scan ends at the first current record above the own revision", func(r *listenerwire.CatchupHeadRegistration) {
+			birth(r, 35, old)
+		}, []contextstate.Record{carrying(40, 14), corruptRecord(41)}, unknown, []uint64{40}},
+		{"row 4's scan ends at the first carrying record above B", func(r *listenerwire.CatchupHeadRegistration) {
+			witness(r, 35, old)
+		}, []contextstate.Record{otherRecord(36, 13, true), carrying(40, 14), corruptRecord(41)}, pairAt(4, 40, now), []uint64{36, 40}},
+		{"row 3's scan reads past a record from before the bucket's restore", func(*listenerwire.CatchupHeadRegistration) {},
+			[]contextstate.Record{otherRecord(36, 14, false), own(40), corruptRecord(41)}, pairAt(3, 40, now), []uint64{36, 40}},
+		{"row 5 takes no record from before the bucket's restore as the own record's departure", func(r *listenerwire.CatchupHeadRegistration) {
+			birth(r, 35, old)
+		}, []contextstate.Record{otherRecord(36, 14, false), own(40), corruptRecord(41)}, pairAt(3, 40, now), []uint64{36, 40}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := headValue()
+			r := h.Registration
+			c.edit(&r)
+			records := &countingRecords{records: c.records}
+			assertResolution(t, contextstate.ResolveRegistrationFrom(r, r.Identity, evidence(h), records), c.want)
+			if c.read == nil && records.calls != 0 {
+				t.Fatalf("read the head subject %d times, want no read", records.calls)
+			}
+			if !slices.Equal(records.read, c.read) {
+				t.Fatalf("read the records %v, want %v", records.read, c.read)
+			}
+		})
+	}
+}
+
+func TestChangePairReadsToTheChangesOwnRecord(t *testing.T) {
+	retired := headValue()
+	retired.Status, retired.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered
+	retired.Change = listenerwire.CatchupHeadChange{ID: strings.Repeat("b", 32), Identity: listenerwire.CatchupHeadIdentity{Origin: "context-records-1", Revision: new(uint64(15))}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	ev := evidence(retired)
+	ev.HeadRevision, ev.Again.HeadRevision = 16, 16
+	record := func(seq, revision uint64, own bool) contextstate.Record {
+		h := retired
+		if own {
+			h.Change.Identity.Revision = nil
+		}
+		return current(listenerwire.CatchupResolutionRecord{Seq: seq, Revision: revision, Head: &h})
+	}
+	registration := headValue()
+	cases := []struct {
+		name     string
+		records  []contextstate.Record
+		retained bool
+		failed   bool
+		read     []uint64
+	}{
+		{"the own record", []contextstate.Record{current(listenerwire.CatchupResolutionRecord{Seq: 40, Revision: 14, Head: &registration}), record(44, 15, true), corruptRecord(45)}, true, false, []uint64{40, 44}},
+		{"a current record above its revision", []contextstate.Record{record(46, 16, false), corruptRecord(47)}, false, false, []uint64{46}},
+		{"a record from before the bucket's restore", []contextstate.Record{otherRecord(44, 17, false), record(45, 15, true), corruptRecord(46)}, true, false, []uint64{44, 45}},
+		{"a corrupt record before it", []contextstate.Record{corruptRecord(43), record(44, 15, true)}, false, true, []uint64{43}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			records := &countingRecords{records: c.records}
+			got, retained, err := contextstate.ChangePair(ev, records)
+			if (err != nil) != c.failed || retained != c.retained {
+				t.Fatalf("ChangePair = %+v, retained %v, %v; want retained %v, failed %v", got, retained, err, c.retained, c.failed)
+			}
+			if c.retained && got != (listenerwire.CatchupHeadPair{Seq: c.read[len(c.read)-1], Stream: stream(t, "new")}) {
+				t.Fatalf("ChangePair = %+v, want the own record %d under the identity now", got, c.read[len(c.read)-1])
+			}
+			if !slices.Equal(records.read, c.read) {
+				t.Fatalf("read the records %v, want %v", records.read, c.read)
+			}
 		})
 	}
 }

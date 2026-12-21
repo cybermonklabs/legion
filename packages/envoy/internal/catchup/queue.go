@@ -70,16 +70,12 @@ func unavailableAnswer(requestID string) listenerwire.CatchupCatchupAnswer {
 // stream refuses the store (a full stream, or a context whose subject holds a request already),
 // when it answers the store as a duplicate, and when no fresh store is confirmed within
 // storeConfirmWait: the endpoint cannot tell which request a duplicate stands for, and a store it
-// could not confirm may still land, run and answer too. A request with no reply subject has no
-// one to answer, and is not stored.
+// could not confirm may still land, run and answer too.
 func (s *Service) serveCatchup(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupCatchupRequest) (listenerwire.CatchupCatchupAnswer, bool) {
 	receivedAt := s.now()
 	sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbCatchup)
 	if !ok {
 		return listenerwire.CatchupCatchupAnswer{RequestID: request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}}, true
-	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupCatchupAnswer{}, false
 	}
 	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupQueuedRequest{
 		SessionID:    sid,

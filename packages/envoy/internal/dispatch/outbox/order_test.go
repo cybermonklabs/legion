@@ -659,8 +659,13 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 			}
 			written = append(written, write(person, "last, by a person"))
 			publisher := &recordingPublisher{failTopic: topic}
-			outbox := holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher}))
-			outbox.scan(ctx, unfenced{})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
+			outbox := holding(t, deps)
+			// The first attempt is one batch: a scan's wake from the owner it settles early runs
+			// another batch, whose read a loaded machine delays past the first event's back-off.
+			if _, err := scanBatch(ctx, deps, unfenced{}, outbox.instance); err != nil {
+				t.Fatalf("scan the first attempt's batch: %v", err)
+			}
 
 			if got := topicsOf(publisher.all()); len(got) != 0 {
 				t.Fatalf("the batch sent %v while the first event's topic send failed, want nothing: the last event's copy for the session went before the first event reached the topic family", got)
@@ -1806,23 +1811,24 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 }
 
 // TestTheClaimSkipsPendingCommandsAndBackedOffRows skips, and does not panic, in a run with no
-// database. Each size it measures opens a database through storetest.Open, which skips that size
-// when DISPATCH_TEST_DATABASE_URL is unset, and a skipped subtest does not fail its parent. A
-// panic in the row ends the whole test binary, so in a run without a database every other test
-// of the package would lose its result too. CI sets the variable, so no other test runs the row
-// without one.
+// database outside CI. Each size it measures opens a database through storetest.Open, which skips
+// that size when DISPATCH_TEST_DATABASE_URL is unset (and fails it where GITHUB_ACTIONS is "true"),
+// and a skipped subtest does not fail its parent. A panic in the row ends the whole test binary,
+// so in a run without a database every other test of the package would lose its result too. CI
+// sets the variable, so no other test runs the row without one.
 //
 // The row runs again alone, in a run of this test binary of its own with the variable taken out
-// of that run's environment: the variable belongs to the process, and unsetting it here would
-// unset it for every test running beside this one. alonetest.Run starts such a run too, but it
-// adds a variable and wants the run to pass with measurements, where this one takes a variable
-// away and wants a skip.
+// of that run's environment, and GITHUB_ACTIONS with it, so that the run takes the skip a host
+// outside CI takes: the variables belong to the process, and unsetting them here would unset them
+// for every test running beside this one. alonetest.Run starts such a run too, but it adds a
+// variable and wants the run to pass with measurements, where this one takes variables away and
+// wants a skip.
 func TestTheClaimRowSkipsWithoutADatabase(t *testing.T) {
 	t.Parallel()
 	const row = "TestTheClaimSkipsPendingCommandsAndBackedOffRows"
 	child := exec.Command(os.Args[0], "-test.run=^"+row+"$", "-test.count=1", "-test.v")
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") {
+		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") && !strings.HasPrefix(entry, "GITHUB_ACTIONS=") {
 			child.Env = append(child.Env, entry)
 		}
 	}

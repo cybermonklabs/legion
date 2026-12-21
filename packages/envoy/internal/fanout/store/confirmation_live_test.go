@@ -35,7 +35,6 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	conn, proxy := w.rig.ConnectFanout(t, 0)
 	owner, err := scan.Activate(testnats.Context(t), conn, scan.Config{
 		Partitions: partitions, Holder: holderA,
-		Mailboxes: unboundedAdmission, Notifications: unboundedAdmission,
 		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
 	}, partition)
 	if err != nil {
@@ -132,7 +131,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	if !ok || checkpoint.SourceSeq != activation.Seq {
 		t.Fatalf("the owner's checkpoint is %+v, present=%t; want the registration at %d", checkpoint, ok, activation.Seq)
 	}
-	messages := w.messagesOn(t, native.MailboxStream, mailbox)
+	messages := w.mailboxItems(t, mailbox)
 	if len(messages) != 1 {
 		t.Fatalf("the mailbox holds %d records, want the registration marker alone", len(messages))
 	}

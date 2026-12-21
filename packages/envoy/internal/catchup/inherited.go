@@ -22,9 +22,6 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 	if !ok {
 		return refuse(badRequest())
 	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupInheritedAnswer{}, false
-	}
 	storeCtx, cancel := context.WithTimeout(ctx, requestWait)
 	err := s.applyProgress(storeCtx, sid, cid, request.Progress)
 	cancel()
@@ -82,7 +79,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		}
 		rows := chain[start:]
 		s.hooks.tailCaptured(ctx, queued, taken.tail)
-		in := &inheritance{sid: sid, cid: cid, identity: taken.identity, tail: taken.tail, requestID: request.Request, scope: scope}
+		in := &inheritance{sid: sid, cid: cid, identity: taken.identity, tail: taken.tail, requestID: request.Request, scope: scope, conn: s.store}
 		readCtx, cancel := context.WithDeadline(ctx, readBound)
 		entries, err := s.selectInherited(readCtx, in, rows)
 		cancel()
@@ -112,7 +109,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 			if entry.last == 0 {
 				continue
 			}
-			if err := s.raiseSentThrough(ctx, sid, cid, entry.session, taken.identity, entry.last); err != nil {
+			if err := s.raiseSentThrough(ctx, s.store, sid, cid, entry.session, taken.identity, entry.last); err != nil {
 				return native.InheritedReadAnswer{}, fmt.Errorf("raise the sent_through of %s before its frames: %w", entry.session, err)
 			}
 		}

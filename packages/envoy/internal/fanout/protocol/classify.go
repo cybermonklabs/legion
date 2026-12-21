@@ -22,8 +22,9 @@ const (
 	ClassAuthorityPass Class = "authority_pass"
 	// ClassCutBarrier is the agent-input cut's barrier, which copies nothing.
 	ClassCutBarrier Class = "cut_barrier"
-	// ClassOwnRecord is a record fan-out writes itself: a copy or marker, a fence, a key of its state
-	// bucket or liveness bucket, a wake or a readiness report. It is never routed.
+	// ClassOwnRecord is a record fan-out writes itself: a copy or marker, a fence, the authority
+	// index, a key of its state bucket or liveness bucket, a wake or a readiness report. It is never
+	// routed.
 	ClassOwnRecord Class = "own_record"
 	// ClassServiceRecord is another service's record that is no session's mail: a role mailbox's
 	// copy, a dead letter, a transfer key, the sync record of envoy_context_records, a role lane, and
@@ -45,7 +46,7 @@ const (
 	ClassAgentInputMalformed Class = "agent_input_malformed"
 	// ClassSenderNotice is a role-service sender notice,
 	// notifications.envoy.kept.session.<project>.<sid>: direct mail of the session in each of its
-	// contexts, the one settling write.
+	// contexts, whatever the context's scope.
 	ClassSenderNotice Class = "sender_notice"
 	// ClassGitHub is a repository's event, decided by the repository authority rule.
 	ClassGitHub Class = "github"
@@ -130,6 +131,10 @@ var classRows = []classRow{
 		return Classification{Class: ClassAuthorityChange, Key: rest[0] + "." + rest[1]}
 	}},
 	{native.AuthorityPassSubject, classOnly(ClassAuthorityPass)},
+	// The authority index changes no partition's state: a core applies each key's record and each
+	// pass record at its own sequence, and a read that goes back in time reaches the index by the
+	// sequence a pass record names, never by its place in the stream.
+	{native.AuthorityIndexSubject, classOnly(ClassOwnRecord)},
 	{native.CopyFencePrefix + ">", classOnly(ClassOwnRecord)},
 	// A partition owner's retirement requests, which catch-up reads and fan-out never copies.
 	{native.RetirePrefix + ">", classOnly(ClassOwnRecord)},

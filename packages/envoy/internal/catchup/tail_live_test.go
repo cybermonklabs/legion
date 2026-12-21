@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -32,9 +33,10 @@ func readerCreates(subjects []string) int {
 	return n
 }
 
-// A context already current costs a tail comparison alone: its tail check answers the mailbox
-// stream's tail, and the replica makes no reader for it, starts no read and publishes no consumer
-// create; a catch-up read from behind the tail does make one.
+// A context already current costs the classification's reads and a tail comparison, and creates no
+// reader: its tail check answers the mailbox stream's tail, and the replica makes no reader for it,
+// starts no read and publishes no consumer create; a catch-up read from behind the tail does make
+// one.
 func TestACurrentReconnectCreatesNoReader(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var reads atomic.Int64
@@ -234,5 +236,54 @@ func TestAReadWhoseIdentityChangesDuringItStartsAgain(t *testing.T) {
 	}
 	if !slices.Equal(seqs, copies) {
 		t.Errorf("the read that started again sent the frames %v under the new identity, want every copy %v", seqs, copies)
+	}
+}
+
+// A tail check answers registered with the resolved registration ((24d) with O): an earlier context
+// O of the session registers before (24d)'s state is built, whose registration's record landed at
+// old35, ENVOY_NOTIFICATIONS was restored through 33 and the new epoch landed the head again at new40.
+// O's position then holds a watermark under the current mailbox identity, lower and older than N's
+// captured triple. The first tail check writes the witness new40. Once every record through it has
+// expired, O's among them, a fresh replica's tail check answers the registration in force's change
+// id, new40 under the new identity's stream, N's captured triple and O's watermark as the first
+// watermark: O counts by the registration identity its head key holds, whose records are gone.
+func TestATailCheckAnswersRegisteredWithTheResolvedRegistration(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	o := r.contextOf(1, rigSession, 1)
+	r.register(o.sid, o.ctx)
+	for range 2 {
+		r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: o.sid, ContextID: o.ctx})
+	}
+	state := testWrittenResolution(t, r, "24d")
+	c := state.c
+	registration := r.writer.Head(c.sid, c.ctx).Value.Registration
+	captured := registration.Watermark
+	new40 := listenerwire.CatchupHeadPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+	if captured.Seq < 2 || captured.MailboxStreamID != r.writer.MailboxIdentity() {
+		t.Fatalf("N captured the triple %+v, want a tail of at least 2 under %s", captured, r.writer.MailboxIdentity())
+	}
+	earlier := native.NativePosition{MailboxStreamID: captured.MailboxStreamID, AccountedSeq: captured.Seq - 1, AccountedAt: captured.At.Add(-time.Minute)}
+	r.writer.Position(o.sid, o.ctx, earlier)
+	a := r.start("a", 0, replicaConfig{})
+	first := registeredTail(t, "the first tail check after the restore", c.tailCheck())
+	if first.Registration.Seq != new40.Seq || first.Registration.Stream != new40.Stream {
+		t.Errorf("the first tail check answered the registration %+v, want new40 %+v", first.Registration, new40)
+	}
+	if h := r.writer.Head(c.sid, c.ctx); h.Value.Registration.Witness == nil || h.Value.Registration.Witness.Seq != new40.Seq || h.Value.Registration.Witness.Stream != new40.Stream {
+		t.Fatalf("the first tail check left the head %+v, want the witness new40", h)
+	}
+	state.expireThrough = r.streamInfo(bus.Stream).State.LastSeq
+	state.expireRecords(t, r)
+	if err := a.service.Stop(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.start("b", 2, replicaConfig{})
+	got := registeredTail(t, "the fresh replica's tail check", c.tailCheck()).Registration
+	if got.Change != registration.ID || got.Seq != new40.Seq || got.Stream != new40.Stream ||
+		got.Watermark.MailboxStreamID != captured.MailboxStreamID || got.Watermark.Seq != captured.Seq || !got.Watermark.At.Equal(captured.At) {
+		t.Errorf("the fresh replica's tail check answered the registration %+v, want change %s at new40 %+v with the captured triple %+v", got, registration.ID, new40, captured)
+	}
+	if got.AccountedSeq != earlier.AccountedSeq || !got.AccountedAt.Equal(earlier.AccountedAt) {
+		t.Errorf("the fresh replica's tail check answered the first watermark %d at %s, want O's %d at %s", got.AccountedSeq, got.AccountedAt, earlier.AccountedSeq, earlier.AccountedAt)
 	}
 }

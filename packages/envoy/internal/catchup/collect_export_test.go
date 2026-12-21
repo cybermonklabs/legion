@@ -18,8 +18,10 @@ type CollectionAgesForTest struct {
 // CollectorForTest is a replica's collection at a test's ages.
 type CollectorForTest struct{ collector collector }
 
-// CollectionAttemptForTest is one collection attempt on one context, run step by step.
-type CollectionAttemptForTest struct{ attempt *collection }
+// CollectionPassForTest is one collection pass, run step by step: Scan or ScanContext is its first
+// step, and Prove, Fallback, Collect and DeleteHeads are the second to the fifth. Each step answers
+// why it left each context it left to the next pass, nil when it left none.
+type CollectionPassForTest struct{ pass *collectionPass }
 
 // NewCollectorForTest is the collection of s at ages.
 func NewCollectorForTest(s *Service, ages CollectionAgesForTest) *CollectorForTest {
@@ -45,28 +47,42 @@ func (c *CollectorForTest) Pass(ctx context.Context) error { return c.collector.
 // Run runs passes until ctx ends.
 func (c *CollectorForTest) Run(ctx context.Context) error { return c.collector.run(ctx) }
 
-// Read is step 1 of an attempt on context cid of session sid.
-func (c *CollectorForTest) Read(ctx context.Context, sid, cid string) (*CollectionAttemptForTest, error) {
-	a, err := c.collector.read(ctx, head{sid: sid, cid: cid})
+// Scan is the first step of a pass over the whole bucket, which creates the generation key.
+func (c *CollectorForTest) Scan(ctx context.Context) (*CollectionPassForTest, error) {
+	p, err := c.collector.scan(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &CollectionAttemptForTest{attempt: a}, nil
+	return &CollectionPassForTest{pass: p}, nil
 }
 
-// Prepare is step 2.
-func (a *CollectionAttemptForTest) Prepare(ctx context.Context, force bool) error {
-	return a.attempt.prepare(ctx, force)
+// ScanContext is the first step of a pass of context cid of session sid alone, on the replica's
+// connections.
+func (c *CollectorForTest) ScanContext(ctx context.Context, sid, cid string) (*CollectionPassForTest, error) {
+	s := c.collector.s
+	p, err := c.collector.scanContext(ctx, s.store, s.pinned, sid, cid)
+	if err != nil {
+		return nil, err
+	}
+	return &CollectionPassForTest{pass: p}, nil
 }
 
-// Commit is step 3.
-func (a *CollectionAttemptForTest) Commit(ctx context.Context) error { return a.attempt.commit(ctx) }
+// Prove is the second step.
+func (p *CollectionPassForTest) Prove(ctx context.Context) error { return p.pass.prove(ctx) }
 
-// Delete is step 4.
-func (a *CollectionAttemptForTest) Delete(ctx context.Context) error { return a.attempt.remove(ctx) }
+// Fallback is the third step.
+func (p *CollectionPassForTest) Fallback(ctx context.Context) error { return p.pass.fallback(ctx) }
+
+// Collect is the fourth step.
+func (p *CollectionPassForTest) Collect(ctx context.Context) error { return p.pass.collect(ctx) }
+
+// DeleteHeads is the fifth step.
+func (p *CollectionPassForTest) DeleteHeads(ctx context.Context) error {
+	return p.pass.deleteHeads(ctx)
+}
 
 // CollectionConflictForTest reports whether err is a collection record another write came before.
-func CollectionConflictForTest(err error) bool { return isCollectionConflict(err) }
+func CollectionConflictForTest(err error) bool { return errors.Is(err, errHeadMoved) }
 
 func CollectionFollowForTest(ctx context.Context, s *Service, sid, cid, change string, topics []string) (native.ContextCommitAnswer, error) {
 	return s.changeTopics(ctx, sid, cid, listenerwire.CatchupChangeFollow, change, topics)

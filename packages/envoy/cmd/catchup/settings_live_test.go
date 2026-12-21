@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // startBound is how long a start that its settings do not refuse runs before the test stops it.
@@ -33,7 +35,7 @@ var malformed = map[string][]string{
 	catchup.AnswerCredentialsFileSetting:  {unset, "", "/nonexistent/answer.seed", "<not a seed>"},
 	catchup.StoreCredentialsFileSetting:   {unset, "", "/nonexistent/store.seed", "<an account seed>"},
 	catchup.HealthPortSetting:             {"", "0", "65536", "99999", "-1", "http"},
-	catchup.ContextCapSetting:             {unset, "", "0", "1", "-2", "two", "+3", " 4"},
+	catchup.ContextCapSetting:             {unset, "", "0", "1", "-2", "two", "+3", " 4", strconv.Itoa(native.SessionContextsMaxIDs + 1)},
 	catchup.ClockSkewSetting:              {"", "5", "fast", "-1s", "1h"},
 	catchup.ReadBoundSetting:              {"", "5", "slow", "999ms"},
 	catchup.MaxQueueAgeSetting:            {"", "300", "long", "999ms"},
@@ -156,6 +158,22 @@ func TestTheTableRefusesAClockSkewOfOneHourByName(t *testing.T) {
 	environ[catchup.ClockSkewSetting] = "59m59s"
 	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ClockSkew != time.Hour-time.Second {
 		t.Errorf("the settings with S 59m59s and R 3h read as %+v (%v), want S 59m59s", values, err)
+	}
+}
+
+func TestTheContextCapFitsTheSharedMailboxHeaderBound(t *testing.T) {
+	environ := validSettings(t)
+	environ[catchup.ContextCapSetting] = strconv.Itoa(native.SessionContextsMaxIDs)
+	values, err := catchup.ReadSettings(environList(environ))
+	if err != nil || values.ContextCap != native.SessionContextsMaxIDs {
+		t.Fatalf("the maximum context cap read as %d (%v), want %d", values.ContextCap, err, native.SessionContextsMaxIDs)
+	}
+	if _, err := catchup.New(serviceConfig(values, nil)); err != nil {
+		t.Fatalf("the service refused the maximum context cap: %v", err)
+	}
+	values.ContextCap++
+	if _, err := catchup.New(serviceConfig(values, nil)); err == nil || !strings.Contains(err.Error(), catchup.ContextCapSetting) {
+		t.Fatalf("the service's settings above the maximum returned %v, want a refusal naming %s", err, catchup.ContextCapSetting)
 	}
 }
 

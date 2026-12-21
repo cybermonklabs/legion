@@ -1,16 +1,18 @@
 Control checkpoint-past-waiting of fanout-v-soft-limit: the scan arm moves its checkpoint to the
-last source it decided, past the first unsettled one, so the checkpoint passes another session's
-waiting source a notice was stored past.
-It must fail TestANoticeBehindAnotherSessionsWaitingSourceStoresWhileTheCheckpointStays:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestANoticeBehindAnotherSessionsWaitingSourceStoresWhileTheCheckpointStays$' ./internal/fanout/scan/
+last source it decided, past the first unsettled one, so the checkpoint passes sources whose copies
+a full stream refused.
+It must fail TestOnceCapacityReturnsEveryWriteStoresInSourceOrder:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestOnceCapacityReturnsEveryWriteStoresInSourceOrder$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -645,5 +645,6 @@
+@@ -733,7 +733,8 @@ func (p *Partition) CommitStep(ctx context.Context) error {
+ // the last one passed, so a checkpoint never goes back and an owner that recovers the partition
+ // before the rebuild ends still owes the restore's rebuild.
  func (p *Partition) commitProgress(ctx context.Context) error {
 -	through, state := p.checkpointState()
 +	// Control checkpoint-past-waiting: the checkpoint goes to the last source decided.
-+	through, state := p.decided(), p.core.State()
++	through, state := p.decided(), snapshot{state: p.core.State(), presence: p.presenceAt}
  	identity, mailboxes := p.identity, ""
  	if k := p.kept; k != nil {
  		through, state, identity, mailboxes = k.through, k.state, k.source, k.mailboxes

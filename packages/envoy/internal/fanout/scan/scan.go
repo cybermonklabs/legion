@@ -6,23 +6,22 @@
 // # One partition's owner
 //
 // A partition's owner acquires the partition in the store's ordered steps (Contend, then the
-// Acquisition's TakeOwnerKey, InstallCopyFence, InstallMailboxFence and Activate), with a
-// soft-limit writer of each stream of its own: each partition owner is one declared writer of
-// ENVOY_MAILBOXES and of ENVOY_NOTIFICATIONS (internal/softlimit). It then recovers: the copy
-// writer reads where the partition's rebuild starts and ends (store.CopyWriter.Recover), the owner
-// reads the partition's state from envoy_fanout as of its checkpoint, and the writer hands it each
-// source of the rebuild (Partition.RebuildStep), the Partition being the rebuild's arm
-// (store.RebuildArm); Start then opens its durable and readers. From then on it processes its
-// durable's sources serially, in stream order, through the protocol core (protocol.Partition) and
-// the store, admission included. A writer hold that comes with a restore has the live owner
-// recover in place under its own term while both fences still name it (Partition.RecoverAfterHold),
-// rebuilding to the source it had reached. The owner of partition 0 also runs the authority writer
-// (store.AuthorityWriter), and counts each source once in the stored series (Arm.Stored). Each owner
-// runs its presence and positions readers, each through the partition's provisioned reader durable
-// (ReaderDurable) reset to the position its checkpoint names, the backfill executor and its absence
-// checks, which request the retirement of each context absent past the limit. No owner keeps a
-// connection, consumer or durable for any recipient: one storage connection serves every partition
-// of a replica, and one durable on ENVOY_NOTIFICATIONS and one on each bucket each partition.
+// Acquisition's TakeOwnerKey, InstallCopyFence, InstallMailboxFence and Activate). It then
+// recovers: the copy writer reads where the partition's rebuild starts and ends
+// (store.CopyWriter.Recover), the owner reads the partition's state from envoy_fanout as of its
+// checkpoint, and the writer hands it each source of the rebuild (Partition.RebuildStep), the
+// Partition being the rebuild's arm (store.RebuildArm); Start then opens its durable and readers.
+// From then on it processes its durable's sources serially, in stream order, through the protocol
+// core (protocol.Partition) and the store. A writer hold that comes with a restore has the live
+// owner recover in place under its own term while both fences still name it
+// (Partition.RecoverAfterHold), rebuilding to the source it had reached. The owner of partition 0
+// also runs the authority writer (store.AuthorityWriter), and counts each source once in the stored
+// series (Arm.Stored). Each owner runs its presence and positions readers, each through the
+// partition's provisioned reader durable (ReaderDurable) reset to the position its checkpoint
+// names, the backfill executor and its absence checks, which request the retirement of each
+// context absent past the limit. No owner keeps a connection, consumer or durable for any
+// recipient: one storage connection serves every partition of a replica, and one durable on
+// ENVOY_NOTIFICATIONS and one on each bucket each partition.
 //
 // # A source's two steps
 //
@@ -31,21 +30,24 @@
 // the checkpoint and every acknowledgement stay where they were. CommitStep commits the state batch
 // with the checkpoint through the last source every copy of which is stored, and then acknowledges
 // each delivery that checkpoint covers. Run takes both steps in turn, CommitStep once each
-// checkpoint interval, so a checkpoint carries every source settled in its second.
+// checkpoint interval, so a checkpoint carries every source settled in its second, and at once
+// whenever the owner's window is full and a commit makes room in it (below).
 //
-// # Soft limits
+// # Full streams and the window
 //
-// A copy or marker its admission refuses, or that the stream refuses for a passing cause, leaves
-// its source unsettled under its copy id, stored again under the same id later: the partition
-// copies nothing past it, and the checkpoint stays at the last source before the first unsettled
-// one. While the partition is held so, its owner goes on deciding sources and looks past the
-// waiting ones for a role-service sender notice, whose copies settle from ENVOY_MAILBOXES'
-// reserve: it stores a notice only while no earlier unsettled source owes an unstored copy or
-// marker to the notice's session, in any of its contexts, so that session's mailboxes keep source
-// order; otherwise the notice waits behind that source. A control write partition 0 could not
-// store, a write of an authority pass, holds the partition the same way, past the last source it
-// had decided when the write was refused, until a pass stores. Writes go on in source order once
-// capacity returns.
+// A copy or marker the stream refuses, ENVOY_MAILBOXES full among the causes, leaves its source
+// unsettled under its copy id, stored again under the same id later: the partition copies nothing
+// past it, and the checkpoint stays at the last source before the first unsettled one, so nothing
+// is dropped. A control write partition 0 could not store, a write of an authority pass, holds the
+// partition the same way, past the last source it had decided when the write was refused, until a
+// pass stores. An owner holds at most Config.Batch decided sources above its committed checkpoint,
+// settled or not, and takes no further source while it holds that many; where the first of them
+// is settled, it commits a checkpoint at once rather than at its next interval. Settled sources
+// count, since a nonce key that a source's store again created leaves envoy_fanout only at a
+// committed checkpoint that passes the source (store.Owner.Checkpoint), and a draining partition
+// settles far more sources in a second than its steady rate. So while the partition is held, its
+// owner goes on deciding sources until Batch sit above its checkpoint, and pulls no further source
+// until the first settles. Writes go on in source order once the stream accepts.
 //
 // # Context records
 //
@@ -55,9 +57,10 @@
 // bucket's source stored it, and a head the context takes copies by waits until its authority parts
 // and its topics' texts are read, holding its source as every held read does. An owner recovers
 // each context's state from envoy_fanout, its topics by digest, and reads its scope and texts again
-// from the bucket. The epoch of the bucket's source the adapter knows comes from the arm's
-// configuration (Config.ContextEpoch), 0 being the first epoch, and a head of an epoch past it
-// holds its source. A registration the core would apply with no position is confirmed first; a
+// from the bucket. The epoch of the bucket's source the adapter knows is the one ENVOY_NOTIFICATIONS'
+// source names, by catch-up's rule (store.ReadContextEpoch), which the owner reads at its activation
+// and again at each recovery in place; a head of an epoch past it holds its source. A registration
+// the core would apply with no position is confirmed first; a
 // confirmation the head key does not settle yet holds its source too.
 package scan
 
@@ -68,7 +71,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
-	"math/rand/v2"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -81,7 +84,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -100,9 +102,9 @@ func Durable(partition uint32) string {
 // deliveries hold directly from the stream (store.Owner.ReadSkipped) rather than wait for this.
 const AckWait = 30 * time.Second
 
-// MaxAckPending is the most deliveries partition's durable leaves unacknowledged at once: the
-// sources an owner holds between two checkpoints, and those it holds unsettled at a soft limit,
-// whose look-ahead for sender notices reaches no further.
+// MaxAckPending is the most deliveries partition's durable leaves unacknowledged at once: an owner
+// pulls no further source while the sources it has taken above its committed checkpoint, decided
+// or not, number Config.Batch.
 const MaxAckPending = 10000
 
 // ConsumerConfig is partition's durable on ENVOY_NOTIFICATIONS as provisioning declares it: named
@@ -149,10 +151,6 @@ type Config struct {
 	Partitions uint32
 	// Holder is the replica, by its pod name, which every record of its terms names.
 	Holder string
-	// Mailboxes and Notifications are the bounds of each partition owner's writer of
-	// ENVOY_MAILBOXES and of ENVOY_NOTIFICATIONS: each stream's soft limit S, the reading age τ
-	// and the writer bytes B_w, each required.
-	Mailboxes, Notifications softlimit.Settings
 	// ContextCap is the deployment's context cap, which each copy's Envoy-Session-Contexts keeps
 	// (store.WriterConfig.ContextCap).
 	ContextCap int
@@ -161,10 +159,6 @@ type Config struct {
 	// Records reads the chains of recovery records, nil for each stream's configuration
 	// (store.WriterConfig.Records).
 	Records store.RecoveryRecords
-	// ContextEpoch is the epoch of envoy_context_records' source into ENVOY_NOTIFICATIONS, whose
-	// consumer each sourced head names (store.ContextHeadsConsumer): 1 for a bucket never restored,
-	// and 0 is taken as 1.
-	ContextEpoch uint64
 	// ScopePermits is the contracts' scope predicate (native.ScopePermits) and Visibility the
 	// reader of each project's visibility the core asks it with; both required.
 	ScopePermits protocol.ScopePermits
@@ -188,12 +182,24 @@ type Config struct {
 	// RetryEvery is how long an owner waits before it stores an unsettled source's copies again,
 	// and reads again for a source the core holds; 0 for DefaultRetryEvery.
 	RetryEvery time.Duration
-	// Batch is how many deliveries one pull asks for, 0 for DefaultBatch.
+	// Batch is the most decided sources each owner holds above its committed checkpoint, settled or
+	// not: one that holds Batch pulls no further source, and commits a checkpoint at once where the
+	// first of them is settled; a pull asks for no more deliveries than the room left. 0 for
+	// DefaultBatch.
 	Batch int
 	// Clock is the clock the owners' intervals run on; nil is clock.Real.
 	Clock clock.Clock
 	// Logger takes what the arm reports and does not stop for; nil is slog.Default.
 	Logger *slog.Logger
+	// ClockSkew is the replica's reading of its clock against the NATS servers'
+	// (store.ClockSkew), which every owner the replica runs shares; nil for one of the arm's own,
+	// or of the owner's own where Activate runs one alone.
+	ClockSkew *store.ClockSkew
+	// BeforePull, which only a test sets, runs before each pull of an owner's durable, which goes
+	// out once it answers nil: a test holds the owner's pulls back with it.
+	BeforePull func(ctx context.Context) error
+	// AfterOwnerKey, which only a test sets, is each owner's contender's store.Config.AfterOwnerKey.
+	AfterOwnerKey func(ctx context.Context, partition uint32) error
 }
 
 // DefaultRetryEvery is Config.RetryEvery's default.
@@ -214,20 +220,20 @@ func (cfg Config) check() error {
 	case cfg.RetryEvery < 0 || cfg.ContendEvery < 0 || cfg.Batch < 0:
 		return errors.New("scan: an interval or the batch of the arm's configuration is negative")
 	}
-	for _, s := range []struct {
-		name     string
-		settings softlimit.Settings
-	}{{"Mailboxes", cfg.Mailboxes}, {"Notifications", cfg.Notifications}} {
-		if err := s.settings.Check(); err != nil {
-			return fmt.Errorf("scan: the arm's %s admission: %w", s.name, err)
-		}
-	}
 	return nil
 }
 
 func (cfg Config) logger() *slog.Logger { return cmp.Or(cfg.Logger, slog.Default()) }
 
 func (cfg Config) clock() clock.Clock { return cmp.Or[clock.Clock](cfg.Clock, clock.Real()) }
+
+// withClockSkew is cfg with a ClockSkew of its own where it names none.
+func (cfg Config) withClockSkew() Config {
+	if cfg.ClockSkew == nil {
+		cfg.ClockSkew = store.NewClockSkew(cfg.logger().With("holder", cfg.Holder))
+	}
+	return cfg
+}
 
 // Counts are what a replica's owners counted since it started.
 type Counts struct {
@@ -236,8 +242,12 @@ type Counts struct {
 	// Receipts, RefusedReceipts and DeliveredAgain are the positions readers' counts
 	// (store.PositionReader).
 	Receipts, RefusedReceipts, DeliveredAgain uint64
-	// ForeignDuplicates and MsgIDRefused are the copy writers' counts (store.CopyWriter).
-	ForeignDuplicates, MsgIDRefused uint64
+	// CopyWriter distinguishes proven foreign identities from unconfirmed duplicate replies.
+	ForeignDuplicates, UnconfirmedDuplicates, MsgIDRefused uint64
+	// RefusedSenderNotices counts decoder refusals at the addressed owner during live processing,
+	// not recovery replay; each owner's activation starts at zero.
+	RefusedSenderNotices uint64
+	Maxima
 }
 
 func (c *Counts) add(o Counts) {
@@ -246,11 +256,56 @@ func (c *Counts) add(o Counts) {
 	c.RefusedReceipts += o.RefusedReceipts
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
+	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
+	c.RefusedSenderNotices += o.RefusedSenderNotices
+	c.Maxima.Add(o.Maxima)
 }
 
-// Arm is one replica's scan arm: it contends for each partition no live owner holds and runs each
-// partition it acquires until the partition's owner stops or the arm is stopped.
+// Maxima are, by partition, the largest readings of any activation of the partition's owner a
+// replica ran.
+type Maxima struct {
+	// MaxUnsettled is the most decided sources that were not settled at once.
+	MaxUnsettled map[uint32]int
+	// MaxAboveCheckpoint is the most decided sources above the partition's committed checkpoint at
+	// once, settled or not: the window Config.Batch bounds.
+	MaxAboveCheckpoint map[uint32]int
+	// MaxCommitLagMillis is the longest, in milliseconds, that the owner held a full window after it
+	// found the window's first source settled, until a commit passed that source: a commit at once
+	// keeps it short, and an owner that waited for its checkpoint interval would stretch it towards
+	// a second.
+	MaxCommitLagMillis map[uint32]int
+	// MaxCommitsPerSecond, MaxLiveNonces and MaxNonceMarkers are the most the owner wrote to
+	// envoy_fanout at once: checkpoint commits within one second, nonce keys holding a value, and
+	// purge markers of nonce keys whose TTL had not lapsed (store.Peaks).
+	MaxCommitsPerSecond, MaxLiveNonces, MaxNonceMarkers map[uint32]int
+}
+
+// Add keeps, for each partition of each of o's readings, the larger of its reading there and m's.
+func (m *Maxima) Add(o Maxima) {
+	for _, reading := range []struct {
+		into *map[uint32]int
+		from map[uint32]int
+	}{
+		{&m.MaxUnsettled, o.MaxUnsettled},
+		{&m.MaxAboveCheckpoint, o.MaxAboveCheckpoint},
+		{&m.MaxCommitLagMillis, o.MaxCommitLagMillis},
+		{&m.MaxCommitsPerSecond, o.MaxCommitsPerSecond},
+		{&m.MaxLiveNonces, o.MaxLiveNonces},
+		{&m.MaxNonceMarkers, o.MaxNonceMarkers},
+	} {
+		for partition, n := range reading.from {
+			if *reading.into == nil {
+				*reading.into = map[uint32]int{}
+			}
+			(*reading.into)[partition] = max((*reading.into)[partition], n)
+		}
+	}
+}
+
+// Arm runs the replica's acquired partitions. A local damage hold prevents the replica from
+// acquiring the same partition until its damaged record reads whole, is deleted or leaves the
+// stream. The damage alert requests operator investigation; the arm starts no restore.
 type Arm struct {
 	conn *nats.Conn
 	cfg  Config
@@ -258,22 +313,28 @@ type Arm struct {
 
 	mu sync.Mutex
 	// owned is each partition the arm runs now; ended counts what the partitions it ran before
-	// counted.
-	owned map[uint32]*Partition
-	ended Counts
-	runs  sync.WaitGroup
+	// counted; damaged holds each partition whose owner stopped at a record it cannot load.
+	owned   map[uint32]*Partition
+	ended   Counts
+	damaged map[uint32]*store.DamageHold
+	runs    sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
 }
 
 // New is the scan arm of cfg on conn, a connection as fan-out's storage user, which every owner of
-// the replica shares.
+// the replica shares, as it shares the replica's ClockSkew.
 func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}}, nil
+	cfg = cfg.withClockSkew()
+	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, damaged: map[uint32]*store.DamageHold{}}, nil
 }
+
+// ClockSkew is the replica's reading of its clock against the NATS servers', which every owner the
+// arm runs shares (Config.ClockSkew).
+func (a *Arm) ClockSkew() *store.ClockSkew { return a.cfg.ClockSkew }
 
 // Owned is each partition the arm runs now, in ascending order.
 func (a *Arm) Owned() []uint32 {
@@ -299,14 +360,12 @@ func (a *Arm) Counts() Counts {
 	return total
 }
 
-// Run contends for partitions, at once and each ContendEvery after, and runs each it acquires in a
-// goroutine of its own, until ctx ends; then it waits for each partition's loop to end, leaving
-// each partition it owns for Drain, and returns. A round reads the liveness bucket once, unless
-// the arm runs every partition: a partition whose liveness key holds no value has no live owner,
-// and the arm acquires it while it runs fewer partitions than its share, the partition count over
-// the replicas the bucket names live with this one, rounded up. Before each acquisition it waits a
-// random part of a round and reads the bucket again, so replicas that start together share the
-// partitions out.
+// Run starts at most one acquisition per eligible partition each round, concurrently and
+// without an initial delay. The round's liveness snapshot only selects candidates; each
+// acquisition checks liveness again with its opening reads before attempting the owner-key
+// compare-and-set. Local damage holds are reconsidered before candidate selection.
+// Cancellation waits for every started acquisition and owner loop, leaving acquired partitions
+// for Drain.
 func (a *Arm) Run(ctx context.Context) error {
 	if !a.running.CompareAndSwap(false, true) {
 		return errors.New("scan: the arm runs already")
@@ -323,7 +382,7 @@ func (a *Arm) Run(ctx context.Context) error {
 	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 	clk := a.cfg.clock()
 	for {
-		a.contend(ctx, liveness, every)
+		a.contend(ctx, liveness)
 		select {
 		case <-ctx.Done():
 			a.runs.Wait()
@@ -333,94 +392,142 @@ func (a *Arm) Run(ctx context.Context) error {
 	}
 }
 
-// contend is one round of Run's contention.
-func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue, every time.Duration) {
+func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+	a.release(ctx)
 	if len(a.Owned()) == int(a.cfg.Partitions) {
 		return
 	}
 	live, ok := a.readLiveness(ctx, liveness)
+	if !ok {
+		return
+	}
+	var attempts sync.WaitGroup
 	for _, partition := range a.order() {
-		if ctx.Err() != nil || !ok {
-			return
+		if ctx.Err() != nil {
+			break
 		}
 		if !a.free(live, partition) {
 			continue
 		}
-		// A replica that started beside this one may be acquiring too: wait a random part of the
-		// round, then read again.
-		if a.cfg.clock().Sleep(ctx, rand.N(every/4+1)) != nil {
+		attempts.Add(1)
+		go func() {
+			defer attempts.Done()
+			a.startPartition(ctx, partition)
+		}()
+	}
+	attempts.Wait()
+}
+
+// startPartition leaves a canceled owner for Drain, but closes a stopped owner before making its
+// slot eligible again. A damage hold must replace ownership under the same lock.
+func (a *Arm) startPartition(ctx context.Context, partition uint32) {
+	p, err := activate(ctx, a.conn, a.cfg, partition, false, true)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Info("the scan arm did not acquire a partition; it contends again next round",
+				"partition", partition, "holder", a.cfg.Holder, "error", err)
+		}
+		return
+	}
+	a.mu.Lock()
+	a.owned[partition] = p
+	a.mu.Unlock()
+	a.runs.Add(1)
+	go func() {
+		defer a.runs.Done()
+		err := p.Run(ctx)
+		if ctx.Err() != nil {
+			// The arm is stopping: the partition stays owned, for Drain.
 			return
 		}
-		if live, ok = a.readLiveness(ctx, liveness); !ok || !a.free(live, partition) {
-			continue
-		}
-		p, err := Activate(ctx, a.conn, a.cfg, partition)
-		if err != nil {
-			if ctx.Err() == nil {
-				a.log.Info("the scan arm did not acquire a partition; it contends again next round",
-					"partition", partition, "holder", a.cfg.Holder, "error", err)
-			}
-			continue
-		}
-		live[partition] = a.cfg.Holder
-		a.mu.Lock()
-		a.owned[partition] = p
-		a.mu.Unlock()
-		a.runs.Add(1)
-		go func() {
-			defer a.runs.Done()
-			err := p.Run(ctx)
-			if ctx.Err() != nil {
-				// The arm is stopping: the partition stays owned, for Drain.
-				return
-			}
+		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now())
+		if damaged {
+			a.log.Warn("a partition's owner stopped at a record its stream cannot load; the replica contends for the partition again only once the damage ends",
+				"partition", partition, "holder", a.cfg.Holder, "error", err)
+		} else {
 			a.log.Warn("a partition's owner stopped; the replica contends for the partition again",
 				"partition", partition, "holder", a.cfg.Holder, "error", err)
-			p.Close()
+		}
+		p.Close()
+		a.mu.Lock()
+		delete(a.owned, partition)
+		a.ended.add(p.Counts())
+		if damaged {
+			a.damaged[partition] = hold
+		}
+		a.mu.Unlock()
+	}()
+}
+
+// release reads again each damaged record whose read is due (store.DamageHold.Release), and lets
+// the arm contend again for each partition whose damage has ended.
+func (a *Arm) release(ctx context.Context) {
+	a.mu.Lock()
+	if len(a.damaged) == 0 {
+		a.mu.Unlock()
+		return
+	}
+	holds := maps.Clone(a.damaged)
+	a.mu.Unlock()
+	for partition, hold := range holds {
+		released, err := hold.Release(ctx, a.conn, a.cfg.clock().Now())
+		switch {
+		case err != nil:
+			a.log.Warn("the read of a damaged partition's record failed; the replica reads it again later", "partition", partition, "holder", a.cfg.Holder, "error", err)
+		case released:
+			a.log.Info("a damaged partition's record reads whole, is deleted or has left the stream; the replica contends for the partition again", "partition", partition, "holder", a.cfg.Holder)
 			a.mu.Lock()
-			delete(a.owned, partition)
-			a.ended.add(p.Counts())
+			delete(a.damaged, partition)
 			a.mu.Unlock()
-		}()
+		}
 	}
 }
 
-// readLiveness is the holder of each partition whose liveness key holds a value, read from the
-// liveness bucket one key at a time, and false where a key cannot be read, so the arm acquires
-// nothing it cannot see is free.
+// readLiveness returns the round's candidate-selection snapshot. A missing value is not an
+// absence proof; the acquisition checks liveness again before writing the owner key.
 func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (map[uint32]string, bool) {
-	live := map[uint32]string{}
+	type read struct {
+		holder   string
+		held, ok bool
+	}
+	reads := make([]read, a.cfg.Partitions)
+	var readers sync.WaitGroup
 	for p := range a.cfg.Partitions {
-		entry, err := liveness.Get(ctx, store.LivenessKey(p))
-		switch {
-		case errors.Is(err, jetstream.ErrKeyNotFound):
-		case err != nil:
-			return nil, false
-		default:
-			value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](entry.Value())
-			if err != nil {
-				return nil, false
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			entry, err := liveness.Get(ctx, store.LivenessKey(p))
+			switch {
+			case errors.Is(err, jetstream.ErrKeyNotFound):
+				reads[p].ok = true
+			case err != nil:
+			default:
+				value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](entry.Value())
+				reads[p] = read{holder: value.Holder, held: true, ok: err == nil}
 			}
-			live[p] = value.Holder
+		}()
+	}
+	readers.Wait()
+	live := map[uint32]string{}
+	for p, r := range reads {
+		if !r.ok {
+			return nil, false
+		}
+		if r.held {
+			live[uint32(p)] = r.holder
 		}
 	}
 	return live, true
 }
 
-// free reports whether partition has no live owner in live, nor is one the arm runs, while the arm
-// runs fewer partitions than its share: the partition count over the live holders live names,
-// this replica among them, rounded up.
+// free excludes locally damaged partitions even after their liveness keys have aged out.
 func (a *Arm) free(live map[uint32]string, partition uint32) bool {
-	holders := map[string]bool{a.cfg.Holder: true}
-	for _, holder := range live {
-		holders[holder] = true
-	}
-	share := (int(a.cfg.Partitions) + len(holders) - 1) / len(holders)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_, mine := a.owned[partition]
 	_, owned := live[partition]
-	return !mine && !owned && len(a.owned) < share
+	_, held := a.damaged[partition]
+	return !mine && !owned && !held
 }
 
 // order is every partition, starting from one the holder's name chooses, so replicas that start

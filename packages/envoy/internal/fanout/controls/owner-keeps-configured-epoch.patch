@@ -1,0 +1,43 @@
+Control owner-keeps-configured-epoch of fanout-v-bench-replay: an owner, and the router, keep the
+epoch of the context-records source they read at activation after a restore of ENVOY_NOTIFICATIONS
+attached the next epoch's source, so each holds the registration head that source lands again, a
+head of an epoch it does not know, and decides no source after it.
+It must fail each notificationsRestore trace that lands a registration again (trace_0 of each row,
+s=0, and notificationsRestoreTopicRow's trace_1, s=1) on each arm, at the copy step of that
+registration, TestTheScanArmAgreesWithTheDeliveryPromiseModel and TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheScanArmAgreesWithTheDeliveryPromiseModel|TestTheRouterArmAgreesWithTheDeliveryPromiseModel)$/^notificationsRestore(Direct|Topic)Row$' ./internal/fanout/replay/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -238,11 +238,14 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	epoch, err := store.ReadContextEpoch(ctx, r.client)
+-	if err != nil {
+-		return err
++	// Control owner-keeps-configured-epoch: the router keeps the epoch it read at its activation.
++	if r.heads == nil {
++		epoch, err := store.ReadContextEpoch(ctx, r.client)
++		if err != nil {
++			return err
++		}
++		r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log}, epoch)
+ 	}
+-	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log}, epoch)
+ 	if r.identity != "" && chain.Identity != r.identity {
+ 		mapPosition := func(seq uint64) uint64 {
+ 			mapped, _ := chain.Map(r.identity, seq)
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -506,9 +506,7 @@
+ 	if err != nil || !restored {
+ 		return false, err
+ 	}
+-	if err := p.readHeads(ctx); err != nil {
+-		return false, err
+-	}
++	// Control owner-keeps-configured-epoch: the owner keeps the epoch it read at its activation.
+ 	reached := p.settled
+ 	switch {
+ 	case p.held != nil:

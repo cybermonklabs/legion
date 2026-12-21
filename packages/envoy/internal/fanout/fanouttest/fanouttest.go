@@ -41,13 +41,19 @@ type Options struct {
 	// Partitions is the partition count whose reader durables of envoy_presence and
 	// envoy_session_positions Stores makes (ProvisionReaders); 0 makes none.
 	Partitions uint32
+	// NotificationsAllowDeletes makes ENVOY_NOTIFICATIONS without deny_delete and deny_purge, for a
+	// case that deletes from its middle to stand for damage: a server that repairs a damaged block
+	// loses the messages past the damage, and the stream's deleted list names them though it refuses
+	// every delete.
+	NotificationsAllowDeletes bool
 }
 
 // declared are the stores Stores makes, in the order it makes them, with options applied:
 //
 //   - ENVOY_NOTIFICATIONS: its subjects as the provisioning table's row declares them
-//     (nativeaccounts.NotificationsSubjects), its 72-hour age and duplicate window, discard new and
-//     three file copies, and a stream identity of its own.
+//     (nativeaccounts.NotificationsSubjects), its 72-hour age and duplicate window, discard new,
+//     three file copies and a stream identity of its own; it refuses deletes and purges, so only age
+//     takes a message from it, and per-message TTLs, so no writer's Nats-TTL is stored there.
 //   - ENVOY_MAILBOXES, as topology.MailboxFixedSettings declares it, with a stream identity.
 //   - envoy_fanout and its liveness bucket, as topology.FanoutStateFixedSettings and
 //     topology.FanoutLivenessFixedSettings declare them.
@@ -67,6 +73,8 @@ func declared(options Options) []topology.Store {
 			Duplicates: age,
 			MaxBytes:   options.NotificationsMaxBytes,
 			Discard:    natsgo.DiscardNew,
+			DenyDelete: !options.NotificationsAllowDeletes,
+			DenyPurge:  !options.NotificationsAllowDeletes,
 			Storage:    natsgo.FileStorage,
 			Replicas:   3,
 			Metadata:   map[string]string{bus.StreamIDMetadataKey: id.New()},
@@ -77,6 +85,10 @@ func declared(options Options) []topology.Store {
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.MaxBytes = options.MailboxesMaxBytes
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	state := topology.FanoutStateFixedSettings()
+	stateConfig := state.Config()
+	stateConfig.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	state.Stream, state.Bucket = &stateConfig, nil
 	presence, positions := topology.PresenceFixedSettings(), topology.SessionPositionsFixedSettings()
 	for _, row := range []*topology.Store{&presence, &positions} {
 		config := row.Config()
@@ -86,7 +98,7 @@ func declared(options Options) []topology.Store {
 	return []topology.Store{
 		notifications,
 		mailboxes,
-		topology.FanoutStateFixedSettings(),
+		state,
 		topology.FanoutLivenessFixedSettings(),
 		presence,
 		positions,

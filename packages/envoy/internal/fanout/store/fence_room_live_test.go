@@ -1,0 +1,202 @@
+//go:build natslive
+
+package store_test
+
+import (
+	"bytes"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// roomLimit is ENVOY_NOTIFICATIONS' byte limit in a test that fills it up.
+const roomLimit = 1 << 20
+
+// startFullWorld is startWorld's world with ENVOY_NOTIFICATIONS holding at most roomLimit bytes.
+func startFullWorld(t *testing.T) *world {
+	t.Helper()
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Partitions: readerPartitions})
+	ops := rig.ConnectOperators(t, 0)
+	return &world{
+		rig:    rig,
+		stores: fanouttest.Stores(t, ops, fanouttest.Options{Partitions: readerPartitions, NotificationsMaxBytes: roomLimit}),
+		ops:    ops,
+		writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),
+	}
+}
+
+// fillNotifications stores filler in ENVOY_NOTIFICATIONS as the test writer, on a session subject
+// no test reads, until the stream refuses one byte more of it: messages of 1 KiB, then of 64 B,
+// then of 1 B, each until the stream's byte limit refuses one, so no fence version fits.
+func (w *world) fillNotifications(t *testing.T) {
+	t.Helper()
+	subject := contracts.AgentSubject(project, "ses_filler")
+	for _, size := range []int{1 << 10, 64, 1} {
+		for {
+			ack, err := w.writer.Publish(testnats.Context(t), subject, make([]byte, size))
+			if err != nil {
+				if !strings.Contains(err.Error(), "maximum bytes exceeded") {
+					t.Fatalf("store filler on %s: %v; want it stored or refused at %s's byte limit", subject, err, bus.Stream)
+				}
+				break
+			}
+			if ack.Stream != bus.Stream {
+				t.Fatalf("filler on %s was stored in %s, not %s", subject, ack.Stream, bus.Stream)
+			}
+		}
+	}
+}
+
+// makeRoom doubles ENVOY_NOTIFICATIONS' byte limit, as the operator: the stream has room again.
+func (w *world) makeRoom(t *testing.T) {
+	t.Helper()
+	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	cfg := s.CachedInfo().Config
+	cfg.MaxBytes *= 2
+	if _, err := w.ops.JetStream(bus.Stream).UpdateStream(testnats.Context(t), cfg); err != nil {
+		t.Fatalf("raise %s's byte limit to %d: %v", bus.Stream, cfg.MaxBytes, err)
+	}
+}
+
+// refusedForRoom counts the answers of answers that refuse a store for room: JetStream's code 10077.
+func refusedForRoom(answers []testnats.Answer) int {
+	n := 0
+	for _, answer := range answers {
+		if bytes.Contains(answer.Data, []byte(`"err_code":10077`)) {
+			n++
+		}
+	}
+	return n
+}
+
+// A contender whose copy-fence install ENVOY_NOTIFICATIONS refuses for room stores it again each
+// retry interval and stops nothing, and activates only once both fences hold its versions. With the
+// stream full, B's acquisition takes the owner key and its copy-fence store is refused for room
+// again and again, while the owner key stays phase acquiring; once the stream has room again, the
+// store lands, the mailbox fence's after it, and B activates at its term.
+func TestAContenderWhoseInstallIsRefusedForRoomActivatesOnceBothFencesInstall(t *testing.T) {
+	w := startFullWorld(t)
+	const p = 0
+	ctx := testnats.Context(t)
+	w.acquire(t, 0, config(p, holderA))
+	w.fillNotifications(t)
+	conn, _, proxy := w.fanout(t, 1)
+	stores := proxy.RecordAnswers(native.CopyFenceSubject(p), "")
+	type acquired struct {
+		owner *store.Owner
+		err   error
+	}
+	done := make(chan acquired, 1)
+	go func() {
+		owner, err := store.Acquire(ctx, conn, config(p, holderB))
+		done <- acquired{owner, err}
+	}()
+	testwait.Until(t, "B's copy-fence store to be refused for room twice", func() (int, bool) {
+		n := refusedForRoom(stores.Answers())
+		return n, n >= 2
+	})
+	select {
+	case got := <-done:
+		t.Fatalf("B's acquisition ended (%v) with ENVOY_NOTIFICATIONS full", got.err)
+	default:
+	}
+	key, ok := w.ownerKey(t, p)
+	if !ok || key.Holder != holderB || key.Phase != listenerwire.FanoutPhaseAcquiring {
+		t.Fatalf("the owner key holds %+v (stored %t) while B's install is refused for room, want B's, acquiring", key, ok)
+	}
+
+	w.makeRoom(t)
+	got := testwait.Receive(t, "B's acquisition once the stream has room", done)
+	if got.err != nil {
+		t.Fatalf("B's acquisition once the stream has room: %v", got.err)
+	}
+	w.requireOwner(t, p, got.owner.Term(), holderB, listenerwire.FanoutPhaseActive, got.owner)
+	versions := w.versions(t, bus.Stream, native.CopyFenceSubject(p))
+	if newest := versions[len(versions)-1].seq; newest != got.owner.CopyFence().Seq {
+		t.Fatalf("the copy fence's newest version is at %d, want B's at %d", newest, got.owner.CopyFence().Seq)
+	}
+}
+
+// An owner's refresh whose copy-fence store ENVOY_NOTIFICATIONS refuses for room stores it again
+// each retry interval of the owner's clock and stops nothing; once it has been refused for a day it
+// logs an alert, as an error naming the fence; once the stream has room again, the store lands and
+// the refresh ends. The owner's clock is a fake one the test moves: half a day, and then the other
+// half, each while the refresh waits.
+func TestARefreshRefusedForRoomForADayAlerts(t *testing.T) {
+	w := startFullWorld(t)
+	const p = 0
+	ctx := testnats.Context(t)
+	fake := clocktest.New(time.Now())
+	var logs logtest.Recorder
+	cfg := config(p, holderA)
+	cfg.Clock, cfg.Logger = fake, slog.New(&logs)
+	owner, _, _ := w.acquire(t, 0, cfg)
+	held := owner.CopyFence().Seq
+	w.fillNotifications(t)
+	refreshed := make(chan error, 1)
+	go func() { refreshed <- owner.RefreshFences(ctx) }()
+	alerts := func() []slog.Record {
+		var out []slog.Record
+		for _, record := range logs.Records() {
+			if record.Level == slog.LevelError {
+				out = append(out, record)
+			}
+		}
+		return out
+	}
+	for range 2 {
+		fake.AwaitArmed(t, "the refresh's wait for room", 1)
+		if got := alerts(); len(got) != 0 {
+			t.Fatalf("the owner alerted %q before its refresh was refused for a day", got[0].Message)
+		}
+		fake.Advance(12 * time.Hour)
+	}
+	got := testwait.Until(t, "the owner's alert of a refresh refused for a day", func() ([]slog.Record, bool) {
+		got := alerts()
+		return got, len(got) > 0
+	})
+	named := false
+	got[0].Attrs(func(attr slog.Attr) bool {
+		named = named || attr.Key == "fence" && attr.Value.String() == native.CopyFenceSubject(p)
+		return true
+	})
+	if len(got) != 1 || !named {
+		t.Fatalf("the owner alerted %d times, the first naming the copy fence %t, want once, naming it", len(got), named)
+	}
+	select {
+	case err := <-refreshed:
+		t.Fatalf("the refresh ended (%v) with ENVOY_NOTIFICATIONS full", err)
+	default:
+	}
+	if err := owner.Err(); err != nil {
+		t.Fatalf("the owner stopped while its refresh waited for room: %v", err)
+	}
+
+	w.makeRoom(t)
+	fake.AwaitArmed(t, "the refresh's wait for room", 1)
+	fake.Advance(time.Second)
+	if err := testwait.Receive(t, "the refresh once the stream has room", refreshed); err != nil {
+		t.Fatalf("the refresh once the stream has room: %v", err)
+	}
+	if now := owner.CopyFence().Seq; now <= held {
+		t.Fatalf("the owner's copy fence is at %d after its refresh, want past %d", now, held)
+	}
+	if err := owner.Err(); err != nil {
+		t.Fatalf("the owner stopped: %v", err)
+	}
+}

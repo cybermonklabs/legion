@@ -9,13 +9,19 @@ package store_test
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -50,10 +56,9 @@ func coreWithCut(t *testing.T, cut *protocol.Position) *protocol.Partition {
 	return p
 }
 
-// backfill has core take registration, which must hold it for a backfill read, and runs owner's
-// backfill executor to its end: its reads, the core's resumption, and the stores of every copy and
-// marker it owes through cw.
-func backfill(t *testing.T, owner *store.Owner, core *protocol.Partition, cw *store.CopyWriter, registration protocol.Source) {
+// heldBackfill has core take registration, which must hold it for a backfill read, and answers
+// owner's backfill executor of it, which has read nothing yet.
+func heldBackfill(t *testing.T, owner *store.Owner, core *protocol.Partition, registration protocol.Source) *store.Backfill {
 	t.Helper()
 	held, err := core.Step(registration)
 	if err != nil || held.Pending == nil || held.Pending.Kind != protocol.PendingBackfill {
@@ -63,6 +68,15 @@ func backfill(t *testing.T, owner *store.Owner, core *protocol.Partition, cw *st
 	if err != nil {
 		t.Fatalf("the backfill executor: %v", err)
 	}
+	return b
+}
+
+// backfill has core take registration, which must hold it for a backfill read, and runs owner's
+// backfill executor to its end: its reads, the core's resumption, and the stores of every copy and
+// marker it owes through cw.
+func backfill(t *testing.T, owner *store.Owner, core *protocol.Partition, cw *store.CopyWriter, registration protocol.Source) {
+	t.Helper()
+	b := heldBackfill(t, owner, core, registration)
 	result, err := b.Resume(testnats.Context(t))
 	if err != nil || result.Pending != nil {
 		t.Fatalf("the backfill's resumption = %+v, %v; want the writes it owes", result, err)
@@ -117,16 +131,11 @@ func TestUnderFloorUnknownTheFirstRetainedSourceIsCopied(t *testing.T) {
 	w := startWorld(t)
 	notifications := w.streamID(t, bus.Stream)
 	w.publish(t, backfillTopic, bus.Stream)
+	fanouttest.AwaitAgeGap(t, w.ops)
 	first := w.publish(t, backfillTopic, bus.Stream)
 	second := w.publish(t, backfillTopic, bus.Stream)
 	// Retention passed every source before first: the stream's first sequence is first's.
-	s, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	if err := s.Purge(testnats.Context(t), jetstream.WithPurgeSequence(first)); err != nil {
-		t.Fatalf("purge %s below %d: %v", bus.Stream, first, err)
-	}
+	fanouttest.AgeOut(t, w.ops, first)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, owner, 0)
 	ctx := ctxN(1)
@@ -184,7 +193,7 @@ func TestTheBackfillReadsNoTransferKey(t *testing.T) {
 			mu.Unlock()
 		}
 	}))
-	owner, err := store.Acquire(testnats.Context(t), conn, admitted(t, jetStream(t, conn), config(0, holderA)))
+	owner, err := store.Acquire(testnats.Context(t), conn, config(0, holderA))
 	if err != nil {
 		t.Fatalf("acquire partition 0: %v", err)
 	}
@@ -232,4 +241,255 @@ func TestTheActivationBackfillCopiesAFamilyMessageBeforeTheTransferStart(t *test
 	backfill(t, owner, coreWithCut(t, &protocol.Position{StreamID: notifications, Seq: atCut}), cw, registration)
 	w.requireBackfillLog(t, mailboxOf(t, sid(0), ctx),
 		copyAt(notifications, f1), copyAt(notifications, s2), copyAt(notifications, f2), native.MarkerRegistration)
+}
+
+// widgetTopic is acme/widget's GitHub topic, which the moved session of the GitHub backfill tests
+// follows beside backfillTopic.
+var widgetTopic = contracts.GithubRepositoryPrefix("acme", "widget") + ".>"
+
+// widgetRegistration is a registration of the tests' scope accepting backfillTopic and widgetTopic
+// that activates the transfer of start.
+func widgetRegistration(start uint64) protocol.ContextRecord {
+	return registrationWith(&listenerwire.CatchupHeadTransfer{ID: fmt.Sprintf("%032x", 1), Start: start}, backfillTopic, widgetTopic)
+}
+
+// widgetEvent stores, as the writer, a pull request event of acme/widget on its subject, naming it,
+// and returns its sequence.
+func (w *world) widgetEvent(t *testing.T) uint64 {
+	t.Helper()
+	subject := contracts.GithubSubject("acme", "widget", "pr")
+	return w.publishMsg(t, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/widget"))})
+}
+
+// underCopyFence stores data on subject in ENVOY_NOTIFICATIONS as partition 0's authority writer
+// stores a record: through js, owner's connection, conditional on owner's copy fence. It returns
+// the record's sequence.
+func underCopyFence(t *testing.T, owner *store.Owner, js jetstream.JetStream, subject string, data []byte) uint64 {
+	t.Helper()
+	seq, err := (&bus.Client{Conn: js.Conn()}).PublishIfLastSubjectSequence(testnats.Context(t), bus.Stream,
+		bus.SubjectWrite{Subject: subject, Data: data}, native.CopyFenceSubject(0), owner.CopyFence().Seq)
+	if err != nil {
+		t.Fatalf("store a record on %s under the copy fence: %v", subject, err)
+	}
+	return seq
+}
+
+// authorityLog stores partition 0's authority records as its writer stores them, each under the
+// owner's copy fence: a key's record names the message before it on its subject, and each pass
+// record names the pass before it and the index of each key's newest record with a set, which is
+// stored right before it.
+type authorityLog struct {
+	owner   *store.Owner
+	js      jetstream.JetStream
+	tips    map[string]uint64
+	entries map[string]uint64
+}
+
+func newAuthorityLog(owner *store.Owner, js jetstream.JetStream) *authorityLog {
+	return &authorityLog{owner: owner, js: js, tips: map[string]uint64{}, entries: map[string]uint64{}}
+}
+
+// widgetSet stores the record of acme/widget's key, whose set is projects, and returns its
+// sequence.
+func (l *authorityLog) widgetSet(t *testing.T, projects ...string) uint64 {
+	t.Helper()
+	subject, err := native.RepositoryAuthoritySubject("acme", "widget")
+	if err != nil {
+		t.Fatalf("acme/widget's authority subject: %v", err)
+	}
+	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupRepositoryAuthorityRecord{
+		PredecessorSeq: l.tips[subject],
+		Repositories:   []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "widget", Projects: projects}},
+	})
+	if err != nil {
+		t.Fatalf("encode acme/widget's record: %v", err)
+	}
+	seq := underCopyFence(t, l.owner, l.js, subject, data)
+	l.tips[subject], l.entries["acme.widget"] = seq, seq
+	return seq
+}
+
+// pass stores the index and then a pass record naming it, in which the read of the tests' project
+// succeeded, and returns the pass record's sequence.
+func (l *authorityLog) pass(t *testing.T) uint64 {
+	t.Helper()
+	return l.passWith(t, func() {})
+}
+
+// passWith is pass, running between once the index is stored and before the pass record is.
+func (l *authorityLog) passWith(t *testing.T, between func()) uint64 {
+	t.Helper()
+	index := listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}}
+	for _, key := range slices.Sorted(maps.Keys(l.entries)) {
+		index.Keys = append(index.Keys, listenerwire.CatchupAuthorityIndexKey{Key: key, Seq: l.entries[key]})
+	}
+	data, err := listenerwire.EncodeCatchup(index)
+	if err != nil {
+		t.Fatalf("encode an authority index: %v", err)
+	}
+	indexed := underCopyFence(t, l.owner, l.js, native.AuthorityIndexSubject, data)
+	between()
+	data, err = listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{
+		PredecessorSeq: l.tips[native.AuthorityPassSubject], AuthorityIndexSeq: indexed,
+		Projects: []listenerwire.CatchupPassProject{{Project: project, Outcome: listenerwire.CatchupPassSucceeded}},
+	})
+	if err != nil {
+		t.Fatalf("encode a pass record: %v", err)
+	}
+	seq := underCopyFence(t, l.owner, l.js, native.AuthorityPassSubject, data)
+	l.tips[native.AuthorityPassSubject] = seq
+	return seq
+}
+
+// notificationsGet is the subject of a stream message get of ENVOY_NOTIFICATIONS: each read
+// fan-out makes at the stream's leader.
+const notificationsGet = "$JS.API.STREAM.MSG.GET." + bus.Stream
+
+// readFrom is the start of the body of fan-out's read of the first message at or after seq
+// (bus.Client.NextBySubject), as encoding/json writes it, through filter, the start of the read's
+// filter as encoding/json writes it, so a > is \u003e in it. It matches each read from seq whose
+// filter begins with filter, whether the read takes one filter or one for each subject.
+func readFrom(seq uint64, filter string) string {
+	return fmt.Sprintf(`{"seq":%d,"next_by_subj":"%s`, seq, filter)
+}
+
+// requireUnanswered fails the test unless each of two resumptions of b is its error, each after a
+// read that noMessage answered, and mailbox holds nothing.
+func (w *world) requireUnanswered(t *testing.T, b *store.Backfill, noMessage *testnats.ReplacedAnswers, what, mailbox string) {
+	t.Helper()
+	for range 2 {
+		if result, err := b.Resume(testnats.Context(t)); err == nil {
+			t.Fatalf("%s: the backfill's resumption answered %+v, want its error, its step to be taken again", what, result)
+		}
+	}
+	if n := noMessage.Requests(); n != 2 {
+		t.Fatalf("%s: the no-message answers met %d reads, want one for each resumption", what, n)
+	}
+	w.requireBackfillLog(t, mailbox)
+}
+
+// (F16) A "no message" for the read of the stream's first message, which the stream's information
+// says holds one, decides nothing: each authority read that meets it is the backfill's error, and
+// its step is taken again, with no copy stored. Retention has taken acme/widget's record from
+// before the event, which the index of the pass after the event names; once the read is answered,
+// the stream's first sequence above that record proves it gone, and the event is withheld as not
+// retained, with its repository_withheld marker between the copy before it and the registration's
+// marker.
+func TestNoMessageForTheFirstMessageIsTheBackfillsErrorAndItsStepIsTakenAgain(t *testing.T) {
+	w := startWorld(t)
+	owner, js, proxy := w.acquire(t, 0, config(0, holderA))
+	cw := writerOf(t, owner, 0)
+	notifications := w.streamID(t, bus.Stream)
+	log := newAuthorityLog(owner, js)
+	log.widgetSet(t, project)
+	first := log.passWith(t, func() { fanouttest.AwaitAgeGap(t, w.ops) })
+	start := w.publish(t, backfillTopic, bus.Stream)
+	s2 := w.publish(t, backfillTopic, bus.Stream)
+	event := w.widgetEvent(t)
+	log.pass(t)
+	ctx := ctxN(1)
+	registration := w.contextRecord(t, sid(0), ctx, widgetRegistration(start))
+	fanouttest.AgeOut(t, w.ops, first)
+	b := heldBackfill(t, owner, coreOf(t), registration)
+	mailbox := mailboxOf(t, sid(0), ctx)
+
+	noMessage := proxy.NoMessageAnswers(t, notificationsGet, readFrom(first, `\u003e"`), testnats.UntilReleased)
+	w.requireUnanswered(t, b, noMessage, "with the read of the first message answering no message", mailbox)
+	noMessage.Release()
+	result, err := b.Resume(testnats.Context(t))
+	if err != nil || result.Pending != nil {
+		t.Fatalf("the backfill's resumption once the first message is read = %+v, %v; want the writes it owes", result, err)
+	}
+	want := []protocol.Withheld{{Source: protocol.Position{StreamID: notifications, Seq: event}, Session: sid(0), Context: ctx, Reason: protocol.WithheldAuthorityNotRetained}}
+	if !slices.Equal(result.Withheld, want) {
+		t.Fatalf("the backfill withholds %+v, want %+v", result.Withheld, want)
+	}
+	if _, err := b.Store(testnats.Context(t), cw); err != nil {
+		t.Fatalf("the backfill's stores: %v", err)
+	}
+	w.requireBackfillLog(t, mailbox, copyAt(notifications, s2), "gap "+native.GapKindRepositoryWithheld, native.MarkerRegistration)
+}
+
+// (dl12) The backfill's source read ends only at an answer at or past its bound, and its authority
+// rests on no range read: it walks acme/widget's chain by message get from the record the index of
+// the first pass after the event names. While the read of the message after s2 answers no message,
+// as a deposed leader or a failed load answers it, each resumption is the backfill's error and no
+// copy is stored; so too while the get of that record, the one that puts the context's project in
+// acme/widget's set, answers no message and nothing proves it aged out: a range read that skipped it
+// would decide under the older set, which names another project. Once each read is answered, the
+// backfill copies s2, the event and s4, in order, before the registration's marker.
+func TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOut(t *testing.T) {
+	w := startWorld(t)
+	owner, js, proxy := w.acquire(t, 0, config(0, holderA))
+	cw := writerOf(t, owner, 0)
+	notifications := w.streamID(t, bus.Stream)
+	log := newAuthorityLog(owner, js)
+	log.widgetSet(t, "OTHER")
+	log.pass(t)
+	named := log.widgetSet(t, project)
+	start := w.publish(t, backfillTopic, bus.Stream)
+	s2 := w.publish(t, backfillTopic, bus.Stream)
+	event := w.widgetEvent(t)
+	s4 := w.publish(t, backfillTopic, bus.Stream)
+	log.pass(t)
+	ctx := ctxN(1)
+	b := heldBackfill(t, owner, coreOf(t), w.contextRecord(t, sid(0), ctx, widgetRegistration(start)))
+	mailbox := mailboxOf(t, sid(0), ctx)
+
+	sources := proxy.NoMessageAnswers(t, notificationsGet, readFrom(s2+1, ""), testnats.UntilReleased)
+	w.requireUnanswered(t, b, sources, "with the read of the message after s2 answering no message", mailbox)
+	sources.Release()
+	authority := proxy.NoMessageAnswers(t, notificationsGet, fmt.Sprintf(`{"seq":%d}`, named), testnats.UntilReleased)
+	w.requireUnanswered(t, b, authority, "with the get of the record the index names answering no message", mailbox)
+	authority.Release()
+	if result, err := b.Resume(testnats.Context(t)); err != nil || result.Pending != nil {
+		t.Fatalf("the backfill's resumption once every read is answered = %+v, %v; want the writes it owes", result, err)
+	}
+	if _, err := b.Store(testnats.Context(t), cw); err != nil {
+		t.Fatalf("the backfill's stores: %v", err)
+	}
+	w.requireBackfillLog(t, mailbox, copyAt(notifications, s2), copyAt(notifications, event), copyAt(notifications, s4), native.MarkerRegistration)
+}
+
+// (dl10) A record the backfill's chain walk names that the stream's leader does not answer, and
+// whose namer, the index, was stored no more than the stream's age and the shared clock-skew bound
+// (contracts.ClockSkewBound) before fan-out's clock, may still be kept: the backfill is held. Once
+// fan-out's clock is past that bound, the record is proved aged out, and the event is withheld as
+// not retained, with its repository_withheld marker between the copy before it and the
+// registration's marker.
+func TestABackfillsNamedRecordIsAgedOutOnlyPastTheAgeAndTheSkewBound(t *testing.T) {
+	w := startWorld(t)
+	cfg := config(0, holderA)
+	fake := clocktest.New(time.Now())
+	cfg.Clock = fake
+	owner, js, proxy := w.acquire(t, 0, cfg)
+	cw := writerOf(t, owner, 0)
+	notifications := w.streamID(t, bus.Stream)
+	log := newAuthorityLog(owner, js)
+	named := log.widgetSet(t, project)
+	log.pass(t)
+	start := w.publish(t, backfillTopic, bus.Stream)
+	s2 := w.publish(t, backfillTopic, bus.Stream)
+	w.widgetEvent(t)
+	index := w.storedSource(t, log.pass(t)-1)
+	ctx := ctxN(1)
+	b := heldBackfill(t, owner, coreOf(t), w.contextRecord(t, sid(0), ctx, widgetRegistration(start)))
+	mailbox := mailboxOf(t, sid(0), ctx)
+	unanswered := proxy.NoMessageAnswers(t, notificationsGet, fmt.Sprintf(`{"seq":%d}`, named), testnats.UntilReleased)
+	defer unanswered.Release()
+
+	fake.Set(index.StoredAt.Add(protocol.RetentionAge + contracts.ClockSkewBound - time.Minute))
+	w.requireUnanswered(t, b, unanswered, "a minute inside the bound after the index", mailbox)
+	fake.Set(index.StoredAt.Add(protocol.RetentionAge + contracts.ClockSkewBound + time.Minute))
+	result, err := b.Resume(testnats.Context(t))
+	if err != nil || result.Pending != nil {
+		t.Fatalf("the backfill's resumption a minute past the bound = %+v, %v; want the writes it owes", result, err)
+	}
+	if len(result.Withheld) != 1 || result.Withheld[0].Reason != protocol.WithheldAuthorityNotRetained {
+		t.Fatalf("the backfill withholds %+v, want the event withheld as not retained", result.Withheld)
+	}
+	if _, err := b.Store(testnats.Context(t), cw); err != nil {
+		t.Fatalf("the backfill's stores: %v", err)
+	}
+	w.requireBackfillLog(t, mailbox, copyAt(notifications, s2), "gap "+native.GapKindRepositoryWithheld, native.MarkerRegistration)
 }

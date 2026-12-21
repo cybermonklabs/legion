@@ -1,0 +1,22 @@
+Control hold-copies-behind-refresh of fanout-v-soft-limit: an owner makes its fence refresh, and each
+store of it made again while ENVOY_NOTIFICATIONS refuses it for room, inside the loop that renews its
+liveness and commits its pending progress (Owner.Run), so while the refresh waits that loop renews
+nothing and commits nothing.
+It must fail TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -968,7 +968,11 @@
+ 				ticked = true
+ 				continue
+ 			}
+-			refresh(true)
++			// Control hold-copies-behind-refresh: the refresh, and each store of it made again while
++			// it waits for room, runs inside the loop that commits.
++			done := make(chan error, 1)
++			done <- o.RefreshFences(refreshCtx)
++			refreshed, ticked = done, true
+ 		case err := <-refreshed:
+ 			refreshed = nil
+ 			owed = errors.Is(err, ErrClockSkewHold)

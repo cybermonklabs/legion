@@ -5,14 +5,14 @@ It must fail TestTheScanArmAgreesWithTheDeliveryPromiseModel:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -983,7 +983,9 @@ func (p *Partition) take(ctx context.Context, msg jetstream.Msg, taking bool) (bool, error) {
- 		return taking, nil
+@@ -1076,7 +1076,9 @@ func (p *Partition) take(ctx context.Context, msg jetstream.Msg) error {
+ 		return nil
  	}
  	seq := meta.Sequence.Stream
 -	p.deliveries = append(p.deliveries, delivery{seq: seq, delivery: store.Delivery{Ack: msg.Ack, Nak: msg.Nak}})
 +	// Control ack-before-copy: the delivery is acknowledged as it is taken, before any copy of its
 +	// source is stored.
 +	_ = msg.Ack()
- 	if !taking || seq <= p.seen {
- 		return taking, nil
+ 	if n := len(p.behind); seq <= p.seen || n > 0 && seq <= p.behind[n-1].Seq {
+ 		return nil
  	}

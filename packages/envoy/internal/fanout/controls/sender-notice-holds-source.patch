@@ -1,0 +1,19 @@
+Control sender-notice-holds-source of fanout-v-common: the live decision returns a sender-notice
+refusal as a step error, stopping the owner instead of passing its source without a copy.
+It must fail TestTheScanArmRefusesMalformedSenderNoticesAndPassesTheirSources and
+TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheScanArmRefusesMalformedSenderNoticesAndPassesTheirSources$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -49,8 +49,7 @@
+ 			break
+ 		}
+ 		if _, err := rolenotice.DecodeSenderNotice(src.Subject, src.Data); err != nil {
+-			result.Unreadable = err
+-			break
++			return Result{}, err
+ 		}
+ 		recipients = p.sessionRecipients(src, cls, true)
+ 	case ClassTopic:

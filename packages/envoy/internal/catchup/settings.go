@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -103,7 +104,7 @@ func Settings() []serviceboot.Setting {
 		{Name: AnswerCredentialsFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a user nkey seed", Required: "always", Description: "the answering identity, which takes the endpoints' requests and publishes only their answers"},
 		{Name: StoreCredentialsFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a user nkey seed", Required: "always", Description: "the storage identity, which reads and writes the stores and publishes the frames"},
 		{Name: HealthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
-		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number, at least %d", minContextCap), Required: "always", Description: "the most contexts one session holds at once"},
+		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number from %d to %d", minContextCap, native.SessionContextsMaxIDs), Required: "always", Description: "the most contexts one session holds at once"},
 		{Name: ClockSkewSetting, Type: "duration", Default: defaultClockSkew.String(), RuleText: fmt.Sprintf("%s and below %s", duration(minClockSkew), maxClockSkew), Description: "S, the bound on each replica's clock against the NATS servers'"},
 		{Name: ReadBoundSetting, Type: "duration", Default: defaultReadBound.String(), RuleText: duration(minReadBound), Description: "D, the longest the reads of one request run before it answers and the library asks again"},
 		{Name: MaxQueueAgeSetting, Type: "duration", Default: defaultMaxQueueAge.String(), RuleText: duration(minMaxQueueAge), Description: "Q, the oldest a queued request may be when a replica takes it and still runs it"},
@@ -130,7 +131,7 @@ type Values struct {
 	StoreCredentialsFile  string
 	// HealthPort is the port of /healthz, /readyz and /metrics.
 	HealthPort uint16
-	// ContextCap is the most contexts one session holds at once, at least 2.
+	// ContextCap must fit the native mailbox's shared context-header bound.
 	ContextCap int
 	// ClockSkew is S, ReadBound D, MaxQueueAge Q and ResponseThreshold R, with
 	// Q + 2S + D + 1 minute below R.
@@ -208,10 +209,10 @@ func ReadSettings(environ []string) (Values, error) {
 	}
 	raw, ok := set[ContextCapSetting]
 	if !ok {
-		return Values{}, fmt.Errorf("%s is required: the most contexts one session holds at once, at least %d", ContextCapSetting, minContextCap)
+		return Values{}, fmt.Errorf("%s is required: the most contexts one session holds at once, from %d to %d", ContextCapSetting, minContextCap, native.SessionContextsMaxIDs)
 	}
-	if v.ContextCap, err = readWhole(raw); err != nil || v.ContextCap < minContextCap {
-		return Values{}, fmt.Errorf("invalid %s %q: want a whole number of at least %d", ContextCapSetting, raw, minContextCap)
+	if v.ContextCap, err = readWhole(raw); err != nil || v.ContextCap < minContextCap || v.ContextCap > native.SessionContextsMaxIDs {
+		return Values{}, fmt.Errorf("invalid %s %q: want a whole number from %d to %d", ContextCapSetting, raw, minContextCap, native.SessionContextsMaxIDs)
 	}
 	for _, d := range []struct {
 		name    string
@@ -286,6 +287,8 @@ func (v Values) check() error {
 		return fmt.Errorf("invalid %s 0: want a port from 1 to 65535", HealthPortSetting)
 	case v.ContextCap < minContextCap:
 		return fmt.Errorf("invalid %s %d: want at least %d", ContextCapSetting, v.ContextCap, minContextCap)
+	case v.ContextCap > native.SessionContextsMaxIDs:
+		return fmt.Errorf("invalid %s %d: want at most %d", ContextCapSetting, v.ContextCap, native.SessionContextsMaxIDs)
 	case v.PageBytes < 0:
 		return fmt.Errorf("invalid %s %d: want a positive whole number of bytes", PageBytesSetting, v.PageBytes)
 	case v.SenderMessagesPerMinute < 0 || v.SenderMessagesPerMinute > bus.MaxSenderMessagesPerMinute:

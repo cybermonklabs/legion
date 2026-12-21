@@ -81,10 +81,13 @@ export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
  * A session copy's or marker's predecessor on its mailbox subject, `<sequence> <unix
  * milliseconds>` (`formatMailboxPredecessor`, `parseMailboxPredecessor`): the sequence of the
  * message stored before it there and that message's write time, absent where the subject held
- * none; its header line is at most 63 bytes. The write time is fan-out's clock when the
- * predecessor's acknowledgement arrived, or when fan-out confirmed a duplicate answer as its own; a
- * term marker names the stored time of the message it follows. Fan-out writes it with no
- * condition, since a publish carries one subject condition.
+ * none; its header line is at most 63 bytes. Acknowledgement arrival within the shared publish
+ * acknowledgement window supplies the write time; a later acknowledgement or a confirmed
+ * duplicate uses the message's stored time read back. Every nonzero time rounds up to a whole
+ * millisecond. Time 0 names only an identified predecessor later proved expired. A term marker
+ * names its predecessor's stored time. The next predecessor is the highest sequence stored or
+ * confirmed since the subject's latest term marker, including one after an in-place restore.
+ * Fan-out writes the header with no condition, since a publish carries one subject condition.
  */
 export const MAILBOX_PREDECESSOR_HEADER = "Envoy-Mailbox-Predecessor";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";

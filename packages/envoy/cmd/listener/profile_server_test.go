@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
+const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
+
 // profilePaths are the paths the profile server answers: its five routes, and named profiles the
 // index serves. The API port and ENVOY_PROXY_PORT answer none of them.
 var profilePaths = []string{

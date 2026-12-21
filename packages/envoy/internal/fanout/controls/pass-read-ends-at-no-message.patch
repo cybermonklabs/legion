@@ -1,0 +1,35 @@
+Control pass-read-ends-at-no-message of fanout-v-engine: the read for a held repository event ends
+at a "no message" for the record the index of the first pass after the event names, and the core
+decides the event under the set in force at the event, without the record the read did not reach.
+It must fail TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -283,7 +283,7 @@
+ 			return Result{}, err
+ 		}
+ 		if !whole {
+-			return Result{}, fmt.Errorf("protocol: the index at %d names %s's record at %d, which the pass read does not hold", deciding.rec.AuthorityIndexSeq, key, seq)
++			set = p.setInForce(h.repository)
+ 		}
+ 	}
+ 	fresh := func(project string) bool { return deciding.read[project] }
+--- a/packages/envoy/internal/fanout/store/chain.go
++++ b/packages/envoy/internal/fanout/store/chain.go
+@@ -238,12 +238,11 @@
+ 	indexAt := c.read[rec.AuthorityIndexSeq].StoredAt
+ 	for _, key := range pending.Keys {
+ 		if seq, listed := index[key]; listed && seq > pending.After {
++			// Control pass-read-ends-at-no-message: a "no message" for the record the index names
++			// ends the read, which holds the pass and its index alone.
+ 			if _, _, err := c.keyBack(ctx, key, seq, indexAt, seq); err != nil {
+-				return protocol.Read{}, err
++				break
+ 			}
+-			if _, ok := c.read[seq]; !ok {
+-				return protocol.Read{}, fmt.Errorf("store: %w: the authority index at %d names %s's record at %d, which aged out of the stream", ErrUndecided, rec.AuthorityIndexSeq, key, seq)
+-			}
+ 		}
+ 	}
+ 	return protocol.Read{Sources: c.sources()}, nil

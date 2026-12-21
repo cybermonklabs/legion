@@ -6,7 +6,7 @@ It must fail the "reads each second, two answers lost" row in both arms:
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -296,7 +296,9 @@ func (a *Arm) Run(ctx context.Context) e
+@@ -320,7 +320,9 @@ func (a *Arm) Run(ctx context.Context) e
  	if err != nil {
  		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)
  	}
@@ -16,7 +16,7 @@ It must fail the "reads each second, two answers lost" row in both arms:
 +	every := cmp.Or(a.cfg.ContendEvery, store.LivenessEvery)
  	clk := a.cfg.clock()
  	for {
- 		a.contend(ctx, liveness, every)
+ 		a.contend(ctx, liveness)
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
 @@ -103,7 +103,9 @@ func (a *Arm) Run(ctx context.Context) e
@@ -29,4 +29,4 @@ It must fail the "reads each second, two answers lost" row in both arms:
 +	every := cmp.Or(a.cfg.ContendEvery, store.LivenessEvery)
  	clk := a.cfg.clock()
  	for {
- 		a.contend(ctx, liveness, every)
+ 		a.contend(ctx, liveness)
