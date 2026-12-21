@@ -362,6 +362,9 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	}
 	recordEveryOtherRequest(t, ctx, pool, holder, other, fixtureOperator)
 	recordEveryOtherRequest(t, ctx, pool, movedFrom, movedFrom, otherPerson)
+	if _, err := pool.Exec(ctx, `update requests set decision_detail = 'fixture denial detail' where state = 'denied'`); err != nil {
+		t.Fatalf("seed denial detail: %v", err)
+	}
 	if _, err := pool.Exec(ctx, `update requests set judge_until = now() + interval '1 hour' where enrollment_id = $1 and state = 'pending' and lifetime_seconds is null`, holder); err != nil {
 		t.Fatalf("hold the holder's pending requests for the judge: %v", err)
 	}
