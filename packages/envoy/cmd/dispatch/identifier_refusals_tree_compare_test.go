@@ -1064,6 +1064,7 @@ var identifierTreeOwnerGenerated = []identifierTreeGenerated{
 	{Column: "merge_bot_staging_pushes.sent_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging push's send (mergebot/mergebotstore/staging.go:251)"},
 	{Column: "merge_bot_staging_pushes.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging push's completion (mergebot/mergebotstore/staging_completion.go:18)"},
 	{Column: "merge_bot_stagings.tested_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging's verdict (mergebot/mergebotstore/staging.go:305)"},
+	{Column: "merge_bot_run_causes.at", Kind: identifierTreeGeneratedTime, Source: "now() of InFlightStaging's read (mergebot/mergebotstore/staging.go:26), the staging step's database clock (mergebot/staging.go:115) that a red run's cause takes as RunCause.At (mergebot/staging.go:552)"},
 	{Column: "merge_bot_stagings.ended_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a staging's end (mergebot/mergebotstore/discard.go:35, landing.go)"},
 	{Column: "merge_bot_stagings.discarded_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a staging's discard (mergebot/mergebotstore/discard.go:47)"},
 	{Column: "merge_window_code_owners.read_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of the code-owners read (delivery/window_code_owners.go:73)"},
@@ -1390,6 +1391,7 @@ var identifierTreeControls = []identifierTreeControl{
 	{name: "an extra H row", want: "unexpected extra row on right", apply: identifierTreeExtraRow},
 	{name: "an extra H request", want: "table:" + identifierTreeRequestsTable + "[", apply: identifierTreeExtraRequest},
 	{name: "an eight-column value converted where B holds no lone CR", want: "value mismatch", apply: identifierTreeConvertWithoutLoneCR},
+	{name: "a run cause's time outside H's run window", want: "do not lie in their windows", apply: identifierTreeRunCauseOutsideWindow},
 	{name: "a second B write in the guard row", want: "and the guard's write explains one", only: identifierTreeGuardSkipRow, apply: identifierTreeSecondGuardWrite},
 	{name: "a B write of another value in the guard row", want: "where the guard's write may hold only B's new cause", only: identifierTreeGuardSkipRow, apply: identifierTreeOtherGuardWrite},
 }
@@ -1557,6 +1559,21 @@ func identifierTreeConvertWithoutLoneCR(b, h *identifierTreeSide) bool {
 		}
 	}
 	return false
+}
+
+// identifierTreeRunCauseOutsideWindow moves the time of a run cause H recorded to an hour before
+// H's run window.
+func identifierTreeRunCauseOutsideWindow(_, h *identifierTreeSide) bool {
+	before := h.Dump.WindowStart.Add(-time.Hour).Format(time.RFC3339Nano)
+	return identifierTreeEditRows(h, "merge_bot_run_causes", func(rows []map[string]any) ([]map[string]any, bool) {
+		for _, row := range rows {
+			if _, ok := row["at"].(string); ok {
+				row["at"] = before
+				return rows, true
+			}
+		}
+		return rows, false
+	})
 }
 
 // Each control's change of a dump that compares equal to the other side's makes the comparison
