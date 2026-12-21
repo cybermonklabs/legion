@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The process's registry, with RegisterGitHubCalls run on it and the process's one Counter,
@@ -306,7 +307,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	var log bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	testcleanup.Add(t, func() { slog.SetDefault(previous) })
 	now := time.Now().Truncate(time.Second)
 	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
 	RegisterGitHubCalls(registry, counter)
