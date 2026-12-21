@@ -98,6 +98,50 @@ func TestAConfigurationConflictFailsStartup(t *testing.T) {
 	requireHealthy(t, first.Addr)
 }
 
+// TestTwoBrokersOnOneDatabaseEachCommitUnderTheirOwnPolicyHead starts two brokers of two
+// BROKER_PUBLIC_URLs on one database, whose policy settings differ as each row says: both start,
+// each adopts a head of its own revision and configuration, and a replica of the first, at its
+// address and with its settings, adopts the first's revision. The github_app_field_lists row is
+// the pair a deployment runs while it moves its callers to a second broker: the first answers an
+// earlier client's github_app field for the person and the App its two lists name, and the second
+// names none.
+func TestTwoBrokersOnOneDatabaseEachCommitUnderTheirOwnPolicyHead(t *testing.T) {
+	t.Parallel()
+	binary := buildBroker(t)
+	for _, row := range []struct {
+		name          string
+		first, second []string
+	}{
+		{"github_app_field_lists", []string{"BROKER_GITHUB_APP_FIELD_REQUESTERS=" + loaderPerson, "BROKER_GITHUB_APP_FIELD_SECRETS=" + appSecret}, nil},
+		{"signin", nil, signInOffEnv()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, memory := storetest.URL(t), emptyMemoryFile(t)
+			env := func(publicURL string, settings []string) []string {
+				return append(configurationBrokerEnv(t, database, withSettings(map[string]string{
+					"BROKER_MEMORY_SECRETS_FILE": memory,
+					"BROKER_PUBLIC_URL":          publicURL,
+				})), settings...)
+			}
+			firstEnv, secondEnv := env("http://127.0.0.1:0", row.first), env("http://localhost:0", row.second)
+			first := startBroker(t, brokerOptions{Binary: binary, Env: firstEnv})
+			second := startBroker(t, brokerOptions{Binary: binary, Env: secondEnv})
+			firstHead, secondHead := adoptedIdentity(t, first), adoptedIdentity(t, second)
+			if firstHead.Revision == secondHead.Revision || firstHead.ConfigurationDigest == secondHead.ConfigurationDigest {
+				t.Fatalf("the two brokers adopted one revision or one configuration: first %+v, second %+v", firstHead, secondHead)
+			}
+			replica := startBroker(t, brokerOptions{Binary: binary, Env: firstEnv})
+			if got := adoptedIdentity(t, replica); got.Revision != firstHead.Revision || got.ConfigurationDigest != firstHead.ConfigurationDigest {
+				t.Fatalf("the first broker's replica adopted %+v, want the first broker's head %+v", got, firstHead)
+			}
+			for _, broker := range []*brokerProcess{first, second, replica} {
+				requireHealthy(t, broker.Addr)
+			}
+		})
+	}
+}
+
 // The fixtures of TestTheBootServesUnderItsConfigurationsDigest, each the subject of an input the
 // boot reads from its configuration: otherPrefixSecret is stored under loaderOtherPrefix,
 // launcherSecret is owned by the service loaderLauncher, which BROKER_SERVICES does not register,
