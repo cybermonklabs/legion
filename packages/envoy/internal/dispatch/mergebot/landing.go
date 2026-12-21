@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -317,28 +316,19 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 			return false, "", nil
 		}
 	}
-	numbers := make([]int, len(rest))
-	var issues []string
-	for i, member := range rest {
-		numbers[i] = member.Number
-		if rank := prs[member.Number].Rank; rank.HasIssue && !slices.Contains(issues, rank.IssueKey) {
-			issues = append(issues, rank.IssueKey)
-		}
+	bases := mergewindow.BaseHeads(seen.snapshot)
+	guard, err := l.captureLandingGuard(ctx, &seen, rest, prs, bases)
+	if errors.Is(err, errLandingWaits) {
+		return false, "", nil
 	}
-	// Read revisions before the direct checks. A change during those reads, or
-	// while the grant or an earlier post is pending, invalidates their answers.
-	var issueRevisions map[string]string
-	if len(issues) != 0 {
-		var err error
-		issueRevisions, err = l.store.IssueRevisions(ctx, l.s.Repo, issues)
-		if err != nil || len(issueRevisions) != len(issues) {
-			return false, "", err
-		}
+	if err != nil {
+		return false, "", err
 	}
 	var unready Member
 	var readinessErr error
 	for _, m := range rest {
-		if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
+		pr := prs[m.Number]
+		if err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef]); err != nil {
 			unready, readinessErr = m, err
 			break
 		}
@@ -371,41 +361,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 			return false, "", nil
 		}
 		return false, "", l.failFor(ctx, unready, readinessErr.Error())
-	}
-	bases := mergewindow.BaseHeads(seen.snapshot)
-	producer := CheckProducer()
-	guard := func(ctx context.Context) error {
-		if l.b.readinessRemaining(l.s.Repo, &seen) <= 0 {
-			return errLandingWaits
-		}
-		currentInput, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
-		if err != nil {
-			return err
-		}
-		if currentInput != input {
-			return errLandingWaits
-		}
-		if len(issues) != 0 {
-			currentRevisions, err := l.store.IssueRevisions(ctx, l.s.Repo, issues)
-			if err != nil {
-				return err
-			}
-			if !maps.Equal(currentRevisions, issueRevisions) {
-				return errLandingWaits
-			}
-		}
-		current, err := l.store.LandingObservations(ctx, l.s.Repo, numbers)
-		if err != nil {
-			return err
-		}
-		for _, member := range rest {
-			pr := prs[member.Number]
-			pr.GitHubReadiness = current[member.Number]
-			if !mergewindow.GitHubAdmission(pr, bases[pr.BaseRef], producer).Ready {
-				return errLandingWaits
-			}
-		}
-		return ctx.Err()
 	}
 	if !leaseLeft(ctx, landUnitBudget) {
 		return false, "", nil

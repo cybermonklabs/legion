@@ -103,10 +103,10 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 		})
 	}
 
-	t.Run("a code owner's approval counts for that owner's paths", func(t *testing.T) {
+	t.Run("GitHub's code-owner decision changes after a push", func(t *testing.T) {
 		t.Parallel()
 		x := newLaterHead(t)
-		x.h.RequireCodeOwnerReview("skills/ @sjawhar\ndocs/ @bob\n")
+		x.h.RequireCodeOwnerReview()
 		h1 := x.h.Commit(x.main, "edit a skill", map[string]string{"skills/x/SKILL.md": "a skill\n"})
 		x.approvedAt("sjawhar", h1)
 		h2 := x.h.Commit(h1, "edit the skill again", map[string]string{"skills/x/SKILL.md": "a skill, edited\n"})
@@ -126,7 +126,7 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 	t.Run("an approval that GitHub dismissed", func(t *testing.T) {
 		t.Parallel()
 		x := newLaterHead(t)
-		x.h.RequireCodeOwnerReview("skills/ @sjawhar\n")
+		x.h.RequireCodeOwnerReview()
 		h1 := x.h.Commit(x.main, "edit a skill", map[string]string{"skills/x/SKILL.md": "a skill\n"})
 		x.h.Open(1, "ACME-1", h1, "b1", "main")
 		x.h.ApproveAs(1, "alice", h1)
@@ -257,7 +257,7 @@ func (x *laterHead) reviewDenial(head, reason string) {
 	for _, p := range s.PullRequests {
 		if p.Number == 1 && p.Head == head {
 			saw = true
-			if got := mergewindow.WindowReadiness(p, x.base, s.Producer); got.Ready || got.Reason != reason {
+			if got := mergewindow.WindowReadiness(p, x.base, s.Producer, s.Admission); got.Ready || got.Reason != reason {
 				x.t.Fatalf("readiness at %s = %+v, want %q", head, got, reason)
 			}
 		}

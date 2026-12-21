@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -212,14 +213,15 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		}
 		head := strings.Repeat("2", 40)
 		pr := mergewindow.PullRequest{Number: 1, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "feature", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head}},
-			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
+			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Rank: mergewindow.DeliveryRank{Known: true}}
+		readinessBase := strings.Repeat("c", 40)
+		mergewindowtest.SetGitHubInputs(&pr, readinessBase)
 		const inputFingerprint = "retry-fixture-input"
 		if _, err := database.Pool.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2)`, repo, inputFingerprint); err != nil {
 			t.Fatal(err)
 		}
-		bot.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),
-			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt, InputFingerprint: inputFingerprint,
+		bot.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: readinessBase,
+			GitHubReadinessCompleteAt: &passAt, PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt, InputFingerprint: inputFingerprint,
 			Admissions: []mergewindow.Admission{{Number: 1, Head: head, Kind: mergewindow.Free}}})
 		bot.OnPass(t.Context(), repo)
 		bot.Step(t.Context())

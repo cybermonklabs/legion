@@ -58,8 +58,8 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 		local.Rank.Priority == nil || *local.Rank.Priority != 1 || local.Rank.BoardRank != "B" {
 		t.Fatalf("selected layer's issue basis = %+v", local.Rank)
 	}
-	if got := local.GitHubReadiness; got == nil || got.Head != localHead || got.Base != base || got.Review != "APPROVED" || len(local.Approvals) != 0 {
-		t.Fatalf("selected layer's observation = %+v, local approval rows = %+v; want approved at %s on %s with no local approval read", got, local.Approvals, localHead, base)
+	if got := local.GitHubReadiness; got == nil || got.Head != localHead || got.Base != base || got.Review != "APPROVED" {
+		t.Fatalf("selected layer's observation = %+v; want approved at %s on %s", got, localHead, base)
 	}
 	h.RequestChanges(2, "alice", localHead)
 	fresh, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
@@ -249,8 +249,9 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	if at < 0 {
 		t.Fatalf("#2 is not in the snapshot: %+v", snapshot.PullRequests)
 	}
-	if pr := snapshot.PullRequests[at]; pr.Queued || len(pr.Approvals) != 0 || !slices.Contains(pr.Unread, mergewindow.UnreadQueue) {
-		t.Fatalf("#2 = %+v; want Queued false, no approvals and Unread containing %q", pr, mergewindow.UnreadQueue)
+	if pr := snapshot.PullRequests[at]; pr.Queued || !slices.Contains(pr.Unread, mergewindow.UnreadQueue) ||
+		(pr.GitHubReadiness != nil && pr.GitHubReadiness.Review == "APPROVED") {
+		t.Fatalf("#2 = %+v; want Queued false, no observed approval and Unread containing %q", pr, mergewindow.UnreadQueue)
 	}
 	needed := mergewindow.Needed(snapshot)
 	conflicting := conflicts.Question{Head: head1, Protected: head2}

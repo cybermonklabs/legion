@@ -1718,7 +1718,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1)), func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }),
+		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1))),
 			pull(2, issueAt("ACME", 20), atHead(fmt.Sprintf("%040x", 2))))
 		if changed {
 			s.MergeGroups = []string{fmt.Sprintf("%040x", 99)}

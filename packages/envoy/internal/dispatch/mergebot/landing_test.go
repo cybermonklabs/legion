@@ -427,7 +427,11 @@ func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 
 func newLandingRigWithSize(t *testing.T, size int, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
-	r := newStagingRig(t)
+	return finishLandingRig(t, newStagingRig(t), size, layers...)
+}
+
+func finishLandingRig(t *testing.T, r *stagingRig, size int, layers ...int) (*stagingRig, *landingGitHub) {
+	t.Helper()
 	if size != len(r.group.Members) {
 		r.group.Members = r.group.Members[:size]
 		r.group.Size = size

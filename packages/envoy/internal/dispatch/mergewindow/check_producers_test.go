@@ -48,7 +48,7 @@ func TestMergeWindowReadyTakesARequiredCheckOnlyFromItsApp(t *testing.T) {
 				o.Rules.Required = append(o.Rules.Required, tc.unpinned)
 			}
 			o.HeadChecks.Contexts = append(tc.runs, mergewindow.GitHubCheckEvidence{Name: tc.context, State: tc.state})
-			got := mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{})
+			got := mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 			if got.Ready != (tc.failed == "") || got.Failed != tc.failed {
 				t.Fatalf("GitHub observations produced %+v; want failed check %q", got, tc.failed)
 			}
@@ -80,7 +80,7 @@ func TestAPinnedCheckRequiresEveryApp(t *testing.T) {
 			if tc.app != 0 {
 				o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", Run: 2, App: tc.app, State: "COMPLETED", Conclusion: tc.conclusion})
 			}
-			got := mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{})
+			got := mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 			if got.Ready != tc.ready || (!tc.ready && got.Failed != "lint") {
 				t.Errorf("window readiness = %+v, want ready=%t (lint decides)", got, tc.ready)
 			}

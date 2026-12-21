@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -12,12 +13,10 @@ import (
 // latest window read seen: at its tested head, admitted by the window or a person's order, and
 // ready on its issue's facts. errLandingWaits marks a fact the bot could not read, which is no fact
 // against the member.
-func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member) error {
-	idx := slices.IndexFunc(seen.snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == member.Number })
-	if idx < 0 {
+func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string) error {
+	if pr.Number == 0 {
 		return fmt.Errorf("member #%d is absent from the latest window read", member.Number)
 	}
-	pr := seen.snapshot.PullRequests[idx]
 	if pr.Head != member.Head {
 		return fmt.Errorf("member #%d head changed", member.Number)
 	}
@@ -35,7 +34,6 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 			return fmt.Errorf("member #%d person order is unreadable: %w: %w", member.Number, errLandingWaits, err)
 		}
 	}
-	base := mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef]
 	if r := readyBeforeIssue(pr, admission, seen.snapshot.DefaultBranch, base); !r.Ready {
 		if r.Reason == LeftOutFactNotRead {
 			return fmt.Errorf("member #%d: %s: %w", member.Number, readinessFact(r), errLandingWaits)
@@ -53,4 +51,80 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return fmt.Errorf("member #%d is not ready: %s", member.Number, r.Reason)
 	}
 	return nil
+}
+
+// captureLandingGuard establishes the evidence the next unit may use. Every
+// write must still see it: the window lease does not stop Dispatch intake.
+func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest, bases map[string]string) (func(context.Context) error, error) {
+	repo := l.s.Repo
+	numbers := make([]int, len(rest))
+	var issues []string
+	for i, member := range rest {
+		numbers[i] = member.Number
+		if rank := prs[member.Number].Rank; rank.HasIssue && !slices.Contains(issues, rank.IssueKey) {
+			issues = append(issues, rank.IssueKey)
+		}
+	}
+	// Read revisions before the direct Dispatch gates. A change during those
+	// reads, or while a grant or an earlier post waits, invalidates their answers.
+	revisions, err := l.store.IssueRevisions(ctx, repo, issues)
+	if err != nil {
+		return nil, err
+	}
+	if len(revisions) != len(issues) {
+		return nil, errLandingWaits
+	}
+	observed := func(ctx context.Context, sending bool) error {
+		current, err := l.store.LandingObservations(ctx, repo, numbers)
+		if err != nil {
+			return err
+		}
+		for _, member := range rest {
+			pr := prs[member.Number]
+			facts, found := current[member.Number]
+			if !found || facts.GitHub == nil || !pr.Rank.Known || pr.ClaimIssueMissing || facts.IssueKey != landingIssueKey(pr.Rank) ||
+				facts.HeadRef != pr.StoredHeadRef || facts.GitHub.Head != pr.Head || facts.GitHub.BaseRef != pr.BaseRef {
+				return errLandingWaits
+			}
+			pr.GitHubReadiness = facts.GitHub
+			if sending && !mergewindow.GitHubAdmission(pr, bases[pr.BaseRef], CheckProducer(), mergewindow.RequireHeadCIOK).Ready {
+				return errLandingWaits
+			}
+		}
+		return ctx.Err()
+	}
+	// A changed or unread claim cannot produce a settled failure based on the
+	// snapshot's old issue either. Check it before running those issue gates.
+	if err := observed(ctx, false); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		if l.b.readinessRemaining(repo, seen) <= 0 {
+			return errLandingWaits
+		}
+		input, err := l.b.Stagings.StagingWindowInput(ctx, repo)
+		if err != nil {
+			return err
+		}
+		if input != seen.evaluation.InputFingerprint {
+			return errLandingWaits
+		}
+		if len(issues) != 0 {
+			got, err := l.store.IssueRevisions(ctx, repo, issues)
+			if err != nil {
+				return err
+			}
+			if !maps.Equal(got, revisions) {
+				return errLandingWaits
+			}
+		}
+		return observed(ctx, true)
+	}, nil
+}
+
+func landingIssueKey(rank mergewindow.DeliveryRank) string {
+	if rank.HasIssue {
+		return rank.IssueKey
+	}
+	return ""
 }

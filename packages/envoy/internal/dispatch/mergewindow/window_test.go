@@ -25,8 +25,7 @@ func headOf(n int) string { return fmt.Sprintf("h%d", n) }
 func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {
 	p := mergewindow.PullRequest{
 		Number: n, Head: headOf(n), FactsHead: headOf(n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: headOf(n)}}, ChecksHead: headOf(n),
-		PassedChecks: []string{"ci-ok"}, StackKnown: true, Rank: r,
+		ChecksHead: headOf(n), PassedChecks: []string{"ci-ok"}, StackKnown: true, Rank: r,
 	}
 	mergewindowtest.SetGitHubInputs(&p, "base")
 	for _, c := range change {
@@ -35,10 +34,8 @@ func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullReq
 	return p
 }
 
-// changesRequested leaves a pull request's approval standing beside a writer's request for
-// changes, so it holds approval evidence and is not ready.
+// changesRequested gives GitHub's decision while a request for changes stands.
 func changesRequested(p *mergewindow.PullRequest) {
-	p.ChangesRequested = []string{"bob"}
 	p.GitHubReadiness.Review = "CHANGES_REQUESTED"
 }
 
@@ -54,11 +51,6 @@ func queued(p *mergewindow.PullRequest) { p.Queued = true; reviewRequired(p) }
 // atHead moves a pull request to head, its facts and its checks with it.
 func atHead(head string) func(*mergewindow.PullRequest) {
 	return func(p *mergewindow.PullRequest) {
-		for i := range p.Approvals {
-			if p.Approvals[i].Commit == p.Head {
-				p.Approvals[i].Commit = head
-			}
-		}
 		p.Head, p.FactsHead, p.ChecksHead = head, head, head
 		p.GitHubReadiness.Head = head
 		p.GitHubReadiness.HeadChecks.Commit = head

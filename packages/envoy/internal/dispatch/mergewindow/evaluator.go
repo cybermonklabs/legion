@@ -1459,7 +1459,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	sendBy := reservedAt.Add(postSendBy)
-	admission := holdsHead && p.snapshot.Producer.Bot && !group &&
+	admission := holdsHead && p.snapshot.BotRoute && !group &&
 		!slices.ContainsFunc(c.verdict.PullRequests, func(v PullRequestVerdict) bool { return v.Kind == Queued })
 	var sweepUntil time.Time
 	if admission {

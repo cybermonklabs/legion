@@ -15,7 +15,7 @@ const PrivateNamesCheck = "private-names"
 
 // CheckProducer is the check identity the merge bot publishes.
 func CheckProducer() mergewindow.AdmissionProducer {
-	return mergewindow.AdmissionProducer{Bot: true, App: MergeBotApp, Check: mergewindow.BotCheckRunName}
+	return mergewindow.AdmissionProducer{App: MergeBotApp, Check: mergewindow.BotCheckRunName}
 }
 
 // IssueResults is what the caller read of one pull request's Dispatch issue: its acceptance
@@ -119,7 +119,7 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission mergewindow.Admissio
 	case mergewindow.QueuePlaceUnread(pr):
 		return notRead(LeftOutFactQueue)
 	}
-	if r := mergewindow.GitHubAdmission(pr, base, CheckProducer()); !r.Ready {
+	if r := mergewindow.GitHubAdmission(pr, base, CheckProducer(), mergewindow.RequireHeadCIOK); !r.Ready {
 		switch {
 		case r.Fact != "":
 			return notRead(r.Fact)

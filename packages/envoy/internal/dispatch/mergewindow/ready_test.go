@@ -53,7 +53,9 @@ func TestReadyPullRequest(t *testing.T) {
 			}
 		}
 	}
-	oldVote := func(p *PullRequest) { p.Approvals[0].Commit = older }
+	pushed := func(p *PullRequest) {
+		p.Head, p.GitHubReadiness.Head, p.GitHubReadiness.HeadChecks.Commit = "new-head", "new-head", "new-head"
+	}
 	queued := func(p *PullRequest) { p.Queued, p.QueueHead = true, p.Head }
 	queueUnread := func(p *PullRequest) { p.Unread = append(p.Unread, UnreadQueue) }
 	conflicting := func(p *PullRequest) { p.GitHubReadiness.Conflict = MergeableConflicting }
@@ -70,9 +72,9 @@ func TestReadyPullRequest(t *testing.T) {
 		change []func(*PullRequest)
 	}{
 		{"approved at head", pass, nil},
-		{"an approval of an earlier head", pass, []func(*PullRequest){oldVote}},
-		{"a request for changes beside an approval", changeRequest, []func(*PullRequest){setReview("CHANGES_REQUESTED")}},
-		{"a request for changes beside an earlier head's approval", changeRequest, []func(*PullRequest){oldVote, setReview("CHANGES_REQUESTED")}},
+		{"GitHub still approves after a push", pass, []func(*PullRequest){pushed}},
+		{"GitHub reports changes requested", changeRequest, []func(*PullRequest){setReview("CHANGES_REQUESTED")}},
+		{"GitHub reports changes requested after a push", changeRequest, []func(*PullRequest){pushed, setReview("CHANGES_REQUESTED")}},
 		{"required failed", failure("ci-ok", "has no passing run"), []func(*PullRequest){failed}},
 		{"old checks", unknownChecks, []func(*PullRequest){oldChecks}},
 		{"code scanning failed", failure("CodeQL", "has no passing run"), []func(*PullRequest){setCheck("CodeQL", "COMPLETED", "FAILURE")}},
@@ -84,11 +86,12 @@ func TestReadyPullRequest(t *testing.T) {
 		{"optional running", pass, []func(*PullRequest){setCheck("Large PR label", "IN_PROGRESS", "")}},
 		{"queued without approval", queuedBasis, []func(*PullRequest){queued, setReview("REVIEW_REQUIRED"), noChecks}},
 		{"queued, no required check passed", queuedBasis, []func(*PullRequest){queued, running, setCheck("CodeQL", "COMPLETED", "FAILURE")}},
-		{"an earlier head's approval with running required check", failure("ci-ok", "is still running"), []func(*PullRequest){oldVote, running}},
-		{"an earlier head's approval with missing required check", failure("ci-ok", "has no passing result"), []func(*PullRequest){oldVote, missing}},
-		{"an earlier head's approval with failed required check", failure("ci-ok", "has no passing run"), []func(*PullRequest){oldVote, failed}},
-		{"an earlier head's approval with old checks", unknownChecks, []func(*PullRequest){oldVote, oldChecks}},
-		{"changes requested replaces approval", changeRequest, []func(*PullRequest){setReview("CHANGES_REQUESTED"), func(p *PullRequest) { p.Approvals = nil }}},
+		{"approved after a push with a running required check", failure("ci-ok", "is still running"), []func(*PullRequest){pushed, running}},
+		{"approved after a push with a missing required check", failure("ci-ok", "has no passing result"), []func(*PullRequest){pushed, missing}},
+		{"approved after a push with a failed required check", failure("ci-ok", "has no passing run"), []func(*PullRequest){pushed, failed}},
+		{"approved after a push with checks still at the old head", unknownChecks, []func(*PullRequest){pushed, func(p *PullRequest) {
+			p.GitHubReadiness.HeadChecks.Commit = head
+		}}},
 		{"reviews unread", unread(UnreadReviews, "GitHub's review decision for #7"), []func(*PullRequest){setReview("")}},
 		{"no checks fact", unknownChecks, []func(*PullRequest){noChecks}},
 		{"checks unread", unknownChecks, []func(*PullRequest){func(p *PullRequest) { p.GitHubReadiness.MergeChecks = nil }}},
@@ -100,19 +103,14 @@ func TestReadyPullRequest(t *testing.T) {
 		{"not queued, its queue place unread, not approved", unknownQueue, []func(*PullRequest){queueUnread, setReview("REVIEW_REQUIRED")}},
 		{"queued, draft, its queue place unread", unknownQueue, []func(*PullRequest){queued, draft, queueUnread}},
 		{"queued, queue head differs from head, not approved", unknownQueue, []func(*PullRequest){queued, setReview("REVIEW_REQUIRED"), func(p *PullRequest) { p.QueueHead = older }}},
-		{"an earlier head's approval listed before a head approval", pass, []func(*PullRequest){func(p *PullRequest) {
-			p.Approvals = append([]Approval{{Reviewer: "bob", Commit: older}}, p.Approvals...)
-		}}},
 		{"conflicting, not queued", conflict, []func(*PullRequest){conflicting}},
 		{"conflicting, reviews unread", conflict, []func(*PullRequest){conflicting, setReview("")}},
 		{"conflicting, facts at old head", unknownState, []func(*PullRequest){conflicting, oldHead}},
 		{"queued, conflicting", queuedBasis, []func(*PullRequest){queued, conflicting}},
-		{"mergeable", pass, []func(*PullRequest){func(p *PullRequest) { p.Mergeable = MergeableConflicting }}},
 		{"queued, its queue place unread, conflicting", unknownQueue, []func(*PullRequest){queued, conflicting, queueUnread}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			p := observedPull(7, head)
-			p.Approvals = []Approval{{Reviewer: "alice", Commit: head}}
 			o := p.GitHubReadiness
 			o.Rules.Required = []string{"ci-ok", CheckRunName, "pr-title", "CodeQL"}
 			o.Rules.Checks.CheckApps[CheckRunName] = []int64{ownApp}
@@ -122,7 +120,7 @@ func TestReadyPullRequest(t *testing.T) {
 			for _, change := range row.change {
 				change(&p)
 			}
-			got := WindowReadiness(p, "base", AdmissionProducer{App: ownApp, Check: CheckRunName})
+			got := WindowReadiness(p, "base", AdmissionProducer{App: ownApp, Check: CheckRunName}, BranchRulesAdmission)
 			if got != row.want {
 				t.Fatalf("WindowReadiness = %+v, want %+v", got, row.want)
 			}
@@ -191,32 +189,17 @@ func TestReadyPullRequest(t *testing.T) {
 	})
 }
 
-// A local review's timestamp cannot establish readiness time. GitHub supplies the
-// current decision independently, and an already queued pull request needs neither.
-func TestReadySinceIsWhenTheApprovalThatMakesItReadyWasGiven(t *testing.T) {
+func TestObservedReadinessDoesNotUseTheObservationTimeAsReadySince(t *testing.T) {
 	t.Parallel()
-	const head = "abcdef0123456789"
-	seven, eight, nine := time.Date(2026, 12, 5, 7, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	for _, row := range []struct {
-		name      string
-		approvals []Approval
-		queued    bool
-		want      time.Time
-	}{
-		{"one approval at the head", []Approval{{Reviewer: "alice", Commit: head, At: nine}}, false, time.Time{}},
-		{"the earlier of two at the head", []Approval{{Reviewer: "alice", Commit: head, At: nine}, {Reviewer: "bob", Commit: head, At: eight}}, false, time.Time{}},
-		{"an earlier one at an earlier head", []Approval{{Reviewer: "alice", Commit: head, At: nine}, {Reviewer: "bob", Commit: "old", At: seven}}, false, time.Time{}},
-		{"no time recorded", []Approval{{Reviewer: "alice", Commit: head}}, false, time.Time{}},
-		{"a time beside one not recorded", []Approval{{Reviewer: "alice", Commit: head}, {Reviewer: "bob", Commit: head, At: nine}}, false, time.Time{}},
-		{"queued", nil, true, time.Time{}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			p := observedPull(7, head)
-			p.Approvals, p.Queued = row.approvals, row.queued
-			got := WindowReadiness(p, "base", AdmissionProducer{})
-			if !got.Ready || !got.Since.Equal(row.want) {
-				t.Fatalf("Ready = %+v, want ready since %v", got, row.want)
-			}
-		})
+	p := observedPull(7, "abcdef0123456789")
+	for _, at := range []time.Time{{}, time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)} {
+		p.GitHubReadiness.ReadAt = at
+		if got := WindowReadiness(p, "base", AdmissionProducer{}, BranchRulesAdmission); !got.Ready || !got.Since.IsZero() {
+			t.Fatalf("approval observed at %v: readiness = %+v, want no ready-since time", at, got)
+		}
+	}
+	p.Queued, p.QueueHead, p.GitHubReadiness = true, p.Head, nil
+	if got := WindowReadiness(p, "base", AdmissionProducer{}, BranchRulesAdmission); !got.Ready || !got.Since.IsZero() {
+		t.Fatalf("queued readiness = %+v, want no ready-since time", got)
 	}
 }

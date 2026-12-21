@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -103,7 +104,8 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	}
 	audit.legacy = nil
 
-	s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, audit, repo, r.clock.Now())
+	now := r.clock.Now()
+	s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, audit, repo, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +140,50 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	if p.Number != 7 || p.Head != "head-7" || s.BaseSHA != "base" {
 		t.Fatalf("observed the wrong pull request or base: %+v, base=%q", p, s.BaseSHA)
 	}
-	if got := mergewindow.GitHubAdmission(p, s.BaseSHA, mergewindow.AdmissionProducer{}); !got.Ready {
+	if got := mergewindow.GitHubAdmission(p, s.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); !got.Ready {
 		t.Fatalf("the observed approval did not pass without local votes: %+v", got)
 	}
+	t.Run("retained_rows_do_not_change_snapshot", func(t *testing.T) {
+		// Plant contradictory rollback evidence at the same pull request and base.
+		result, err := r.pool.Exec(ctx, `
+			update pull_request_window_facts
+			set conflicting_head = head_sha, conflicting_base_ref = 'main',
+				approval_check_head = 'old-head', approval_check_name = 'dispatch-approval',
+				approval_check_run_id = 41, approval_check_app_id = 7,
+				approval_check_conclusion = 'success', approval_check_completed_at = $2
+			where repo = $1 and number = 7 and head_sha = 'head-7'`, repo, now)
+		if err != nil || result.RowsAffected() != 1 {
+			t.Fatalf("plant retained conflict and approval check: %v, %v", result, err)
+		}
+		if _, err := r.pool.Exec(ctx, `
+			insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+			values ($1, 7, 'alice', 1, 'APPROVED', 'old-head', $2, true),
+			       ($1, 7, 'bob', 2, 'CHANGES_REQUESTED', 'head-7', $2, true)`, repo, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.pool.Exec(ctx, `
+			insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
+			values ($1, 'base', '.github/CODEOWNERS', '', 'unread', $2)`, repo, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.pool.Exec(ctx, `
+			insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+			values ($1, 7, 'head-7', 'main', '{docs/x.md}', '', $2)`, repo, now); err != nil {
+			t.Fatal(err)
+		}
+		facts := windowFactsOf(t, r, 7).Facts
+		if facts == nil || facts.Mergeable != mergewindow.MergeableConflicting {
+			t.Fatalf("rollback conflict did not reach ReadWindow: %+v", facts)
+		}
+		after, err := NewAttributor().LoadEveryWindowSnapshot(ctx, audit, repo, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(after.PullRequests) != 1 || !reflect.DeepEqual(p, after.PullRequests[0]) {
+			t.Fatalf("rollback rows changed the pull request sent to the evaluator: before %+v, after %+v", p, after.PullRequests)
+		}
+		if got := mergewindow.GitHubAdmission(after.PullRequests[0], after.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); !got.Ready || !got.Since.IsZero() {
+			t.Fatalf("rollback rows changed readiness or supplied an approval time: %+v", got)
+		}
+	})
 }

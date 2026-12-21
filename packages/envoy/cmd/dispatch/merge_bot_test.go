@@ -42,8 +42,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	head := strings.Repeat("1", 40)
 	base := strings.Repeat("b", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
-		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Rank: mergewindow.DeliveryRank{Known: true}}
 	mergewindowtest.SetGitHubInputs(&pr, base)
 	var passAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
@@ -102,7 +101,7 @@ func TestNativeWindowFindsItsAppWithoutANumericSetting(t *testing.T) {
 		}
 		for _, id := range []int64{appID, appID + 1} {
 			p.GitHubReadiness.Rules.Checks.CheckApps[mergewindow.CheckRunName] = []int64{id}
-			if got := mergewindow.GitHubAdmission(p, "base", s.Producer); got.Ready != (id == appID) {
+			if got := mergewindow.GitHubAdmission(p, "base", s.Producer, s.Admission); got.Ready != (id == appID) {
 				t.Fatalf("App %d, producer %+v: readiness %+v", id, s.Producer, got)
 			}
 		}

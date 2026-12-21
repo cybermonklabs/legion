@@ -107,7 +107,7 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 	}
 	pins := maps.Clone(g.requiredCheckApps)
 	required := slices.Clone(g.requiredChecks)
-	reviews := mergewindow.ReviewRules{Approvals: 1, CodeOwners: g.codeOwners != ""}
+	reviews := mergewindow.ReviewRules{Approvals: 1, CodeOwners: g.codeOwnerReview}
 	read := make(map[int]mergewindow.GitHubReadiness, len(pulls))
 	for _, p := range pulls {
 		ref := p.BaseRef
@@ -158,10 +158,8 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 
 func GitHubInputCases() []GitHubInputCase {
 	return []GitHubInputCase{
-		{Name: "review_approved", Ready: true, Change: func(p *mergewindow.PullRequest) { p.Approvals = nil }},
+		{Name: "review_approved", Ready: true, Change: func(*mergewindow.PullRequest) {}},
 		{Name: "approval_survives_push", Ready: true, Change: func(p *mergewindow.PullRequest) {
-			p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: p.Head}}
-			p.ChangesRequested = []string{"stale-local-review"}
 			p.Head = "new-head"
 			p.GitHubReadiness.Head = p.Head
 			p.GitHubReadiness.HeadChecks.Commit = p.Head
@@ -169,7 +167,6 @@ func GitHubInputCases() []GitHubInputCase {
 		{Name: "review_required", Change: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Review = "REVIEW_REQUIRED" }},
 		{Name: "changes_requested", Change: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Review = "CHANGES_REQUESTED" }},
 		{Name: "zero_null", Ready: true, Change: func(p *mergewindow.PullRequest) {
-			p.Approvals = nil
 			p.GitHubReadiness.Review = "NONE"
 			p.GitHubReadiness.Rules.Reviews = mergewindow.ReviewRules{CodeOwners: true}
 		}},

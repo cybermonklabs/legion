@@ -13,19 +13,27 @@ import (
 type AdmissionProducer struct {
 	App   int64
 	Check string
-	Bot   bool
 }
+
+// AdmissionPolicy selects any check evidence needed in addition to the
+// branch's effective GitHub rules.
+type AdmissionPolicy uint8
+
+const (
+	BranchRulesAdmission AdmissionPolicy = iota
+	RequireHeadCIOK
+)
 
 func (p AdmissionProducer) ownsName(name string) bool {
 	return p.App > 0 && p.Check != "" && name == p.Check
 }
 
 // WindowReadiness applies the GitHub rule without withdrawing a confirmed queue entry.
-func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer) Readiness {
+func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
 	if queuedAndRead(pr) {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
-	r := GitHubAdmission(pr, base, producer)
+	r := GitHubAdmission(pr, base, producer, policy)
 	if !r.Ready && r.Unread == "" && QueuePlaceUnread(pr) {
 		return pr.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", pr.Number))
 	}
@@ -43,7 +51,7 @@ func (pr *PullRequest) gitHubReadinessAt(base string) *GitHubReadiness {
 
 // GitHubAdmission evaluates only the observed GitHub facts. It cannot authorize an enqueue,
 // a merge, or a post. The window adds queue and hold decisions; the bot adds Dispatch's gates.
-func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer) Readiness {
+func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
 	if pr.Draft {
 		return Readiness{Reason: "a draft pull request"}
 	}
@@ -93,7 +101,7 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer) Re
 			return pr.unreadAs(UnreadChecks, fmt.Sprintf("the required checks of #%d", pr.Number))
 		}
 		// GitHub uses the matching test-merge context when it has one, otherwise the head.
-		headCIOK := producer.Bot && name == "ci-ok"
+		headCIOK := policy == RequireHeadCIOK && name == "ci-ok"
 		if headCIOK && len(pins) == 0 {
 			return Readiness{Failed: name, Reason: "the required check ci-ok has no App pin"}
 		}

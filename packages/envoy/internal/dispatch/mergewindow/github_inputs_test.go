@@ -18,7 +18,7 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			s := window(p)
 			mergewindowtest.SetGitHubInputs(&p, s.BaseSHA)
 			tc.Change(&p)
-			got := mergewindow.WindowReadiness(p, s.BaseSHA, mergewindow.AdmissionProducer{App: ownApp, Check: mergewindow.CheckRunName})
+			got := mergewindow.WindowReadiness(p, s.BaseSHA, mergewindow.AdmissionProducer{App: ownApp, Check: mergewindow.CheckRunName}, mergewindow.BranchRulesAdmission)
 			if got.Ready != tc.Ready || got.Failed != tc.Failed {
 				t.Fatalf("Ready = %+v; want ready=%v, failed=%q", got, tc.Ready, tc.Failed)
 			}
@@ -68,7 +68,7 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			if check == "" {
 				check = mergewindow.CheckRunName
 			}
-			got := mergewindow.WindowReadiness(p, s.BaseSHA, mergewindow.AdmissionProducer{App: ownApp, Check: check})
+			got := mergewindow.WindowReadiness(p, s.BaseSHA, mergewindow.AdmissionProducer{App: ownApp, Check: check}, mergewindow.BranchRulesAdmission)
 			if got.Ready != tc.want {
 				t.Errorf("Ready = %+v; want ready=%v", got, tc.want)
 			}
@@ -125,12 +125,12 @@ func TestObservedReviewDenialDoesNotNeedCheckRollups(t *testing.T) {
 			p := pull(1, issueAt("ACME", 1))
 			o := p.GitHubReadiness
 			o.Review, o.Rules, o.HeadChecks, o.MergeChecks = review, nil, nil, nil
-			got := mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{})
+			got := mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 			if got.Ready || got.Reason == "" || got.Unread != "" {
 				t.Fatalf("an explicit GitHub denial with no rollups read as %+v", got)
 			}
 			o.Base = "previous-base"
-			got = mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{})
+			got = mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 			if got.Ready || got.Unread == "" {
 				t.Fatalf("the same denial read at an old base was not fenced: %+v", got)
 			}
@@ -158,11 +158,11 @@ func TestLegionAdmissionRequiresCIOKAtThePullRequestHead(t *testing.T) {
 			} else {
 				o.HeadChecks.Contexts[0].Conclusion = tc.headConclusion
 			}
-			got := mergewindow.WindowReadiness(pr, o.Base, mergewindow.AdmissionProducer{Bot: true})
+			got := mergewindow.WindowReadiness(pr, o.Base, mergewindow.AdmissionProducer{}, mergewindow.RequireHeadCIOK)
 			if got.Ready != tc.ready || !tc.ready && got.Failed != "ci-ok" {
 				t.Fatalf("green test merge and ci-ok %q on the PR head: readiness=%+v, want ready=%t", tc.headConclusion, got, tc.ready)
 			}
-			if !mergewindow.WindowReadiness(pr, o.Base, mergewindow.AdmissionProducer{}).Ready {
+			if !mergewindow.WindowReadiness(pr, o.Base, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission).Ready {
 				t.Fatal("the Legion-only rule changed the native route's matching test-merge result")
 			}
 		})
@@ -233,9 +233,10 @@ func TestReadinessExpiryKeepsNativeGiveWayButNotLegionSuccess(t *testing.T) {
 					{PullRequest: pull(2, issueAt("ACME", 2), queued), CheckedAt: &now},
 				},
 			}, now)
-			s.Producer = mergewindow.AdmissionProducer{App: 7, Check: mergewindow.CheckRunName, Bot: row.bot}
+			s.Producer = mergewindow.AdmissionProducer{App: 7, Check: mergewindow.CheckRunName}
 			if row.bot {
 				s.Producer.Check = mergewindow.BotCheckRunName
+				s.Admission, s.BotRoute = mergewindow.RequireHeadCIOK, true
 			}
 			e := evaluate(s)
 			head, verdict := verdictOf(t, e.Heads, 1)

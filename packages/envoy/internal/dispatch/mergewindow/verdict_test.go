@@ -92,7 +92,8 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	attributor := delivery.NewAttributor()
 	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := attributor.LoadEveryWindowSnapshot(ctx, h.Store.Pool, repo, now)
-		s.Producer = mergewindow.AdmissionProducer{App: mergebot.MergeBotApp, Check: mergewindow.BotCheckRunName, Bot: true}
+		s.Producer = mergebot.CheckProducer()
+		s.Admission, s.BotRoute = mergewindow.RequireHeadCIOK, true
 		return s, err
 	}
 	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, s mergewindow.Snapshot, e mergewindow.Evaluation) {

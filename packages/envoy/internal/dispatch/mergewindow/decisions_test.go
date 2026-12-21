@@ -4,7 +4,7 @@ import "testing"
 
 func TestDecisionJournalUsesObservedConflictAtTheCurrentBase(t *testing.T) {
 	t.Parallel()
-	p := PullRequest{Number: 1, Head: "head", BaseRef: "main", Mergeable: MergeableConflicting,
+	p := PullRequest{Number: 1, Head: "head", BaseRef: "main",
 		GitHubReadiness: &GitHubReadiness{Head: "head", BaseRef: "main", Base: "base", Conflict: MergeableYes}}
 	s := Snapshot{DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{p}}
 	e := Evaluation{Heads: []HeadVerdict{{Head: p.Head, PullRequests: []PullRequestVerdict{{Number: p.Number, Kind: Free}}}}}
@@ -16,6 +16,8 @@ func TestDecisionJournalUsesObservedConflictAtTheCurrentBase(t *testing.T) {
 		}
 	}
 	checkConflict(MergeableYes)
+	p.GitHubReadiness.Conflict = MergeableConflicting
+	checkConflict(MergeableConflicting)
 	s.BaseSHA = "new-base"
 	checkConflict(MergeableUnknown)
 }

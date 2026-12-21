@@ -46,6 +46,7 @@ admission. The storage for the previous reader stays available for rollback.
 `pull_request_heads` records the current head and branches.
 `pull_request_window_facts` holds draft, fork, stack, queue and closed-head facts, and
 `github_readiness` holds GitHub's observation of head, base, rules, checks and conflict state.
+The evaluator's input uses that observed conflict state, not the ordinary mergeability answer retained for rollback.
 `pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
 `merge_window_repositories` holds the default branch and its head, effective rules, and the
 last complete readiness sweep's start (`github_readiness_complete_at`).

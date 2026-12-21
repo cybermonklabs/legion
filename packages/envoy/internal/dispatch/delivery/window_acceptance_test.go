@@ -36,7 +36,7 @@ func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 		{Name: "ci-ok", App: 15368, Run: 1, State: "IN_PROGRESS"},
 	}}
 	pr.GitHubReadiness.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: "merge-h1"}
-	if got := mergewindow.GitHubAdmission(pr, "base", mergewindow.AdmissionProducer{}); got.Ready || got.Failed != "ci-ok" || got.Reason != "the required check ci-ok is still running" {
+	if got := mergewindow.GitHubAdmission(pr, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); got.Ready || got.Failed != "ci-ok" || got.Reason != "the required check ci-ok is still running" {
 		t.Fatalf("observed pending ci-ok should refuse admission: %+v", got)
 	}
 }

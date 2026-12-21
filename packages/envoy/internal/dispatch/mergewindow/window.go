@@ -27,6 +27,8 @@ type Snapshot struct {
 	RequiredChecks               []string
 	Rules                        BranchRules       `json:",omitzero"`
 	Producer                     AdmissionProducer `json:",omitzero"`
+	Admission                    AdmissionPolicy   `json:",omitzero"`
+	BotRoute                     bool              `json:",omitzero"` // use the bot route's outage and publication rules
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
 	Queue                        []QueueEntry
@@ -230,7 +232,7 @@ func newWindow(s Snapshot) *window {
 	byHeadRef := layersByHeadRef(prs)
 	w.bases = indexedBaseHeads(prs, byHeadRef, s.DefaultBranch, s.BaseSHA)
 	for i, p := range prs {
-		w.readiness[i] = WindowReadiness(p, w.bases[p.BaseRef], s.Producer)
+		w.readiness[i] = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}
@@ -824,7 +826,7 @@ func (w *window) judge(i int, a Answers) judgement {
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	if w.s.Unread != "" && (!w.s.GiveWay || w.s.Producer.Bot) {
+	if w.s.Unread != "" && (!w.s.GiveWay || w.s.BotRoute) {
 		return judgement{kind: NotJudged, unread: factOf(w.s.Unread, ""), subjectUnread: true}
 	}
 	if w.s.Bot != nil && w.s.Bot.Unread != "" && !w.s.GiveWay {

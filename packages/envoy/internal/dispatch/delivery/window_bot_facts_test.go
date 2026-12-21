@@ -13,9 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The merge bot takes a pull request into a group only where strict successes stand at its current
-// head and GitHub answers MERGEABLE for that head and base branch. The window's conflict worker
-// checks against the current base.
+// The snapshot carries strict check successes at the current head. ReadWindow
+// also carries GitHub's ordinary mergeability answer for the retained facts.
 func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -50,7 +49,7 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 	})
 
 	// UNKNOWN or an absent answer clears an affirmative answer. The window separately retains
-	// a known conflict while GitHub computes the next answer; that remains not ready for the bot.
+	// a known conflict while GitHub computes the next answer.
 	t.Run("GitHub's mergeable answer at the head and base", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -114,13 +113,21 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableYes {
+		mergeable := func() string {
+			t.Helper()
+			facts := windowFactsOf(t, r, 8).Facts
+			if facts == nil {
+				t.Fatal("ReadWindow answers no facts of #8")
+			}
+			return facts.Mergeable
+		}
+		if got := mergeable(); got != mergewindow.MergeableYes {
 			t.Fatalf("upper layer at its current lower head = %q, want MERGEABLE", got)
 		}
 		if _, err := r.pool.Exec(t.Context(), `update pull_request_heads set head_sha = 'head-7-next' where repo = 'acme/widgets' and number = 7`); err != nil {
 			t.Fatal(err)
 		}
-		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableYes {
+		if got := mergeable(); got != mergewindow.MergeableYes {
 			t.Fatalf("upper layer's MERGEABLE answer after its lower head moved = %q, want MERGEABLE", got)
 		}
 	})

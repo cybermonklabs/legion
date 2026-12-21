@@ -11,7 +11,7 @@ import (
 // observation that the bot rechecks when an earlier evaluation freed the head.
 type reviewsRow struct {
 	name   string
-	change func(*mergewindow.PullRequest, *mergewindow.Snapshot)
+	change func(*mergewindow.PullRequest)
 	want   mergebot.LeftOut
 }
 
@@ -22,10 +22,11 @@ func runReviewsRows(t *testing.T, rows []reviewsRow) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			in := botInput([]mergewindow.PullRequest{readyPull(7, 1)}, 50)
+			p := readyPull(7, 1)
+			row.change(&p)
+			in := botInput([]mergewindow.PullRequest{p}, 50)
 			s := &in.Snapshot
 			s.Bot = &mergewindow.BotFacts{}
-			row.change(&s.PullRequests[0], s)
 			evaluation := mergewindow.Evaluate(*s, nil)
 			free := row.want == (mergebot.LeftOut{})
 			if free && (len(evaluation.Admissions) != 1 || evaluation.Admissions[0].Kind != mergewindow.Free) ||
@@ -46,46 +47,34 @@ func runReviewsRows(t *testing.T, rows []reviewsRow) {
 	}
 }
 
-func observedReview(rules mergewindow.ReviewRules, decision string, approvals ...mergewindow.Approval) func(*mergewindow.PullRequest, *mergewindow.Snapshot) {
-	return func(p *mergewindow.PullRequest, _ *mergewindow.Snapshot) {
+func observedReview(rules mergewindow.ReviewRules, decision string) func(*mergewindow.PullRequest) {
+	return func(p *mergewindow.PullRequest) {
 		p.GitHubReadiness.Rules.Reviews, p.GitHubReadiness.Review = rules, decision
-		if approvals != nil {
-			p.Approvals = approvals
-		}
 	}
 }
 
-func approvalBy(reviewer, commit string) mergewindow.Approval {
-	return mergewindow.Approval{Reviewer: reviewer, Commit: commit, At: botPassAt}
+func observeAfterPush(p *mergewindow.PullRequest) {
+	p.Head = botHead(70)
+	p.GitHubReadiness.Head = p.Head
+	p.GitHubReadiness.HeadChecks.Commit = p.Head
 }
 
-// GitHub's review decision, not the locally parsed owners or counted reviews,
-// decides whether a required code-owner review passes.
+// GitHub's decision controls a pull request subject to a code-owner review rule.
 func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 	t.Parallel()
-	const old = "head0000000000000000000000000000000old"
 	rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
-	head := botHead(7)
 	runReviewsRows(t, []reviewsRow{
-		{"approved at its head by a writer who owns nothing it changes", observedReview(rules, "REVIEW_REQUIRED", approvalBy("alice", head)),
+		{"GitHub requires a review", observedReview(rules, "REVIEW_REQUIRED"),
 			mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"approved at its head by its owner", observedReview(rules, "APPROVED"), mergebot.LeftOut{}},
-		{"its owner's approval of an earlier head followed by another commit", func(p *mergewindow.PullRequest, s *mergewindow.Snapshot) {
-			observedReview(rules, "APPROVED", approvalBy("sjawhar", old))(p, s)
-			p.ChangesRequested = []string{"stale-local-review"}
+		{"GitHub reports approval", observedReview(rules, "APPROVED"), mergebot.LeftOut{}},
+		{"GitHub still approves after a push", func(p *mergewindow.PullRequest) {
+			observeAfterPush(p)
+			observedReview(rules, "APPROVED")(p)
 		}, mergebot.LeftOut{}},
-		{"a team owner, GitHub's review decision approved", observedReview(rules, "APPROVED"), mergebot.LeftOut{}},
-		{"a team owner, GitHub's review decision review required", observedReview(rules, "REVIEW_REQUIRED", approvalBy("bob", head)),
-			mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"a team owner, GitHub's review decision not read", observedReview(rules, "", approvalBy("bob", head)),
+		{"GitHub's review decision was not read", observedReview(rules, ""),
 			mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactReviews}},
-		{"an unreadable CODEOWNERS file", func(p *mergewindow.PullRequest, _ *mergewindow.Snapshot) {
+		{"GitHub reports approval but a required check failed", func(p *mergewindow.PullRequest) {
 			p.GitHubReadiness.Rules.Reviews = rules
-			p.ReviewRules, p.Unread = rules, []string{mergewindow.UnreadCodeOwners}
-		}, mergebot.LeftOut{}},
-		{"its code owners unread and a required check failed", func(p *mergewindow.PullRequest, _ *mergewindow.Snapshot) {
-			p.GitHubReadiness.Rules.Reviews = rules
-			p.ReviewRules, p.Unread = rules, []string{mergewindow.UnreadCodeOwners}
 			observedCheck(p, "legion-verdict").Conclusion = "FAILURE"
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
 	})
@@ -95,7 +84,7 @@ func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 		const windowApp = 7
 		o.Rules.Required = append(o.Rules.Required, mergewindow.OrderCheckRunName)
 		o.Rules.Checks.CheckApps[mergewindow.OrderCheckRunName] = []int64{windowApp}
-		if got := mergewindow.WindowReadiness(p, botBaseSHA, mergewindow.AdmissionProducer{App: windowApp, Check: mergewindow.OrderCheckRunName}); !got.Ready {
+		if got := mergewindow.WindowReadiness(p, botBaseSHA, mergewindow.AdmissionProducer{App: windowApp, Check: mergewindow.OrderCheckRunName}, mergewindow.BranchRulesAdmission); !got.Ready {
 			t.Fatalf("the window did not exempt its own pinned check: %+v", got)
 		}
 		in := botInput([]mergewindow.PullRequest{p}, 50)
@@ -107,39 +96,39 @@ func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 // The review decision carries GitHub's answer for each kind of effective rule.
 func TestMergeBotReadyHoldsEveryReviewRule(t *testing.T) {
 	t.Parallel()
-	head := botHead(7)
-	checkMode := func(rules mergewindow.ReviewRules, decision string) func(*mergewindow.PullRequest, *mergewindow.Snapshot) {
-		return func(p *mergewindow.PullRequest, s *mergewindow.Snapshot) {
-			if decision == "REVIEW_REQUIRED" {
-				// A passing local approval check cannot override GitHub's review decision.
-				p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: 7, ID: 1, Conclusion: "success", CompletedAt: botPassAt}
-			}
-			observedReview(rules, decision)(p, s)
+	withPassingApprovalCheck := func(rules mergewindow.ReviewRules, decision string) func(*mergewindow.PullRequest) {
+		return func(p *mergewindow.PullRequest) {
+			observedReview(rules, decision)(p)
+			o := p.GitHubReadiness
+			const check = "dispatch-approval"
+			o.Rules.Required = append(o.Rules.Required, check)
+			o.Rules.Checks.CheckApps[check] = []int64{7}
+			o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+				Name: check, App: 7, Run: 41, State: "COMPLETED", Conclusion: "SUCCESS",
+			})
 		}
 	}
 	runReviewsRows(t, []reviewsRow{
-		{"two approvals required and one stands", observedReview(mergewindow.ReviewRules{Approvals: 2}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"a writer's request for changes stands beside an approval", observedReview(mergewindow.ReviewRules{Approvals: 1}, "CHANGES_REQUESTED", approvalBy("alice", head)), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"no request for changes stands", observedReview(mergewindow.ReviewRules{Approvals: 1}, "APPROVED"), mergebot.LeftOut{}},
-		{"the review rules not read", func(p *mergewindow.PullRequest, _ *mergewindow.Snapshot) {
+		{"GitHub still requires reviews when two are required", observedReview(mergewindow.ReviewRules{Approvals: 2}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
+		{"GitHub reports changes requested", observedReview(mergewindow.ReviewRules{Approvals: 1}, "CHANGES_REQUESTED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
+		{"GitHub reports approval", observedReview(mergewindow.ReviewRules{Approvals: 1}, "APPROVED"), mergebot.LeftOut{}},
+		{"the review rules not read", func(p *mergewindow.PullRequest) {
 			p.GitHubReadiness.Rules = nil
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergewindow.UnreadReviewRules}},
-		{"the review rules not read and a required check failed", func(p *mergewindow.PullRequest, _ *mergewindow.Snapshot) {
+		{"the review rules not read and a required check failed", func(p *mergewindow.PullRequest) {
 			observedCheck(p, "legion-verdict").Conclusion = "FAILURE"
 			p.GitHubReadiness.Rules = nil
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergewindow.UnreadReviewRules}},
 		{"required reviewers required", observedReview(mergewindow.ReviewRules{Approvals: 1, RequiredReviewers: true}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"two approvals required and two stand", observedReview(mergewindow.ReviewRules{Approvals: 2}, "APPROVED"), mergebot.LeftOut{}},
-		{"two approvals required and one of two approved an earlier head", func(p *mergewindow.PullRequest, s *mergewindow.Snapshot) {
-			rules := mergewindow.ReviewRules{Approvals: 2}
-			p.ReviewRules = rules
-			observedReview(rules, "APPROVED", approvalBy("bob", "head0000000000000000000000000000000old"))(p, s)
+		{"GitHub approves when two reviews are required", observedReview(mergewindow.ReviewRules{Approvals: 2}, "APPROVED"), mergebot.LeftOut{}},
+		{"GitHub still approves after a push when two reviews are required", func(p *mergewindow.PullRequest) {
+			observeAfterPush(p)
+			observedReview(mergewindow.ReviewRules{Approvals: 2}, "APPROVED")(p)
 		}, mergebot.LeftOut{}},
-		{"two approvals required and both by one reviewer", observedReview(mergewindow.ReviewRules{Approvals: 2}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
 		{"the last push approval required", observedReview(mergewindow.ReviewRules{Approvals: 1, LastPushApproval: true}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
 		{"thread resolution required", observedReview(mergewindow.ReviewRules{Approvals: 1, ThreadResolution: true}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"check mode with no review rule", checkMode(mergewindow.ReviewRules{}, "NONE"), mergebot.LeftOut{}},
-		{"check mode under an approval rule", checkMode(mergewindow.ReviewRules{Approvals: 1}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"check mode under a code owner rule", checkMode(mergewindow.ReviewRules{CodeOwners: true}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
+		{"a passing approval check with no general review required", withPassingApprovalCheck(mergewindow.ReviewRules{}, "NONE"), mergebot.LeftOut{}},
+		{"a passing approval check cannot replace a required review", withPassingApprovalCheck(mergewindow.ReviewRules{Approvals: 1}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
+		{"a passing approval check cannot replace a required code-owner review", withPassingApprovalCheck(mergewindow.ReviewRules{CodeOwners: true}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
 	})
 }

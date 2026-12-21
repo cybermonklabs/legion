@@ -175,10 +175,18 @@ func (a MergeAction) of(unit []Member) bool {
 	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
 }
 
+// LandingObservation is the current evidence on one open head. IssueKey is
+// empty only when the current claim was read and named no issue.
+type LandingObservation struct {
+	GitHub            *mergewindow.GitHubReadiness
+	IssueKey, HeadRef string
+}
+
 // LandStore is the landing's records: its merge journal and its end.
 type LandStore interface {
-	// LandingObservations reads current GitHub evidence for these pull request numbers.
-	LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]*mergewindow.GitHubReadiness, error)
+	// LandingObservations reads current GitHub evidence and issue claims together.
+	// A missing row means either the observation or the claim is unread.
+	LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]LandingObservation, error)
 	// IssueRevisions reads the current revisions of the gate inputs for these issues.
 	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 	// Merges is every row of staging's journal, oldest first.

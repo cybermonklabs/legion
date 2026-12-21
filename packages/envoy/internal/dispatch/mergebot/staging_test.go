@@ -353,6 +353,24 @@ func (r *stagingRig) evaluate(t *testing.T, b *mergebot.Bot) {
 		// The landing tests drive the window independently from the bot. Record
 		// the observation before handing it to the bot as an evaluated snapshot.
 		for _, p := range r.readiness.Snapshot.PullRequests {
+			issue := ""
+			if p.Rank.HasIssue {
+				issue = p.Rank.IssueKey
+			}
+			if _, err := r.p.Exec(t.Context(), `with head as (
+				insert into pull_request_heads (repo,number,head_sha,head_ref,base_ref,state,url,checked_at)
+				values ($1,$2::int,$3,$4,$5,'open','https://github.com/' || $1 || '/pull/' || $2::text,now())
+				on conflict (repo,number) do update set head_sha=excluded.head_sha,
+					head_ref=excluded.head_ref, base_ref=excluded.base_ref
+				returning repo,number,head_sha,event_at
+			) insert into merge_bot_pull_request_claims as c (repo,number,head_sha,updated_at,body_issue_key,head_in_repo)
+				select repo,number,head_sha,event_at,$6,true from head
+				on conflict (repo,number) do update set head_sha=excluded.head_sha,
+					updated_at=excluded.updated_at,body_issue_key=excluded.body_issue_key
+				where c.head_sha is distinct from excluded.head_sha or c.body_issue_key is distinct from excluded.body_issue_key`,
+				r.group.Repo, p.Number, p.Head, p.StoredHeadRef, p.BaseRef, issue); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := r.p.Exec(t.Context(), `insert into pull_request_window_facts (repo,number,head_sha,github_readiness)
 				values ($1,$2,$3,$4) on conflict (repo,number) do update set
 					head_sha=excluded.head_sha, github_readiness=excluded.github_readiness`,

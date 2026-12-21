@@ -31,9 +31,9 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"a READY comment and no approval at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitHubReadiness.Review = "REVIEW_REQUIRED"
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"a standing approval of an older head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.Approvals = []mergewindow.Approval{approvalBy("alice", old)}
-			p.ChangesRequested = []string{"stale-local-review"}
+		{"GitHub still approves after a push", func(p *mergewindow.PullRequest, in *mergebot.Input) {
+			observeAfterPush(p)
+			in.Evaluation.Admissions[0].Head = p.Head
 		}, mergebot.LeftOut{}},
 		{"an explicit hold names it", func(_ *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Evaluation.Admissions[0].Kind = mergewindow.Held
@@ -121,24 +121,16 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"its reviews were not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitHubReadiness.Review = ""
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactReviews}},
-		{"its code owners were not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.ReviewRules, p.Unread = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, []string{mergewindow.UnreadCodeOwners}
+		{"GitHub approved under a code-owner rule", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.GitHubReadiness.Rules.Reviews.CodeOwners = true
 		}, mergebot.LeftOut{}},
-		{"an owner named by email that no approval meets", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
-			p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "docs/x.md", Owners: []string{"docs@example.com"}}}
+		{"GitHub still requires a code-owner review", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitHubReadiness.Rules.Reviews.CodeOwners = true
 			p.GitHubReadiness.Review = "REVIEW_REQUIRED"
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
 		{"GitHub approved under a last-push review rule", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.GitHubReadiness.Rules.Reviews.LastPushApproval = true
 		}, mergebot.LeftOut{}},
-		{"no approval of the owner of a file it changes", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
-			p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "skills/x/SKILL.md", Owners: []string{"@sjawhar"}, Members: []string{"sjawhar"}}}
-			p.GitHubReadiness.Rules.Reviews.CodeOwners = true
-			p.GitHubReadiness.Review = "REVIEW_REQUIRED"
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
 		// A pull request whose queue place was not read may already be in the merge queue, and
 		// the window frees it to keep its verdict (mergewindow, onItsWayIn): a group must not
 		// hold a pull request GitHub may hold already.

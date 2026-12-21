@@ -80,7 +80,8 @@ func TestEvaluatorDoesNotSendAdmissionAtSweepExpiry(t *testing.T) {
 			h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 				s, err := load(ctx, repo, now)
 				if row.legion {
-					s.Producer = mergewindow.AdmissionProducer{Bot: true, Check: mergewindow.BotCheckRunName, App: 7}
+					s.Producer = mergewindow.AdmissionProducer{Check: mergewindow.BotCheckRunName, App: 7}
+					s.Admission, s.BotRoute = mergewindow.RequireHeadCIOK, true
 				}
 				return s, err
 			}

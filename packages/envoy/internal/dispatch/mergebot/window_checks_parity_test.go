@@ -34,7 +34,8 @@ func TestWindowAndBotShareObservedCheckPolicyAcrossModes(t *testing.T) {
 				in.Mode = mode
 				in.Snapshot.Producer = mergewindow.AdmissionProducer{App: mergebot.MergeBotApp, Check: mergewindow.CheckRunName}
 				if mode != mergebot.ModeOff {
-					in.Snapshot.Producer.Check, in.Snapshot.Producer.Bot = mergewindow.BotCheckRunName, true
+					in.Snapshot.Producer = mergebot.CheckProducer()
+					in.Snapshot.Admission, in.Snapshot.BotRoute = mergewindow.RequireHeadCIOK, true
 				}
 				requireLowerFree(t, in.Snapshot)
 				bot := mergebot.Build(in)

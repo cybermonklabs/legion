@@ -135,11 +135,7 @@ type GitHub struct {
 	headRollups       map[string][]mergewindow.GitHubCheckEvidence
 	mergeRollups      map[[2]string][]mergewindow.GitHubCheckEvidence
 	reviewDue         map[int]bool
-	// codeOwners and changedFiles are RequireCodeOwnerReview's: the base's .github/CODEOWNERS at
-	// any commit ("" while the rules require no code owner's review), and a pull request's changed
-	// files, from the default branch's head to its head.
-	codeOwners   string
-	changedFiles func(base, head string) ([]string, error)
+	codeOwnerReview   bool
 }
 
 // CheckMints counts every Checks write mint requested for repo, including refused mints.
@@ -411,31 +407,16 @@ func (g *GitHub) recordPullRead(r *http.Request) {
 	}
 }
 
-// pullAnswer answers a REST read of a pull request, or of its commits, as ServePullReads says, and
-// of its files, as RequireCodeOwnerReview says. The caller holds the fake's lock.
+// pullAnswer answers a REST read of a pull request or its commits. The caller holds the lock.
 func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	number, tail, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"+Repo+"/pulls/"), "/")
 	n, err := strconv.Atoi(number)
 	p, held := g.pulls[n]
 	switch {
-	case !g.servePulls || err != nil || !held || (tail != "" && tail != "commits" && tail != "files"):
+	case !g.servePulls || err != nil || !held || (tail != "" && tail != "commits"):
 		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	case tail == "commits":
 		g.encode(w, http.StatusOK, []any{})
-	case tail == "files" && g.changedFiles == nil:
-		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
-	case tail == "files":
-		names, err := g.changedFiles(g.base, p.Head)
-		if err != nil {
-			g.t.Errorf("list the files of #%d at %s: %v", n, p.Head, err)
-			g.encode(w, http.StatusInternalServerError, map[string]any{"message": err.Error()})
-			return
-		}
-		files := make([]any, len(names))
-		for i, name := range names {
-			files[i] = map[string]any{"filename": name, "status": "modified"}
-		}
-		g.encode(w, http.StatusOK, files)
 	default:
 		headRepo := Repo
 		if p.Cross {
@@ -633,22 +614,13 @@ func (h *Harness) RequireChecks(names ...string) {
 	h.ReadGitHubSweep()
 }
 
-// RequireCodeOwnerReview makes the fake GitHub's rules require one approving review and a code
-// owner's review, as cybermonklabs/legion's main ruleset does, with codeOwners the base's
-// .github/CODEOWNERS at every commit. It also makes the fake answer the REST read of each pull
-// request (ServePullReads) and of its changed files: the paths the origin's git diff names from
-// the merge base of the default branch's head and the pull request's head to that head, as GitHub
-// lists them. A complete pass (Reconcile) reads the rules, the file and each pull request's files
-// at its head.
-func (h *Harness) RequireCodeOwnerReview(codeOwners string) {
+// RequireCodeOwnerReview makes the fake's rules require one approving review and a code owner's
+// review. The test supplies GitHub's resulting decision; the fake does not derive it from paths.
+func (h *Harness) RequireCodeOwnerReview() {
 	h.t.Helper()
 	h.GitHub.mu.Lock()
 	defer h.GitHub.mu.Unlock()
-	h.GitHub.codeOwners, h.GitHub.servePulls = codeOwners, true
-	h.GitHub.changedFiles = func(base, head string) ([]string, error) {
-		out, err := h.Origin.run(context.Background(), h.Origin.Repository(), nil, "diff", "-z", "--name-only", base+"..."+head)
-		return slices.DeleteFunc(strings.Split(out, "\x00"), func(name string) bool { return name == "" }), err
-	}
+	h.GitHub.codeOwnerReview, h.GitHub.servePulls = true, true
 }
 
 // Issue writes issue key of project, open, at priority (none for a negative priority) and board
@@ -1357,7 +1329,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
 		rules = append(rules, map[string]any{"type": "pull_request", "parameters": map[string]any{
-			"required_approving_review_count": 1, "require_code_owner_review": g.codeOwners != "", "require_last_push_approval": false,
+			"required_approving_review_count": 1, "require_code_owner_review": g.codeOwnerReview, "require_last_push_approval": false,
 			"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
 		g.encode(w, http.StatusOK, rules)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):
@@ -1500,9 +1472,8 @@ func labelNodes(names []string) []any {
 }
 
 // graphQL answers the reconcile's queue, open pull request list and numbered pull-request
-// queries, and its read of the CODEOWNERS file (RequireCodeOwnerReview). It also answers a search
-// of approved open pull requests, for a negative control whose reconcile searches. A reviews read
-// that asks for writers alone (writersOnly:true) is answered those alone.
+// queries. It also answers a search of approved open pull requests for a negative control.
+// A reviews read that asks for writers alone is answered with those reviews only.
 func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`
@@ -1556,17 +1527,6 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
-	case strings.Contains(body.Query, "root:object("):
-		// The commit itself, and the object at each of the paths the variables a, b and c name, a
-		// file at .github/CODEOWNERS alone.
-		repository := map[string]any{"root": map[string]any{"oid": body.Variables["root"]}}
-		for _, alias := range []string{"a", "b", "c"} {
-			repository[alias] = nil
-			if expression, _ := body.Variables[alias].(string); g.codeOwners != "" && strings.HasSuffix(expression, ":.github/CODEOWNERS") {
-				repository[alias] = map[string]any{"__typename": "Blob", "text": g.codeOwners, "isTruncated": false, "isBinary": false}
-			}
-		}
-		data["repository"] = repository
 	default:
 		// GitHub answers the repository's own spelling beside the aliased pull requests.
 		repository := map[string]any{"nameWithOwner": Repo}

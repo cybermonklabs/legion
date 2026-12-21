@@ -59,7 +59,6 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 			if pr.Number != 7 || pr.ChecksHead != "h1" {
 				t.Fatalf("the snapshot holds no checks of #7 at h1: %+v", snapshot.PullRequests)
 			}
-			pr.Mergeable = mergewindow.MergeableYes
 			pr.Rank = mergewindow.DeliveryRank{Known: true}
 			pr.GitHubReadiness = &mergewindow.GitHubReadiness{
 				Head: pr.Head, Base: snapshot.BaseSHA, BaseRef: pr.BaseRef, Review: "APPROVED", Conflict: mergewindow.MergeableYes,

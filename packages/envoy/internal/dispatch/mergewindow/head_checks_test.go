@@ -30,7 +30,7 @@ func TestObservedRequiredCheckUsesTheLatestResultOfEachProducer(t *testing.T) {
 			o := p.GitHubReadiness
 			o.Rules.Checks.CheckApps["ci-ok"] = tc.pins
 			o.HeadChecks.Contexts = tc.runs
-			got := mergewindow.GitHubAdmission(p, "base", mergewindow.AdmissionProducer{})
+			got := mergewindow.GitHubAdmission(p, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 			if got.Ready != tc.want || !tc.want && got.Failed != "ci-ok" {
 				t.Fatalf("GitHub observations produced %+v, want ready=%t", got, tc.want)
 			}

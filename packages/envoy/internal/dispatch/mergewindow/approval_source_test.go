@@ -22,30 +22,30 @@ func TestReadinessApprovalSource(t *testing.T) {
 		change   func(*PullRequest)
 		want     Readiness
 	}{
-		{"review mode before cutover", false, func(p *PullRequest) { p.Approvals = nil }, approved},
-		{"review mode before cutover, a review of an earlier head", false, func(p *PullRequest) {
-			p.Approvals = []Approval{{Reviewer: "alice", Commit: older}}
+		{"GitHub review without an approval check rule", false, func(*PullRequest) {}, approved},
+		{"GitHub still approves after a push", false, func(p *PullRequest) {
+			p.Head, p.GitHubReadiness.Head, p.GitHubReadiness.HeadChecks.Commit = "new-head", "new-head", "new-head"
 		}, approved},
-		{"check mode current head check", true, func(p *PullRequest) {
+		{"required check passes without a general review", true, func(p *PullRequest) {
 			o := p.GitHubReadiness
 			o.Review, o.Rules.Reviews = "NONE", ReviewRules{}
 			o.HeadChecks.Contexts = []GitHubCheckEvidence{observedRun(approvalContext, 7, 41, "SUCCESS")}
 		}, Readiness{Ready: true, Basis: "no general review required"}},
-		{"check mode check of another app", true, func(p *PullRequest) {
+		{"a passing check from another App", true, func(p *PullRequest) {
 			p.GitHubReadiness.HeadChecks.Contexts = []GitHubCheckEvidence{observedRun(approvalContext, 99, 41, "SUCCESS")}
 			p.PassedChecks = []string{approvalContext}
 		}, noRun},
-		{"check mode check of an older head", true, func(p *PullRequest) {
-			p.ApprovalCheck = &ApprovalCheckRun{Head: older, AppID: 7, ID: 41, Conclusion: "success"}
-		}, noRun},
-		{"check mode review alone", true, func(*PullRequest) {}, noRun},
-		{"check mode queued", true, func(p *PullRequest) {
+		{"a passing check observed at an older head", true, func(p *PullRequest) {
+			p.GitHubReadiness.HeadChecks = &GitHubReadinessChecks{Commit: older,
+				Contexts: []GitHubCheckEvidence{observedRun(approvalContext, 7, 41, "SUCCESS")}}
+		}, Readiness{Fact: UnreadChecks, Unread: "the required checks of #7"}},
+		{"a review alone cannot satisfy a required check", true, func(*PullRequest) {}, noRun},
+		{"a confirmed queue entry does not need the check reread", true, func(p *PullRequest) {
 			p.Queued, p.QueueHead = true, head
 			p.GitHubReadiness.HeadChecks = nil
 		}, Readiness{Ready: true, Basis: "queued"}},
-		{"check mode conflict resolution", true, func(p *PullRequest) {
-			p.Approvals = []Approval{{Reviewer: "alice", Commit: older}}
-			p.ApprovalCheck = &ApprovalCheckRun{Head: older, AppID: 7, ID: 41, Conclusion: "success"}
+		{"the new head after conflict resolution has no approval check", true, func(p *PullRequest) {
+			p.Head, p.GitHubReadiness.Head, p.GitHubReadiness.HeadChecks.Commit = "resolved", "resolved", "resolved"
 		}, noRun},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -54,7 +54,7 @@ func TestReadinessApprovalSource(t *testing.T) {
 				requireApprovalContext(&p)
 			}
 			row.change(&p)
-			if got := WindowReadiness(p, "base", AdmissionProducer{}); got != row.want {
+			if got := WindowReadiness(p, "base", AdmissionProducer{}, BranchRulesAdmission); got != row.want {
 				t.Fatalf("WindowReadiness = %+v, want %+v", got, row.want)
 			}
 		})
@@ -83,7 +83,7 @@ func TestReadinessApprovalCheckRun(t *testing.T) {
 			o := p.GitHubReadiness
 			o.HeadChecks.Contexts = []GitHubCheckEvidence{observedRun(approvalContext, 7, 41, "SUCCESS")}
 			row.change(o)
-			if got := WindowReadiness(p, "base", AdmissionProducer{}); got != row.want {
+			if got := WindowReadiness(p, "base", AdmissionProducer{}, BranchRulesAdmission); got != row.want {
 				t.Fatalf("WindowReadiness = %+v, want %+v", got, row.want)
 			}
 		})
@@ -97,11 +97,11 @@ func TestApprovalCheckStillRequiresOtherPinnedApps(t *testing.T) {
 	o := p.GitHubReadiness
 	o.Rules.Checks.CheckApps[approvalContext] = []int64{7, 99}
 	o.HeadChecks.Contexts = []GitHubCheckEvidence{observedRun(approvalContext, 7, 41, "SUCCESS")}
-	if got := WindowReadiness(p, "base", AdmissionProducer{}); got.Ready || got.Failed != approvalContext {
+	if got := WindowReadiness(p, "base", AdmissionProducer{}, BranchRulesAdmission); got.Ready || got.Failed != approvalContext {
 		t.Errorf("only one required App passed: got %+v, want the other App required", got)
 	}
 	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, observedRun(approvalContext, 99, 42, "NEUTRAL"))
-	if got := WindowReadiness(p, "base", AdmissionProducer{}); !got.Ready {
+	if got := WindowReadiness(p, "base", AdmissionProducer{}, BranchRulesAdmission); !got.Ready {
 		t.Errorf("one required App passed and the other was neutral: got %+v, want ready", got)
 	}
 }

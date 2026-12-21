@@ -59,13 +59,9 @@ func queuedPulls(numbers ...int) []mergewindow.PullRequest {
 	return prs
 }
 
-// approvedAt dates every approval of a pull request at.
-func approvedAt(at time.Time) func(*mergewindow.PullRequest) {
-	return func(p *mergewindow.PullRequest) {
-		for k := range p.Approvals {
-			p.Approvals[k].At = at
-		}
-	}
+// readinessObservedAt dates the GitHub read, not the start of eligibility.
+func readinessObservedAt(at time.Time) func(*mergewindow.PullRequest) {
+	return func(p *mergewindow.PullRequest) { p.GitHubReadiness.ReadAt = at }
 }
 
 // evaluate is Evaluate of s with every conflict question answered clean but those edges name.
@@ -229,9 +225,7 @@ func TestQueueCapKeepsTheSuccessOfAPullRequestInTheQueue(t *testing.T) {
 	requireWait(t, v, 10, 5, 3, 0)
 }
 
-// The cap frees by delivery rank, never by arrival: a lower-ranked pull request that became
-// ready first waits while a higher-ranked one that became ready later takes the free place, in
-// one project as across projects.
+// The cap frees by delivery rank, never by observation time, in one project or across projects.
 func TestQueueCapRanksByDeliveryRankNotByArrival(t *testing.T) {
 	t.Parallel()
 	early, late := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
@@ -240,7 +234,7 @@ func TestQueueCapRanksByDeliveryRankNotByArrival(t *testing.T) {
 		high mergewindow.DeliveryRank
 	}{{"one project", issueAt("ACME", 25)}, {"across projects", issueAt("OTHER", 25)}} {
 		t.Run(row.name, func(t *testing.T) {
-			prs := append(queuedPulls(1, 2), pull(20, issueAt("ACME", 45), approvedAt(early)), pull(21, row.high, approvedAt(late)))
+			prs := append(queuedPulls(1, 2), pull(20, issueAt("ACME", 45), readinessObservedAt(early)), pull(21, row.high, readinessObservedAt(late)))
 			v := evaluate(capped(3, inQueue(1, 2), prs...)).Heads
 			requireKind(t, v, 21, mergewindow.Free, freeTitle(21))
 			requireWait(t, v, 20, 2, 3, 0)
@@ -248,9 +242,9 @@ func TestQueueCapRanksByDeliveryRankNotByArrival(t *testing.T) {
 	}
 }
 
-// At equal rank GitHub's decision supplies no readiness time, so the lower
-// pull request number takes the one open place regardless of local review times.
-func TestQueueCapBreaksATieAtEqualRankByReadySinceThenNumber(t *testing.T) {
+// At equal rank the lower pull request number takes the one open place when
+// GitHub's decision supplies no readiness time.
+func TestQueueCapBreaksATieAtEqualRankByNumberWithoutReadySince(t *testing.T) {
 	t.Parallel()
 	nine, ten := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	same := issueAt("ACME", 25)
@@ -259,10 +253,10 @@ func TestQueueCapBreaksATieAtEqualRankByReadySinceThenNumber(t *testing.T) {
 		a, b       mergewindow.PullRequest
 		free, wait int
 	}{
-		{"the earlier approval", pull(30, same, approvedAt(ten)), pull(31, same, approvedAt(nine)), 30, 31},
-		{"the earlier approval with no issue", pull(30, noIssue, approvedAt(ten)), pull(31, noIssue, approvedAt(nine)), 30, 31},
-		{"the lower number at one time", pull(30, same, approvedAt(nine)), pull(31, same, approvedAt(nine)), 30, 31},
-		{"a known time before an unknown one", pull(30, same), pull(31, same, approvedAt(ten)), 30, 31},
+		{"the higher number was observed earlier", pull(30, same, readinessObservedAt(ten)), pull(31, same, readinessObservedAt(nine)), 30, 31},
+		{"the higher number was observed earlier, with no issue", pull(30, noIssue, readinessObservedAt(ten)), pull(31, noIssue, readinessObservedAt(nine)), 30, 31},
+		{"both observed at the same time", pull(30, same, readinessObservedAt(nine)), pull(31, same, readinessObservedAt(nine)), 30, 31},
+		{"only the higher number has an observation time", pull(30, same), pull(31, same, readinessObservedAt(ten)), 30, 31},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			v := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), row.a, row.b)...)).Heads
@@ -898,7 +892,7 @@ func TestQueueCapFingerprintHashesOnlyTheQueueFactsAVerdictReads(t *testing.T) {
 func TestQueueCapLogsEachAdmissionWithItsRankReadinessAndReason(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	e := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), pull(10, issueAt("ACME", 36)), pull(11, issueAt("ACME", 25), approvedAt(nine)))...))
+	e := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), pull(10, issueAt("ACME", 36)), pull(11, issueAt("ACME", 25), readinessObservedAt(nine)))...))
 	lines := mergewindow.AdmissionLog(e.Admissions)
 	if len(lines) != 2 {
 		t.Fatalf("logged %q, want two admissions", lines)
