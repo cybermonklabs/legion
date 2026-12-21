@@ -23,6 +23,7 @@ go_test(
         "budget_proof_live_test.go",
         "export_test.go",
     ],
+    data = glob(["testdata/**"]),
     deadline = 600,  # keep
     embed = [":senderbudget"],
     # Its 30 tests took 377 s together on a loaded builds node; four shards keep each well under half
