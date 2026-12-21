@@ -87,8 +87,12 @@ theorem unchanged :
 
 theorem refutes : ¬ OpenOnce step := by
   intro h
+  let s := C5Witness.busyAt2
+  let e := NewAwaitAgent 300 C5Witness.implStart
+  have hi : 2 < (step s e).2.length := by decide +kernel
+  have hkind : ((step s e).2[2]'hi).open.kind ≠ ObligationRound := by decide +kernel
   obtain ⟨j, hj, o, hji, he, -⟩ :=
-    (h (C5Witness.busyAt2) (NewAwaitAgent 300 C5Witness.implStart)).2.1 2 (by decide +kernel) (by decide +kernel)
+    ((h s e).2.1 2 hi (by decide +kernel)).resolve_right (fun hr => hkind hr.kind)
   obtain rfl : j = 1 := by omega
   have hn : expects (C5Witness.busyAt2)
       ((step (C5Witness.busyAt2) (NewAwaitAgent 300 C5Witness.implStart)).2.getD 1 default) = none := by

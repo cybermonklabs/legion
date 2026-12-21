@@ -355,7 +355,7 @@ theorem Rf.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : 
 
 theorem Rf.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal} (h : Rf X G st) :
     Rf X G (mootAgentTask st task by_) := by
-  ok_unfold [Workflow.mootAgentTask]
+  ok_unfold [Workflow.mootAgentTask, Workflow.withdrawAgentWaits]
   repeat' rf_step
 
 theorem Rf.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Rf X G st) :
@@ -404,13 +404,13 @@ theorem Rf.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   ok_unfold [Workflow.holdRetro]
   repeat' rf_step
 
-theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c n) := by
+theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' rf_step
 
-theorem Rf.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Rf X G st) :
-    Rf X G (holdsStart st t mb c n).2 := by
+theorem Rf.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Rf X G st) : Rf X G (holdsStart st t mb c reason n).2 := by
   show RfP X G _
   ok_unfold [Workflow.holdsStart]
   repeat' rf_step
@@ -430,7 +430,7 @@ theorem Rf.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : Li
   ok_unfold [Workflow.tellClarification]
   repeat' rf_step
 
-theorem Rf.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Rf X G st) : Rf X G (openRound st ti w) := by
+theorem Rf.openRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (openRound st ti) := by
   ok_unfold [Workflow.openRound]
   repeat' rf_step
 
@@ -439,12 +439,14 @@ theorem Rf.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : 
   ok_unfold [Workflow.stuckRound]
   repeat' rf_step
 
-theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Rf X G st) :
-    Rf X G (tellRejection st t row other) := by
+theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Rf X G st) :
+    Rf X G (tellRejection st t row other by_) := by
   unfold Workflow.tellRejection
   split
   · split
-    · exact Rf.tellClarification h
+    · split
+      · exact Rf.tellClarification h
+      · exact h
     · exact Rf.tellReviewerOnce h
   · exact h
 
@@ -489,10 +491,6 @@ theorem Rf.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
     Rf X G (clearRejoinedRound st t place step) := by
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
-
-theorem Rf.waitVerifying {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitVerifying st ti) := by
-  ok_unfold [Workflow.waitVerifying]
-  repeat' rf_step
 
 theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
@@ -552,14 +550,6 @@ theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' rf_step
 
-/-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
-theorem Rf.holdInputs {st : Stepping} {ids : List String} (h : Rf X G st) : Rf X G (Workflow.holdInputs st ids) := by
-  induction ids generalizing st with
-  | nil => exact h
-  | cons id ids ih =>
-    unfold Workflow.holdInputs
-    exact ih (by split <;> first | exact h | exact Rf.waitVerifying h)
-
 theorem Rf.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Rf X G st) :
     Rf X G (returnAttested st ti c).2 := by
   show RfP X G _
@@ -574,7 +564,9 @@ theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
 theorem Rf.clearReruns {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearReruns st ti) := h
 
 /-- The task's round obligation cleared (`clearRound`) writes a task only. -/
-theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti) := h
+theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti).2 := by
+  unfold clearRound
+  split <;> exact h
 
 /-- The round obligation ended (`endRound`) writes a moot and the task's `round`. -/
 theorem Rf.endRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (endRound st ti) := by
@@ -589,8 +581,8 @@ theorem Rf.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
   ok_unfold [Workflow.rerunPassed]
   repeat' rf_step
 
-theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Rf X G st) :
-    Rf X G (roundOpens st ti by_ w) := by
+theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Rf X G st) :
+    Rf X G (roundOpens st ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Rf.openRound h
@@ -613,17 +605,22 @@ theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
 
 /-! ### S3's pull request event: the review, the change, and the round after them -/
 
-/-- The round's read of GitHub's merge state (`read_merge_state`), its round obligation ended first (`endRound`),
-writes no open run. -/
-theorem Rf.waitOnGitHub {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitOnGitHub st ti) := by
-  unfold Workflow.waitOnGitHub
-  dsimp only
-  split
-  · exact rf_emit (Rf.endRound h)
-  · exact Rf.endRound h
+theorem Rf.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Rf X G st) :
+    Rf X G (withdrawAgentWaits st which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' rf_step
 
-theorem Rf.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} (h : Rf X G st) :
-    Rf X G (resetApproval st ti why stale) := by
+theorem Rf.supersedeReruns {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (supersedeReruns st t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' rf_step
+
+theorem Rf.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Rf X G st) : Rf X G (rerunAgain st ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' rf_step
+
+theorem Rf.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Rf X G st) : Rf X G (resetApproval st ti why stale newCommit) := by
   ok_unfold [Workflow.resetApproval]
   repeat' rf_step
 
@@ -676,10 +673,6 @@ theorem Rf.joinCarried {st : Stepping} (h : Rf X G st) : Rf X G (joinCarried st)
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
 
-theorem Rf.releaseVerifying {st : Stepping} (h : Rf X G st) : Rf X G (releaseVerifying st) := by
-  ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
-  repeat' rf_step
-
 /-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes
 no open run. -/
 theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking st) := by
@@ -689,10 +682,8 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
   · refine rf_run (rf_forIn h fun t _ y hy => rfStep_yield ?_)
     unfold lackingStep
     split
-    · split
-      · exact Rf.waitVerifying hy
-      · rw [← returnInput_moved]
-        exact Rf.returnInput hy
+    · rw [← returnInput_moved]
+      exact Rf.returnInput hy
     · split
       · exact Rf.rejoinAttester hy
       · exact hy
@@ -729,7 +720,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | clearRound _ _ ih => exact Rf.clearRound ih
   | rerunPassed _ _ _ _ ih => exact Rf.rerunPassed ih
   | clearReruns _ _ ih => exact Rf.clearReruns ih
-  | waitOnGitHub _ _ ih => exact Rf.waitOnGitHub ih
+  | endRound _ _ ih => exact Rf.endRound ih
   | lateReview _ _ _ _ _ ih => exact Rf.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Rf.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact rf_ite iha ihb
@@ -738,7 +729,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 entry owes again, and a taken report moves and settles its attestations. -/
 theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (report s t r) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact runsKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -761,8 +752,6 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
     exact runsKept_refuse (rf_ite (rf_ite (rf_emit h0) (Rf.owe h0)) h0)
-  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
-    rw [hw]; exact runsKept_refuse h0
   · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact runsKept_refuse (Rf.spend h0)
     · rw [hw]; exact runsKept_refuse h0
@@ -796,8 +785,7 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
          | exact rf_of_fields (by with_reducible rfl) (by with_reducible rfl)
          | rf_step))
 
-/-- S3's widened pull request event: the review or the change, then the round after it, which a passed task on main
-skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- GitHub reviews do not change open runs; other facts preserve them except for ordinary round and gate effects. -/
 theorem roundEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) : RunsKept s (roundEvent s t p) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
   unfold roundEvent
@@ -806,12 +794,8 @@ theorem roundEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
   all_goals first
     | with_reducible exact runsKept_same s
     | with_reducible exact pullRequestEvent_runsKept s t p
-    | with_reducible exact runsKept_of (Rf.reviewOn h0)
     | with_reducible exact runsKept_of (Rf.changeOn h0)
-    | with_reducible exact runsKept_of (Rf.roundAfter (Rf.reviewOn h0))
     | with_reducible exact runsKept_of (Rf.roundAfter (Rf.changeOn h0))
-    | exact runsKept_of (rf_ite (Rf.reviewOn h0) (Rf.changeOn h0))
-    | exact runsKept_of (Rf.roundAfter (rf_ite (Rf.reviewOn h0) (Rf.changeOn h0)))
 
 /-- Go's `Step` at a `pull_request` event: the gate's own event, or S3's widened one. -/
 theorem pullRequestStep_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
@@ -875,8 +859,8 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
-  runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleAttestations (Rf.releaseVerifying (rf_init s t)))))))
+  runsKept_of (Rf.returnLacking (Rows.oweCarriedReruns_induct _ (Rf.joinCarried (Rf.releaseHeldRetro
+    (Rf.endOverRuns (Rf.settleAttestations (rf_init s t))))) (fun _ _ _ hx => Rf.oweRerun hx)))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
