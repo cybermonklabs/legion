@@ -31,8 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -372,10 +374,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, h.repo()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank) values
-		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A'),
-		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B'),
-		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C')`); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank,assignee) values
+		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A','alice'),
+		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B','alice'),
+		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C','alice')`); err != nil {
 		t.Fatal(err)
 	}
 	for number := 1; number <= 3; number++ {
@@ -387,6 +389,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			t.Fatal(err)
 		}
 	}
+	h.seedAcceptance()
 	if mode == "off" || mode == "print" {
 		h.seedInactiveIntents()
 	}
@@ -537,6 +540,46 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	})
 	close(h.ready)
 	return h
+}
+
+// seedAcceptance records acceptance of each initial head. The server reads
+// these records through its normal gate, including during landing.
+func (h *mergeBotRuntime) seedAcceptance() {
+	t := h.t
+	t.Helper()
+	ctx := t.Context()
+	tx, err := h.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	now := time.Now()
+	for _, p := range h.pulls {
+		issue := fmt.Sprintf("ACME-%d", p.Number)
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		id, task := workflowstore.AcceptanceStepID(issue, h.repo(), p.Number, p.Head), "assignee-acceptance"
+		if h.scenario.Gates != nil {
+			actor = model.Actor{Kind: "session", ID: "legion-daemon:ACME", Proven: true}
+			id, task = uuid.NewString(), "build"
+			if _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+				ID: uuid.NewString(), Issue: issue, Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
+				Tasks: []workflowstore.PlanTask{{ID: task, Steps: []string{"acceptance:owner"}}},
+			}, actor, now); err != nil {
+				t.Fatalf("record the plan for %s: %v", issue, err)
+			}
+		}
+		if _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+			ID: id, Issue: issue, Task: new(task), Place: new(1),
+			Kind: new(workflowstore.StepKindStep), Role: new(workflowstore.RoleAcceptance), Generation: new(int64(1)),
+			StartedAt: new(now), EndedAt: new(now), Result: new(workflowstore.ResultPassed), EndCommit: new(p.Head),
+			PullRequest: &workflowstore.StepPullRequest{Repo: h.repo(), Number: p.Number},
+		}, actor, now); err != nil {
+			t.Fatalf("record acceptance of pull request #%d (%s): %v", p.Number, issue, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // seedInactiveIntents journals the writes a live bot owes, which an inactive one must not make:
