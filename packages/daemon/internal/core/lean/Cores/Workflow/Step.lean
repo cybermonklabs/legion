@@ -1681,12 +1681,12 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         reason := r.reason } }).2
   st := settleAttestations st
   if deferred then
-    let row := rowAt st.s.rows row.task row.place row.role
-    if (technicalReadTask st.s row).2 && deferredFor row pr then
-      let (opened, waiting) := openTechnicalRead st row
+    let kept := rowAt st.s.rows row.task row.place row.role
+    if (technicalReadTask st.s kept).2 && deferredFor kept pr then
+      let (opened, waiting) := openTechnicalRead st kept
       st := { opened with s.rows := putRow opened.s.rows waiting }
-    else if row.decision.deferred != default then
-      st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
+    else if kept.decision.deferred != default then
+      st := { st with s.rows := putRow st.s.rows (withoutDeferred kept) }
     st := askReadMergeState st pr
   else if r.role == Reviewer then
     st := readAfterReviewReport st t.id
@@ -2027,8 +2027,8 @@ def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : Stat
   let mut st : Stepping := { s, effects := [], «at» }
   let some row := technicalReadRow s ref |
     if s.technicalReads.contains ref then
-      let st := mootTechnicalRead st ref
-      return (st.s, st.effects)
+      let next := mootTechnicalRead st ref
+      return (next.s, next.effects)
     else return (s, [])
   let (t, wanted) := technicalReadTask s row
   let pr := s.technicalReadPull
