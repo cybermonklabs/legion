@@ -15,6 +15,14 @@ EVENT_STORE = [
     "TestOneRecordThroughTheListener",
 ]
 
+# The listener's test that walks every Go file of packages/envoy for the callers of
+# bus.WithCredentialWait and bus.WithStartClock (start_credential_wait_test.go):
+# listener_walk_test runs it, the one target that holds those files.
+# keep
+WALK = [
+    "TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits",
+]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -329,9 +337,9 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     # event_store_route_test.go's cases of the event store.
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-    # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
-    # the callers of bus.WithCredentialWait.
-    "//packages/envoy:tree",
+    # TestTheSingleNodeComposeFileMakesItsListenersBucketsBeforeItStarts reads the single-node
+    # Compose file.
+    "//packages/envoy:deploy/compose/single-node.compose.yml",
 ]
 
 go_test(
@@ -739,11 +747,11 @@ go_test(
         "write_routes_frozen_bus_test.go",
     ],
     # The race targets' last group and every test no group names (test_groups.bzl), less
-    # EVENT_STORE, which event_store_containers_test runs; the other groups are
-    # listener_group1_test's to listener_group4_test's.
+    # EVENT_STORE, which event_store_containers_test runs, and WALK, which listener_walk_test runs;
+    # the other groups are listener_group1_test's to listener_group4_test's.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE + WALK),
     ],  # keep
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 1800,  # keep
@@ -926,6 +934,25 @@ go_test_part(
         anchored(GROUPS[3]),
     ],
     deadline = 1800,
+    shared = True,
+)
+
+# WALK, on listener_test's race binary (shared), with every Go file of packages/envoy: its go_tree,
+# and packages/envoy/infra's tree, a module of its own below it that the walk reads too. It is the
+# one listener target a change to any of them reruns.
+# keep
+go_test_part(
+    name = "listener_walk_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(WALK),
+    ],
+    data = [
+        "//packages/envoy:go_tree",
+        "//packages/envoy/infra:tree",
+    ],
+    deadline = 600,
     shared = True,
 )
 
