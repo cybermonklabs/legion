@@ -430,7 +430,7 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	fill := runKeywordFill(t, server, reserveKeywordFillLeases(t, storetest.Traced(t, server.database.Pool, gate, nil)))
 	testcleanup.Add(t, gate.release)
 	testwait.Receive(t, "the keyword fill's first batch to send its first statement", gate.reached)
-	pause := newKeywordFillClock(t, fake)
+	pause := newKeywordFillClock(t, fake, server.database)
 	wrote := len(fill.Lines(t, ""))
 
 	holder, _ := textversionstest.BeginTransaction(t, server.database)
@@ -845,9 +845,12 @@ func (k *keywordBatchTurns) overlapping() int {
 // reaches the hold's next renewal waits until that renewal is confirmed, which moves the loss
 // deadline on, before the test goes on. The hold's renewal interval and the span from a renewal to
 // the loss deadline it sets are read from the two timers the hold arms as it is taken, so the test
-// repeats none of textversions' hold options.
+// repeats none of textversions' hold options. The hold's row expires on the database's clock,
+// which no move reaches, so the clock keeps the row live a day ahead from the take and after each
+// renewal (keepRowLive).
 type keywordFillClock struct {
-	fake *clocktest.Fake
+	fake     *clocktest.Fake
+	database *store.Store
 	// renew is the hold's renewal interval and lossSpan the span from the moment a renewal took
 	// its tick to the loss deadline it sets (duty.HoldOptions Renew, and TTL less Margin); renewal
 	// is the hold's next renewal tick, and loss its loss deadline.
@@ -855,18 +858,37 @@ type keywordFillClock struct {
 	renewal, loss   time.Time
 }
 
-// newKeywordFillClock is the keywordFillClock of a fill on fake that took its hold at the fake's
-// present, which has not moved since, and has armed no timer of its own: a fill whose first batch
-// keywordBatchGate holds. It waits for the hold's two timers, its first renewal tick and its loss
-// deadline, and fails the test when the fake holds any other.
-func newKeywordFillClock(t *testing.T, fake *clocktest.Fake) *keywordFillClock {
+// newKeywordFillClock is the keywordFillClock of a fill on fake, against database, that took its
+// hold at the fake's present, which has not moved since, and has armed no timer of its own: a fill
+// whose first batch keywordBatchGate holds. It waits for the hold's two timers, its first renewal
+// tick and its loss deadline, and fails the test when the fake holds any other.
+func newKeywordFillClock(t *testing.T, fake *clocktest.Fake, database *store.Store) *keywordFillClock {
 	t.Helper()
 	took := fake.Now()
 	armed := fake.AwaitArmed(t, "the keyword fill's hold to arm its first renewal and its loss deadline", 2)
 	if len(armed) != 2 {
 		t.Fatalf("with its first batch held at its first statement, the keyword fill has armed %v on the fake clock, which stands at %s; want its hold's first renewal and loss deadline alone", armed, took)
 	}
-	return &keywordFillClock{fake: fake, renew: armed[0].Sub(took), lossSpan: armed[1].Sub(took), renewal: armed[0], loss: armed[1]}
+	c := &keywordFillClock{fake: fake, database: database, renew: armed[0].Sub(took), lossSpan: armed[1].Sub(took), renewal: armed[0], loss: armed[1]}
+	c.keepRowLive(t)
+	return c
+}
+
+// keepRowLive sets the expiry of the fill's hold's row (textversions' fillHoldName) a day past the
+// database's now(), as the renewals would keep it live on the wall clock. The hold renews only
+// where the test moves the fake, and a renewal renews only a row that is still live on the
+// database's clock, so the row must outlive whatever span of the wall clock a loaded machine puts
+// between the take, or a renewal, and the next renewal.
+func (c *keywordFillClock) keepRowLive(t *testing.T) {
+	t.Helper()
+	tag, err := c.database.Pool.Exec(t.Context(),
+		`update duty_holds set expires_at = now() + interval '1 day' where name = 'search-text-versions-fill'`)
+	if err != nil {
+		t.Fatalf("keep the keyword fill's hold's row live: %v", err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("keep the keyword fill's hold's row live: the update changed %d rows, want the fill's hold's one (textversions' hold name, search-text-versions-fill)", tag.RowsAffected())
+	}
 }
 
 // next waits until the fill has armed a timer of its own beside its hold's two, and answers its
@@ -892,7 +914,8 @@ func (c *keywordFillClock) next(t *testing.T, what string) time.Time {
 // moveTo moves the fake to at without reaching an unconfirmed loss deadline.
 // Stop at each renewal tick and wait for confirmation before moving farther.
 // The renewal reads the fake when it takes the tick, which fixes its loss deadline
-// at lossSpan after that tick, regardless of how far the test intends to move.
+// at lossSpan after that tick, regardless of how far the test intends to move. Each confirmed
+// renewal stamped the row's expiry its TTL past the database's now(), so the row is kept live again.
 func (c *keywordFillClock) moveTo(t *testing.T, at time.Time) {
 	t.Helper()
 	if !at.Before(c.loss) {
@@ -903,6 +926,7 @@ func (c *keywordFillClock) moveTo(t *testing.T, at time.Time) {
 		c.fake.Set(c.renewal)
 		c.loss = c.renewal.Add(c.lossSpan)
 		c.fake.AwaitArmedAt(t, "the keyword fill's hold to confirm its renewal and move its loss deadline", c.loss)
+		c.keepRowLive(t)
 		c.renewal = c.renewal.Add(c.renew)
 		c.fake.AwaitArmedAt(t, "the keyword fill's hold to arm its next renewal", c.renewal)
 	}

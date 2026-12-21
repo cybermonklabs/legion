@@ -119,6 +119,10 @@ type RoomCounters struct {
 	// is what maxAwarenessClientsPerRoom bounds. It is 0 when no room of the document is
 	// resident here. Unlike the counters above it is a gauge, read as the hook answers.
 	AwarenessClients int `json:"awareness_clients"`
+	// FlushReleasedHolds counts the holds of the document's appends that another process's flush
+	// query ended before their duration ran out (HoldRoomPersistenceUntilFlush): each such query
+	// read the room's not-yet-stored updates while the hold still kept them unstored.
+	FlushReleasedHolds int64 `json:"flush_released_holds"`
 }
 
 type RelayedAwarenessChanges struct {
@@ -181,11 +185,14 @@ type livePauseKey struct {
 	point      LiveWritePausePoint
 }
 
-// persistenceHold is one hold HoldRoomPersistence put on a document's appends: the time until which
-// they wait, and released, closed when ReleaseRoomPersistence ends the hold first.
+// persistenceHold is one hold HoldRoomPersistence or HoldRoomPersistenceUntilFlush put on a
+// document's appends: the time until which they wait; released, closed when
+// ReleaseRoomPersistence or another process's flush query ends the hold first; and untilFlush,
+// whether such a query ends it.
 type persistenceHold struct {
-	until    time.Time
-	released chan struct{}
+	until      time.Time
+	released   chan struct{}
+	untilFlush bool
 }
 
 // livePause is one armed pause: the first write to reach its point parks there (parked closes)
@@ -304,6 +311,7 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 		h.holds[artifactID] = hold
 	}
 	hold.until = time.Now().Add(duration)
+	hold.untilFlush = false
 	return nil
 }
 
@@ -322,6 +330,48 @@ func (s *Service) ReleaseRoomPersistence(artifactID string) error {
 		close(hold.released)
 	}
 	return nil
+}
+
+// HoldRoomPersistenceUntilFlush is HoldRoomPersistence whose hold also ends as a flush query for
+// artifactID from another process reaches this process, once that query has read the room's
+// not-yet-stored updates for its answer (releaseFlushHold): a test that needs an update still
+// unstored when the other process asks for it holds it until that ask, not for a span it guesses.
+// duration bounds the hold where no such query comes.
+func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	hold := h.holds[artifactID]
+	if hold == nil {
+		hold = &persistenceHold{released: make(chan struct{})}
+		h.holds[artifactID] = hold
+	}
+	hold.until = time.Now().Add(duration)
+	hold.untilFlush = true
+	return nil
+}
+
+// releaseFlushHold ends the hold HoldRoomPersistenceUntilFlush put on artifactID's appends, for
+// the flush query from another process that has just read the room's not-yet-stored updates, and
+// counts it (RoomCounters.FlushReleasedHolds) where the hold's duration had not run out first.
+func (h *testHooks) releaseFlushHold(artifactID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	hold := h.holds[artifactID]
+	if hold == nil || !hold.untilFlush {
+		return
+	}
+	if time.Now().Before(hold.until) {
+		h.countersLocked(artifactID).FlushReleasedHolds++
+	}
+	delete(h.holds, artifactID)
+	close(hold.released)
 }
 
 // ArmLiveWritePause makes the next live write of artifactID to reach point park there until
@@ -580,8 +630,9 @@ func (h *testHooks) countersLocked(artifactID string) *RoomCounters {
 	return counters
 }
 
-// awaitPersistenceHold waits out a hold HoldRoomPersistence put on artifactID's appends, until its
-// time has passed, ReleaseRoomPersistence releases it or ctx ends.
+// awaitPersistenceHold waits out a hold HoldRoomPersistence or HoldRoomPersistenceUntilFlush put
+// on artifactID's appends, until its time has passed, ReleaseRoomPersistence or the flush query
+// that ends the latter releases it, or ctx ends.
 func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string) {
 	if h == nil {
 		return

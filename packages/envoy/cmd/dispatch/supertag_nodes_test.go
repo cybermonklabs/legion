@@ -414,7 +414,7 @@ func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 }
 
 const (
-	contentVersionsMigration = 20261220155500
+	contentVersionsMigration = 20261221190000
 	// The newest migration main held when contentVersionsMigration was stamped: the store of the
 	// release before, which builds block schema 19 and gives no type a content_versions entry.
 	releaseBeforeContentVersions = 20261220122548

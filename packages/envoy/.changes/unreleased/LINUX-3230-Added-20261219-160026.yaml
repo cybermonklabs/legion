@@ -8,7 +8,7 @@ body: |-
   server write of a document (markdown, the edits route's transforms, a tree written over a
   document) refuses a write that brings such a block into a document that holds none, takes one
   beside a block that holds it already, and creates and edits paragraph-only blocks as before.
-  Migration `20261220155500_graph_supertags_content_versions` writes the entries to the store's type
+  Migration `20261221190000_graph_supertags_content_versions` writes the entries to the store's type
   nodes and moves every block type to 20; it moves no element's `creatable_since`, so `plan_role`,
   `check.ci_repo`, `check.branches`, `plan_task.size` and `plan_task.issue` stay created from 19,
   and version 20 makes nothing creatable that 19 did not. A build of version 19 skips the entries

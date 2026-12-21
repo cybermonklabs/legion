@@ -409,12 +409,16 @@
 // awareness_clients counts current awareness entries, including tombstones. It is zero without a
 // resident room. docs.maxAwarenessClientsPerRoom sets its limit.
 //
+// flush_released_holds counts the holds of the document's appends that another process's flush
+// query ended before their duration ran out (until_flush below).
+//
 // POST /api/v1/artifacts/{id}/_test/hold-persistence holds browser update appends on this process,
 // or releases the hold.
 //
-// The body is {"duration": "<Go duration>"}. Appends wait for that duration from the time of the
-// request, or until a request whose duration is zero ("0s") releases the hold, which lets every
-// append the hold keeps go on at once.
+// The body is {"duration": "<Go duration>", "until_flush": bool}. Appends wait for that duration
+// from the time of the request, or until a request whose duration is zero ("0s") releases the
+// hold, which lets every append the hold keeps go on at once. With until_flush they also go once
+// another process's flush query for the document has read their not-yet-stored updates.
 //
 // The route returns 204 after setting or releasing the hold, or 400 DURATION_INPUT if the duration
 // is invalid or negative.

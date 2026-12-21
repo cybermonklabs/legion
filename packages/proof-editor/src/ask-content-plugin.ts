@@ -1,4 +1,4 @@
-import { isPendingPictureAddress } from "@legion/contracts";
+import { isPendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
 import { editorViewOptionsCtx } from "@milkdown/core";
 import { $prose } from "@milkdown/kit/utils";
 import { isHistoryTransaction } from "@milkdown/prose/history";
