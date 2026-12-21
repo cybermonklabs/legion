@@ -1583,9 +1583,13 @@ Go's `work_on_main_named_fail_test.go` (infra-6532/t-g1-wom-p2-go 845d8e1e), `wo
 /-- `m`'s fail of `a` at `m1`, of its review's run at entry 1 and its join attempt 1. -/
 def failOfA : Attestation := { readOfA with verdict := VerdictFail }
 
+/-- `m`'s reviewer's completion with no verdict, its report naming `a` failed (`failedTasks`, which the row keeps, Go
+2c7f7caf's `row.FailedTasks`). -/
+def namedRow : Row := { reportedRow with failedTasks := ["a"] }
+
 /-- `m`'s own work on main (the base of its branch holds its passed head), `a` off main: `m`'s reviewer completed with
 no verdict, its report naming `a` failed. -/
-def namedFail : State := { approvalOnBase with rows := [reportedRow], evidence := [failOfA] }
+def namedFail : State := { approvalOnBase with rows := [namedRow], evidence := [failOfA] }
 
 /-- **The case of a report that names a failed input** (845d8e1e; the core's `reportFails`): where the report decides
 `m`'s step, a report that names a failed input and is not itself a pass is a fail. `m`'s own work on main, `a` off main:
@@ -1595,7 +1599,7 @@ passed, and the join took the step as passed. The control is `handler_named_fail
 theorem handler_named_fail_on_main :
     ((reviewHandler namedFail 200 comment).1.tasks.getD 0 default).state = TaskRunning ∧
     ((reviewHandler namedFail 200 comment).1.tasks.getD 1 default).wait = WaitAttestation ∧
-    (engineJoinedReviewer namedFail reviewerOnBase reportedRow approvedAtJoin).passed = false := by
+    (engineJoinedReviewer namedFail reviewerOnBase namedRow approvedAtJoin).passed = false := by
   decide +kernel
 
 /-- **The control.** A pass that names `a` is a pass: `m` passes its review and `a` stays passed. `a` on main as well
@@ -1619,7 +1623,7 @@ completed with verdict fail, its report naming `a` and `b` failed. -/
 def mixedFail : State :=
   { reviewing with pullRequest := { cleanPull with state := PullRequestMerged },
                    tasks := [inputAOnBase, inputB, { inputsReviewer with pullState := PullRequestMerged }],
-                   rows := [{ reportedRow with verdict := VerdictFail }],
+                   rows := [{ reportedRow with verdict := VerdictFail, failedTasks := ["a", "b"] }],
                    evidence := [failOfA, { failOfA with task := "b", sourceHead := "b1" }] }
 
 /-- **The case of a mixed fail** (10fb179c; the core's `returnAttested`, which returns only `revocable` inputs): the fail
@@ -1685,17 +1689,18 @@ def failBesideRequest : State :=
       state := DecisionChangesRequested, head := "m1", body := "a is wrong", person := true } }],
     evidence := [failOfA] }
 
-/-- **The case of fail evidence beside a request for changes** (ed817aac; the core's settle reads that state as a
-rejection that joins the task again, `rowRejects`, `rejoinAttester`): the engine reads no fail from it, and puts `m`'s
-step in its attestation wait; the fact's settle then joins `m` again, its join attempt raised, for a fresh review on
-main. Before ed817aac the evidence was read as the report's names: the fail of work on main went on, and `m` passed. The
-controls are `handler_named_fail_off_main` (the same evidence beside no request goes on) and
-`handler_request_fail_off_main`. -/
+/-- **The case of fail evidence beside a request for changes** (2c7f7caf, which replaces ed817aac's retry): the row
+keeps the failed tasks its report named, so fail evidence the report did not name is GitHub's (the core writes it where
+a request made the report fail, `attestationsKept`) and fails nothing: the report with no verdict passes `m`'s review,
+and `m`, which merges nothing, passes its line. The report that names `a` beside the same request is the report's own
+fail of work on main, which goes on: `m` passes its line as well. Before 2c7f7caf the evidence beside a request, with no
+explicit fail, left `m` waiting for its attestation, to be joined again (ed817aac). The controls are
+`handler_named_fail_off_main` and `handler_request_fail_off_main`. -/
 theorem handler_request_fail_on_main :
-    ((reviewHandler failBesideRequest 200 comment).1.tasks.getD 1 default).state = TaskRunning ∧
-    ((reviewHandler failBesideRequest 200 comment).1.tasks.getD 1 default).wait = WaitAttestation ∧
-    ((reviewFact failBesideRequest 200 comment).tasks.getD 1 default).wait = WaitJoin ∧
-    ((reviewFact failBesideRequest 200 comment).tasks.getD 1 default).joinAttempt = 2 := by
+    ((reviewHandler failBesideRequest 200 comment).1.tasks.getD 1 default).state ≠ TaskRunning ∧
+    ((reviewHandler { failBesideRequest with
+        rows := failBesideRequest.rows.map fun x => { x with failedTasks := ["a"] } } 200 comment).1.tasks.getD 1
+      default).state ≠ TaskRunning := by
   decide +kernel
 
 /-- **The control.** The same request beside no fail evidence: the report with no verdict names nothing, so it passes,
@@ -1729,18 +1734,18 @@ def selfFailBesideRequest : State :=
         state := DecisionChangesRequested, head := "t1", body := "t is wrong", person := true } }],
     evidence := [{ failOfA with task := "t", attester := "t", position := 2, sourceHead := "t1", readHead := "t1" }] }
 
-/-- **The implementer's fresh review** (c8743e5c's guard, and 11c8afb9): a task that implements is never left waiting
-for its attestation, a wait the core gives only a task that merges or implements nothing (`Carried`). Fail evidence of
-its own work beside a request, with no explicit fail, starts its review again at the step it stands at
-(`engineRequeueJoin`): it waits for a new join there, its join attempt raised. Before 11c8afb9 the evidence was read as
-the report's fail of work on main, which went on. -/
+/-- **The implementer's report beside a request** (2c7f7caf, which replaces 11c8afb9's fresh review): the row keeps the
+failed tasks its report named, none here, so the fail evidence of `t`'s own work beside the request is GitHub's and fails
+nothing: the report passes `t`'s review, and `t` is neither joined again nor left waiting for its attestation, a wait
+the core gives only a task that merges or implements nothing (`Carried`). Before 2c7f7caf the evidence started `t`'s
+review again at the step it stood at (11c8afb9). -/
 theorem handler_request_fail_implementer :
     ((reviewHandler selfFailBesideRequest 200 { comment with task := "t", head := "t1" }).1.tasks.getD 0
-      default).wait = WaitJoin ∧
+      default).wait ≠ WaitJoin ∧
     ((reviewHandler selfFailBesideRequest 200 { comment with task := "t", head := "t1" }).1.tasks.getD 0
-      default).joinAttempt = 2 ∧
+      default).wait ≠ WaitAttestation ∧
     ((reviewHandler selfFailBesideRequest 200 { comment with task := "t", head := "t1" }).1.tasks.getD 0
-      default).«at» = 2 := by
+      default).joinAttempt = 1 := by
   decide +kernel
 
 /-- `m`'s own work on main, on a plan that does not attest, its reviewer completed at `m2` with verdict pass. -/
