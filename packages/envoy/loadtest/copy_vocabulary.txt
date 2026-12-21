@@ -1095,6 +1095,7 @@ indexes
 infinity
 info
 infra
+infrastructure
 inherited
 inherits
 input

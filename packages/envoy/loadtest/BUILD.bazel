@@ -2,6 +2,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
+# gazelle:build_tags e2e
+
 # The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
 # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]

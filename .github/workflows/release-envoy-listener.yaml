@@ -35,6 +35,7 @@ on:
       - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
+      - ".github/workflows/loadtest-image.yaml"
       # The image's and the binaries' third-party notices, the module the Go notices build
       # go-licenses from, and the archives' target list.
       - "scripts/third-party-notices.ts"
@@ -111,7 +112,6 @@ jobs:
     outputs:
       envoy: ${{ steps.read.outputs.envoy }}
       envoy_image: ${{ steps.read.outputs.envoy_image }}
-      loadtest_image: ${{ steps.read.outputs.loadtest_image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,11 +121,9 @@ jobs:
           # Each value is assigned first, never inside echo's arguments (why: the notes, as above).
           envoy=$(jq -c .envoy .github/go-release-targets.json)
           image=$(.github/scripts/repo-paths.sh envoy_image)
-          loadtest=${image%/*}/loadtest
           {
             echo "envoy=$envoy"
             echo "envoy_image=$image"
-            echo "loadtest_image=$loadtest"
           } >> "$GITHUB_OUTPUT"
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
@@ -653,97 +651,15 @@ jobs:
           subject-name: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
           subject-digest: ${{ needs.intake_receiver_index.outputs.digest }}
 
-  # why: .github/ci-notes/release-envoy-listener.md#the-loadtest-image-and-its-smoke-test
-  loadtest_docker:
-    name: loadtest docker (${{ matrix.arch }})
-    strategy: *image_platforms
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+  # why: .github/ci-notes/loadtest-image.md#why-a-workflow-the-listener-release-calls
+  loadtest:
+    uses: ./.github/workflows/loadtest-image.yaml
     permissions:
       contents: read
-    env:
-      OCI_ARCHIVE: loadtest
-      OCI_ARTIFACT: loadtest-image-oci
-      IMAGE_ARTIFACT: loadtest-image-digest
-      LOADTEST_SMOKE_IMAGE: legion-loadtest-smoke:${{ github.sha }}
-    steps:
-      - *image_checkout
-      - *image_buildx
-      - name: Build the loadtest image the smoke test runs against
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env: *build_env
-        with:
-          context: .
-          file: packages/envoy/docker/Dockerfile
-          target: loadtest
-          load: true
-          provenance: false
-          build-args: LEGION_COMMIT=${{ github.sha }}
-          tags: ${{ env.LOADTEST_SMOKE_IMAGE }}
-      - name: Image smoke test
-        run: .github/scripts/check-loadtest-image.sh "$LOADTEST_SMOKE_IMAGE"
-      - id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env: *build_env
-        with:
-          context: .
-          file: packages/envoy/docker/Dockerfile
-          target: loadtest
-          platforms: linux/${{ matrix.arch }}
-          provenance: mode=min
-          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
-          build-args: LEGION_COMMIT=${{ github.sha }}
-      - *record_archive_digest
-      - *upload_archive_digest
-      - *upload_archive
-      - *image_credential_tripwire
-
-  loadtest_push:
-    name: loadtest push (${{ matrix.arch }})
-    needs: [loadtest_docker, targets, ref]
-    if: needs.ref.outputs.main == 'true'
-    strategy: *push_platforms
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
       actions: read
       packages: write
-    cache-mode: none
-    env:
-      IMAGE: ${{ needs.targets.outputs.loadtest_image }}
-      OCI_ARCHIVE: loadtest
-      OCI_ARTIFACT: loadtest-image-oci
-      IMAGE_ARTIFACT: loadtest-image-digest
-    steps: *push_steps
-
-  loadtest_index:
-    needs: [loadtest_push, targets]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      packages: write
-    cache-mode: none
-    env:
-      IMAGE: ${{ needs.targets.outputs.loadtest_image }}
-      IMAGE_ARTIFACT: loadtest-image-digest
-      SHA: ${{ github.sha }}
-    outputs:
-      digest: ${{ steps.index.outputs.digest }}
-    steps: *index_steps
-
-  loadtest_attest:
-    needs: [loadtest_index, targets]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
       id-token: write
       attestations: write
-    cache-mode: none
-    steps:
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ needs.targets.outputs.loadtest_image }}
-          subject-digest: ${{ needs.loadtest_index.outputs.digest }}
 
   # The agent-secrets archives and the release's version, stamped into them; main alone, and with no
   # write scope or secret.
@@ -1207,7 +1123,12 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
-      # A lightweight tag has no tagger, so no git user is configured.
+      # A lightweight tag has no tagger, so no git user is configured. push-pin then force-moves
+      # the branch release-pin, which moves the cacheable two-build tests' previous release to this
+      # release, with the same key, and reads the branch back; INFRA's controller opens or updates
+      # the one pull request from it. A failed move only warns: the pin chooses which release one
+      # test pairs with, so it never stops the release after its tag is pushed.
+      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch
       - name: Tag release
         if: steps.confirm.outputs.release == 'true'
         env:
@@ -1217,6 +1138,7 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG" || echo "::warning::release-pin was not moved to $TAG; re-run this job to move it"
       # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-dispatch-builds-of-ci-cachesyaml
       - name: Fill the cache of the earlier Dispatch builds with this release
         if: steps.confirm.outputs.release == 'true'

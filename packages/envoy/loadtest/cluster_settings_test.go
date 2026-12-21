@@ -1020,6 +1020,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":        {"", whyTest},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET":                  {"", whyTest},
 	"DISPATCH_TEST_EMBEDDER_OFF":                       {"", whyTest},
+	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":                {"", whyTest},
 	"DISPATCH_TEST_GOING_FROZEN_SEARCH":                {"", whyTest},
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL":               {"", whyTest},
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":              {"", whyTest},
