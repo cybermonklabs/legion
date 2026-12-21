@@ -1426,18 +1426,27 @@ type r4NativeListenerBusLines struct {
 }
 
 // r4NativeListenerReconnects reads lines, a listener's lines since a mark taken while each of its
-// bus clients was connected (r4NativeListenerBusLines).
-func r4NativeListenerReconnects(lines []r4LogEntry) r4NativeListenerBusLines {
+// bus clients was connected (r4NativeListenerBusLines). The bus writes them through Go's default
+// logger, as "<date> <time> INFO <message> name=<client> ..." (callbackLines,
+// internal/bus/callback_lines.go, under the process's default slog handler), not as the
+// listener's own JSON lines.
+func r4NativeListenerReconnects(lines []string) r4NativeListenerBusLines {
+	const disconnected, reconnected = "envoy nats disconnected", "envoy nats reconnected"
 	disconnects, reconnects := map[string]int{}, map[string]int{}
 	var out r4NativeListenerBusLines
 	for _, line := range lines {
-		name, _ := line.Attrs["name"].(string)
-		switch line.Attrs["msg"] {
-		case "envoy nats disconnected":
-			disconnects[name]++
-			out.disconnects++
-		case "envoy nats reconnected":
-			reconnects[name]++
+		for _, msg := range []string{disconnected, reconnected} {
+			_, attrs, found := strings.Cut(line, " INFO "+msg+" ")
+			if !found {
+				continue
+			}
+			name := parseSlogTextLine(attrs)["name"]
+			if msg == disconnected {
+				disconnects[name]++
+				out.disconnects++
+			} else {
+				reconnects[name]++
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(disconnects)) {
@@ -1469,7 +1478,7 @@ func r4NativeRestoreListenerBus(t *testing.T, s *identifierRoleStack, proxy *ide
 	start := time.Now()
 	var seen r4NativeListenerBusLines
 	if !testwait.UntilPolling(t, 50*time.Millisecond, s.Role+" listener's bus clients reconnect", func() (bool, bool) {
-		seen = r4NativeListenerReconnects(parseR4LogEntries(strings.Split(s.Listener.Output.String()[mark:], "\n"), identifierTimeWindow{}))
+		seen = r4NativeListenerReconnects(strings.Split(s.Listener.Output.String()[mark:], "\n"))
 		back := seen.disconnects >= closed && len(seen.down) == 0
 		return back, back || time.Since(start) >= r4NativeListenerReconnectBound
 	}) {
@@ -1488,15 +1497,29 @@ func r4NativeRestoreListenerBus(t *testing.T, s *identifierRoleStack, proxy *ide
 }
 
 // TestR4NativeListenerReconnectsNamesEachClientStillDown holds the read of a listener's bus lines
-// after a cut to its clients by name: a client that logged a disconnect and no reconnect is down,
-// named with its counts, while one that logged both is back; a client that only connected is
-// neither; and two disconnects of one name need two reconnects.
+// after a cut, in the form the bus writes them, to its clients by name: a client that logged a
+// disconnect and no reconnect is down, named with its counts, while one that logged both is back;
+// a failed reconnect attempt, a client that only connected, and a listener line of its own are
+// neither; and two disconnects of one name need two reconnects. B's listener in
+// reply-role-holder/lf of run 20261221T134838Z-5aa6d6b2ba06-7a3d logged its three clients'
+// disconnects and one failed attempt each, and no reconnect.
 func TestR4NativeListenerReconnectsNamesEachClientStillDown(t *testing.T) {
 	t.Parallel()
-	line := func(msg, name string) string {
-		return `time=2026-12-21T15:46:30.000Z level=INFO msg="` + msg + `" name=` + name
+	const lane, consumers, listener = "envoy-role-lane legion@B", "envoy-session-consumers legion@B", "envoy-listener pod legion@B"
+	down := func(name string) string {
+		return `2026/12/21 15:46:19 INFO envoy nats disconnected name="` + name + `" error=EOF`
 	}
-	const down, back, connected = "envoy nats disconnected", "envoy nats reconnected", "envoy nats connected"
+	failed := func(name string) string {
+		return `2026/12/21 15:46:20 WARN envoy nats reconnect attempt failed name="` + name + `" servers=1 error=EOF`
+	}
+	back := func(name string) string {
+		return `2026/12/21 15:46:21 INFO envoy nats reconnected name="` + name + `" server="1 of 1"`
+	}
+	connected := `2026/12/21 15:46:00 INFO envoy nats connected name="` + lane + `" server="1 of 1"`
+	own := `{"time":"2026-12-21T15:46:19.1Z","level":"INFO","msg":"envoy nats disconnected","name":"` + lane + `"}`
+	counted := func(name string, d, r int) string {
+		return fmt.Sprintf("%s(disconnected=%d reconnected=%d)", name, d, r)
+	}
 	for _, c := range []struct {
 		name        string
 		lines       []string
@@ -1504,14 +1527,14 @@ func TestR4NativeListenerReconnectsNamesEachClientStillDown(t *testing.T) {
 		down, back  []string
 	}{
 		{"nothing logged", nil, 0, nil, nil},
-		{"a client that only connected", []string{line(connected, "envoy")}, 0, nil, nil},
-		{"one client back", []string{line(down, "envoy"), line(back, "envoy")}, 1, nil, []string{"envoy(disconnected=1 reconnected=1)"}},
-		{"one client down beside one back", []string{line(down, "envoy"), line(down, "envoy-roles"), line(back, "envoy")}, 2,
-			[]string{"envoy-roles(disconnected=1 reconnected=0)"}, []string{"envoy(disconnected=1 reconnected=1)"}},
-		{"two disconnects of one name and one reconnect", []string{line(down, "envoy"), line(down, "envoy"), line(back, "envoy")}, 2,
-			[]string{"envoy(disconnected=2 reconnected=1)"}, nil},
+		{"a client that only connected, and the listener's own line", []string{connected, own}, 0, nil, nil},
+		{"the run's three clients, each down after a failed attempt", []string{down(lane), down(consumers), down(listener), failed(listener), failed(consumers), failed(lane)}, 3,
+			[]string{counted(listener, 1, 0), counted(lane, 1, 0), counted(consumers, 1, 0)}, nil},
+		{"one client down beside two back", []string{down(lane), down(consumers), down(listener), failed(lane), back(lane), back(listener)}, 3,
+			[]string{counted(consumers, 1, 0)}, []string{counted(listener, 1, 1), counted(lane, 1, 1)}},
+		{"two disconnects of one name and one reconnect", []string{down(lane), back(lane), down(lane)}, 2, []string{counted(lane, 2, 1)}, nil},
 	} {
-		got := r4NativeListenerReconnects(parseR4LogEntries(c.lines, identifierTimeWindow{}))
+		got := r4NativeListenerReconnects(c.lines)
 		if got.disconnects != c.disconnects || !slices.Equal(got.down, c.down) || !slices.Equal(got.back, c.back) {
 			t.Errorf("%s: disconnects=%d down=%q back=%q, want %d, %q and %q", c.name, got.disconnects, got.down, got.back, c.disconnects, c.down, c.back)
 		}
