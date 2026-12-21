@@ -141,14 +141,16 @@ func droppedAt(t *testing.T, contract int) string {
 // caller's strip stands below, and then the `dropped` of every row of valueStrips that took a
 // value off state, which follow its restore. The bands are read from the table rather than
 // written out here, so a narrowing added above the contract a row below reads is counted by that
-// row rather than failing it. Two bands write no line where their contract alone says they
+// row rather than failing it. Four bands write no line where their contract alone says they
 // should: below assignmentsContract, assignmentPlanContract's band finds no assignment left to
 // take `plan` from, because the earlier band already took `assignments` whole, and so drops
 // nothing; below slotsReadingContract, workingHolderTimesContract's band finds no reading left
 // to take `working.oldest` from, because the earlier band already took `admission.slots` whole;
-// and below whyAndLineFieldsContract, declaredWaitLineContract's band finds no `waitingOn` left
+// below whyAndLineFieldsContract, declaredWaitLineContract's band finds no `waitingOn` left
 // on the waiting line's member, because the earlier band rebuilt the member from its place and
-// its length.
+// its length; and below dispatchCredentialContract, liveLaunchesCompleteContract's band finds no
+// `dispatchCredential` left to take `liveLaunchesComplete` from, because the frozen band already
+// took it whole.
 //
 // Whether a value strip takes something turns on the values state carries as well as on
 // restore, so the strips are read from what the shaping itself reports it took off state
@@ -178,6 +180,9 @@ func narrowingsExpected(state State, contract int) []string {
 			continue
 		}
 		if narrowing.contract == entryNumber(declaredWaitLineContract) && strip < whyAndLineFieldsContract {
+			continue
+		}
+		if narrowing.contract == entryNumber(liveLaunchesCompleteContract) && strip < dispatchCredentialContract {
 			continue
 		}
 		dropped = append(dropped, narrowing.dropped)

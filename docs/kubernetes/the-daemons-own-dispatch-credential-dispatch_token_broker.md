@@ -147,9 +147,13 @@ Under the setting the daemon also logs `sandbox: live launches carrying a Dispat
 
 - `transitionLaunches`, the launches since this boot that carried the transition token, and `lastTransitionLaunchAt`, when the latest of them was sent, `null` before the first;
 
-- `liveLaunchesWithDispatchToken`, the live generations whose start carried a Dispatch token, whichever daemon started them.
+- `liveLaunchesWithDispatchToken`, the live generations whose start carried a Dispatch token, whichever daemon started them;
 
-Remove `dispatch_token_transition_file` once `liveLaunchesWithDispatchToken` is `0`, and keep `dispatch_token_broker: true`.
+- `liveLaunchesComplete`, whether that count holds every live generation.
+  A restarted daemon learns the generations an earlier daemon started only as it reads each claim its reconciliation adopted, so until then it reports `false` and the count can read low.
+  A claim whose generation it cannot read running, such as one whose launcher has not reconnected, keeps it `false`.
+
+Remove `dispatch_token_transition_file` once `liveLaunchesWithDispatchToken` is `0` and `liveLaunchesComplete` is `true`, and keep `dispatch_token_broker: true`.
 A generation started with the shared token keeps it until the generation ends, whether or not a new launch goes into its pod, and the launcher deletes the token's file with the generation.
 
 **The controller's P0 writes: `controller_p0`.**

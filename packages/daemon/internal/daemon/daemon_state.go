@@ -428,9 +428,10 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	if s.dispatchTokens != nil {
 		tokens := s.dispatchTokens()
+		complete := tokens.Complete
 		credential := &api.DispatchCredentialView{
 			Session: s.dispatchSession, TransitionLaunches: tokens.TransitionLaunches,
-			LiveLaunchesWithDispatchToken: tokens.LiveLaunches,
+			LiveLaunchesWithDispatchToken: tokens.LiveLaunches, LiveLaunchesComplete: &complete,
 		}
 		if !tokens.LastTransitionLaunch.IsZero() {
 			at := tokens.LastTransitionLaunch.UTC()
