@@ -65,8 +65,7 @@ func createsStore(list storesites.List, p string, run storesites.Settings, store
 // listener's by that listener's start. It answers what each maker did, for the report.
 func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount, stores []string, replicas int) []string {
 	t.Helper()
-	var buckets, rows []string
-	sessionListener := false
+	var buckets, rows, sessionListener []string
 	for _, store := range stores {
 		maker, ok := makerOf(list, store)
 		if !ok {
@@ -78,7 +77,7 @@ func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount
 		case storesites.MakerRow:
 			rows = append(rows, store)
 		case storesites.MakerSessionListener:
-			sessionListener = true
+			sessionListener = append(sessionListener, store)
 		default:
 			t.Fatalf("the rig makes no store of the maker kind %s (%s)", maker.Kind, store)
 		}
@@ -94,9 +93,9 @@ func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount
 		}
 		did = append(did, fmt.Sprintf("apply %v: %v", rows, changes))
 	}
-	if sessionListener {
+	if len(sessionListener) > 0 {
 		p := processNamed(t, list, storesites.SessionListener)
-		did = append(did, c.runMakers(t, list, acc, []run{productionRun(p, "", untagged, false)})...)
+		did = append(did, c.runMakers(t, list, acc, []run{productionRun(p, "", untagged, false)}, sessionListener)...)
 	}
 	return did
 }
@@ -141,11 +140,13 @@ func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconc
 }
 
 // runMakers starts each of runs, makers with the switch unset, on acc under a calloutd of their
-// own in that account, waits for each to reach its serving point (or to exit, where it has
-// none), and stops them and their calloutd: the run's own calloutd then starts with none of their
-// connections in its read (Decision 7). It answers what each did, with each line of its output
-// that names a store (the session listener's own line among them).
-func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount, runs []run) []string {
+// own in that account, and stops them and their calloutd once they have made what they were run
+// for: with wants, once the account holds each store wants names (a maker on a hub that lacks the
+// buckets it copies makes its own stores and then waits for those, never serving); without, once
+// each reaches its serving point (or exits, where it has none). The run's own calloutd then starts
+// with none of their connections in its read (Decision 7). It answers what each did, with each
+// line of its output that names a store (the session listener's own line among them).
+func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount, runs []run, wants []string) []string {
 	t.Helper()
 	tokens := filepath.Join(t.TempDir(), "tokens")
 	if err := os.Mkdir(tokens, 0o700); err != nil {
@@ -174,20 +175,35 @@ func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount,
 	for _, l := range launches {
 		starts = append(starts, l.start(t, l.name+" maker on "+acc.name))
 	}
+	if len(wants) > 0 {
+		testwait.Until(t, fmt.Sprintf("%v made on %s", wants, acc.name), func() (string, bool) {
+			held := c.streamsOf(t, acc)
+			var missing []string
+			for _, store := range wants {
+				if _, ok := held[store]; !ok {
+					missing = append(missing, store)
+				}
+			}
+			return fmt.Sprintf("missing %v", missing), len(missing) == 0
+		})
+		did = append(did, fmt.Sprintf("%v made", wants))
+	}
 	for i, l := range launches {
 		s := starts[i]
-		if l.process.ServingPoint == "" {
+		switch {
+		case len(wants) > 0:
+		case l.process.ServingPoint == "":
 			select {
 			case <-s.Exited:
 			case <-time.After(3 * time.Minute):
 			}
 			did = append(did, fmt.Sprintf("%s ran to its exit", l.name))
-			continue
-		}
-		if after, ok := l.servingPoint(s, 3*time.Minute); ok {
-			did = append(did, fmt.Sprintf("%s served after %s", l.name, after.Round(time.Millisecond)))
-		} else {
-			t.Errorf("the maker %s reached no serving point on %s:\n%s", l.name, acc.name, s.Output.String())
+		default:
+			if after, ok := l.servingPoint(s, 3*time.Minute); ok {
+				did = append(did, fmt.Sprintf("%s served after %s", l.name, after.Round(time.Millisecond)))
+			} else {
+				t.Errorf("the maker %s reached no serving point on %s:\n%s", l.name, acc.name, s.Output.String())
+			}
 		}
 	}
 	stores := storeNames(list)
@@ -230,7 +246,7 @@ func (c *cluster) fillApplied(t *testing.T, list storesites.List, acc *runAccoun
 	}
 	did = append(did, fmt.Sprintf("apply: %v", changes))
 	p := processNamed(t, list, storesites.SessionListener)
-	return append(did, c.runMakers(t, list, acc, []run{productionRun(p, "", untagged, false)})...)
+	return append(did, c.runMakers(t, list, acc, []run{productionRun(p, "", untagged, false)}, nil)...)
 }
 
 // firstHubSettings are the settings of the first hub's makers: production's, with the switch
@@ -263,7 +279,7 @@ func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount)
 		p := processNamed(t, list, name)
 		makers = append(makers, run{process: p, settings: firstHubSettings(p), build: untagged})
 	}
-	did = append(did, c.runMakers(t, list, acc, makers)...)
+	did = append(did, c.runMakers(t, list, acc, makers, nil)...)
 	before := c.streamsOf(t, acc)
 	changes, err := c.apply(t, acc, nil)
 	if err != nil {
