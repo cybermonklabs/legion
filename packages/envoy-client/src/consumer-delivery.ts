@@ -42,6 +42,18 @@ export type RelayReply = "received" | "progress" | "done" | "nak";
 
 type FirstHandlingReply = `first:v1:${string}`;
 
+function matchingFirstHandlingReply(
+  reply: string,
+  proof: string | undefined,
+  sessionID: string
+): boolean {
+  if (proof === undefined) return false;
+  const suffix = /\.([A-Z2-7]{26})\.[A-Z2-7]{26}$/.exec(reply);
+  if (!suffix) return false;
+  const prefix = reply.slice(0, suffix.index);
+  return prefix.endsWith(`.${sessionID}`) && proof === `${prefix}.first.${suffix[1]}`;
+}
+
 export interface FirstHandling {
   readonly token: string;
   readonly key: string;
@@ -184,9 +196,8 @@ export interface ConsumerDeliveryOptions {
   readonly sessionID: string;
   readonly host: ConsumerDeliveryHost;
   /**
-   * Publishes a body on a frame's reply subject (core NATS, no reply expected): a reply word, the
-   * class of a refusal just before its `nak`, or the summary of a refusal episode that ends on
-   * that frame.
+   * Publishes a core NATS reply. A frame's reply takes receipt words and refusal details.
+   * The publication's proof subject takes only a claim of first handling.
    */
   readonly publish: (
     reply: string,
@@ -341,7 +352,7 @@ interface Entry {
   readonly late: boolean;
   readonly replies: string[];
   readonly key: string;
-  /** The latest eligible reply subject that has not yet received the first-handling claim. */
+  /** The current frame reply to send `received` on after claiming the publication. */
   firstPending: string | undefined;
   stopProgress: () => void;
   settled: boolean;
@@ -671,7 +682,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       },
       release: () => release(entry),
     };
-    if (entry.firstPending !== undefined) {
+    const proof = entry.frame.firstHandlingReply;
+    if (entry.firstPending !== undefined && proof !== undefined) {
       handle.claimFirstHandling = () => {
         const reply = entry.firstPending;
         if (entry.settled || reply === undefined) {
@@ -679,8 +691,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         }
         entry.firstPending = undefined;
         const key = crypto.randomUUID();
-        send(reply, `first:v1:${key}`);
-        return { token: reply.slice(reply.lastIndexOf(".") + 1), key };
+        send(proof, `first:v1:${key}`);
+        send(reply, "received");
+        return { token: proof.slice(proof.lastIndexOf(".") + 1), key };
       };
     }
     blocking = entry;
@@ -753,7 +766,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     const firstHandling =
       frame.firstHandlingEpoch?.startsWith(receiver) === true &&
       ownsSubject(frame.subject) &&
-      /^[A-Z2-7]{26}$/.test(frame.reply.slice(frame.reply.lastIndexOf(".") + 1));
+      matchingFirstHandlingReply(frame.reply, frame.firstHandlingReply, options.sessionID);
     if (!firstHandling) send(frame.reply, "received");
 
     if (frame.gap && !gapTold) tellGap("retention_gap");
@@ -777,6 +790,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         first.firstPending !== undefined &&
         firstHandling &&
         first.frame.firstHandlingEpoch === frame.firstHandlingEpoch &&
+        first.frame.firstHandlingReply === frame.firstHandlingReply &&
         first.frame.storedAt === frame.storedAt &&
         first.frame.subject === frame.subject &&
         first.frame.data === frame.data
@@ -806,7 +820,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (firstHandling && firstPending === undefined) send(frame.reply, "received");
     // Not followed (the agent subject always is), stored before its topic was followed, or
     // already written: answered done, and the resume point passes it.
-    const since = firstHandling ? Number.NEGATIVE_INFINITY : followedAt(frame.subject);
+    const since = followedAt(frame.subject);
     const unfollowed = since === undefined || frame.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS;
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {

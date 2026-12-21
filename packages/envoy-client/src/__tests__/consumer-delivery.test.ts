@@ -34,7 +34,7 @@ interface RelayInput {
   readonly eventID?: string;
   readonly reply?: string;
   readonly firstHandlingEpoch?: string;
-  readonly firstHandlingReply?: string;
+  readonly firstHandlingReply?: string | undefined;
   /** The frame's bytes, for a row driving what the client does with a frame it cannot read. */
   readonly payload?: string;
 }
@@ -220,77 +220,89 @@ const seqs = (frames: readonly ConsumerFrame[]) => frames.map((frame) => frame.s
 const repliesTo = (replies: ReadonlyArray<readonly [string, Published]>, reply: string) =>
   replies.filter(([to]) => to === reply).map(([, body]) => body);
 
+const CLAIM_PREFIX = `_INBOX.relay.${SESSION}`;
+const CLAIM_TOKEN = "BCDEFGHIJKLMNOPQRSTUVWXYZA";
+const CLAIM_SUBJECT = `${CLAIM_PREFIX}.first.${CLAIM_TOKEN}`;
+
 test("first handling is claimed on the publication subject, not the frame acknowledgement", () => {
   const { delivery, replies, state } = setup();
-  const prefix = `_INBOX.relay.${SESSION}`;
-  const proofToken = "BCDEFGHIJKLMNOPQRSTUVWXYZA";
-  const reply = `${prefix}.${proofToken}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
-  const proof = `${prefix}.first.${proofToken}`;
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
   let token: string | undefined;
   let key: string | undefined;
+  let claimedTwice = false;
   state.deliver = (frame) => {
     ({ token, key } = frame.claimFirstHandling?.() ?? {});
+    claimedTwice = frame.claimFirstHandling?.() !== undefined;
     frame.done();
   };
   delivery.receive(
-    relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id, firstHandlingReply: proof })
+    relay({
+      seq: 1,
+      reply,
+      firstHandlingEpoch: delivery.epoch().id,
+      firstHandlingReply: CLAIM_SUBJECT,
+    })
   );
-  expect(token).toBe(proofToken);
+  expect(token).toBe(CLAIM_TOKEN);
+  expect(key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(claimedTwice).toBe(false);
   expect(replies).toEqual([
-    [proof, `first:v1:${key}`],
+    [CLAIM_SUBJECT, `first:v1:${key}`],
     [reply, "received"],
     [reply, "done"],
   ]);
 });
 
-test("the reserved frame claims first handling before any plain receipt", () => {
-  const { delivery, replies, state } = setup();
-  const reply = "_INBOX.ses_a.ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  state.deliver = (frame) => {
-    expect(replies).toEqual([]);
-    const claim = frame.claimFirstHandling?.();
-    expect(claim?.token).toBe("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-    expect(claim?.key).toMatch(/^[0-9a-f-]{36}$/);
-    expect(repliesTo(replies, reply)).toEqual([`first:v1:${claim?.key}`]);
-    expect(frame.claimFirstHandling?.()).toBeUndefined();
-    frame.done();
-  };
-  delivery.receive(relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id }));
-  expect(replies.map(([, body]) => (body.startsWith("first:v1:") ? "first" : body))).toEqual([
-    "first",
-    "done",
-  ]);
-});
+test.each([
+  undefined,
+  "_INBOX.relay.ses_other.first.BCDEFGHIJKLMNOPQRSTUVWXYZA",
+  `${CLAIM_PREFIX}.first.ABCDEFGHIJKLMNOPQRSTUVWXYZ`,
+])(
+  "does not claim first handling with proof subject %s",
+  (firstHandlingReply) => {
+    const { delivery, replies, state } = setup();
+    const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+    let offered = false;
+    state.deliver = (frame) => {
+      offered = frame.claimFirstHandling !== undefined;
+      frame.done();
+    };
+    delivery.receive(
+      relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id, firstHandlingReply })
+    );
+    expect(offered).toBe(false);
+    expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+  }
+);
 
-test("an unhandled queued frame claims the relay's replacement reply token", async () => {
+test("a queued frame keeps one proof when its acknowledgement is replaced", async () => {
   const { delivery, handed, replies, state, settled } = setup();
   const { promise, resolve } = Promise.withResolvers<void>();
-  const firstToken = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  const nextToken = "BCDEFGHIJKLMNOPQRSTUVWXYZA";
-  const firstReply = `_INBOX.first.${firstToken}`;
-  const nextReply = `_INBOX.replacement.${nextToken}`;
-  const firstHandlingEpoch = delivery.epoch().id;
+  const firstReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const nextReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.CDEFGHIJKLMNOPQRSTUVWXYZAB`;
+  const proof = {
+    firstHandlingEpoch: delivery.epoch().id,
+    firstHandlingReply: CLAIM_SUBJECT,
+  };
   state.deliver = (frame) => {
     if (frame.streamSeq === 1) return promise;
-    const claim = frame.claimFirstHandling?.();
-    expect(claim?.token).toBe(nextToken);
-    expect(repliesTo(replies, nextReply)).toEqual([`first:v1:${claim?.key}`]);
-    expect(frame.claimFirstHandling?.()).toBeUndefined();
+    frame.claimFirstHandling?.();
     frame.done();
   };
   delivery.receive(relay({ seq: 1 }));
-  delivery.receive(relay({ seq: 2, reply: firstReply, firstHandlingEpoch }));
-  delivery.receive(relay({ seq: 2, reply: nextReply, firstHandlingEpoch, delivered: 2 }));
-  delivery.receive(relay({ seq: 2, reply: firstReply, firstHandlingEpoch }));
-  const mismatchedReply = "_INBOX.mismatched.CDEFGHIJKLMNOPQRSTUVWXYZAB";
+  delivery.receive(relay({ seq: 2, reply: firstReply, ...proof }));
+  delivery.receive(relay({ seq: 2, reply: nextReply, ...proof, delivered: 2 }));
+  delivery.receive(relay({ seq: 2, reply: firstReply, ...proof }));
+  const mismatchedReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.DEFGHIJKLMNOPQRSTUVWXYZABC`;
   delivery.receive(
-    relay({ seq: 2, reply: mismatchedReply, firstHandlingEpoch, storedAt: T0 + 2 * MINUTE })
+    relay({ seq: 2, reply: mismatchedReply, ...proof, storedAt: T0 + 2 * MINUTE })
   );
   expect(seqs(handed)).toEqual([1]);
   resolve();
   await settled();
   expect(seqs(handed)).toEqual([1, 2]);
-  expect(repliesTo(replies, nextReply)).toEqual([expect.stringMatching(/^first:v1:/), "done"]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, nextReply)).toEqual(["received", "done"]);
   expect(repliesTo(replies, firstReply)).toEqual(["done"]);
   expect(repliesTo(replies, mismatchedReply)).toEqual(["received", "done"]);
 });
@@ -299,43 +311,55 @@ test("a live host can claim its unhandled Send after reconnecting", () => {
   const { delivery, replies, state } = setup();
   const firstHandlingEpoch = delivery.epoch().id;
   expect(delivery.beginEpoch().id).not.toBe(firstHandlingEpoch);
-  const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  const reply = `_INBOX.after-reconnect.${token}`;
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const proof = { firstHandlingEpoch, firstHandlingReply: CLAIM_SUBJECT };
   state.deliver = (frame) => {
     frame.claimFirstHandling?.();
     frame.done();
   };
-  delivery.receive(relay({ seq: 1, reply, firstHandlingEpoch, delivered: 2 }));
-  expect(repliesTo(replies, reply)).toEqual([expect.stringMatching(/^first:v1:/), "done"]);
+  delivery.receive(relay({ seq: 1, reply, ...proof, delivered: 2 }));
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
   delivery.beginEpoch();
-  const replay = `_INBOX.already-handled.${token}`;
-  delivery.receive(relay({ seq: 1, reply: replay, firstHandlingEpoch, delivered: 3 }));
+  const replay = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.CDEFGHIJKLMNOPQRSTUVWXYZAB`;
+  delivery.receive(relay({ seq: 1, reply: replay, ...proof, delivered: 3 }));
   expect(repliesTo(replies, replay)).toEqual(["received", "done"]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toHaveLength(1);
 });
 
 test("a legacy frame and the replay of its card cannot claim first handling", () => {
   const { delivery, replies, state } = setup();
-  const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const legacy = `${CLAIM_PREFIX}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const replay = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
   state.deliver = (frame) => {
-    expect(frame.claimFirstHandling?.()).toBeUndefined();
-    // The card reached the host but its done reply was lost before the next frame arrived.
     frame.done();
   };
   const epoch = delivery.epoch().id;
-  delivery.receive(relay({ seq: 1, reply: `_INBOX.first.${token}` }));
-  delivery.receive(relay({ seq: 1, reply: `_INBOX.replay.${token}`, firstHandlingEpoch: epoch }));
+  delivery.receive(relay({ seq: 1, reply: legacy }));
+  delivery.receive(
+    relay({ seq: 1, reply: replay, firstHandlingEpoch: epoch, firstHandlingReply: CLAIM_SUBJECT })
+  );
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
   expect(replies.map(([, body]) => body)).toEqual(["received", "done", "received", "done"]);
 });
 
 test("a new host for the same session cannot claim the old host's enrolled Send", () => {
   const old = setup().delivery;
   const { delivery, replies, state } = setup();
-  const reply = "_INBOX.previous-host.ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
   state.deliver = (frame) => {
-    expect(frame.claimFirstHandling?.()).toBeUndefined();
+    frame.claimFirstHandling?.();
     frame.done();
   };
-  delivery.receive(relay({ seq: 1, reply, firstHandlingEpoch: old.epoch().id }));
+  delivery.receive(
+    relay({
+      seq: 1,
+      reply,
+      firstHandlingEpoch: old.epoch().id,
+      firstHandlingReply: CLAIM_SUBJECT,
+    })
+  );
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
   expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
 });
 

@@ -29,6 +29,8 @@ export const RelayHeader = {
   probe: "Envoy-Probe",
   /** The registered receiver epoch that may claim the first handling of this publication. */
   firstHandling: "Envoy-First-Handling",
+  /** The publication's proof-only reply subject, independent of the frame's acknowledgement. */
+  firstHandlingReply: "Envoy-First-Handling-Reply",
 } as const;
 
 /** What `decodeRelayFrame` reads headers through; a NATS message's `headers` is one. */
@@ -62,6 +64,7 @@ export interface RelayFrame {
   /** The listener's inbox for this frame's replies. */
   readonly reply: string;
   readonly firstHandlingEpoch?: string | undefined;
+  readonly firstHandlingReply?: string | undefined;
 }
 
 type DecodedRelayFrame = { readonly frame: RelayFrame } | { readonly error: string };
@@ -104,6 +107,7 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
   const storedAtMs = parseStoredAt(storedAt);
   if (storedAtMs === undefined) return { error: `bad ${RelayHeader.storedAt}` };
   const firstHandlingEpoch = headers.get(RelayHeader.firstHandling) || undefined;
+  const firstHandlingReply = headers.get(RelayHeader.firstHandlingReply) || undefined;
   return {
     frame: {
       subject,
@@ -116,6 +120,7 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
       data: typeof message.data === "string" ? message.data : decoder.decode(message.data),
       reply,
       ...(firstHandlingEpoch === undefined ? {} : { firstHandlingEpoch }),
+      ...(firstHandlingReply === undefined ? {} : { firstHandlingReply }),
     },
   };
 }
