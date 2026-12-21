@@ -25,6 +25,7 @@
   "include": [
     "extensions/legion.ts",
     "extensions/legion.test.ts",
+    "extensions/legion-goal-omp.test.ts",
     "extensions/legion-phase-stall-omp.test.ts",
     "extensions/legion-role-tools-omp.test.ts",
     "extensions/legion-background-subagent-omp.test.ts",

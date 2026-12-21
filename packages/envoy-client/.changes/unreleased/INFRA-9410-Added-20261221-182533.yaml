@@ -1,0 +1,5 @@
+kind: Added
+body: Host plugins can read typed Dispatch goal events delivered to the session, including goal wakes forwarded from a role to its current holder.
+time: 2026-12-21T18:25:33Z
+custom:
+    Issue: INFRA-9410

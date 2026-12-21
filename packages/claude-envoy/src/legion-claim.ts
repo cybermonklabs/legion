@@ -3,15 +3,15 @@ import { setTimeout as delay } from "node:timers/promises"
 import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { messageFor } from "@legion/envoy-client/errors"
-import { readSecretFile } from "@legion/envoy-client/secret-file"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import pkg from "../package.json" with { type: "json" }
-import { configuredValue, findClaudeTranscript } from "./claude-session"
+import { findClaudeTranscript } from "./claude-session"
 import type { ChannelSession } from "./envoy-channel-server"
+import type { LegionPane } from "./legion-pane"
 import { paneReminderLog } from "./legion-phase-hook"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
 
@@ -27,40 +27,6 @@ import { logRoleClaimWarnings } from "./role-claim-warnings"
  * has written it, and a checkout's own fixtures decide it for code run from the checkout. A
  * bundle installed with neither refuses to load here rather than speak a number it guessed. */
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
-
-/** What the daemon put on a Legion pane: its address, the boot token the registration spends, the
- * claim's own Claude Code directory (`CLAUDE_CONFIG_DIR`), which holds the transcript, and whether
- * its pod's launcher keeps that transcript in the session table (`LEGION_CLAUDE_SESSION_ID`, which
- * only the Kubernetes runtime sets), so the registration waits for the launcher's first save. */
-export interface LegionPane {
-  readonly daemonUrl: string
-  readonly bootToken: string
-  readonly configDir: string
-  readonly launcherSaves: boolean
-}
-
-export async function legionPane(env: NodeJS.ProcessEnv): Promise<LegionPane | undefined> {
-  const pointer = env["LEGION_BOOT_TOKEN_FILE"]
-  if (pointer === undefined && configuredValue(env["LEGION_BOOT_TOKEN"]) === undefined) {
-    return undefined
-  }
-  const required = (key: string): string => {
-    const value = configuredValue(env[key])
-    if (value === undefined) {
-      throw new Error(`${key} is required for Legion: the pane carries a boot token`)
-    }
-    return value
-  }
-  return {
-    daemonUrl: required("LEGION_DAEMON_URL"),
-    configDir: required("CLAUDE_CONFIG_DIR"),
-    bootToken:
-      pointer === undefined
-        ? required("LEGION_BOOT_TOKEN")
-        : await readSecretFile("LEGION_BOOT_TOKEN_FILE", pointer),
-    launcherSaves: configuredValue(env["LEGION_CLAUDE_SESSION_ID"]) !== undefined,
-  }
-}
 
 /**
  * The pane's client for the daemon. It states this build's own contract on every request, as the

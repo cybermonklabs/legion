@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Claude Code reads Dispatch goal context when a session starts, resumes, clears, compacts, or forks. A Dispatch wake puts fresh goal context on the wake card itself. A Legion architect's turn does not continue just because an ask is stale.
+time: 2026-12-21T18:27:36Z
+custom:
+    Issue: INFRA-9410

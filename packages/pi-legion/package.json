@@ -35,9 +35,10 @@
     "postpack": "rm -rf dist/skills",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "analyze:patterns": "bun scripts/analyze-patterns.ts",
-    "test": "bun run test:main && bun run test:score",
-    "test:main": "bun test --parallel=4 --timings=test-timings.json --path-ignore-patterns scripts/skill-scenarios/score.test.ts",
+    "test": "bun run test:main && bun run test:score && bun run test:goals",
+    "test:main": "bun test --parallel=4 --timings=test-timings.json --path-ignore-patterns scripts/skill-scenarios/score.test.ts --path-ignore-patterns extensions/legion-goal-omp.test.ts",
     "test:score": "bun test --timeout 1000000 scripts/skill-scenarios/score.test.ts",
+    "test:goals": "bun test --timeout 1320000 extensions/legion-goal-omp.test.ts",
     "lint": "bunx biome lint extensions/ src/ preload/"
   },
   "devDependencies": {

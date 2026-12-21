@@ -114,10 +114,14 @@ _SAME_TEST_SCRIPT = same_test_script(
 _ALONE = [
     "tests/open-asks-hook.test.ts",
     "tests/answers-claude.test.ts",
+    "tests/goal-context-claude.test.ts",
     "tests/legion-phase-hook-claude.test.ts",
     "tests/stop-open-asks-claude.test.ts",
     "tests/codex-real.test.ts",
 ]
+
+_BOX_TURNS = "tests/goal-box-turns-claude.test.ts"
+_BRIDGE = "//packages/daemon/cmd/legion:legion"
 
 # The test file bun_test_build_inputs runs by name; bun_test's `test:main` run leaves it out
 # (--path-ignore-patterns in its bun_args).
@@ -144,6 +148,7 @@ bun_test(
         # case), so no CI run reports its opt-in skip as a pass.
         exclude = _ALONE + [
             "tests/codex-shared-real.test.ts",
+            _BOX_TURNS,
             _BUILD_INPUTS_TEST,
         ],
     ),
@@ -171,8 +176,9 @@ bun_test(
 # production bound; above the file's calibrated rung a starved host may not finish the credential
 # trade (the six broker-route rows) or the 2 MB read (the large-summary row) inside it. It
 # executes hooks from source.
-# tests/answers-claude.test.ts, tests/legion-phase-hook-claude.test.ts and
-# tests/stop-open-asks-claude.test.ts drive the pinned Claude Code, and tests/codex-real.test.ts
+# tests/answers-claude.test.ts, tests/goal-context-claude.test.ts,
+# tests/legion-phase-hook-claude.test.ts and tests/stop-open-asks-claude.test.ts drive the
+# pinned Claude Code, and tests/codex-real.test.ts
 # the pinned Codex: each a declared tool (tools, bazel/tools/defs.bzl), which sets
 # LEGION_TEST_CLAUDE and LEGION_TEST_CODEX to the binary .claude-code-pin and .codex-pin name, so
 # no leg installs either. codex-real.test.ts's real-references row hung beside other files in
@@ -182,7 +188,7 @@ bun_test(
 # outside the copy. The reference rows of answers-claude.test.ts and codex-real.test.ts relay over
 # the NATS server LEGION_TEST_NATS_URL names, which the target inherits from the run, and start one
 # under the runner's Docker when it is unset, as on the test-arm64 leg; that daemon is outside the
-# sandbox's mounts, so the target runs outside it. None of the five reads LEGION_E2E.
+# sandbox's mounts, so the target runs outside it.
 bun_test(
     name = "bun_test_alone",
     timeout = "long",
@@ -201,6 +207,22 @@ bun_test(
         "claude",
         "codex",
     ],
+)
+
+bun_test(
+    name = "bun_test_box_turns",
+    timeout = "eternal",
+    srcs = [_BOX_TURNS],
+    data = _TEST_DATA + [_BRIDGE],
+    deadline = 1500,
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION": "$(rlocationpath %s)" % _BRIDGE,
+        "LEGION_TEST_LEGION": "$(rlocationpath %s)" % _BRIDGE,
+    },
+    script = "test:box-turns",
+    tags = ["requires-network"],
+    tmpdir_left_empty = True,
+    tools = ["claude"],
 )
 
 # Job test-arm64: the check that the Claude Code plugin's build input list covers what the build

@@ -685,6 +685,26 @@ test("a step of a model with an effort of its own runs and reports the picked on
   expect(sent.effort).toBe("low")
 })
 
+test("a logical goal wake during a running turn submits one separate prompt across envelope retries", async () => {
+  const { engine, server, turnStart } = started()
+  const before = submits.length
+  await turnStart(engine, { text: "go", turnId: "busy-before-wake" }, async (e) => ({
+    turnId: e.turnId,
+  }))
+  const content = [{ type: "text" as const, text: "Dispatch wake with current context" }]
+  const args = {
+    content,
+    message: { kind: "card" as const, text: content[0]?.text ?? "" },
+    goalWake: true as const,
+    eventId: 'goal.wake:["session-a","wake-1"]',
+  }
+  expect(await server.request("session.message", args)).toEqual({ as: "prompt" })
+  expect(await server.request("session.message", args)).toEqual({ as: "prompt" })
+  expect(submits.slice(before).map((submit) => submit.text)).toEqual([
+    "Dispatch wake with current context",
+  ])
+})
+
 // Claude Code does not re-enter a mod's own `session.append` hook for a row that mod appended:
 // measured in the issue's spike, where two `$.session.append` calls resolved with their rows
 // and neither uuid ever reached a hook

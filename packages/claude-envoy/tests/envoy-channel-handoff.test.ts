@@ -557,6 +557,75 @@ test("a delivery still in flight on the old subject does not hold back registrat
   }
 })
 
+test("closing the old relay aborts a pending goal read and lets the new session receive", async () => {
+  const directory = scratchState()
+  const identity = new SessionIdentity("ses_old", "/tmp")
+  const handoff = sessionHandoffFile(directory, 779)
+  await writeSessionHandoff(handoff, "ses_old")
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const gate = Promise.withResolvers<void>()
+  const reads: { recipient: string; signal: AbortSignal | undefined }[] = []
+  const channel = await startChannelSession(
+    sessionOptions(identity, directory, {
+      connection: nats,
+      notifier,
+      heartbeatMs: 25,
+      handoffPid: 779,
+      readGoalContext: async (recipient, _issue, signal) => {
+        reads.push({ recipient, signal })
+        await gate.promise
+        return undefined
+      },
+    }),
+  )
+  try {
+    const subject = "notifications.agent.ses_old"
+    nats.emitRelay("ses_old", {
+      subject,
+      seq: 1,
+      raw: JSON.stringify({
+        source: "dispatch",
+        event_id: "dispatch-1",
+        topic: subject,
+        payload: JSON.stringify({
+          actor: { kind: "system", id: "dispatch" },
+          issue_key: "GOAL-42",
+          type: "goal.wake",
+          payload: {
+            issue: "GOAL-42",
+            goal_id: "goal",
+            item_id: "item",
+            wake_id: "before-handoff",
+            revision: 1,
+            reason: "check_due",
+          },
+        }),
+      }),
+      reply: "_INBOX.old-goal",
+    })
+    await waitFor(async () => reads.length === 1, "the old recipient's goal read")
+    expect(reads[0]?.recipient).toBe("ses_old")
+    await writeSessionHandoff(handoff, "ses_new")
+    await waitFor(async () => identity.id === "ses_new", "the Claude session handoff")
+    expect(reads[0]?.signal?.aborted).toBe(true)
+    nats.emitRelay("ses_new", {
+      subject: "notifications.agent.ses_new",
+      seq: 2,
+      raw: deliveryRaw.replace(directSubject, "notifications.agent.ses_new"),
+      reply: "_INBOX.new-session",
+    })
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.new-session").includes("done"),
+      "the new recipient to take a card without waiting for the old goal read",
+    )
+    expect(notifier.notifications).toHaveLength(1)
+  } finally {
+    gate.resolve()
+    await channel.shutdown()
+  }
+})
+
 test("a handoff whose first registration under the new id fails takes the role back on a later heartbeat", async () => {
   const stateDirectory = scratchState()
   const calls: string[] = []

@@ -98,10 +98,8 @@ ln -sfn "$PWD/packages/pi-envoy/extensions/envoy.ts" ~/.omp/agent/extensions/env
 ln -sfn "$PWD/packages/pi-legion/extensions/legion.ts" ~/.omp/agent/extensions/legion.ts
 ```
 
-The two cross-entry tests (`extensions/legion-role-claim.test.ts`,
-`extensions/legion-phase-stall-omp.test.ts`) load both entries in one process; the second needs
-the pinned Oh My Pi (`LEGION_TEST_OMP`). Each release's changelog entries are in its GitHub release
-notes; `CHANGELOG.md` is the history before that, and the history before the split is in
+The cross-entry tests load both plugins in one process. Each release's changelog entries are in
+its GitHub release notes; `CHANGELOG.md` is the history before that, and the history before the split is in
 `packages/pi-envoy/CHANGELOG.md`.
 
 ## Local checks
@@ -119,5 +117,8 @@ The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP`
 binary and `LEGION_TEST_NATS_URL` a NATS server, except on GitHub Actions, where they never skip:
 
 ```sh
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=<nats> bun test ./extensions/*-omp.test.ts
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=<nats> bun test --timeout 300000 extensions/legion-role-skills-omp.test.ts
 ```
+
+Run `bun run test:goals` with the same inputs to read the architect's actual model requests and
+observe the ten minutes after its last wake.

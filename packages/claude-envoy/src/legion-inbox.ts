@@ -166,6 +166,7 @@ export function createInboxNotifier(socketPath: string): {
           content: notification.content,
           blocks: notification.blocks,
           message: notification.messageId,
+          wake_id: notification.wakeId,
         })}\n`,
       )
       return settle.promise

@@ -27,6 +27,9 @@ claude-envoy is the same design for Claude Code.
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
 
+- Dispatch goal wakes use the same durable card path. Their wake IDs mark the model request for a fresh goal read, and replay does not start a second turn.
+- Interactive goal transitions are serialized and fenced to the session that received them. The native goal ID recorded by Oh My Pi binds the mode to the Dispatch goal; matching objective text does not.
+
 - A `task` subagent registers no session, since it would heartbeat a row for the life of its parent's process.
   Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`), and never an unrelated session's.
 

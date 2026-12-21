@@ -417,6 +417,25 @@ For tmux to accept OSC 52 clipboard writes, enable clipboard support in the tmux
 set -g set-clipboard on
 ```
 
+## Dispatch goals
+
+When this session holds a Dispatch goal or an item on one, its first model request after a restart,
+compaction or session change reads Dispatch for the objective and the open, waiting and removed
+items. A goal wake starts a turn through one Envoy card and refreshes that read. If Dispatch
+does not answer, the request uses the last successful copy and labels it stale. If the server
+does not have the goal routes, the plugin adds nothing. Run `dispatch goal read` for the full list.
+
+In the interactive terminal, a goal started or moved to the session enters Oh My Pi's goal
+mode before the card starts a turn, without replacing an unrelated native goal. If the terminal
+is busy, Envoy retries the delivery and checks whether the session still holds the goal. A restart
+resumes the same paused native goal without starting a turn. If Dispatch does not answer at
+startup, the next wake checks for that goal again. When Dispatch ends, stops or moves the goal
+away, the plugin exits that mode. If the agent completes or drops the native goal first, the
+plugin does not re-enter for that goal, including after a restart. A failed report to Dispatch
+stays owed but does not hold the next wake. Legion-managed and remote procedure call (RPC)
+sessions do not enter native goal mode through this plugin. A Legion architect reads its goal
+through `pi-legion`; other sessions use the same goal context here.
+
 ## What every model request carries
 
 A session with Dispatch configured — a top-level session, a Legion pane or a `task` subagent —

@@ -45,6 +45,7 @@ interface UnwrittenCard extends Unwritten {
   readonly deliverAs: CardDelivery;
   /** The Dispatch message the card delivers to the session, if it delivers one. */
   readonly dispatchMessageId: string | undefined;
+  readonly goalWake: string | undefined;
   /**
    * The host moments counted when it was handed (`handBackWithdrawn`); undefined for an inert
    * card held, never handed, which the next settled moment hands.
@@ -111,7 +112,8 @@ export interface UnwrittenFramesHost {
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
-    dispatchMessageId: string | undefined
+    dispatchMessageId: string | undefined,
+    goalWake?: string
   ): void;
   /** A card for a session the host does not have open was handed to nobody, and its claim went
    *  back with nothing recorded (`sendCard`). */
@@ -222,7 +224,8 @@ export class UnwrittenFrames {
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
     claim: DeliveryClaim | undefined,
-    dispatchMessageId?: string
+    dispatchMessageId?: string,
+    goalWake?: string
   ): "queued" | "shown" | "closed" {
     if (!this.#host.hostIsOn(session)) {
       this.#host.cardNotShown(session, identity);
@@ -242,6 +245,7 @@ export class UnwrittenFrames {
             content,
             deliverAs,
             dispatchMessageId,
+            goalWake,
             handedAt: hand ? this.#moments : undefined,
           };
     if (card !== undefined) this.#awaitWrite(card);
@@ -250,7 +254,7 @@ export class UnwrittenFrames {
       return "queued";
     }
     try {
-      this.#host.handCard(content, deliverAs, identity, dispatchMessageId);
+      this.#host.handCard(content, deliverAs, identity, dispatchMessageId, goalWake);
     } catch (error) {
       if (card !== undefined) this.#stopAwaitingWrite(card);
       claim?.release();
@@ -468,7 +472,13 @@ export class UnwrittenFrames {
       const again: UnwrittenCard = { ...card, handedAt: this.#moments };
       this.#awaitWrite(again);
       try {
-        this.#host.handCard(card.content, card.deliverAs, card.identity, card.dispatchMessageId);
+        this.#host.handCard(
+          card.content,
+          card.deliverAs,
+          card.identity,
+          card.dispatchMessageId,
+          card.goalWake
+        );
       } catch (error) {
         // Still waiting as it was: the next settled moment hands it.
         this.#stopAwaitingWrite(again);

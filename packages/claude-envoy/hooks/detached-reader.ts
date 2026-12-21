@@ -30,6 +30,8 @@ import { z } from "zod"
 
 export const READER_LOCK = "answers-refresh.lock"
 export const READER_OUTCOME = "answers-refresh.json"
+export const GOAL_READER_LOCK = "goal-refresh.lock"
+export const GOAL_READER_OUTCOME = "goal-refresh.json"
 export const READER_POLL_MS = 20
 /** The age past which a reader lock is no reader's, whatever pid it holds: past a reader's longest
  *  read, a 10 s token command and a 10 s read after bun's start-up. A reader lets go of it before
@@ -73,6 +75,7 @@ export const ReaderOutcome = z.object({
    *  when the read began (epoch ms). A hook takes only open asks whose read began after it
    *  started: an older snapshot could name an ask a person has since answered. */
   open_asks: OpenAsksOutcome.nullable().optional(),
+  goal_started_at: z.number().optional(),
 })
 export type ReaderOutcome = z.infer<typeof ReaderOutcome>
 
@@ -137,8 +140,18 @@ export async function startReader(
   cwd: string,
   host: string,
   leaveTree: boolean,
+  goalDeadline?: number,
 ): Promise<number | undefined> {
-  const reader = [process.execPath, entry, "answers-refresh", session, cwd, "--host", host]
+  const reader = [
+    process.execPath,
+    entry,
+    goalDeadline === undefined ? "answers-refresh" : "goal-refresh",
+    session,
+    cwd,
+    ...(goalDeadline === undefined ? [] : [String(goalDeadline)]),
+    "--host",
+    host,
+  ]
   if (!leaveTree) {
     const child = Bun.spawn(reader, {
       stdin: "ignore",
@@ -193,6 +206,7 @@ export async function awaitReader(options: {
   readonly since: number
   readonly by: number
   readonly what: string
+  readonly goalDeadline?: number
   readonly accepts?: ((outcome: ReaderOutcome) => boolean) | undefined
   readonly pause?: ((now: number) => number) | undefined
   readonly started?: ((pid: number) => void) | undefined
@@ -201,8 +215,9 @@ export async function awaitReader(options: {
   const start = options.start ?? startReader
   try {
     const directory = sessionDirectory(process.env, options.session)
-    const lock = join(directory, READER_LOCK)
-    const file = join(directory, READER_OUTCOME)
+    const goal = options.goalDeadline !== undefined
+    const lock = join(directory, goal ? GOAL_READER_LOCK : READER_LOCK)
+    const file = join(directory, goal ? GOAL_READER_OUTCOME : READER_OUTCOME)
     let ownStarted = false
     for (;;) {
       // A reader is started before the first look, so that an outcome this hook does not take, one
@@ -212,7 +227,14 @@ export async function awaitReader(options: {
         // The starter's own start-up counts in `by`, so it delays no hook's line past its bound; a
         // starter still running then starts the reader all the same, for the next hook.
         const pid = await Promise.race([
-          start(options.entry, options.session, options.cwd, options.host, options.leaveTree),
+          start(
+            options.entry,
+            options.session,
+            options.cwd,
+            options.host,
+            options.leaveTree,
+            options.goalDeadline,
+          ),
           Bun.sleep(Math.max(0, options.by - performance.now())).then(() => null),
         ])
         if (pid === undefined)
@@ -220,7 +242,7 @@ export async function awaitReader(options: {
         if (pid !== null) options.started?.(pid)
       }
       const outcome = readerOutcome(file, options.since)
-      if (outcome !== undefined) {
+      if (outcome !== undefined && (!goal || (outcome.goal_started_at ?? 0) >= options.since)) {
         if (outcome.dispatch_url !== options.dispatchUrl) {
           // The reason reaches the session's context, so it names the URL only where it is a
           // plain http(s) URL, and by a fixed phrase otherwise (`urlForText`).

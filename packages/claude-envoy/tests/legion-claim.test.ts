@@ -20,7 +20,6 @@ import type { RoleRegainHook } from "../src/envoy-channel-server"
 import {
   type Delay,
   type LegionClaim,
-  legionPane,
   logLegion,
   paneDaemonClient,
   ROLE_CLAIM_RETRY_MS,
@@ -30,6 +29,7 @@ import {
   stopPane,
   waitForTranscript,
 } from "../src/legion-claim"
+import { legionPane } from "../src/legion-pane"
 
 /** The contract this build speaks, as `legion-claim.ts` reads it (`daemonContract`): this
  * checkout's. */

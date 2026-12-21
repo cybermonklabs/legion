@@ -9,6 +9,7 @@ import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
   type DispatchDelivery,
+  goalWakeIdentity,
   INBOUND_CARD_MAX_BYTES,
   postDeliveryReply,
   renderInbound,
@@ -80,6 +81,42 @@ function dispatchEvent(
     })
   );
 }
+
+test("recognizes a goal wake only from Dispatch on the recipient's own lane", () => {
+  const goalWake = {
+    goal_id: "goal-1",
+    issue: "DSP-1",
+    item_id: "item-1",
+    revision: 4,
+    wake_id: "wake-1",
+    reason: "ask_answered" as const,
+  };
+  const frame = JSON.parse(dispatchEvent("goal.wake", goalWake));
+  expect(renderInbound(JSON.stringify(frame), reader).goalDelivery).toBeUndefined();
+  const target = { ...frame, topic: `notifications.agent.${reader}` };
+  expect(renderInbound(JSON.stringify(target), reader).goalDelivery).toEqual({
+    type: "goal.wake",
+    ...goalWake,
+  });
+  const role = { ...target, topic: "notifications.role.legion-dsp-dsp-1-architect" };
+  expect(renderInbound(JSON.stringify(role), reader, target.topic).goalDelivery).toEqual({
+    type: "goal.wake",
+    ...goalWake,
+  });
+  expect(
+    renderInbound(JSON.stringify(target), reader, "notifications.agent.another").goalDelivery
+  ).toBeUndefined();
+  const identity = goalWakeIdentity(renderInbound(JSON.stringify(target), reader), reader);
+  const replay = { ...target, event_id: "new-transport-id", dedupe_key: "new-transport-key" };
+  expect(identity).toBeDefined();
+  expect(goalWakeIdentity(renderInbound(JSON.stringify(replay), reader), reader)).toEqual(identity);
+  expect(
+    renderInbound(JSON.stringify({ ...target, source: "agent" }), reader).goalDelivery
+  ).toBeUndefined();
+  const malformed = JSON.parse(dispatchEvent("goal.wake", { ...goalWake, revision: "four" }));
+  malformed.topic = target.topic;
+  expect(renderInbound(JSON.stringify(malformed), reader).goalDelivery).toBeUndefined();
+});
 
 const issue = { title: "Native Dispatch", status: "in_progress", route: "role:legion-controller" };
 const apiQuestion = "The service needs a public API. Which approach should we use?";

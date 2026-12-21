@@ -212,6 +212,7 @@ export interface ModSession extends ModStopSession {
     readonly text: string
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
+    readonly wakeId?: string
     readonly dispatchMessageId?: string
   }): Promise<void>
   /**
@@ -480,10 +481,16 @@ export function modSession(options: ModSessionOptions): ModSession {
     message: ModUnreadMessage,
     content: readonly ModContentBlock[],
     eventId: string | undefined,
+    goalWake?: true,
   ): Promise<ModCallResults["session.message"]> =>
     await link.request(
       "session.message",
-      { content, message, ...(eventId === undefined ? {} : { eventId }) },
+      {
+        content,
+        message,
+        ...(eventId === undefined ? {} : { eventId }),
+        ...(goalWake === undefined ? {} : { goalWake }),
+      },
       { timeoutMs: showMs },
     )
 
@@ -546,11 +553,12 @@ export function modSession(options: ModSessionOptions): ModSession {
         rememberBounded(claimedUnreadPrompts, event.uuid, CLAIMED_ROWS_MAX)
       }
     },
-    async show({ text, content, eventId, dispatchMessageId }) {
+    async show({ text, content, eventId, dispatchMessageId, wakeId }) {
       const answer = await written(
         { kind: "card", text, ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }) },
         content,
-        eventId,
+        wakeId ?? eventId,
+        wakeId === undefined ? undefined : true,
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },

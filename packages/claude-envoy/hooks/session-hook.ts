@@ -1,8 +1,5 @@
-// Claude Code and Codex hook commands, one bundle for all four; hooks.json names the mode as the
-// argument.
-// Each mode is a hook command of its own because Claude Code caps each hook's output at 10,000
-// characters, so a long open-asks summary or answers list sharing a command with the skill could
-// push it out.
+// Separate SessionStart commands keep one result from crowding out another at Claude Code's
+// 10,000-character limit.
 //
 // open-asks (every SessionStart: startup, resume, clear, compact, fork). Four jobs:
 // 1. Name Claude Code as the `dispatch` command's host and hand on the session's envoy.json:
@@ -111,18 +108,22 @@
 // so it must not pay for this bundle's zod and Dispatch client. `open-asks` records it too, from
 // the same `session_title` field, so a session starts under its name before its first prompt.
 
-import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
-import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
+import {
+  type ActiveDispatchConfig,
+  dispatchUrl as configuredDispatchUrl,
+  dispatchSettings,
+} from "@legion/envoy-client/dispatch-config"
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
 import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
-import { offWithError } from "@legion/envoy-client/envoy-config"
+import { offWithError, readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   hasFinalCommandOutcome,
@@ -149,6 +150,7 @@ import {
   staleAskThresholdSeconds,
   writeStaleAskLedger,
 } from "@legion/envoy-client/stale-asks"
+import { cachedGoalContext } from "@legion/pi-shared/goal-context"
 import {
   exportJjSessionAttribution,
   paneAttributionOptions,
@@ -156,7 +158,9 @@ import {
 } from "@legion/pi-shared/jj-attribution"
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
+import { readClaudeGoal } from "../src/claude-goal"
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
+import { launchedArchitectIssue } from "../src/legion-pane"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
@@ -166,6 +170,8 @@ import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   awaitReader,
   DEVICE_LOGIN_READ,
+  GOAL_READER_LOCK,
+  GOAL_READER_OUTCOME,
   leavesReadToReader,
   type OpenAsksRead,
   openAsksFromReader,
@@ -177,6 +183,7 @@ import {
   takeReaderLock,
 } from "./detached-reader"
 import { endOnceWritten, holdsDeviceLoginLock } from "./end-once-written"
+import { goalPromptMarker } from "./goal-prompt"
 import { parseHookArguments } from "./hook-arguments"
 import {
   JJ_BASE_CHAIN_TIMEOUT_MS,
@@ -204,6 +211,9 @@ const DispatchFirstInput = z.object({
 })
 // session_id first, as the schema always had it, so a ZodError lists its issues in the same order.
 const AnswersInput = z.object({ session_id: z.string().min(1), ...DispatchFirstInput.shape })
+const GoalInput = AnswersInput.extend({
+  hook_event_name: z.enum(["SessionStart", "UserPromptSubmit"]),
+})
 
 /** When the answers hook prints, in ms after its process started: the per-request deadline, with
  *  bun's start-up and Dispatch's resolution inside it, so the session waits no longer on it than a
@@ -461,6 +471,89 @@ async function dispatchFirst(raw: unknown): Promise<void> {
   )
 }
 
+const GOAL_HOOK_BUDGET_MS = 18_000
+
+async function readHookGoal(
+  session: string,
+  cwd: string | undefined,
+  issue: string | undefined,
+): Promise<string | undefined> {
+  const directory = claudeProjectDirectory(
+    { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
+    cwd ?? process.cwd(),
+  )
+  const file = sessionConfigFile(HOST, process.env)
+  const deadline = performance.timeOrigin + GOAL_HOOK_BUDGET_MS
+  const { dispatch } = await sessionDispatchSettings(file, process.env, {
+    cwd: directory,
+    commands: "kept",
+    session,
+  })
+  if (dispatch.enabled && !leavesReadToReader(dispatch)) {
+    return (await readClaudeGoal(dispatch, session, HOOKS_USER_AGENT, issue))?.text
+  }
+  // The reader, not a cancellable hook, may refresh the device login.
+  const url = dispatch.enabled
+    ? dispatch.url
+    : dispatch.error === null
+      ? undefined
+      : await sessionDispatchUrl(file, process.env, { cwd: directory })
+  if (url === undefined) return undefined
+  const waited = await awaitReader({
+    entry: Bun.main,
+    session,
+    cwd: directory,
+    host: HOST,
+    leaveTree: dispatch.enabled,
+    dispatchUrl: url,
+    since: performance.timeOrigin,
+    by: deadline - performance.timeOrigin,
+    what: "the Dispatch goal context read",
+    goalDeadline: deadline,
+  })
+  const failure = "reason" in waited ? waited.reason : (waited.outcome.reason ?? undefined)
+  if (failure === undefined && "outcome" in waited) return waited.outcome.text ?? undefined
+  if (failure === undefined) return undefined
+  const context = cachedGoalContext({
+    server: url,
+    sessionId: session,
+    ...(issue === undefined ? {} : { issue }),
+    failure,
+  })
+  if (context === undefined) warnOnStderr(failure)
+  return context?.text
+}
+
+async function addGoalContext(text: string): Promise<void> {
+  if (HOST !== "claude") return
+  try {
+    const parsed = GoalInput.safeParse(JSON.parse(text))
+    if (!parsed.success) return
+    const { session_id: session, cwd, hook_event_name: event } = parsed.data
+    const issue = await launchedArchitectIssue(process.env, session)
+    if (event === "UserPromptSubmit" && issue === undefined) return
+    const context = await readHookGoal(session, cwd, issue)
+    if (event === "SessionStart" && issue !== undefined) {
+      const marker = goalPromptMarker(session)
+      if (context === undefined) {
+        mkdirSync(dirname(marker), { recursive: true, mode: 0o700 })
+        writeFileSync(marker, "", { mode: 0o600 })
+      } else {
+        rmSync(marker, { force: true })
+      }
+    }
+    if (context !== undefined) {
+      process.stdout.write(
+        JSON.stringify({
+          hookSpecificOutput: { hookEventName: event, additionalContext: context },
+        }),
+      )
+    }
+  } catch (error) {
+    warnOnStderr(`Dispatch goal context was not added — ${messageFor(error)}`)
+  }
+}
+
 /** An `envoy:` line on stderr: what a hook says of a variable it refused. */
 function warnOnStderr(text: string): void {
   process.stderr.write(`envoy: ${text}\n`)
@@ -487,6 +580,7 @@ async function stopOpenAsks(text: string): Promise<void> {
     if (input.stop_hook_active === true) return
     const thresholdSeconds = staleAskThresholdSeconds(process.env)
     if (thresholdSeconds === 0) return
+    if (HOST === "claude" && (await launchedArchitectIssue(process.env, input.session_id))) return
     const stateDirectory = sessionDirectory(process.env, input.session_id)
     // A Legion pane whose `ready_for_update` answered waits for its pod to be replaced: what a
     // continued turn did would go with the pod, and the daemon would see no turn end.
@@ -791,7 +885,13 @@ async function readerOpenAsks(
  *  `answers-refresh.json` for the hooks waiting on it. A second reader for the session exits at
  *  once. Nothing reads its output. Every path ends through `endOnceWritten`, a failed write of the
  *  outcome included, since its trade may still hold the device-login lock. */
-async function answersRefresh(session: string, cwd: string): Promise<void> {
+async function refreshSessionContext(
+  session: string,
+  cwd: string,
+  goalDeadline?: number,
+): Promise<void> {
+  const goal = goalDeadline !== undefined
+  if (goal && HOST !== "claude") return
   // A SIGTERM while the trade holds the device-login lock is put off until the lock is let go,
   // which `endOnceWritten` then exits on: neither host is known to send one, but the login is
   // what a kill there would spend.
@@ -801,10 +901,45 @@ async function answersRefresh(session: string, cwd: string): Promise<void> {
   try {
     const directory = sessionDirectory(process.env, session)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
-    const lock = join(directory, READER_LOCK)
+    const lock = join(directory, goal ? GOAL_READER_LOCK : READER_LOCK)
     if (takeReaderLock(lock)) {
       try {
         const file = sessionConfigFile(HOST, process.env)
+        if (goalDeadline !== undefined) {
+          if (file.path === null) return
+          const config = await readEnvoyConfig(file.path, process.env, { cwd })
+          const dispatch = await dispatchSettings(process.env, config, { session })
+          const issue = await launchedArchitectIssue(process.env, session)
+          const started = performance.timeOrigin + performance.now()
+          const remaining = Math.floor(goalDeadline - started)
+          const reason =
+            remaining <= 0
+              ? "the Dispatch goal context read reached its deadline"
+              : dispatch.enabled
+                ? undefined
+                : (dispatch.error ?? undefined)
+          const context =
+            remaining > 0 && dispatch.enabled
+              ? await readClaudeGoal(
+                  dispatch,
+                  session,
+                  HOOKS_USER_AGENT,
+                  issue,
+                  AbortSignal.timeout(remaining),
+                )
+              : undefined
+          const outcome: ReaderOutcome = {
+            finished_at: Date.now(),
+            goal_started_at: started,
+            dispatch_url: dispatch.enabled
+              ? dispatch.url
+              : ((await configuredDispatchUrl(process.env, config)) ?? null),
+            text: context?.text ?? null,
+            reason,
+          }
+          writeAtomically(join(directory, GOAL_READER_OUTCOME), JSON.stringify(outcome))
+          return
+        }
         // The URL this reader targets, resolved as the hook resolves the one it compares with and
         // before any command runs: when envoy.json moved on since the hook started this reader,
         // no hook carries what it read, and when the token command fails, the hook for the same
@@ -839,27 +974,31 @@ async function answersRefresh(session: string, cwd: string): Promise<void> {
       }
     }
   } catch (error) {
-    process.stderr.write(`envoy: answers-refresh: ${messageFor(error)}\n`)
+    process.stderr.write(`envoy: ${mode}: ${messageFor(error)}\n`)
   } finally {
     await endOnceWritten()
   }
 }
 
-if (mode === "answers-refresh") {
-  const [session, cwd] = modeArguments
+if (mode === "answers-refresh" || mode === "goal-refresh") {
+  const [session, cwd, limit] = modeArguments
   if (session === undefined || cwd === undefined) {
-    throw new Error("session-hook: answers-refresh takes a session id and a directory")
+    throw new Error(`session-hook: ${mode} takes a session id and a directory`)
   }
-  await answersRefresh(session, cwd)
+  const deadline = mode === "goal-refresh" ? Number(limit) : undefined
+  if (deadline !== undefined && !Number.isFinite(deadline))
+    throw new Error("session-hook: goal-refresh requires an absolute deadline")
+  await refreshSessionContext(session, cwd, deadline)
 } else {
   if (
     mode !== "open-asks" &&
     mode !== "dispatch-first" &&
     mode !== "answers" &&
+    mode !== "goal-context" &&
     mode !== "stop-open-asks"
   ) {
     throw new Error(
-      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
+      `session-hook: unknown mode ${JSON.stringify(mode)}; expected open-asks, dispatch-first, answers, goal-context or stop-open-asks`,
     )
   }
   const text = await Bun.stdin.text()
@@ -868,6 +1007,7 @@ if (mode === "answers-refresh") {
     await dispatchFirst(JSON.parse(text))
   } else {
     if (mode === "stop-open-asks") await stopOpenAsks(text)
+    else if (mode === "goal-context") await addGoalContext(text)
     else await openAsks(JSON.parse(text))
     // A broker trade of another identity may still be pending once their output is out, and the
     // exit cuts it: only a device-login trade must not be cut, and the reader makes those.

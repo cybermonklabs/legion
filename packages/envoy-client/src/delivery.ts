@@ -443,6 +443,8 @@ export type RenderInboundResult = {
   readonly skip: boolean;
   readonly content: string;
   readonly envelope?: InboundEnvelope;
+  /** Goal events on this recipient's lane that passed their own payload schema. */
+  readonly goalDelivery?: GoalDelivery;
   /** Actor of a Dispatch event that passed the wire schema. */
   readonly dispatchActor?: DispatchEvent["actor"];
   readonly delivery?: DispatchDelivery;
@@ -462,6 +464,17 @@ export type RenderInboundResult = {
    *  out. A host logs it once, with the message's id, for a frame it shows. */
   readonly payloadShownAsText?: string;
 };
+
+/** Envoy can publish the same Dispatch wake more than once, with new envelope IDs. Keep its
+ *  logical identity in the host's delivery ledger; do not change the envelope shown on the card. */
+export function goalWakeIdentity(
+  rendered: RenderInboundResult | undefined,
+  recipient: string
+): DedupeIdentity | undefined {
+  const goal = rendered?.goalDelivery;
+  if (goal?.type !== "goal.wake") return undefined;
+  return { source: "dispatch", event_id: `goal.wake:${JSON.stringify([recipient, goal.wake_id])}` };
+}
 
 /** The pictures the text a Dispatch event brings embeds: a message's or comment's body, an opened
  *  or reworded ask's question, an answer's typed text, a resolution's reason. */
@@ -657,6 +670,66 @@ export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
   };
 }
 
+export const DispatchGoalHolderSchema = z.object({
+  kind: z.enum(["session", "architect_role"]),
+  session_id: z.string().nullish(),
+});
+
+export const DispatchGoalObjectiveSchema = z.object({
+  title: z.string(),
+  spec: z.object({ link: z.string(), version: z.int().nullish() }),
+  plan_link: z.string(),
+});
+
+const goalFields = { goal_id: z.string().min(1), issue: z.string().min(1) };
+const goalStarted = z.object({
+  ...goalFields,
+  holder: DispatchGoalHolderSchema,
+  objective: DispatchGoalObjectiveSchema,
+  at: z.string(),
+});
+const goalMoved = z.object({
+  ...goalFields,
+  from: DispatchGoalHolderSchema,
+  to: DispatchGoalHolderSchema,
+  at: z.string(),
+});
+const goalEnded = z.object({
+  ...goalFields,
+  end_reason: z.string(),
+  open_item_ids: z.array(z.string()).nullish(),
+  at: z.string(),
+});
+const goalStopped = z.object({
+  ...goalFields,
+  stopped_by: z.unknown(),
+  open_item_ids: z.array(z.string()).nullish(),
+  at: z.string(),
+});
+const goalWake = z.object({
+  ...goalFields,
+  item_id: z.string().min(1),
+  revision: z.int().positive(),
+  wake_id: z.string().min(1),
+  reason: z.enum([
+    "ask_answered",
+    "ask_resolved",
+    "issue_done",
+    "pr_merged",
+    "pr_closed",
+    "check_due",
+    "check_repeat",
+  ]),
+});
+const GoalDeliverySchema = z.discriminatedUnion("type", [
+  goalStarted.extend({ type: z.literal("goal.started") }),
+  goalMoved.extend({ type: z.literal("goal.moved") }),
+  goalEnded.extend({ type: z.literal("goal.ended") }),
+  goalStopped.extend({ type: z.literal("goal.stopped") }),
+  goalWake.extend({ type: z.literal("goal.wake") }),
+]);
+export type GoalDelivery = z.infer<typeof GoalDeliverySchema>;
+
 // Dispatch event payloads follow the wire contract: issue.* carries the Issue,
 // ask.opened/anchor_refreshed/handed_back/asked_of/answered/resolved the Ask, ask.edited the
 // edited Ask plus its prior fields and editor, message.created the Message,
@@ -698,6 +771,11 @@ const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   "message.edited": MessagePayloadSchema,
   "message.deleted": MessagePayloadSchema,
   "child.status": ChildStatusPayloadSchema,
+  "goal.started": goalStarted,
+  "goal.moved": goalMoved,
+  "goal.ended": goalEnded,
+  "goal.stopped": goalStopped,
+  "goal.wake": goalWake,
 };
 function topicDocument(
   topic: string | undefined
@@ -1477,6 +1555,7 @@ export function renderInbound(
   }
   let dispatchEvent: DispatchCardEvent | undefined;
   let dispatchActor: DispatchEvent["actor"] | undefined;
+  let goalDelivery: GoalDelivery | undefined;
   let dispatchIssue: string | undefined;
   let dispatchReply: ReplyHint | undefined;
   let delivery: DispatchDelivery | undefined;
@@ -1533,6 +1612,19 @@ export function renderInbound(
           frame.event.actor.id === sessionID
         ) {
           return { skip: true, content: "", envelope };
+        }
+        // A role forward changes the stored subject, not the envelope's original role topic.
+        if (
+          frame.event.type.startsWith("goal.") &&
+          topic !== undefined &&
+          topicForms(topic).includes(legacyAgentSubject(sessionID)) &&
+          isObject(frame.event.payload)
+        ) {
+          const goal = GoalDeliverySchema.safeParse({
+            ...frame.event.payload,
+            type: frame.event.type,
+          });
+          if (goal.success && goal.data.issue === frame.event.issue_key) goalDelivery = goal.data;
         }
         // A meta-notice about Envoy plumbing, not a domain event: a short plain
         // sentence is higher signal here than the generic TOON envelope below.
@@ -1900,6 +1992,7 @@ export function renderInbound(
     content: trailer === "" ? card : `${card}\n\n${trailer}`,
     envelope,
     ...(dispatchActor === undefined ? {} : { dispatchActor }),
+    ...(goalDelivery === undefined ? {} : { goalDelivery }),
     ...(delivery === undefined ? {} : { delivery }),
     ...(rejectedDelivery === undefined ? {} : { rejectedDelivery }),
     ...(malformedDelivery ? { malformedDelivery: true as const } : {}),

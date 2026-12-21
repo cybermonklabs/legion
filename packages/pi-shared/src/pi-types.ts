@@ -34,6 +34,21 @@ export interface HostModel {
   readonly compat?: { readonly supportsDeveloperRole?: boolean; readonly [key: string]: unknown };
 }
 
+export type GoalModeRequest = { readonly mode: "goal" } & (
+  | { readonly action: "enter"; readonly objective: string }
+  | { readonly action: "resume" | "drop" }
+);
+
+export interface SessionGoalModes {
+  getState(): { readonly goal: { readonly status: "inactive" | "active" | "paused" } };
+  set(
+    request: GoalModeRequest
+  ): Promise<
+    | { readonly ok: true; readonly changed: boolean }
+    | { readonly ok: false; readonly code: string; readonly message: string }
+  >;
+}
+
 export interface SessionContext {
   readonly cwd: string;
   /**
@@ -97,6 +112,8 @@ export interface SessionContext {
    * predates it.
    */
   readonly mode?: "tui" | "rpc" | "json" | "print";
+  /** Native modes are present only on the interactive host that supports them. */
+  readonly sessionModes?: SessionGoalModes;
   /**
    * Oh My Pi 18.3 on: one side turn on the session's model over a snapshot of its conversation,
    * never added to the transcript. The host sends `promptText` as given. A context kept from
@@ -585,6 +602,10 @@ export interface PiEventContract {
   readonly session_branch: { readonly event: unknown; readonly result: undefined };
   readonly session_tree: { readonly event: unknown; readonly result: undefined };
   readonly session_shutdown: { readonly event: unknown; readonly result: undefined };
+  readonly goal_updated: {
+    readonly event: { readonly goal: { readonly id: string; readonly status: string } | null };
+    readonly result: undefined;
+  };
   readonly before_agent_start: {
     readonly event: BeforeAgentStartEvent;
     readonly result: BeforeAgentStartResult;

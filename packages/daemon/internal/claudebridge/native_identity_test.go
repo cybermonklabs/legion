@@ -6,6 +6,8 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -298,6 +300,55 @@ func TestNativeUnnamedResultEndsStartedInputNotTaken(t *testing.T) {
 	identityAnswer(t, answer, false)
 	if b.turn != "" {
 		t.Fatal("an unattributed result after the input started must end its turn")
+	}
+}
+
+func TestAResentDispatchWakeWaitsForItsNativeTake(t *testing.T) {
+	b := identityBridge()
+	first, replay := make(chan InboxAnswer, 1), make(chan InboxAnswer, 1)
+	b.deliver(delivery{id: "first", wakeID: "same-wake", content: "goal wake", answer: first})
+	input := b.native.uuid
+	b.deliver(delivery{id: "replay", wakeID: "same-wake", content: "goal wake", answer: replay})
+	identityPending(t, first)
+	identityPending(t, replay)
+	if len(b.queue) != 0 || b.native.uuid != input {
+		t.Fatal("the resend was not joined to the input already in flight")
+	}
+	identityStart(b, input)
+	b.fromClaude([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["throw before take"]}`))
+	identityAnswer(t, first, false)
+	identityAnswer(t, replay, false)
+
+	retry := make(chan InboxAnswer, 1)
+	b.deliver(delivery{id: "retry", wakeID: "same-wake", content: "goal wake", answer: retry})
+	if b.native.uuid != input {
+		t.Fatal("the untaken wake did not keep its native input identity")
+	}
+	identityPending(t, retry)
+	identityEcho(b, input)
+	identityAnswer(t, retry, true)
+}
+
+func TestAnUnreadableGoalWakeTranscriptDoesNotAdmitAReplay(t *testing.T) {
+	b := identityBridge()
+	b.cfg.SessionID = sessionID
+	config := t.TempDir()
+	b.cfg.Env = []string{"CLAUDE_CONFIG_DIR=" + config}
+	if err := os.WriteFile(filepath.Join(config, "projects"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	answer := make(chan InboxAnswer, 1)
+	b.deliver(delivery{id: "resent", wakeID: "wake-1", content: "a goal wake", answer: answer})
+	select {
+	case reply := <-answer:
+		if reply.OK || !strings.Contains(reply.Error, "projects") {
+			t.Fatalf("unreadable transcript answered %+v", reply)
+		}
+	default:
+		t.Fatal("an unreadable transcript admitted a wake without proving it was new")
+	}
+	if b.turn != "" || len(b.toClaude.pending) != 0 {
+		t.Fatal("the bridge wrote a wake whose earlier take it could not read")
 	}
 }
 

@@ -2179,6 +2179,11 @@ export class DispatchClient {
     return this.#credential.secret();
   }
 
+  /** The server to which a session's persisted Dispatch data belongs. */
+  get goalCacheScope(): string {
+    return this.#baseUrl;
+  }
+
   /**
    * Creates an issue. `created` is whether this call made one (Dispatch's 201); false (its 200)
    * means Dispatch already holds the issue `external` names and answered with that issue.

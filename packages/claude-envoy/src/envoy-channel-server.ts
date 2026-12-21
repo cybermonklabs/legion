@@ -27,6 +27,7 @@ import {
   type DeliveryClaim,
   type DeliveryReplyArgs,
   type DispatchDelivery,
+  goalWakeIdentity,
   inboundTimestamp,
   postDeliveryReply,
   type RenderInboundResult,
@@ -41,10 +42,11 @@ import {
   failureNoticeFields,
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
-import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
+import { activeDispatchSettings, dispatchSettings } from "@legion/envoy-client/dispatch-config"
 import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
+import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import {
   heartbeatRetryDelayMs,
   REGISTRATION_SETTLE_MS,
@@ -105,6 +107,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { type GoalContext, goalDelivery } from "@legion/pi-shared/goal-context"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -139,6 +142,7 @@ import {
   createChannelTopics,
   deliveryIdentity,
 } from "./channel-topics"
+import { readClaudeGoal } from "./claude-goal"
 import {
   claudeProjectDirectory,
   claudeSessionId,
@@ -158,7 +162,6 @@ import { channelConnectionName, installedPluginVersion } from "./installed-build
 import {
   endPane,
   type LegionClaim,
-  legionPane,
   logLegion,
   paneDaemonClient,
   startLegionClaim,
@@ -171,6 +174,7 @@ import {
   INBOX_VARIABLE,
   trackPaneCards,
 } from "./legion-inbox"
+import { launchedArchitectIssue, legionPane } from "./legion-pane"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_TOOL_NAME,
@@ -301,6 +305,7 @@ export interface ChannelNotification {
   readonly content: string
   /** The envelope this line is, where it is one: the id the Legion bridge answers it by. */
   readonly eventId?: string
+  readonly wakeId?: string
   /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
   readonly messageId?: string
   /**
@@ -327,7 +332,7 @@ export interface ChannelNotification {
  */
 export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
   return {
-    notification: async ({ content, blocks, eventId, dispatchMessageId }) => {
+    notification: async ({ content, blocks, eventId, dispatchMessageId, wakeId }) => {
       await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
         text: content,
@@ -335,6 +340,7 @@ export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotif
         // so the copy Envoy sends after an unanswered frame is written once (`./mod-session`).
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(wakeId === undefined ? {} : { wakeId }),
       })
       return "taken"
     },
@@ -387,6 +393,7 @@ interface UserTurnRouting {
 
 interface ChannelDeliveryLifetime {
   readonly isOpen: () => boolean
+  readonly signal?: AbortSignal
   readonly started: () => void
   /** Work to settle if the relay closes before `started`. It does not wait for a host write. */
   readonly replyOnClose: (reply: ReplyOnClose) => void
@@ -421,6 +428,7 @@ export interface ChannelDelivery {
 interface ChannelDeliveryFrame {
   readonly subject: string
   readonly raw: string
+  readonly rendered?: RenderInboundResult
   readonly late?: boolean
   readonly frame?: ConsumerFrame
   readonly deliveryKey?: string | undefined
@@ -553,6 +561,14 @@ export interface ChannelSessionOptions {
   ) => UserTurnRouter
   /** Reports a relayed card before its write can start a turn. Local notices are not news. */
   readonly deliveryWritten?: (deliveryKey: string | undefined) => void
+  readonly architectIssue?: ((recipient: string) => string | undefined) | undefined
+  readonly readGoalContext?:
+    | ((
+        recipient: string,
+        issue: string | undefined,
+        signal: AbortSignal | undefined,
+      ) => Promise<GoalContext | undefined>)
+    | undefined
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -837,6 +853,14 @@ export function createChannelDelivery(input: {
   readonly taken?: (take: TakenMessage) => void
   /** The Dispatch client a card's cut body is read whole through (`ChannelSessionOptions`). */
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
+  readonly architectIssue?: ((recipient: string) => string | undefined) | undefined
+  readonly readGoalContext?:
+    | ((
+        recipient: string,
+        issue: string | undefined,
+        signal: AbortSignal | undefined,
+      ) => Promise<GoalContext | undefined>)
+    | undefined
   /** Count potential person turns before asking Dispatch, only for a stop-capable bridge. */
   readonly bridgeQueue?: boolean
   /** The unread person's rows owned by the mod, including those written by a prior server. */
@@ -926,11 +950,16 @@ export function createChannelDelivery(input: {
    *  has one, which is what the Legion bridge answers the line by, the Dispatch message a
    *  person's Send that arrives as this card is (`deliveredDispatchMessage`), and the take a
    *  message card records once the session took it (`take`). */
-  const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => {
+  const notification = (
+    rendered: RenderInboundResult,
+    content: string,
+    wakeId: string | undefined,
+  ): ChannelNotification => {
     const delivered = deliveredDispatchMessage(rendered)
     return {
       content,
       ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
+      ...(wakeId === undefined ? {} : { wakeId }),
       ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
       ...(rendered.delivery?.resource === "message"
         ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
@@ -1102,9 +1131,9 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
+    enqueue({ subject, raw, rendered: preparedRender, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
-      const rendered = renderInbound(raw, recipient, subject)
+      const rendered = preparedRender ?? renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
       if (rendered.rejectedDelivery !== undefined) {
         const rejected = rendered.rejectedDelivery
@@ -1279,6 +1308,39 @@ export function createChannelDelivery(input: {
         checkRecipient()
         const shown =
           write === undefined ? await readWhole(rendered, raw, subject, recipient) : rendered
+        const goal = goalDelivery(shown)
+        const wakeId =
+          input.readGoalContext === undefined
+            ? undefined
+            : goalWakeIdentity(shown, recipient)?.event_id
+        let content = shown.content
+        if (goal !== undefined) {
+          const issue = input.architectIssue?.(recipient)
+          // An architect acts on a Dispatch wake, not on a goal lifecycle announcement.
+          if (issue !== undefined && (goal.type === "goal.ended" || goal.type === "goal.stopped"))
+            return "passed over"
+          if (goal.type === "goal.wake" && input.readGoalContext !== undefined) {
+            checkRecipient()
+            const signal = lifetime.signal
+            const closed = Promise.withResolvers<never>()
+            const abort = () => closed.reject(new ClosedRelayError())
+            signal?.addEventListener("abort", abort, { once: true })
+            try {
+              const context = await Promise.race([
+                input.readGoalContext(recipient, issue, signal),
+                closed.promise,
+              ])
+              if (context !== undefined) content += `\n\n${context.text}`
+            } catch (error) {
+              checkRecipient()
+              input.stderr(
+                `envoy-channel: Dispatch goal context could not be read — ${messageFor(error)}\n`,
+              )
+            } finally {
+              signal?.removeEventListener("abort", abort)
+            }
+          }
+        }
         // A failed write leaves the frame for replay under the same Envoy event id, which the
         // mod uses to write it only once (`../hooks/mod-writer.ts`, `writeOnce`).
         const outcome =
@@ -1286,7 +1348,7 @@ export function createChannelDelivery(input: {
             ? await guardWrite(async () => {
                 startHandoff()
                 input.deliveryWritten?.(deliveryKey)
-                const card = notification(shown, shown.content)
+                const card = notification(shown, content, wakeId)
                 return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card)
                   : input.notifier.notification(card)
@@ -1583,6 +1645,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     routing: () => routing,
     deliveryWritten: options.deliveryWritten,
     dispatch: options.dispatch,
+    architectIssue: options.architectIssue,
+    readGoalContext: options.readGoalContext,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
     ...(terminalMod === undefined
       ? {}
@@ -1805,6 +1869,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     readonly delivery: ConsumerDelivery
     readonly handoffs: Set<RelayHandoff>
     readonly state: ReplayStateWriter
+    readonly lifetime: AbortController
     subscription: ChannelTopicSubscription | undefined
     stopped: { readonly error: unknown } | undefined
   }
@@ -1876,7 +1941,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       frame.nak(closedRelayRefusal())
       return
     }
-    const identityOf = deliveryIdentity(frame.data)
+    const identityOfEnvelope = deliveryIdentity(frame.data)
+    const rendered =
+      options.readGoalContext !== undefined && identityOfEnvelope?.source === "dispatch"
+        ? renderInbound(frame.data, owner.sessionID, frame.subject)
+        : undefined
+    const wake = goalWakeIdentity(rendered, owner.sessionID)
+    const identityOf = wake ?? identityOfEnvelope
+    if (wake !== undefined && ledger.delivered(wake)) {
+      frame.done()
+      owner.delivery.persist()
+      return
+    }
     const claim = dedupe.claim(identityOf)
     // A copy of a frame shown or being shown (another subject, a core frame of an unstored topic).
     if (claim === undefined) {
@@ -1891,12 +1967,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         {
           subject: frame.subject,
           raw: frame.data,
+          ...(rendered === undefined ? {} : { rendered }),
           late: frame.late,
           frame,
-          deliveryKey: identityOf?.dedupe_key,
+          deliveryKey: identityOfEnvelope?.dedupe_key,
         },
         {
           isOpen: () => relayOpen(owner),
+          signal: owner.lifetime.signal,
           started: () => {
             handoff.handed = true
             handoff.replyOnClose = undefined
@@ -1981,6 +2059,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       delivery: consumer,
       handoffs: new Set(),
       state,
+      lifetime: new AbortController(),
       subscription: undefined,
       stopped: undefined,
     }
@@ -2091,6 +2170,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     // them, go back for why the relay closed.
     const refusal = closedRelayRefusal()
     relay = undefined
+    owner.lifetime.abort(new ClosedRelayError())
     owner.subscription?.unsubscribe()
     owner.subscription = undefined
     const settling: Promise<void>[] = []
@@ -3611,6 +3691,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const claudeRuntimeId = claudeSessionId({
     CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
   })
+  const launchIssue = await launchedArchitectIssue(process.env, claudeRuntimeId, pane)
   const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox, claudeRuntimeId)
 
   const server = new Server(MCP_SERVER_INFO, {
@@ -3980,6 +4061,27 @@ export async function runEnvoyChannelServer(): Promise<void> {
         heartbeatMs: envoy.heartbeatMs,
         configFile,
         dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
+        architectIssue: (recipient) => {
+          const capability = claim?.capability()
+          if (capability !== undefined && recipient === identity.id) {
+            return capability.role === "architect" ? capability.issue : undefined
+          }
+          return recipient === claudeRuntimeId || configuredValue(overrideSessionId) === undefined
+            ? launchIssue
+            : undefined
+        },
+        readGoalContext: async (recipient, issue, signal) => {
+          signal?.throwIfAborted()
+          if (configFile.path === null) return undefined
+          const config = await readEnvoyConfig(configFile.path, process.env, {
+            cwd: identity.directory,
+          })
+          signal?.throwIfAborted()
+          const dispatch = await dispatchSettings(process.env, config, { session: recipient })
+          signal?.throwIfAborted()
+          if (!dispatch.enabled) return undefined
+          return readClaudeGoal(dispatch, recipient, CLAUDE_ENVOY_USER_AGENT, issue, signal)
+        },
         stateDirectory,
         clientInstanceID,
         title,

@@ -24,6 +24,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - Every message into a terminal session goes through the mod's `session.message`.
 
+- Goal wake detection uses the verified Dispatch event and its recipient's relay subject. The
+  channel appends goal context before it chooses the terminal mod or bridge.
+
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
 

@@ -1278,6 +1278,59 @@ func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
 	}
 }
 
+func TestADispatchWakeRunsOnceAcrossResendAndResume(t *testing.T) {
+	config := t.TempDir()
+	environment := []string{"CLAUDE_CONFIG_DIR=" + config}
+	first := newRigWithEnv(t, environment, "-p", "--resume", sessionID)
+	const wake = `goal.wake:["recipient","wake-1"]`
+	const words = "say the goal wait ended"
+	send := func(c *inboxClient, id, key, text string) {
+		c.writeLine(map[string]string{"id": id, "wake_id": key, "content": text})
+		c.deliveryAnswer(id, "", "")
+	}
+	send(first.dialInbox(), "original", wake, words)
+	first.expect("agent_start", nil)
+	first.expect("agent_end", nil)
+	send(first.dialInbox(), "a-different-envelope", wake, words)
+	const next = "say a different wake still runs"
+	send(first.dialInbox(), "next", "wake-2", next)
+	first.sawInput(next)
+
+	var accepted string
+	for _, line := range strings.Split(first.recorded(), "\n") {
+		data, ok := strings.CutPrefix(line, "in ")
+		if !ok || !strings.Contains(data, words) {
+			continue
+		}
+		var input fakeClaudeInput
+		if err := json.Unmarshal([]byte(data), &input); err != nil {
+			t.Fatal(err)
+		}
+		if accepted != "" {
+			t.Fatalf("the same wake entered the running host twice: %s and %s", accepted, input.UUID)
+		}
+		accepted = input.UUID
+	}
+	if accepted == "" {
+		t.Fatal("no native input for the control wake")
+	}
+	project := filepath.Join(config, "projects", "-goal-fixture")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	row := fmt.Sprintf("{\"type\":\"user\",\"uuid\":%q,\"sessionId\":%q,\"message\":{\"role\":\"user\",\"content\":%q}}\n", accepted, sessionID, words)
+	if err := os.WriteFile(filepath.Join(project, sessionID+".jsonl"), []byte(row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resumed := newRigWithEnv(t, environment, "-p", "--resume", sessionID)
+	send(resumed.dialInbox(), "replayed-after-restart", wake, words)
+	send(resumed.dialInbox(), "control-after-restart", "wake-3", next)
+	resumed.sawInput(next)
+	if strings.Contains(resumed.recorded(), words) {
+		t.Fatal("the resumed host received an input its transcript already holds")
+	}
+}
+
 // The inbox answers a delivery once Claude Code has taken it, re-emitting it as the user message it
 // reads (--replay-user-messages), not once the bridge has queued or written it: a Claude Code that
 // has read the delivery and not yet taken it holds the answer back.

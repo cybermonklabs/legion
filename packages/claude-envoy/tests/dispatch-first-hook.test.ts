@@ -150,7 +150,16 @@ test("a mode hooks.json does not name fails the hook naming the modes", async ()
 
     expect(result.exitCode).not.toBe(0)
     expect(result.stdout).toBe("")
-    expect(result.stderr).toContain("open-asks, dispatch-first or answers")
+    expect(result.stderr).toContain("unknown mode")
+    for (const mode of [
+      "open-asks",
+      "dispatch-first",
+      "answers",
+      "goal-context",
+      "stop-open-asks",
+    ]) {
+      expect(result.stderr).toContain(mode)
+    }
   } finally {
     await rm(home, { recursive: true, force: true })
   }

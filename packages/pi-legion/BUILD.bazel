@@ -70,17 +70,11 @@ _SUITE_GO = [
     "//packages/envoy:pi_legion_go_srcs",
 ]
 
-# Job test-x86_64: the package's test script, two `bun run`s. `test:main` runs in the lanes below,
-# each a copy that holds only its own test files: bun_test_plugin, the files that run no Go;
-# bun_test, the files that build or run Go (the rig and the Dispatch server); bun_test_replay, the
-# replay files; bun_test_controller_p0; and bun_test_external, the file that needs the runner's
-# Docker. `test:score` is bun_test_score. Each lane's `before` holds the script to those two
-# `bun run`s, so a command the script gains fails here rather than running in no target; then it
-# commits its copy (below). `test:main`'s skills' guard runs in bun_test_skills_guard, a plain
-# `bun test` of that one file with no --parallel worker.
+# Each lane's copy holds only its own tests. The skills' guard and the architect's ten-minute
+# idle observation run in their own commands rather than holding test:main's workers.
 _LANES_BEFORE = same_test_script(
     "packages/pi-legion",
-    "bun run test:main && bun run test:score",
+    "bun run test:main && bun run test:score && bun run test:goals",
 ) + "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
 # The test file of `test:main` that reads what no sandbox reaches: rig.sh judge-omp's judges start
@@ -93,6 +87,8 @@ _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 # The skills' guard (`bun test src/skills-guard.test.ts`). bun_test_skills_guard runs it, and no
 # other lane's copy holds it.
 _GUARD_TESTS = ["src/skills-guard.test.ts"]
+
+_GOAL_TESTS = ["extensions/legion-goal-omp.test.ts"]
 
 # The replay tests, which read the builds of the commits production Dispatch served
 # (:served_parsers). bun_test_replay runs them.
@@ -118,7 +114,7 @@ _GO_TESTS = glob(
 # bun_test_plugin runs them.
 _PLUGIN_TESTS = glob(
     ["**/*.test.ts"],
-    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS + _GUARD_TESTS,
+    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS + _GUARD_TESTS + _GOAL_TESTS,
 )
 
 # What every lane reads beside its test files: the plugin's pack and its sources, with every
@@ -356,6 +352,20 @@ bun_test(
         "cpu:4",
         "x86_64",
     ],
+    tools = _PLUGIN_TOOLS,
+)
+
+bun_test(
+    name = "bun_test_goals",
+    timeout = "eternal",
+    srcs = _GOAL_TESTS,
+    before = _LANES_BEFORE + "\n",
+    data = _PLUGIN_DATA,
+    deadline = 1500,
+    git_index = True,
+    script = "test:goals",
+    services = ["nats"],
+    tags = ["x86_64"],
     tools = _PLUGIN_TOOLS,
 )
 

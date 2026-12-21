@@ -37,6 +37,10 @@
 // deliveries until ready.
 //
 // The inbox serves newline-delimited JSON. A delivery line has no kind.
+// A Dispatch goal wake also carries `wake_id`. Each resend keeps that key, even if its reply
+// `id` changes. The bridge replies with success when Claude Code takes the one native input.
+// On resume, a matching user input in the transcript is also evidence that Claude took it.
+//
 // LEGION_CLAUDE_INBOX_STOP advertises Stop only when it names the same socket as
 // LEGION_CLAUDE_INBOX. Use a separate connection for a watch or a stop.
 //

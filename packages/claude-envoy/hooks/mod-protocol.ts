@@ -703,6 +703,7 @@ export interface ModCallArguments {
      * writes for itself.
      */
     readonly eventId?: string
+    readonly goalWake?: true
     readonly content: readonly ModContentBlock[]
     /** What the message is, which decides whether an idle session reads it as the person's own
      *  words (`asUser`) and how the prompt at a row no request read quotes it. */

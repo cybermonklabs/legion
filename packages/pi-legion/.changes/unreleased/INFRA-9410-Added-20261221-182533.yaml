@@ -1,0 +1,5 @@
+kind: Added
+body: An architect's Oh My Pi session reads its Dispatch goal and open work after startup, compaction and a goal wake. It does not start Oh My Pi's goal mode.
+time: 2026-12-21T18:25:33Z
+custom:
+    Issue: INFRA-9410

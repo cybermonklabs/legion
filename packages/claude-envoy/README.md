@@ -76,13 +76,17 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   tests/stop-open-asks-hook.test.ts end a hook while it waits, as each host ends one, and find the
   login whole: SIGKILL to its process group for Codex, from its source
   (`codex-rs/hooks/src/engine/command_runner.rs`, `ProcessTreeGuard`), and SIGTERM to every process
-  whose parent chain leads to it for Claude Code, as its runs of 2.1.332, 2.1.336, 2.1.339,
-  2.1.347, 2.1.351 and 2.1.352 did at a hook's timeout. On every `UserPromptSubmit`,
-  `dist/session-title-hook.js` records the name a person
-  gave the session (below, "Session title"); its `timeout` is 5 s, and it is a bundle of its own
-  because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
-  `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
-  and continues the turn once when any is due (below, "Turn-end stale-ask check").
+  whose parent chain leads to it for Claude Code. `dist/session-title-hook.js` records the
+  name a person gave the session on `UserPromptSubmit`. It starts the goal hook only if an
+  architect's `SessionStart` found no goal; the bridge's `/rename` seed does not spend that read.
+  At turn end, `dist/session-hook.js stop-open-asks` can continue the turn once when an ask is
+  due (below, "Turn-end stale-ask check").
+- `dist/session-hook.js goal-context` has its own Claude Code `SessionStart` budget. It adds the
+  Dispatch goal and its current items on startup, resume, clear, compaction and fork. An architect's
+  daemon launch supplies the issue before its claim registers; other sessions read their goals and
+  the goals whose items they hold. A failed read can show the session's last snapshot marked stale.
+  A verified Dispatch wake carries the same context on its existing card. A terminal wake queues a
+  prompt even if a turn is already running; a Legion pane passes the wake's identity to its bridge.
 - The answers hook leaves a message with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.
@@ -352,11 +356,11 @@ leave open each due ask (`@legion/envoy-client/stale-asks`).
   written atomically before the block is printed, so an ask left open is not named again until
   another full span has passed.
 - **When the hook stays quiet:** it exits 0 with empty stdout and skips Dispatch resolution, `!`
-  token commands, and HTTP whenever `stop_hook_active` is `true` (so a continued turn never loops),
-  whenever `ENVOY_STALE_ASK_HOURS` is `0`, and whenever the session's state directory holds the
-  `update-answered` marker that a Claude Code Legion pane writes after its `legion` tool's
-  `ready_for_update` answers (`src/update-answered-marker.ts`, cleared at the next
-  `UserPromptSubmit` before the claim gate). Dispatch outages and read timeouts (`3 s`) print one
+  token commands and HTTP when `stop_hook_active` is `true`, when `ENVOY_STALE_ASK_HOURS` is `0`,
+  or when the session has the `update-answered` marker a Claude Code Legion pane writes after
+  `ready_for_update` (`src/update-answered-marker.ts`, cleared by the next `UserPromptSubmit`).
+  Claude Code also skips the check for a daemon-launched Legion architect, so a stale ask cannot
+  extend the turn without a wake. Dispatch outages and read timeouts (`3 s`) print one
   `envoy:` line to stderr and exit 0 with empty stdout; a pending secrets-broker credential trade
   with no device-login lock held is cut once output drains (`endOnceWritten`), so the hook never
   stalls past its 20 s timeout.
@@ -1278,6 +1282,13 @@ The reference cases (`real references: …`) need a NATS server: the one at `LEG
 The startup, resume, compaction and subagent cases need neither.
 The Legion bridge case also needs `LEGION_TEST_LEGION` to name a `legion` built from this checkout: the one installed in the machine's image is not this checkout's.
 Without the variable only that case skips; a value that resolves to no executable fails the file.
+
+`test:alone` includes `tests/goal-context-claude.test.ts`. It inspects actual provider requests
+from the pinned Claude after startup, compaction, resume, a new session and Envoy wakes, with
+Dispatch and the listener stood in locally. Run the separate ten-minute bridge lane with
+`bazel test --config=ci //packages/claude-envoy:bun_test_box_turns`. To run it from this directory
+with Bun, set `LEGION_TEST_CLAUDE` to the pin and `LEGION_TEST_LEGION` to a bridge built from
+this checkout, then run `bun run test:box-turns`. Both binaries are required for that lane.
 
 `tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
 with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the

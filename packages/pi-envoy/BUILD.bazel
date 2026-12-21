@@ -70,6 +70,7 @@ _ANSWERS_OMP = [
     "extensions/stale-asks-omp.test.ts",
     "extensions/ask-nudge-omp.test.ts",
     "extensions/dispatch-first-omp.test.ts",
+    "extensions/goal-context-omp.test.ts",
 ]
 
 _DELIVERY_OMP = [
@@ -77,6 +78,7 @@ _DELIVERY_OMP = [
     "extensions/session-surface-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
     "extensions/tmux-place-omp.test.ts",
+    "extensions/goal-delivery-omp.test.ts",
 ]
 
 # Job test-x86_64: the test script's first command (`bun run test:main`): every test file but the

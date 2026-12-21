@@ -93,9 +93,16 @@ type delivery struct {
 	id      string
 	uuid    string
 	message string // Dispatch message id; empty for agent and phase deliveries
+	wakeID  string
 	content string
 	blocks  []json.RawMessage
 	answer  chan<- InboxAnswer
+	replays []wakeReply
+}
+
+type wakeReply struct {
+	id     string
+	answer chan<- InboxAnswer
 }
 
 // nativeStep tracks the input a step wrote. deferred holds the first result of another turn read
@@ -135,6 +142,9 @@ type bridge struct {
 	// or the resumed session's initialize answer (or timeout). Neither is a turn.
 	seeding bool
 	held    [][]byte
+
+	// Native UUIDs for Dispatch wakes Claude already took, restored lazily for a resumed session.
+	acceptedWakes map[string]struct{}
 
 	// A nonempty native.uuid is a step the bridge wrote and has not finished. A turn Claude Code
 	// starts by itself has no such step, and its result ends that turn and releases queued input.
@@ -576,6 +586,30 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // Otherwise result, releaseStartup and stop paths determine later steps, turns or withdrawal.
 // The bridge acknowledges a delivery only when Claude Code takes it (echoed).
 func (b *bridge) deliver(d delivery) {
+	if d.wakeID != "" {
+		d.uuid = goalWakeInput(b.cfg.SessionID, d.wakeID)
+		if b.acceptedWakes == nil {
+			accepted, err := acceptedGoalWakeInputs(b.cfg)
+			if err != nil {
+				d.respond(fmt.Errorf("read accepted Dispatch wakes: %w", err))
+				return
+			}
+			b.acceptedWakes = accepted
+		}
+		if _, accepted := b.acceptedWakes[d.uuid]; accepted {
+			d.respond(nil)
+			return
+		}
+		// Keep the distinct inbox reply IDs, but hand only the first copy to Claude.
+		for _, group := range [][]delivery{b.queue, b.taking} {
+			for i := range group {
+				if group[i].uuid == d.uuid {
+					group[i].replays = append(group[i].replays, wakeReply{id: d.id, answer: d.answer})
+					return
+				}
+			}
+		}
+	}
 	b.queue = append(b.queue, d)
 	if b.turn != "" || b.holdingStartup() {
 		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
@@ -589,7 +623,9 @@ func (b *bridge) deliver(d delivery) {
 // or else the first of a turn, and waits for Claude Code to take it.
 func (b *bridge) sendQueued() {
 	d := b.queue[0]
-	d.uuid = uuid.NewString()
+	if d.uuid == "" {
+		d.uuid = uuid.NewString()
+	}
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	b.taking = append(b.taking, d)
@@ -919,6 +955,9 @@ func (b *bridge) echoed(uuid string) {
 	}
 	for i, d := range b.taking {
 		if uuid != "" && d.uuid == uuid {
+			if d.wakeID != "" {
+				b.acceptedWakes[uuid] = struct{}{}
+			}
 			d.respond(nil)
 			b.taking = slices.Delete(b.taking, i, i+1)
 			return

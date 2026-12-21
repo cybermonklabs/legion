@@ -31,7 +31,11 @@ export interface DispatchSession {
 export async function sessionDispatchClient(
   file: SessionConfigFile,
   cwd: string,
-  limit: { readonly signal?: AbortSignal; readonly deadlineMs?: number },
+  limit: {
+    readonly signal?: AbortSignal;
+    readonly deadlineMs?: number;
+    readonly retryNoRoute?: boolean;
+  },
   session: () => string,
   userAgent: string
 ): Promise<DispatchSession | undefined> {

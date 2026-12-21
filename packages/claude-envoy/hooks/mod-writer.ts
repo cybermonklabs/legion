@@ -418,11 +418,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       message.kind === "card" && message.dispatchMessageId !== undefined
         ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
         : { wrote: "message" }
-    if (turn === undefined && !prompting) {
-      // Nothing is running: an appended row would be read at the turn's next request, and an
-      // idle session makes none, so the message is the prompt itself and nothing else is
-      // stored for it — a row beside a prompt quoting it put the one message in front of the
-      // model twice (INFRA-1026, handoff v6).
+    if (args.goalWake === true || (turn === undefined && !prompting)) {
+      // A goal wake needs its own provider request. An appended row can be read by the
+      // current turn, or left unread when that turn ends without another request.
       const sent = await submitPrompt(
         engine,
         args.message.text,
@@ -432,7 +430,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (sent.drop === undefined) return { as: "prompt" }
       // A card arriving while the host is stopped waits in the conversation instead of
       // starting a turn. Only a person's own Send may use terminal recovery.
-      if (sent.drop !== HOST_STOPPED || args.message.kind === "person") {
+      if (sent.drop !== HOST_STOPPED || args.message.kind === "person" || args.goalWake === true) {
         return { deny: sent.drop, as: "prompt" }
       }
       stoppedCard = true

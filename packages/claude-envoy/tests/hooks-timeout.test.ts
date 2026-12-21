@@ -17,7 +17,8 @@ import hooks from "../hooks/hooks.json" with { type: "json" }
 // only. The session-title hook resolves nothing and makes no network call while Claude Code blocks
 // the prompt on it, so it gets the short bound too, and a bundle of its own: the arguments are
 // pinned whole here, since which file each hook runs is half of what this row guards.
-test("each hook runs its own bundle, with the timeout its work needs: 20 s for the hooks that run a token command, 5 s for answers and session-title", () => {
+// Goal context has its own deadline and can wait on the detached reader; it uses the 20 s guard.
+test("each hook runs its own bundle, with enough time for its reads", () => {
   const commands = Object.values(hooks.hooks).flatMap((matchers) =>
     matchers.flatMap((matcher) => matcher.hooks.map((hook) => [hook.args, hook.timeout])),
   )
@@ -26,9 +27,10 @@ test("each hook runs its own bundle, with the timeout its work needs: 20 s for t
     [[bundle("session-hook"), "open-asks"], 20],
     [[bundle("session-hook"), "dispatch-first"], 20],
     [[bundle("session-hook"), "answers"], 5],
+    [[bundle("session-hook"), "goal-context"], 20],
     [[bundle("session-hook"), "dispatch-first"], 20],
     [[bundle("session-hook"), "answers"], 5],
-    [[bundle("session-title-hook")], 5],
+    [[bundle("session-title-hook")], 20],
     [[bundle("session-hook"), "stop-open-asks"], 20],
   ])
 })

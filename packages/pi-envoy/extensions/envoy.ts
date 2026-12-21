@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
-import { setImmediate } from "node:timers/promises";
+import { setTimeout as delay, setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
@@ -62,6 +62,7 @@ import {
   type DeliveryClaim,
   type DeliveryReplyArgs,
   type DispatchDelivery,
+  goalWakeIdentity,
   inboundTimestamp,
   postDeliveryReply,
   type RenderInboundResult,
@@ -224,6 +225,13 @@ import {
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
 import {
+  GOAL_CONTEXT_DEADLINE_MS,
+  goalContext,
+  goalDelivery,
+  readSessionGoals,
+  reportLocalGoalEnd,
+} from "@legion/pi-shared/goal-context";
+import {
   dropInjectedUserTurn,
   endInjectedUserTurns,
   forgetInjectedUserTurns,
@@ -233,6 +241,7 @@ import {
   noteTypedUserTurn,
 } from "@legion/pi-shared/injected-user-turns";
 import { LOCAL_ENVOY_NOTICE, publishEnvoyPluginInterface } from "@legion/pi-shared/interface";
+import { createOmpGoalContext, type GoalCardDetails } from "@legion/pi-shared/omp-goal-context";
 import type {
   ContentBlock,
   ContextUsage,
@@ -287,6 +296,7 @@ import {
   recordLateCommandReceipt,
 } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
+import { DispatchGoalMode, type GoalHost } from "../src/dispatch-goal-mode";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
@@ -928,12 +938,16 @@ const PI_ENVOY_USER_AGENT = `pi-envoy/${packageVersion}`;
  * for one session hands that session in, since the live read moves to whichever session the host
  * is on by the time the request goes out.
  */
-const timedDispatchClient = async (ms: number, session: () => string = currentSessionID) =>
+const timedDispatchClient = async (
+  ms: number,
+  session: () => string = currentSessionID,
+  retryNoRoute = true
+) =>
   (
     await sessionDispatchClient(
       CONFIG_FILE,
       process.cwd(),
-      { deadlineMs: ms },
+      { deadlineMs: ms, retryNoRoute },
       session,
       PI_ENVOY_USER_AGENT
     )
@@ -1260,6 +1274,87 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   /** The bridge set is the process-local record; the transcript is what a fresh process reads. */
   const legionManaged = (id: string): boolean =>
     legionManagedTranscript || legionRoleClaimBridge().managedSessions.has(id);
+  const bootstrappedByLegion = (context: SessionContext): boolean => {
+    const file = publishedInterface?.bootstrappedSession.file;
+    return file !== undefined && context.sessionManager.getSessionFile() === file;
+  };
+  let goalHostGeneration = 0;
+  const withGoalContext = createOmpGoalContext();
+  const goalModeWarning = (error: unknown) =>
+    logger.warn(`envoy: Dispatch goal mode: ${messageFor(error)}`);
+  const goalMode = new DispatchGoalMode({
+    openGoal: async (host, id) => {
+      const client = await timedDispatchClient(
+        GOAL_CONTEXT_DEADLINE_MS,
+        () => host.sessionId,
+        false
+      );
+      if (!host.current()) return undefined;
+      const goal = (await readSessionGoals(client, host.sessionId)).find(
+        (goal) =>
+          goal.goal_id === id &&
+          goal.holder.kind === "session" &&
+          goal.holder.session_id === host.sessionId
+      );
+      if (goal === undefined) return undefined;
+      const { title, spec, plan_link } = goal.objective;
+      return { id, objective: `${goal.issue}: ${title}\nSpec: ${spec.link}\nPlan: ${plan_link}` };
+    },
+    report: async (host, id, end) => {
+      const client = await timedDispatchClient(
+        GOAL_CONTEXT_DEADLINE_MS,
+        () => host.sessionId,
+        false
+      );
+      await reportLocalGoalEnd(client, id, end);
+    },
+    warn: goalModeWarning,
+  });
+  const goalHost = (context: SessionContext | undefined, id: string): GoalHost | undefined => {
+    if (
+      context?.mode !== "tui" ||
+      id === "" ||
+      legionManaged(id) ||
+      bootstrappedByLegion(context)
+    ) {
+      return undefined;
+    }
+    const modes = context.sessionModes;
+    if (modes === undefined) return undefined;
+    const generation = goalHostGeneration;
+    const current = () =>
+      !shuttingDown &&
+      goalHostGeneration === generation &&
+      sessionOpen(id) &&
+      context.sessionManager.getSessionId() === id &&
+      !legionManaged(id) &&
+      !bootstrappedByLegion(context);
+    return {
+      sessionId: id,
+      modes,
+      current,
+      branch: () => context.sessionManager.getBranch?.() ?? [],
+      entries: () => context.sessionManager.getEntries(),
+      append: (type, data) => pi.appendEntry(type, data),
+      // A restart can finish restoring an unchanged mode without emitting mode_changed.
+      retry: async () => {
+        do {
+          await delay(100, undefined, { ref: false });
+        } while (current() && context.isIdle?.() === false);
+      },
+    };
+  };
+  const restoreNativeGoal = (context: SessionContext) => {
+    goalHostGeneration++;
+    const host = goalHost(context, context.sessionManager.getSessionId());
+    if (host !== undefined) void goalMode.restore(host).catch(goalModeWarning);
+  };
+
+  pi.on("goal_updated", async ({ goal }, context) => {
+    if (!goal) return;
+    const host = goalHost(context, context.sessionManager.getSessionId());
+    if (host !== undefined) void goalMode.updated(host, goal).catch(goalModeWarning);
+  });
   // The attempts of a person's direct message this session delivered, as a card or as a turn
   // (`HANDLED_ATTEMPT_ENTRY`): read from every entry of the session file, so a resume, a switch to
   // another branch of the tree, or both keep a delivered attempt from being accepted again.
@@ -1824,13 +1919,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
-    dispatchMessageId: string | undefined
+    dispatchMessageId: string | undefined,
+    goalWake?: string
   ): void => {
     const known = {
       ...(identity === undefined ? {} : ledgerIdentity(identity)),
       ...(dispatchMessageId === undefined
         ? {}
         : ({ dispatchMessageId } satisfies DispatchMessageCardDetails)),
+      ...(goalWake === undefined ? {} : ({ goalWake } satisfies GoalCardDetails)),
     };
     if (deliverAs === "inert") {
       void pi.sendMessage(
@@ -2970,7 +3067,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const raw = relayed.data;
     let rendered = renderFrame(raw, session, subject);
     const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
-    const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
+    const identity =
+      goalWakeIdentity(rendered, session) ??
+      (dedupeIdentity.success ? dedupeIdentity.data : undefined);
     const btw = !rendered.skip && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined;
     const eventID = identity?.event_id;
     const btwFile =
@@ -3260,7 +3359,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // open then, the one that took it: nobody addressed a session to hold such a frame to, and
     // the conversation the host wrote it into is the one whose transcript now records it
     // (`writtenCardIdentity`, in `../src/missed-messages`).
-    const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
+    const goal = goalDelivery(rendered);
+    const cardSession = (): string =>
+      rendered.delivery !== undefined || goal !== undefined ? session : hostSessionID();
     const envelope = rendered.envelope;
     // A targeted message's delivery is the Dispatch message the card's `details` name
     // (`handCard`). A targeted comment is no message the session's message list holds.
@@ -3595,14 +3696,70 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             relayed.nak("shutdown");
             return;
           }
+          let delivery: CardDelivery = rendered.delivery?.mode === "aside" ? "aside" : "card";
+          let goalWake: string | undefined;
+          if (goal !== undefined) {
+            const current = () => relayOpen(owner);
+            if (!current()) {
+              goBack();
+              return;
+            }
+            const host = goalHost(activeSessionContext, session);
+            let transition: boolean | "busy" | undefined;
+            if (goal.type === "goal.wake") {
+              goalWake = goal.wake_id;
+              if (host !== undefined) {
+                transition = await goalMode.ready(host).catch((error: unknown) => {
+                  goalModeWarning(error);
+                  return undefined;
+                });
+              }
+            } else {
+              goalWake =
+                identity?.event_id === undefined ? undefined : `lifecycle:${identity.event_id}`;
+              delivery = "inert";
+              if (host !== undefined) {
+                const guarded = { ...host, current: () => current() && host.current() };
+                const target =
+                  goal.type === "goal.started"
+                    ? goal.holder
+                    : goal.type === "goal.moved"
+                      ? goal.to
+                      : undefined;
+                if (target?.session_id === session && target.kind === "session") {
+                  transition = await goalMode.start(guarded, goal.goal_id);
+                  if (transition === true) delivery = "card";
+                } else if (
+                  goal.type === "goal.ended" ||
+                  goal.type === "goal.stopped" ||
+                  (goal.type === "goal.moved" && goal.from.session_id === session)
+                ) {
+                  transition = await goalMode.end(guarded, goal.goal_id, {
+                    movedAway: goal.type === "goal.moved",
+                  });
+                }
+              }
+            }
+            if (!current() || (host !== undefined && !host.current())) {
+              goBack();
+              return;
+            }
+            if (transition === "busy") {
+              // Release the handoff; the next delivery rechecks Dispatch before changing mode.
+              held.release();
+              relayed.nak("busy");
+              return;
+            }
+          }
           const destination = cardSession();
           const outcome = unwritten.sendCard(
             destination,
             card.content,
-            rendered.delivery?.mode === "aside" ? "aside" : "card",
+            delivery,
             identity,
             claim,
-            deliveredMessage
+            deliveredMessage,
+            goalWake
           );
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {
@@ -7215,6 +7372,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
     bindDispatchSession(context.sessionManager.getSessionId());
     restoreLocalSessionState(context, true);
+    if (atStart.dispatch.enabled) restoreNativeGoal(context);
     lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
     if (askNudge.error !== null) {
@@ -7305,6 +7463,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         publishAgentStreamTurn(host);
       }
     }
+    if (atStart.dispatch.enabled) restoreNativeGoal(context);
     // Ends at once a role the host session's own records rule out, so the new session never
     // takes the old role's notices while an earlier pass finishes; the pass hands the hold back.
     // Only a record this process acts on ends anything (`recordedRole`): a release another
@@ -7632,6 +7791,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // another session while the read waits, and an answers message this request sent, like the
       // branch it reads again after the read, belongs to this one alone.
       const id = context.sessionManager.getSessionId();
+      const visit = goalHostGeneration;
       const mainContext = sessionID !== "" && id !== "" && !isPrivateContextRequest(event.messages);
       let branch: readonly unknown[] | undefined;
       const readBranch = () => (branch ??= context.sessionManager.getBranch?.() ?? []);
@@ -7721,7 +7881,44 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               : `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`
           ),
       });
-      const result = messages ?? withSkill ?? aged;
+      const input = messages ?? withSkill ?? aged;
+      const current = () =>
+        !shuttingDown &&
+        goalHostGeneration === visit &&
+        context.sessionManager.getSessionId() === id;
+      let architect = bootstrappedByLegion(context) && process.env.LEGION_ROLE === "architect";
+      if (
+        !architect &&
+        (legionRoleClaimBridge().managedSessions.has(id) ||
+          readBranch().some((entry) => isLegionManagedEntry(entry) && entry.data.session_id === id))
+      ) {
+        const recorded = transcriptRoleRecord(readBranch());
+        architect = recorded?.session_id === id && recorded.role?.endsWith("-architect") === true;
+      }
+      const goals =
+        architect || !current()
+          ? undefined
+          : await withGoalContext(input ?? event.messages, {
+              sessionId: id,
+              visit,
+              branch: readBranch(),
+              compacting: liveSessionCompacting(id),
+              current,
+              read: async () => {
+                try {
+                  const client = await timedDispatchClient(
+                    GOAL_CONTEXT_DEADLINE_MS,
+                    () => id,
+                    false
+                  );
+                  return current() ? await goalContext({ client, sessionId: id }) : undefined;
+                } catch (error) {
+                  logger.warn(`envoy: could not read Dispatch goal context (${messageFor(error)})`);
+                  return undefined;
+                }
+              },
+            });
+      const result = goals ?? input;
       return result === undefined ? undefined : { messages: result };
     });
   }

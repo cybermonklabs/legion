@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Oh My Pi sessions that hold a Dispatch goal or owner item get its current context after a compaction, restart, new session or wake. Interactive box sessions enter native goal mode before taking the start card, resume it without starting a turn, and report local completion or drop without re-entering the same goal.
+time: 2026-12-21T18:27:54Z
+custom:
+    Issue: INFRA-9410

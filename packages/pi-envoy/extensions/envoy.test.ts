@@ -24371,6 +24371,7 @@ describe("envoy OMP extension", () => {
       const url = new URL(input.toString());
       if (url.host !== "dispatch.test") return responseWithRegistration(input, init, {});
       reads.push(url.pathname);
+      if (url.pathname.endsWith("/goals")) return Response.json({ goals: [] });
       const session = url.pathname.split("/")[4] ?? "";
       return Response.json({ session_id: session, since: item.at, total: 1, items: [item] });
     });
@@ -24455,7 +24456,10 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("context")?.({ messages: conversation }, context)
     );
 
-    expect(reads).toEqual(["/api/v1/agents/ses_answers_top/answers"]);
+    expect(reads).toEqual([
+      "/api/v1/agents/ses_answers_top/answers",
+      "/api/v2/sessions/ses_answers_top/goals",
+    ]);
     // The skill stays at the head, the conversation is untouched, and the list is its own last
     // message, with the sentence saying it replaces every earlier one as its second block.
     expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");

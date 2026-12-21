@@ -32,6 +32,7 @@ type InboxDelivery struct {
 	ID      string `json:"id"`
 	Content string `json:"content"`
 	Message string `json:"message,omitempty"` // Dispatch id of a person's message
+	WakeID  string `json:"wake_id,omitempty"` // logical Dispatch wake, independent of ID
 	// Blocks is the delivery as Claude Code's own content blocks, which a line carries where the
 	// delivery is more than its text: a person's own message and the pictures it embeds
 	// (packages/claude-envoy, src/legion-inbox.ts). The bridge reads none of it — each block goes
@@ -147,6 +148,10 @@ func (d delivery) respond(err error) {
 		answer.Error = err.Error()
 	}
 	d.answer <- answer
+	for _, resend := range d.replays {
+		answer.ID = resend.id
+		resend.answer <- answer
+	}
 }
 
 // serveInbox reads a client's lines as they arrive and writes each response in input order.
@@ -207,7 +212,9 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && (d.ID == "" || d.Content == ""):
 				refusal = malformedDelivery
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
+				request = event{delivery: &delivery{
+					id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer, wakeID: d.WakeID,
+				}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":

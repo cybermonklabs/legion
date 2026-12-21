@@ -18,6 +18,7 @@ import {
   type LegionDaemonClient,
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
+import { GOAL_CONTEXT_DEADLINE_MS, goalContext } from "@legion/pi-shared/goal-context";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
@@ -27,6 +28,7 @@ import {
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
 import { mintClaimGrant } from "@legion/pi-shared/legion-phase-ops";
+import { createOmpGoalContext } from "@legion/pi-shared/omp-goal-context";
 import {
   createPhaseReminder,
   type EnvoyPublish,
@@ -549,13 +551,14 @@ export default function legionExtension(pi: PiApi): void {
   /** A Dispatch client of the session's own Dispatch, as pi-envoy's session reads it (Oh My Pi's
    *  rule, in the same process), or undefined where the session has none. */
   const sessionDispatchClient = async (
-    options: { readonly deadlineMs?: number; readonly retryNoRoute?: boolean } = {}
+    options: { readonly deadlineMs?: number; readonly retryNoRoute?: boolean } = {},
+    session: () => string = currentSessionID
   ): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
         await sessionDispatchSettings(sessionConfigFile("omp", process.env), process.env, {
           cwd: process.cwd(),
-          session: currentSessionID,
+          session,
         })
       ).dispatch
     );
@@ -578,6 +581,8 @@ export default function legionExtension(pi: PiApi): void {
     }
     return memory;
   };
+  const withGoalContext = createOmpGoalContext();
+  let goalSessionVisit = 0;
 
   /**
    * Whether the host is compacting `sessionID` now, read off the live `AgentSession` in the host's
@@ -1020,7 +1025,8 @@ export default function legionExtension(pi: PiApi): void {
         ? undefined
         : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
     const reread = await rereadControllerRecords(messages ?? event.messages, context);
-    const sent = reread ?? messages;
+    const forArchitect = await rereadArchitectGoal(reread ?? messages ?? event.messages, context);
+    const sent = forArchitect ?? reread ?? messages;
     return sent === undefined ? undefined : { messages: sent };
   });
 
@@ -1069,6 +1075,40 @@ export default function legionExtension(pi: PiApi): void {
     );
   };
 
+  const rereadArchitectGoal = async (
+    messages: readonly unknown[],
+    context: SessionContext
+  ): Promise<unknown[] | undefined> => {
+    if (subagentEvent(context)) return undefined;
+    const sessionId = context.sessionManager.getSessionId();
+    const active = claimSession.capability(sessionId);
+    if (active?.role !== "architect") return undefined;
+    const visit = goalSessionVisit;
+    return withGoalContext(messages, {
+      sessionId,
+      visit,
+      issue: active.issue,
+      branch: context.sessionManager.getBranch?.() ?? [],
+      compacting: await hostCompacting(sessionId),
+      current: () =>
+        goalSessionVisit === visit &&
+        context.sessionManager.getSessionId() === sessionId &&
+        claimSession.capability(sessionId) === active,
+      read: async () => {
+        try {
+          const client = await sessionDispatchClient(
+            { deadlineMs: GOAL_CONTEXT_DEADLINE_MS, retryNoRoute: false },
+            () => sessionId
+          );
+          return await goalContext({ client, sessionId, issue: active.issue });
+        } catch (error) {
+          logger.warn("Could not read the architect's Dispatch goal", { error: messageFor(error) });
+          return undefined;
+        }
+      },
+    });
+  };
+
   // A reply the provider's stream ended, which the host's agent loop awaits this handler for
   // while the run that produced it still runs on its route: a refused reply keeps that route for
   // the end that settles its turn, which records it.
@@ -1090,6 +1130,7 @@ export default function legionExtension(pi: PiApi): void {
   // controller's title first; a session that keeps its id keeps its title. A `task` subagent's
   // instance does neither, and the subagent check is asked once for both.
   const afterSessionChange = async (context: SessionContext): Promise<void> => {
+    goalSessionVisit++;
     if (await checkSubagentSession(context)) return;
     // Whatever session the pane is left on, every reminder timer armed on the old one is stale,
     // and the new one is where the next is armed; the calls the old session had open are closed

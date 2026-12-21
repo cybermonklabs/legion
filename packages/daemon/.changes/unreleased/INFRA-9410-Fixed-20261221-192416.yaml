@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Claude Code bridge keeps one native input for each Dispatch goal wake. Replaying an accepted wake after a lost inbox reply or a bridge restart does not start another turn.
+time: 2026-12-21T19:24:16Z
+custom:
+    Issue: INFRA-9410

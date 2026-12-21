@@ -17,6 +17,14 @@
       "types": "./src/context-request.ts",
       "bun": "./src/context-request.ts"
     },
+    "./goal-context": {
+      "types": "./src/goal-context.ts",
+      "bun": "./src/goal-context.ts"
+    },
+    "./omp-goal-context": {
+      "types": "./src/omp-goal-context.ts",
+      "bun": "./src/omp-goal-context.ts"
+    },
     "./injected-user-turns": {
       "types": "./src/injected-user-turns.ts",
       "bun": "./src/injected-user-turns.ts"
