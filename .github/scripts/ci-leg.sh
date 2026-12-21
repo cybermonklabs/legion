@@ -200,25 +200,27 @@
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
-#             which keeps the run's results, testlogs and its Go tests' test2json events (each
-#             executed result's file listed in the ledger's executed.jsonl), then the rest of the
-#             run's Go ledger, where the run has one: a copy of its BEP as bep.json, and
-#             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
-#             reused: each go_test, and each wrapper whose data holds a ci-inner go_test, as a Go
-#             service_test does, never a shell service_test. A run that started no bazel test (a
-#             validated empty part) has no ledger, and gets none. It validates no manifest, and
-#             exits with leg-evidence.sh's status.
+#             which keeps the run's results, testlogs, each failed action's stderr and its Go
+#             tests' test2json events (each executed result's file listed in the ledger's
+#             executed.jsonl), then the rest of the run's Go ledger, where the run has one: a copy
+#             of its BEP as bep.json, and go-targets.txt, the labels of leg/go-tests that the BEP
+#             configured, executed or reused: each go_test, and each wrapper whose data holds a
+#             ci-inner go_test, as a Go service_test does, never a shell service_test. A run that
+#             started no bazel test (a validated empty part) has no ledger, and gets none. It
+#             validates no manifest, and exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
 #             from nothing, then `bazel-cache daily` over the two BEPs.
 #             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
-#             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone
-#             (it exits 0 for PASS, FAIL and INCOMPLETE): the leg passes only on outcome PASS with
-#             complete true overall and for every label of the part, so a FLAKY summary or any
-#             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by name.
-#             Where a daily pair is owed, it also judges the run from nothing the same way, and
-#             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
+#             <part> --action-logs leg/ordinary/action-stderr` over leg/ordinary/bep.json, which
+#             reads each failed build's log line from the stderr the evidence step kept, and reads
+#             its JSON, never its exit status alone (it exits 0 for PASS, FAIL and INCOMPLETE): the
+#             leg passes only on outcome PASS with complete true overall and for every label of the
+#             part, so a FLAKY summary or any failed attempt fails it. A non-empty part whose
+#             ordinary run left no BEP fails by name. Where a daily pair is owed, it also judges the
+#             run from nothing the same way, and requires leg/fresh/cache-hits.txt empty and the
+#             comparator's status 0.
 #   failed-targets
 #             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
 #
@@ -1070,7 +1072,9 @@ report_ordinary_work() {
 }
 
 # judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
-# over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass.
+# over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass. Each
+# failed build's log line comes from leg/<run>/action-stderr, where leg-evidence.sh kept each
+# failed action's stderr before a later Bazel command of the output base emptied it.
 judge() {
   local run=$1 requested=$2
   local bep=$legdir/$run/bep.json verdict=$legdir/$run/verdict.json
@@ -1081,7 +1085,7 @@ judge() {
   fi
   local status=0
   bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
-    --requested "$requested" "$bep" > "$verdict" || status=$?
+    --requested "$requested" --action-logs "$legdir/$run/action-stderr" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"
     if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi

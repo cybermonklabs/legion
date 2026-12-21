@@ -1169,7 +1169,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 	}
 	var rows []row
 	for _, tc := range refusedFindCases() {
-		if tc.takes != "" {
+		if tc.takes != "" || tc.leaves == "" {
 			continue
 		}
 		with := tc.with
@@ -1202,7 +1202,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 	// One service and database for every row: each row writes a document of its own on an issue
 	// of its own and reads back only its own.
 	service, _ := newTestService(t)
-	checked, skipped, ran := 0, 0, 0
+	checked, ran := 0, 0
 	for index, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			edit := func(find string, occurrence *int) []model.EditOp {
@@ -1223,10 +1223,6 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			var crossed *ErrFindCrossesSpan
 			if !errors.As(err, &crossed) {
 				t.Fatalf("%s %q in %q = %v, want *ErrFindCrossesSpan", tc.op, tc.find, tc.markdown, err)
-			}
-			if crossed.Own.Quote == "" {
-				skipped++
-				return
 			}
 			checked++
 
@@ -1298,9 +1294,9 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 		})
 	}
 	// Without the database the service's Open skips this test before any row runs, so every row
-	// ran; a row whose refusal names no find checks the refusal alone, not a named find.
+	// ran.
 	if checked == 0 {
-		t.Fatalf("checked 0 named finds of %d rows run (%d skipped)", ran, skipped)
+		t.Fatalf("checked 0 named finds of %d rows run", ran)
 	}
-	t.Logf("checked %d named finds, skipped %d refusals naming no find", checked, skipped)
+	t.Logf("checked %d named finds", checked)
 }

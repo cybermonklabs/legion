@@ -310,10 +310,9 @@ type Service struct {
 	// afterSettleLock runs after settleRoom has taken the document's advisory lock and before
 	// it touches the room. Nil outside tests; tests use it to fail the room in that window.
 	afterSettleLock func(room string)
-	// afterSettleTransaction runs once a settlement's transaction has ended, committed or rolled
-	// back, and before settleRoomWithin returns, while the settlement still counts as under way
-	// (roomState.settling). Nil outside tests; tests use it to hold a settlement past its commit,
-	// where it holds no lock any more, and see what waits for it to return.
+	// afterSettleTransaction runs once each try's transaction of a settlement has ended,
+	// committed or rolled back, while the settlement still counts as under way
+	// (roomState.settling). Nil outside tests; tests use it to time when each transaction ends.
 	afterSettleTransaction func(room string)
 	// beforeAwarenessWatch is given a room's awareness before the relay registers its own
 	// observer on it (awarenessRelay.watchRoomAwareness). Nil outside tests; tests use it to put
