@@ -35,13 +35,6 @@ var acquirePlants = []struct {
 		}
 		return Acquire(r)
 	}},
-	{"dropHeld (a take leaves its last held start out)", func(r AcquireRequest) AcquireDecision {
-		d := Acquire(r)
-		if len(d.Hold) > 0 {
-			d.Hold = d.Hold[:len(d.Hold)-1]
-		}
-		return d
-	}},
 	{"ignorePlan (another tree's plan is passed over)", func(r AcquireRequest) AcquireDecision {
 		r.PlannedBy = nil
 		return Acquire(r)
@@ -80,11 +73,11 @@ func TestAcquireAgreesWithLean(t *testing.T) {
 	compare := func(where string, r AcquireRequest) {
 		cases++
 		lean := acquireWithLean(t, r)
-		if got := Acquire(r); !sameAcquireDecision(got, lean) {
+		if got := Acquire(r); got != lean {
 			differ("%s: %+v: Go %+v, Lean %+v", where, r, got, lean)
 		}
 		for i, p := range acquirePlants {
-			if got := p.rule(r); !sameAcquireDecision(got, lean) {
+			if got := p.rule(r); got != lean {
 				caught[i]++
 				if planted {
 					differ("plant %s, %s: %+v: plant %+v, Lean %+v", p.name, where, r, got, lean)
@@ -127,12 +120,6 @@ func TestAcquireAgreesWithLean(t *testing.T) {
 	}
 }
 
-// sameAcquireDecision compares two decisions as the encoding carries them, where a nil Hold and an
-// empty one are the same list.
-func sameAcquireDecision(a, b AcquireDecision) bool {
-	return a.Outcome == b.Outcome && a.Holder == b.Holder && slices.Equal(a.Hold, b.Hold)
-}
-
 // acquireWithLean is the copy's decision of r: type number 0 of Cores.Workflow.Acquire.Link.
 func acquireWithLean(t *testing.T, r AcquireRequest) AcquireDecision {
 	t.Helper()
@@ -162,7 +149,6 @@ func acquireWithLean(t *testing.T, r AcquireRequest) AcquireDecision {
 	}
 	w.Len(len(r.Starts))
 	for _, s := range r.Starts {
-		w.Int64(s.Row)
 		w.String(s.Issue)
 		w.String(s.Role)
 		w.Bool(s.Acting)
@@ -174,11 +160,10 @@ func acquireWithLean(t *testing.T, r AcquireRequest) AcquireDecision {
 	rd := leancodec.NewReader(b)
 	outcome := AcquireOutcome(rd.String())
 	holder := rd.String()
-	hold := leancodec.ReadList(rd, (*leancodec.Reader).Int64)
 	if err := rd.Done(); err != nil {
 		t.Fatalf("read the copy's decision of %+v: %v", r, err)
 	}
-	return AcquireDecision{Outcome: outcome, Holder: holder, Hold: hold}
+	return AcquireDecision{Outcome: outcome, Holder: holder}
 }
 
 // takenInMayStartWithLean is the copy's TakenInMayStart: type number 1 of Cores.Workflow.Acquire.Link.
@@ -236,7 +221,7 @@ func forEachAcquireRequest(f func(AcquireRequest)) {
 	for _, list := range acquireLists([]bool{false, true}, 3) {
 		var ss []AcquireStart
 		for i, acting := range list {
-			s := AcquireStart{Row: int64(7 + i), Issue: acquireIssue, Role: Architect, Acting: acting}
+			s := AcquireStart{Issue: acquireIssue, Role: Architect, Acting: acting}
 			if i%2 == 1 {
 				s.Issue, s.Role = "ACME-3", Implementer
 			}
@@ -304,8 +289,7 @@ func randomAcquireRequest(rng *rand.Rand) AcquireRequest {
 			State: word(), Unstarted: rng.IntN(4) != 0})
 	}
 	for range rng.IntN(5) {
-		r.Starts = append(r.Starts, AcquireStart{Row: int64(rng.Uint64()), Issue: word(), Role: word(),
-			Acting: rng.IntN(4) == 0})
+		r.Starts = append(r.Starts, AcquireStart{Issue: word(), Role: word(), Acting: rng.IntN(4) == 0})
 	}
 	return r
 }
