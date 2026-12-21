@@ -127,7 +127,12 @@ admission to close. The architect:
 3. decides how many pull requests deliver the work best, and files any child issues that takes;
 4. asks you to approve the spec (the [design gate](#the-design-gate)), and once you approve, releases the children with their dependencies;
 5. decides what to do when a phase gets stuck, a task keeps coming back from review, or CI keeps failing;
-6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the merge and the retro beside it then start together. After the last merge, the issue closes when its checks pass ([the close](#the-close)). An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to its merge and its retro without one.
+6. reads the evidence and accepts the issue or sends it back.
+   Acceptance starts after the preceding step passes, or after every step of a preceding join passes the same head.
+   In the default steps, both the tester and the reviewer must pass that head.
+   After acceptance, the merge and the retro start together.
+   After the last merge, the issue closes when its checks pass ([the close](#the-close)).
+   An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to its merge and its retro without one.
 
 The architect writes no code. A child issue runs the steps its own plan names, or the default
 steps, as its root does, with a pull request of its own, inside the same tree.
@@ -251,13 +256,13 @@ An agent that needs a reserved name instead gets a numbered name such as `implem
 A step keeps its stored name when its agent belongs to that step's role, unless another configured role reserves that name.
 Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
-Steps joined with `+`, as `tester+reviewer` or `checker+critic`, run together: each starts at
-the same time on one head, and the task moves once, when each has reported on that head. Where
-each passed, the task moves on past the last of them; where one failed, it goes back once, to the
-earliest step a failed report names, and that step's task carries every report of the join. A
-report of another head than the pull request's runs that step again on the pull request's head.
-Two joined steps that name one key are one agent, which runs them one after the other. The
-owner's acceptance runs alone: a join that holds `acceptance:owner` is refused.
+Steps joined with `+`, as `tester+reviewer` or `checker+critic`, run together on one head.
+Each step starts on that head when its agent is free, even if the agent is busy on another task.
+The task moves once all joined steps have reported on that head.
+If they all pass, the task moves past the join.
+If any fail, the task returns once to the earliest step a failed report names and carries every report there.
+A step that reports on another head runs again on the current pull request head.
+Two joined steps that name one key share an agent and take turns.
 A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
 steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
 and review, and its attestation of their joined work gates the merge.
@@ -334,7 +339,8 @@ told (`docs/deployment.md`, "Roles the deployment defines").
 The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles and the deployment's, but no role an issue's plan defines.
 
 A step a plan leaves out hands its duty on.
-With no preceding tester step, the reviewer runs the applicable non-CI checks itself with their controls at the reviewed head, beside whatever a step of a role of the deployment records as its prompt file asks.
+The reviewer runs the applicable non-CI checks with their controls if no tester step precedes or joins the review step.
+When the steps are joined, the tester handles those checks and the reviewer does not wait for its report.
 At every acceptance with neither preceding tester nor reviewer, the architect independently decides those checks.
 An implementation author's pass is not independent evidence.
 With no reviewer step, no reviewer approves the head, so on a base that
