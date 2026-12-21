@@ -3,11 +3,13 @@ import Cores.Workflow.Review
 namespace Workflow.Faults.AttestationSteps
 
 private def input : Task :=
-  { (default : Task) with id := "a", «at» := 1, state := TaskPassed, passedHead := "input",
+  { (default : Task) with
+    id := "a", «at» := 1, state := TaskPassed, passedHead := "input",
     line := [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true }] }
 
 private def reviewer : Task :=
-  { (default : Task) with id := "c", «at» := 1, state := TaskRunning, needs := ["a"], joinAttempt := 1,
+  { (default : Task) with
+    id := "c", «at» := 1, state := TaskRunning, needs := ["a"], joinAttempt := 1,
     line := [{ (default : LineStep) with phase := Reviewing, role := Reviewer, attests := true }] }
 
 private def savedRead : Attestation :=
@@ -15,7 +17,8 @@ private def savedRead : Attestation :=
     sourceHead := "input", readHead := "reviewed", verdict := VerdictRead, report := "read" }
 
 private def replacement : Run :=
-  { (default : Run) with task := "c", place := 1, role := Reviewer, entry := 1,
+  { (default : Run) with
+    task := "c", place := 1, role := Reviewer, entry := 1,
     stepID := "replacement-run", given := true }
 
 private def approvalStart (a : Attestation) : Stepping :=
@@ -23,7 +26,8 @@ private def approvalStart (a : Attestation) : Stepping :=
     effects := [], «at» := 200 }
 
 private def approvalRow (head : String) : Row :=
-  { (default : Row) with decision := { (default : ReviewDecision) with state := DecisionApproved, head },
+  { (default : Row) with
+    decision := { (default : ReviewDecision) with state := DecisionApproved, head },
     record := "approval" }
 
 /-- The previous approval always assigned the standing run's step, even when it used a saved read. -/
@@ -82,7 +86,8 @@ private def reportingRun : Run :=
 private def standingRun : Run := { reportingRun with entry := 2, stepID := "standing-run" }
 
 private def report : Report :=
-  { (default : Report) with task := "c", role := Tester, claim := "L-7/tester", entry := 1, verdict := VerdictPass,
+  { (default : Report) with
+    task := "c", role := Tester, claim := "L-7/tester", entry := 1, verdict := VerdictPass,
     commit := "tested", record := "test-report",
     read := { task := "c", position := 1, entry := 2, attempt := 1, head := "tested",
               inputs := [{ key := "a", head := "input" }] } }
@@ -91,8 +96,9 @@ private def reportState : State :=
   { (default : State) with attests := true, tasks := [input, tester], runs := [standingRun] }
 
 private def competingRuns : State :=
-  { reportState with runs := [standingRun, { reportingRun with claim := "other" },
-    reportingRun, { reportingRun with stepID := "second-match" }] }
+  { reportState with
+    runs := [standingRun, { reportingRun with claim := "other" },
+             reportingRun, { reportingRun with stepID := "second-match" }] }
 
 private def loadedRunState : State :=
   { competingRuns with attestationRun := { reportingRun with stepID := "loaded-run" } }

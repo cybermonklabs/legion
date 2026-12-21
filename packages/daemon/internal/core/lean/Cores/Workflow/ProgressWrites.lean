@@ -1649,8 +1649,9 @@ theorem moves_engineStuckRound {s : State} {y : Stepping} {t : Task} {row : Row}
     {answered : Bool} {said : String} (h : Moves s y.s) :
     Moves s (engineStuckRound y t row before r answered said).s := by
   unfold engineStuckRound
-  dsimp only [Id.run, pure, bind]
-  repeat' split
+  by_cases hOther : r.other > 0 <;> simp only [hOther, ↓reduceIte]
+  all_goals dsimp only [Id.run, pure, bind]
+  all_goals repeat' split
   all_goals first | exact h | exact h.congr (by frame_rfl) rfl
 
 /-- A failed input returned to its last implementation step, idle (`engineReturnAttested`); the engine enters it. -/
