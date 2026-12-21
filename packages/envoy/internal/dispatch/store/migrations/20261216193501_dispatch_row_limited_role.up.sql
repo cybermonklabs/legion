@@ -32,9 +32,7 @@
 -- holding nothing.
 do $$
 begin
-  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_row_limited') then
-    create role dispatch_row_limited nologin;
-  end if;
+  create role dispatch_row_limited nologin;
 exception
   when duplicate_object or unique_violation then
     null;

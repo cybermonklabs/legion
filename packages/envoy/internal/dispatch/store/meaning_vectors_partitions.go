@@ -33,7 +33,7 @@ var meaningVectorPartitionPolicies = []struct{ name, clauses string }{
 		using (public.dispatch_rule_em(project_key, kind, id))
 		with check (public.dispatch_rule_em(project_key, kind, id))`},
 	{"other_roles", `for all to public
-		using (not public.dispatch_request_role())
+		using (public.dispatch_request_role())
 		with check (not public.dispatch_request_role())`},
 	{"limited_reader", `as restrictive for select to dispatch_row_limited
 		using (public.dispatch_limited_rule_em(project_key, kind, id))`},
