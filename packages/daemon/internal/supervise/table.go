@@ -736,6 +736,9 @@ type RequestResume struct {
 	// ConfirmRunnerExitOverride is set only by the authorized controller's explicit resume
 	// endpoint. A rule, retry, or fresh-session request cannot override an unknown answer exit.
 	ConfirmRunnerExitOverride bool
+	// RunnerExitClearanceOnly means the API observed a landed operator suspension. Even if
+	// the suspension changes before this event is handled, this request cannot launch.
+	RunnerExitClearanceOnly bool
 }
 
 // ResumePause is the daemon's word, posted to every machine of its project once a resume of the
@@ -4072,23 +4075,30 @@ func reready(m *Machine, ctx context.Context, _ Event) error {
 // suspended the agent, and the controller's for every suspension but the operator's own
 // (RequestResume.By, askedBy, Claim.HeldAgainst).
 func resume(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestResume).By
+	req := ev.(RequestResume)
+	by := req.By
 	if err := askedBy(m, "resume", by); err != nil {
 		return err
 	}
-	if err := m.current().HeldAgainst(by); err != nil {
-		return &RefusedError{State: m.claim.State, Request: "resume", Err: err}
+	clear := m.deps.ClearRunnerExitFence
+	if !req.ConfirmRunnerExitOverride || by != SuspendedByController {
+		clear = nil
+	}
+	held := m.current().HeldAgainst(by)
+	if held != nil || (req.RunnerExitClearanceOnly && by == SuspendedByController) {
+		if clear != nil && held != nil && m.claim.State == StateSuspended && m.claim.SuspendedBy == SuspendedByOperator {
+			if err := clear(ctx, m.claim.Token); err != nil {
+				m.log.Warn("supervise: clear runner exit fence without lifting the operator suspension", "error", err)
+			}
+		}
+		return &RefusedError{State: m.claim.State, Request: "resume", Err: ErrOperatorHolds}
 	}
 	if err := m.resumeRefusal(ctx, "resume", StartWork{}); err != nil {
 		return err
 	}
-	if ev.(RequestResume).ConfirmRunnerExitOverride && by == SuspendedByController {
-		if gate, ok := m.deps.Store.(interface {
-			ClearRunnerWriteForControllerResume(context.Context, claim.Token) error
-		}); ok {
-			if err := gate.ClearRunnerWriteForControllerResume(ctx, m.claim.Token); err != nil {
-				return err
-			}
+	if clear != nil {
+		if err := clear(ctx, m.claim.Token); err != nil {
+			return err
 		}
 	}
 	return m.revive(ctx, "resume", exemptWake(ev), nil, StartWork{}, "", nil)

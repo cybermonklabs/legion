@@ -106,13 +106,14 @@ var (
 		did:         "suspended",
 	}
 	resumeOp = agentAction{
-		name:           "a resume",
-		invalidRole:    "the controller does not resume its own agent",
-		request:        "resume",
-		did:            "resumed",
-		refusesATurn:   true,
-		startsTheAgent: true,
-		reaches:        "A resume reaches a suspended agent: the controller's every one but one the operator's own suspension holds",
+		name:                "a resume",
+		invalidRole:         "the controller does not resume its own agent",
+		request:             "resume",
+		did:                 "resumed",
+		refusesATurn:        true,
+		startsTheAgent:      true,
+		runnerExitClearance: true,
+		reaches:             "A resume reaches a suspended agent: the controller's every one but one the operator's own suspension holds",
 	}
 )
 
@@ -156,18 +157,16 @@ func (s *server) suspendAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 // resumeAgent is the agent door's `legion claims resume` (resumeEvent): the suspended agent starts
-// again in the session its claim records. The controller's resume_agent lifts every suspension
-// but the operator's own, which only the operator lifts (agentDoor, supervise.RequestResume.By,
-// supervise.Claim.HeldAgainst). While the project is paused its event builder refuses it
-// PROJECT_PAUSED, before the event is posted, and nothing of the claim changes
-// (refusedWhilePaused), as the operator's resume is (resumeEvent): an agent the pause stopped is
-// the pause's to bring back at the project's resume, and no agent action undoes the pause.
+// again in the session its claim records. The controller lifts every suspension but the
+// operator's. On a landed operator suspension it can clear a runner-exit fence, not launch.
+// A project pause still blocks any resume that can launch the agent.
 func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 	s.agentEventAction(w, r, resumeOp, func(w http.ResponseWriter, r *http.Request, target claimTarget) (supervise.Event, bool) {
-		if s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
+		if !target.runnerClearanceOnly && s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
 			return nil, false
 		}
-		return supervise.RequestResume{Claim: target.token, By: target.by, ConfirmRunnerExitOverride: true}, true
+		return supervise.RequestResume{Claim: target.token, By: target.by, ConfirmRunnerExitOverride: true,
+			RunnerExitClearanceOnly: target.runnerClearanceOnly}, true
 	})
 }
 
