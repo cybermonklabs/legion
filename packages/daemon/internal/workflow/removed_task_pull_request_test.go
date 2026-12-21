@@ -188,6 +188,8 @@ func requireReaddRefused(t *testing.T, result intake.Result, branch, work string
 	}
 }
 
+// A late open of pull request #2 must not claim the re-added b while it waits for a.
+// If pull request attribution counted predicted branches as assigned, it would record #2 for b.
 func TestAnUnassignedTaskDoesNotClaimAnOldPullRequestOnItsPredictedBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -195,27 +197,25 @@ func TestAnUnassignedTaskDoesNotClaimAnOldPullRequestOnItsPredictedBranch(t *tes
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
 		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
-	records := record.NewStore()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		_, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"))
-		return err
-	})
 	apply := applyFacts(t, pool, engine)
 	a := keyed(t, "a", "", []string{"tester:a"})
 	mustTake(t, "version 2 removes b", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		a, keyed(t, "z", "", []string{"reviewer:z"}, "a"))))
-	mustTake(t, "version 3 adds b behind a", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		a, keyed(t, "b", "", []string{"implementer:b"}, "a"), keyed(t, "z", "", []string{"reviewer:z"}, "b"))))
+	const branch = "legion/LEGION-208.b"
+	readd := laterVersion(t, root.Key, root.Generation, 3,
+		a, keyed(t, "b", "", []string{"implementer:b"}, "a"), keyed(t, "z", "", []string{"reviewer:z"}, "b"))
+	// Registration found no ref and no open pull request on b's branch.
+	readd.Readded = map[string]intake.PlanRefRead{branch: {}}
+	mustTake(t, "version 3 adds b behind a", apply("version-3", readd))
 	waiting := tasksOf(t, pool, engine, root.Key)["b"]
 	if waiting.State != record.TaskWaiting || waiting.Branch != "" {
 		t.Fatalf("new task b = %+v, want an unassigned task waiting on a", waiting)
 	}
-	// No event of #2 arrived while the old task held the ref, so there is no retired-number row yet.
 	mustTake(t, "late first open of #2", apply("opened-2", intake.PullRequestOpened{
-		Repo: "sjawhar/legion", Number: 2, Branch: "legion/LEGION-208.b", Base: "main", HeadSHA: "head-from-old-task",
+		Repo: "sjawhar/legion", Number: 2, Branch: branch, Base: "main", HeadSHA: "head-from-old-task",
 		UpdatedAt: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC),
 	}))
 	if got := pullRequestRows(t, pool, 2); got != 0 {

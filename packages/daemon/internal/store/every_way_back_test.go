@@ -99,8 +99,8 @@ func TestFixedTaskBranchMigrationPreservesNumberedBranches(t *testing.T) {
 		values (repeat('a', 40), 'ACME-1', 'legion/ACME-1.b.join', true)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, next_at)
-		values ('notice', 'ACME-1', '{"kind":"task-ref-kept","role":"architect"}', now());
+	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('notice', 'ACME-1', '{"kind":"task-ref-kept","role":"architect"}', 0, now(), '');
 		insert into processed_events (source, event_id) values ('task-ref-kept', '1:legion/ACME-1.b')`); err != nil {
 		t.Fatal(err)
 	}
