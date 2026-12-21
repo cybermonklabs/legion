@@ -114,8 +114,8 @@ func boundAtCut(t testing.TB, statement string, cut asof.Cut) string {
 	return bound
 }
 
-// cutRows runs statement, bound to a cut or sent as written, with key on the pool under a context
-// that carries no cut, so the pool sends it as given, and answers every column of every row.
+// cutRows runs statement with its arguments on the pool under a context that carries no cut.
+// The pool sends the statement as given and answers every column of every row.
 func cutRows(t testing.TB, database *store.Store, statement string, args ...any) [][]any {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, args...)
@@ -127,12 +127,12 @@ func cutRows(t testing.TB, database *store.Store, statement string, args ...any)
 	for rows.Next() {
 		values, err := rows.Values()
 		if err != nil {
-			t.Fatalf("read a row of %s: %v", key, err)
+			t.Fatalf("read a row for arguments %v: %v", args, err)
 		}
 		answer = append(answer, values)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the rows of %s: %v", key, err)
+		t.Fatalf("read rows for arguments %v: %v", args, err)
 	}
 	return answer
 }

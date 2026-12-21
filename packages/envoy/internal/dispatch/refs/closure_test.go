@@ -261,9 +261,10 @@ func TestClosureWithoutProjectAccessOmitsReferencedIssues(t *testing.T) {
 	defer tx.Rollback(ctx)
 	createReferenceProject(t, tx, "CORE")
 	createReferenceIssue(t, tx, "CORE-1", "CORE")
-	createReferenceIssue(t, tx, "CORE-2", "CORE")
+	createReferenceProject(t, tx, "VAULT")
+	createReferenceIssue(t, tx, "VAULT-1", "VAULT")
 	spec, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
-	insertReference(t, tx, "artifact", spec, "issue", "CORE-2")
+	insertReference(t, tx, "artifact", spec, "issue", "VAULT-1")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -275,8 +276,8 @@ func TestClosureWithoutProjectAccessOmitsReferencedIssues(t *testing.T) {
 		}
 		return answer
 	}
-	if got := read(model.Viewer{Sees: []string{"CORE"}}); len(got.Links) != 1 || got.Links[0].Node.ID != "CORE-2" {
-		t.Fatalf("the visible control did not read CORE-2: %+v", got.Links)
+	if got := read(model.Viewer{Sees: []string{"CORE", "VAULT"}}); len(got.Links) != 1 || got.Links[0].Node.ID != "VAULT-1" {
+		t.Fatalf("the visible control did not read VAULT-1: %+v", got.Links)
 	}
 	if got := read(model.Viewer{}); len(got.Links) != 0 {
 		t.Errorf("a caller without project access saw %+v", got.Links)
