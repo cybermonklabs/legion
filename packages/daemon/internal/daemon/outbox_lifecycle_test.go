@@ -1339,21 +1339,28 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 func TestARestartedClaimRetriesOnlyItsOwnStandingPlanTask(t *testing.T) {
 	t.Parallel()
 	checkRestartedClaimDeliveries(t,
-		restartedDeliveryCase{"cancelled task has the lower entry", 2, 3, "a"},
-		restartedDeliveryCase{"cancelled task has the higher entry", 3, 2, "a"},
-		restartedDeliveryCase{"named live delivery is not the latest of the role", 3, 2, "b"},
+		restartedDeliveryCase{name: "cancelled task has the lower entry", aEntry: 2, bEntry: 3, heldTask: "a"},
+		restartedDeliveryCase{name: "cancelled task has the higher entry", aEntry: 3, bEntry: 2, heldTask: "a"},
+		restartedDeliveryCase{name: "named live delivery is not the latest of the role", aEntry: 3, bEntry: 2, heldTask: "b"},
 	)
 }
 
+// An older daemon's delivery names no plan task. On the shared claim neither its zero entry nor
+// the claim binds it to one run, and an entry it kept binds it to A's ended run, above B's.
 func TestARestartedSharedClaimDoesNotSendAnUnboundLegacyDelivery(t *testing.T) {
 	t.Parallel()
-	checkRestartedClaimDeliveries(t, restartedDeliveryCase{"older daemon left the delivery unnamed", 3, 2, ""})
+	checkRestartedClaimDeliveries(t,
+		restartedDeliveryCase{name: "older daemon left the delivery unnamed", aEntry: 3, bEntry: 2},
+		restartedDeliveryCase{name: "older daemon left the delivery unnamed at its entry", aEntry: 3, bEntry: 2, unnamedKeepsEntry: true},
+	)
 }
 
 type restartedDeliveryCase struct {
 	name           string
 	aEntry, bEntry int64
 	heldTask       string
+	// unnamedKeepsEntry keeps A's entry on a delivery that names no plan task.
+	unnamedKeepsEntry bool
 }
 
 func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase) {
@@ -1381,7 +1388,7 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 				"the text of the task's block, which the owner of the issue wrote in its plan, between the two fence lines below.\n```\n" + bWas + "\n```\n"
 			if tc.heldTask == "b" {
 				held.ID, held.Entry, held.Task = "outbox:82", tc.bEntry, bTask
-			} else if tc.heldTask == "" {
+			} else if tc.heldTask == "" && !tc.unnamedKeepsEntry {
 				// This is the migrated shape of a resume delivery from before the task column.
 				// Neither the unnamed row nor its zero entry identifies a run.
 				held.Entry = 0
