@@ -47,7 +47,7 @@ The route deadline starts at the first byte for HTTP/1 and at dispatch of the de
 - Signed malformed JSON and top-level null, arrays, strings, numbers or booleans get 400 `bad_request` and store nothing.
 - Another method on either route gets 405 with `Allow: POST`; a bad or absent signature gets 401; an oversized body gets 413.
 - A full or failed store, an expired read/store bound, or exhausted body room gets 503. No room also sets `Retry-After: 1`.
-- HTTP/1 requests above 48 KiB (49,152 bytes) of request line and headers, or above 500 header values, get 431 `headers_too_large` before either route runs.
+- The configured HTTP/1 limit is 48 KiB (49,152 bytes) for the request line and headers. Go returns 431 `headers_too_large` before routing when its effective limit is exceeded or it reads more than 500 header values.
   For HTTP/1, net/http reads up to 8 KiB past that bound (4,096 bytes of its own slop, and up to 4,096 bytes it reads ahead on a kept-alive connection).
   HTTP/2 limits the decoded header list. A stored delivery's headers that copy nothing from the request take under 1 KiB, so the copied hook and event headers fit within the 65,535-byte block nats-server stores.
   GitHub's and Slack's own request heads take under 1 KiB.
@@ -128,7 +128,7 @@ An HTTP/1 answer net/http writes before either route runs (`headers_too_large` o
 It counts under `none` for any other path, and for every later request on a kept-alive connection: the receiver reads no later request line, because the bytes read after an answer can begin anywhere in a request net/http has already buffered.
 Go's native HTTP/2 400 and 431 run before the receiver handler and do not enter these application records.
 For a Cloud Run deployment, read `run.googleapis.com/requests` and `run.googleapis.com/request_count` on the deployed revision and by response code.
-Do not add the receiver's counters to the platform count. The normal dark deployment must verify both native statuses and the 401 control before intake traffic starts.
+Before traffic, match each answered refusal to the request log of the component that answers. A frontend refusal does not increment the container count. Check the independent 401 in the platform records and the application counter.
 For missing-ID Slack objects and signed invalid or non-object JSON, refusal logs use the raw body's receipt token in `sender_id`.
 No raw request body is logged.
 Pre-body and signature failures have no validated Slack receipt identity and do not invent a token.
