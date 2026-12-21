@@ -40,10 +40,16 @@ type stored struct {
 	version int
 }
 
-// upload is a write of markdown as the document name on the walk's issue, as `dispatch artifact`
-// writes it. A first upload of a name stores version 1. A later one replaces the document and
-// names token, the token of the text it replaces (none for a first upload).
+// upload is a write of markdown as the document name on the walk's issue (uploadOn).
 func (r *ownerStepsRig) upload(name, markdown, token string) stored {
+	r.t.Helper()
+	return r.uploadOn(r.key, name, markdown, token)
+}
+
+// uploadOn is a write of markdown as the document name on issue, as `dispatch artifact` writes
+// it. A first upload of a name stores version 1. A later one replaces the document and names token,
+// the token of the text it replaces (none for a first upload).
+func (r *ownerStepsRig) uploadOn(issue, name, markdown, token string) stored {
 	r.t.Helper()
 	body := map[string]any{"name": name, "content": markdown}
 	if token != "" {
@@ -57,9 +63,9 @@ func (r *ownerStepsRig) upload(name, markdown, token string) stored {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", body, http.StatusCreated, &answer)
+	r.person(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", body, http.StatusCreated, &answer)
 	if answer.Artifact.ID == "" || answer.Version.Number == 0 {
-		r.t.Fatalf("Dispatch answered the upload of %s on %s with no document or no version: %+v", name, r.key, answer)
+		r.t.Fatalf("Dispatch answered the upload of %s on %s with no document or no version: %+v", name, issue, answer)
 	}
 	return stored{id: answer.Artifact.ID, version: answer.Version.Number}
 }
