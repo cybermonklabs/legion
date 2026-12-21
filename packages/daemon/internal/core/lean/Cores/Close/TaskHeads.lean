@@ -23,7 +23,7 @@ structure Head where
   number : Int
   head : String
   defaultBranch : String
-  deriving BEq, DecidableEq, Repr
+  deriving DecidableEq, Repr
 
 /-- A successfully decoded check read. Failure, missing data and invalid JSON are absent reads.
 The list represents only successful, positive ancestry results, not generic tester passes. -/
@@ -43,14 +43,24 @@ structure Facts where
 def Head.complete (h : Head) : Bool :=
   h.task != "" && h.repo != "" && decide (h.number > 0) && h.head != "" && h.defaultBranch != ""
 
+private def sameText (a b : String) : Bool :=
+  @decide (a = b) (String.decEq a b)
+
+-- The derived Boolean equality for Int selects a linear-order package with classical
+-- proofs. Head identity needs only its constructive equality decision.
+private def Head.matches (a b : Head) : Bool :=
+  sameText a.task b.task && sameText a.repo b.repo &&
+    @decide (a.number = b.number) (Int.decEq a.number b.number) &&
+    sameText a.head b.head && sameText a.defaultBranch b.defaultBranch
+
 /-- A current read must carry positive ancestry for the exact selected open head. -/
 def headOnDefault (f : Facts) (h : Head) : Bool :=
   match f.read with
   | none => false
   | some r =>
-    h.complete && f.issue != "" && r.issue == f.issue &&
-      f.generation != 0 && r.generation == f.generation && decide (r.readAt > f.entered) &&
-      r.headsOnDefault.contains h
+    h.complete && !sameText f.issue "" && sameText r.issue f.issue &&
+      !Nat.beq f.generation 0 && Nat.beq r.generation f.generation && decide (r.readAt > f.entered) &&
+      r.headsOnDefault.any (Head.matches h)
 
 def unmergedTaskHeads (f : Facts) : List Head :=
   f.openTaskHeads.filter fun h => !(headOnDefault f h)
