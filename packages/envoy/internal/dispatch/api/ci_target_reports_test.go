@@ -451,14 +451,15 @@ func TestCIReportRoutesAcceptSHA256Commits(t *testing.T) {
 			t.Fatalf("stored head and tested tree: %q %q, want %q %q", storedHead, storedTree, head, tested)
 		}
 	})
-	t.Run("selection write", func(t *testing.T) {
+	writeSelection := func(t *testing.T, event, ref string) {
+		t.Helper()
 		rig := newActionsResultsRig(t)
 		rig.github.workflows[head] = map[string]string{actionsCIWorkflowPath: actionsCIWorkflow + reportRelayJobs}
 		rig.github.checkRuns[reportRelayCheckRun] = specCheckRunAnswer{name: "selection-report", headSHA: head}
 		rig.github.reportJobs = map[int64]reportJobFixture{reportTargetsCheckRun: {
 			runID: reportProbeRunID, attempt: 1, checkRun: reportTargetsCheckRun, name: "targets", head: head,
 		}}
-		token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("merge_group", actionsQueueRef, head, reportRelayCheckRun))
+		token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun(event, ref, head, reportRelayCheckRun))
 		body := selectionReportBody(head, head, comparison)
 		body["base"] = base
 		id := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
@@ -470,6 +471,12 @@ func TestCIReportRoutesAcceptSHA256Commits(t *testing.T) {
 		if storedHead != head || storedTree != head || storedBase != base || storedComparison != comparison {
 			t.Fatalf("stored SHA-256 selection: head=%q tree=%q base=%q comparison=%q", storedHead, storedTree, storedBase, storedComparison)
 		}
+	}
+	t.Run("selection write", func(t *testing.T) {
+		writeSelection(t, "merge_group", actionsQueueRef)
+	})
+	t.Run("scheduled selection with comparison head", func(t *testing.T) {
+		writeSelection(t, "schedule", "refs/heads/main")
 	})
 	t.Run("target read", func(t *testing.T) {
 		rig := newActionsResultsRig(t)
