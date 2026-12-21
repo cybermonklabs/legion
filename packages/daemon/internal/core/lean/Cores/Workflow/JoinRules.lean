@@ -26,14 +26,13 @@ with a control or a planted fault, so that each check is one that can fail.
    the steps the failed members name, each the group's kept step for a member that is no reviewer, `returnPlace`'s step
    for a reviewer; and the return carries every member's report. The fault `rerunKeeps` (only the stale member runs
    again, and the group keeps its step) is refuted by a witness.
-3. **A report that serves no run changes nothing** (`report_noRun_refused`, `report_lateMember_unchanged`,
-   `report_lateMember_refused`). A report naming no run (`serving = 0`) is refused `HANDOFF_NO_RUN`, its key unspent,
-   for a task that stands at a group as for any other. The settle after a group's decision ends every member's run,
-   but the route's `claimServes` still names that run's generation for the member's claim, so a member's report sent
-   after the settle carries `serving = generation`: while its task waits (the decision held it), this release counts
-   that report nowhere and tells its claim once that it was not counted (`lateMember`), and the next release refuses it
-   `HANDOFF_NO_RUN` (`refuseLateMember`, under which `report_lateMember_refused` holds). The planted copy of
-   `Faults.HeldGroupReport` takes such a report into its held group. Rule 3 answers before every rule that
+3. **A report that serves no run changes nothing** (`report_noRun_refused`, `report_lateMember_refused`). A report
+   naming no run (`serving = 0`) is refused `HANDOFF_NO_RUN`, its key unspent, for a task that stands at a group as
+   for any other. The settle after a group's decision ends every member's run, but the route's `claimServes` still
+   names that run's generation for the member's claim, so a member's report sent after the settle carries
+   `serving = generation`: while its task waits (the decision held it), it is refused `HANDOFF_NO_RUN` too, in words
+   that tell its agent to end its turn (`lateMember`). The planted copy of `Faults.HeldGroupReport` takes such a report
+   into its held group. Rule 3 answers before every rule that
    reads the task's step, so it stays before rule 9a (`HANDOFF_NOT_CURRENT_STEP`) when R2 lands: on branch
    `infra-6532/report-place` at 11a8ec07, `Step.lean:694-697` answer rule 3 and `:753` rule 9a.
 4. **A completion with no fail passes for the group** (`readMember_passed`): a member that is no reviewer passes exactly
@@ -681,21 +680,21 @@ theorem report_noRun_refused {s : State} {t : Core.Time} {r : Report} (h : NoRun
       lastEffect := s.lastEffect + 1 } = _
     rw [hr]
 
-/-- Rule 3, a late member report, this release: the report of a member of a group whose task waits (its group's
-decision held it at the gate, or for its children), carrying the generation of the run the settle ended (`serving` is
-the issue's generation, as the route's `claimServes` gives it for a claim whose run ended), is counted nowhere: the
-state is the input's but for the allocator, so no task, no member's row and no spent key changes, and its one effect
-tells the report's own claim that it was not counted and that the next release refuses it (`lateMemberWords`). This is
-the report `HeldGroupReport`'s planted copy takes into its held group. -/
-theorem report_lateMember_unchanged {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64} (hF : Fresh s r)
+/-- Rule 3, a late member report: the report of a member of a group whose task waits (its group's decision held it at
+the gate, or for its children), carrying the generation of the run the settle ended (`serving` is the issue's
+generation, as the route's `claimServes` gives it for a claim whose run ended), is refused 409 `HANDOFF_NO_RUN` by one
+effect, in words that tell its agent to end its turn (`lateMemberRefusedWords`): the state is the input's but for the
+allocator, so no task, no member's row and no spent key changes. This is the report `HeldGroupReport`'s planted copy
+takes into its held group. -/
+theorem report_lateMember_refused {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64} (hF : Fresh s r)
     (hg : r.serving = s.generation) (hg' : r.generation = s.generation) (h0 : r.serving ≠ 0)
     (hrm : reportMember s r = (ti, m)) (hm0 : m ≠ 0) (hst : memberStanding (s.tasks.getD ti default) m = false) :
     (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧ (report s t r).1.applied = s.applied ∧
-      (report s t r).2.map (fun f => (f.kind, f.tell.claim, f.tell.why)) =
-        [(EffectTell, r.claim, lateMemberWords s.issue (s.tasks.getD ti default).id r.role)] := by
+      (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code, f.refuse.words)) =
+        [(EffectRefuse, 409, "HANDOFF_NO_RUN", lateMemberRefusedWords s.issue (s.tasks.getD ti default).id r.role)] := by
   suffices hs : (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧
-      (report s t r).2.map (fun f => (f.kind, f.tell.claim, f.tell.why)) =
-        [(EffectTell, r.claim, lateMemberWords s.issue (s.tasks.getD ti default).id r.role)] from
+      (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code, f.refuse.words)) =
+        [(EffectRefuse, 409, "HANDOFF_NO_RUN", lateMemberRefusedWords s.issue (s.tasks.getD ti default).id r.role)] from
     ⟨hs.1, by rw [hs.1], hs.2⟩
   have c1 : decide (r.returnTo < 0) = false := decide_eq_false (Fresh.bools hF)
   have c2 : (r.serving == 0) = false := beq_eq_false_iff_ne.mpr h0
@@ -703,41 +702,8 @@ theorem report_lateMember_unchanged {s : State} {t : Core.Time} {r : Report} {ti
   have c4 : (r.generation != s.generation) = false := by simp [hg']
   rw [report_late hrm hm0 hst]
   unfold lateMember
-  simp only [c1, c2, c3, c4, refuseLateMember, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  simp only [c1, c2, c3, c4, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
   exact ⟨rfl, rfl⟩
-
-/-- Rule 3, a late member report, once the next release turns `refuseLateMember` on: the same report is refused 409
-`HANDOFF_NO_RUN` by one effect, in words of its own, and nothing else changes. Proved now, under the switch, so
-turning it on is one line. -/
-theorem report_lateMember_refused {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
-    (hon : refuseLateMember = true) (hF : Fresh s r)
-    (hg : r.serving = s.generation) (hg' : r.generation = s.generation) (h0 : r.serving ≠ 0)
-    (hrm : reportMember s r = (ti, m)) (hm0 : m ≠ 0) (hst : memberStanding (s.tasks.getD ti default) m = false) :
-    (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧ (report s t r).1.applied = s.applied ∧
-      (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
-        [(EffectRefuse, 409, "HANDOFF_NO_RUN")] := by
-  suffices hs : (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧
-      (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
-        [(EffectRefuse, 409, "HANDOFF_NO_RUN")] from ⟨hs.1, by rw [hs.1], hs.2⟩
-  have c1 : decide (r.returnTo < 0) = false := decide_eq_false (Fresh.bools hF)
-  have c2 : (r.serving == 0) = false := beq_eq_false_iff_ne.mpr h0
-  have c3 : (r.serving != s.generation) = false := by simp [hg]
-  have c4 : (r.generation != s.generation) = false := by simp [hg']
-  rw [report_late hrm hm0 hst]
-  unfold lateMember
-  simp only [c1, c2, c3, c4, hon, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
-  exact ⟨rfl, rfl⟩
-
-/-- Rule 3, a late member report, as a statement about state that holds under both values of `refuseLateMember`:
-warned or refused, the report changes nothing but the allocator, so no task, no member's row, no taken report and no
-spent key changes. -/
-theorem report_lateMember_state {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64} (hF : Fresh s r)
-    (hg : r.serving = s.generation) (hg' : r.generation = s.generation) (h0 : r.serving ≠ 0)
-    (hrm : reportMember s r = (ti, m)) (hm0 : m ≠ 0) (hst : memberStanding (s.tasks.getD ti default) m = false) :
-    (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧ (report s t r).1.applied = s.applied := by
-  cases hon : refuseLateMember
-  · exact ⟨(report_lateMember_unchanged hF hg hg' h0 hrm hm0 hst).1, (report_lateMember_unchanged hF hg hg' h0 hrm hm0 hst).2.1⟩
-  · exact ⟨(report_lateMember_refused hon hF hg hg' h0 hrm hm0 hst).1, (report_lateMember_refused hon hF hg hg' h0 hrm hm0 hst).2.1⟩
 
 /-! ## 4. A completion with no fail passes for the group -/
 
@@ -922,20 +888,20 @@ def resent (serving : Int64) : Report :=
     key := "checker-again", claim := "c", role := "checker", task := "a", generation := 1, serving, entry := 1,
     commit := "h2", verdict := VerdictPass, summary := "passes" }
 
-/-- Rule 3's witness. The checker's report sent again after its group's settle: naming no run, it is refused
-`HANDOFF_NO_RUN`; naming the ended run's generation, it is counted nowhere and its claim is told so, once. Either way
-its key stays unspent and no task changes. The control: the same report, of the ended run's generation, to the group
-while it stands (its task waiting for nothing) is read as its member's: neither refused `HANDOFF_NO_RUN` nor told it
-was not counted. -/
+/-- Rule 3's witness. The checker's report sent again after its group's settle, naming no run or the generation of the
+run the settle ended, is refused `HANDOFF_NO_RUN`, its key unspent and no task changed. The control: the same report,
+of the ended run's generation, to the group while it stands (its task waiting for nothing) is read as its member's,
+not refused. -/
 theorem late_report_no_run :
     (step heldState (NewReport 600 (resent 0))).2.map (·.refuse.code) = ["HANDOFF_NO_RUN"] ∧
     (step heldState (NewReport 600 (resent 0))).1.tasks = heldState.tasks ∧
     (step heldState (NewReport 600 (resent 0))).1.applied = heldState.applied ∧
-    (step heldState (NewReport 600 (resent 1))).2.map (fun f => (f.kind, f.tell.claim)) = [(EffectTell, "c")] ∧
+    (step heldState (NewReport 600 (resent 1))).2.map (fun f => (f.kind, f.refuse.code)) =
+      [(EffectRefuse, "HANDOFF_NO_RUN")] ∧
     (step heldState (NewReport 600 (resent 1))).1.tasks = heldState.tasks ∧
     (step heldState (NewReport 600 (resent 1))).1.applied = heldState.applied ∧
     (step { heldState with tasks := heldState.tasks.map ({ · with wait := "" }) } (NewReport 600 (resent 1))).2.all
-      (fun f => f.refuse.code != "HANDOFF_NO_RUN" && f.tell.why != lateMemberWords "L-7" "a" "checker") = true := by
+      (fun f => f.refuse.code != "HANDOFF_NO_RUN") = true := by
   decide +kernel
 
 /-- Task `a`: its implementation, then a checker and a planner joined; both reported at `h2`, the checker its pass and
@@ -1113,9 +1079,6 @@ theorem twoStale_take_turns :
 
 /-- info: 'Workflow.JoinRules.report_lateMember_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_lateMember_refused
-
-/-- info: 'Workflow.JoinRules.report_lateMember_unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_lateMember_unchanged
 
 /-- info: 'Workflow.JoinRules.readMember_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms readMember_passed

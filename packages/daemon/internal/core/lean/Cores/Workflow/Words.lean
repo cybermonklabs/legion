@@ -26,12 +26,8 @@ def noStepOfPlanWords (role issue : String) : String :=
 def passedWords (task issue : String) : String :=
   s!"Task {task} of {issue} passed its own steps and waits for attestation. This completion changed nothing."
 
-def lateMemberWords (issue task role : String) : String :=
-  s!"Your {role} report on task {task} of {issue} was not counted: the steps that run together with it already reported, and their group decided, which ended your step's run. " ++
-    "Nothing was recorded, and the group's decision stands. The next release refuses such a report with HANDOFF_NO_RUN. End this turn; the daemon sends your next task when there is one."
-
 def lateMemberRefusedWords (issue task role : String) : String :=
-  s!"the {role}'s report on task {task} of {issue} serves no run: the steps that run together with it already reported, and their group decided, which ended its step's run; nothing was recorded"
+  s!"the {role}'s report on task {task} of {issue} serves no run: the steps that run together with it already reported, and their group decided, which ended its step's run; nothing was recorded, and the group's decision stands. End this turn; the daemon sends your next task when there is one"
 
 def notTheStepsWorkerWords (claim role issue worker : String) : String :=
   s!"{claim} is a claim of the {role} of {issue}, and {worker} works its step: only that claim's completion reports the step; this completion changed nothing"

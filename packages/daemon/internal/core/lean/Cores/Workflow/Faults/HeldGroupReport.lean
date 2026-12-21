@@ -14,10 +14,9 @@ member's report sent after the settle reaches the core with `serving` the issue'
   the gate (`returnGroupAttested`: `a` at its group's first member, waiting for its attestation, its record cleared, the
   members' runs ended); the tester, which attests nothing, sends a changed report of entry 2. The planted copy takes it
   as a member's report: the record holds the tester while `a` still waits for its attestation.
-- `returnUnchanged`, the copy: the same report is counted nowhere, its claim told once that it was not, its key
-  unspent and no task changed (`Workflow.JoinRules.report_lateMember_unchanged` over every state; the next release
-  refuses it `HANDOFF_NO_RUN`, `report_lateMember_refused` under `refuseLateMember`).
-- `passUnchanged`, the control of a pass held at the gate, the tester last: counted nowhere as well, the record empty.
+- `returnUnchanged`, the copy: the same report is refused `HANDOFF_NO_RUN`, its key unspent and no task changed
+  (`Workflow.JoinRules.report_lateMember_refused` over every state).
+- `passUnchanged`, the control of a pass held at the gate, the tester last: refused as well, the record empty.
 -/
 
 namespace Workflow.Faults.HeldGroupReport
@@ -70,12 +69,12 @@ def reportTaking (s : State) («at» : Core.Time) (r : Report) : State × List E
 
 def passAfter : State × List Effect := step held (NewReport 210 resent)
 
-/-- The control: a pass held at the gate, the tester last, counts the late report nowhere either: its claim is told
-once, no task changes, the record stays empty. -/
+/-- The control: a pass held at the gate, the tester last, refuses the late report too, `HANDOFF_NO_RUN`: no task
+changes, the record stays empty. -/
 theorem passUnchanged :
     grouped heldTask = true ∧ (reportMember held resent).2 = 3 ∧
       passAfter.1.tasks = held.tasks ∧ passAfter.1.applied = held.applied ∧
-      passAfter.2.map (fun f => (f.kind, f.tell.claim)) = [(EffectTell, "t")] := by
+      passAfter.2.map (fun f => (f.kind, f.refuse.code)) = [(EffectRefuse, "HANDOFF_NO_RUN")] := by
   decide +kernel
 
 /-- The lint step's report of entry 2 sent again after the settle, changed: lint is the group's first member, before the
@@ -86,11 +85,11 @@ def lintResent : Report :=
 def lintAfter : State × List Effect := step held (NewReport 210 lintResent)
 
 /-- An earlier member's late report is read as that member's too while the gate holds `a` at its group's last member
-(`groupMember` reads the whole group while the task waits): counted nowhere, its claim told once, no task changed. -/
+(`groupMember` reads the whole group while the task waits): refused `HANDOFF_NO_RUN`, no task changed. -/
 theorem earlierUnchanged :
     (reportMember held lintResent).2 = 2 ∧
       lintAfter.1.tasks = held.tasks ∧ lintAfter.1.applied = held.applied ∧
-      lintAfter.2.map (fun f => (f.kind, f.tell.claim)) = [(EffectTell, "l")] := by
+      lintAfter.2.map (fun f => (f.kind, f.refuse.code)) = [(EffectRefuse, "HANDOFF_NO_RUN")] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.HeldGroupReport.earlierUnchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -115,10 +114,10 @@ theorem returnTaken :
 
 def returnAfter : State × List Effect := step returnHeld (NewReport 210 resent)
 
-/-- The copy counts the late report nowhere: its claim is told once that it was not, its key unspent, no task
-changed, so the group's record stays empty while `a` waits for its attestation. -/
+/-- The copy refuses the late report `HANDOFF_NO_RUN`: its key unspent, no task changed, so the group's record stays
+empty while `a` waits for its attestation. -/
 theorem returnUnchanged :
-    returnAfter.2.map (fun f => (f.kind, f.tell.claim)) = [(EffectTell, "t")] ∧
+    returnAfter.2.map (fun f => (f.kind, f.refuse.code)) = [(EffectRefuse, "HANDOFF_NO_RUN")] ∧
       returnAfter.1.tasks = returnHeld.tasks ∧ returnAfter.1.applied = returnHeld.applied := by
   decide +kernel
 
@@ -142,8 +141,8 @@ def standing : State :=
 
 def standingAfter : State × List Effect := step standing (NewReport 210 resent)
 
-/-- A late member's report spends no key: while the gate holds `a`, the tester's report sent again is counted nowhere
-(`lateMember`) and `applied` stays as it was. Rule 17 does not take it at the input either (`Taken` is false here), so
+/-- A late member's report spends no key: while the gate holds `a`, the tester's report sent again is refused
+`HANDOFF_NO_RUN` (`lateMember`) and `applied` stays as it was. Rule 17 does not take it at the input either (`Taken` is false here), so
 it is no counterexample to the old `OpenOnce` applied clause; `TakenRead`'s late conjunct (`LateMember → LateRead`)
 keeps such a report out of the clause. The control: the same report while `a` stands at its group, on a line that
 attests nothing, is the member's own, and spends its key. -/

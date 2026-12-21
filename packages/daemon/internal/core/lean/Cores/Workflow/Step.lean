@@ -1514,25 +1514,15 @@ where
   `settleStep`. -/
   settleOwed (st : Stepping) : Stepping := { st with group := st.group.map ({ · with settle := true }) }
 
-/-- Go's `refuseLateMember`: whether a late member's report is refused `HANDOFF_NO_RUN`. This release takes it
-unrefused and counts it nowhere, warning its agent first; the next release turns the refusal on here. -/
-def refuseLateMember : Bool := false
-
 /-- Go's `lateMember` (`step.go`): the report of a member of the group of the task at `ti`, which waits, is answered by
 rule 1 and the checks of its generation (rules 3 and 4) as `reportOn` answers them. Else no member's run of that group
-stands, and the report is counted nowhere: the state is left as it is but for the allocator, and one effect tells the
-report's agent it was not counted (`lateMemberWords`). Where `refuseLateMember`, it is refused `HANDOFF_NO_RUN`,
-unspent, in words of its own (`lateMemberRefusedWords`), instead. -/
+stands, since its group's decision ended the step's run: the report is refused `HANDOFF_NO_RUN`, unspent, in words
+that tell its agent to end its turn (`lateMemberRefusedWords`). -/
 def lateMember (st : Stepping) (r : Report) (ti : Nat) : State × List Effect :=
   if decide (r.returnTo < 0) || r.serving == 0 || r.serving != st.s.generation || r.generation != st.s.generation then
     (reportOn st r).out
-  else if refuseLateMember then
-    refuse st 409 "HANDOFF_NO_RUN" (lateMemberRefusedWords st.s.issue (st.s.tasks.getD ti default).id r.role)
   else
-    let t := st.s.tasks.getD ti default
-    (emit st { (default : Effect) with
-      kind := EffectTell
-      tell := { claim := r.claim, role := r.role, task := t.id, why := lateMemberWords st.s.issue t.id r.role } }).2.out
+    refuse st 409 "HANDOFF_NO_RUN" (lateMemberRefusedWords st.s.issue (st.s.tasks.getD ti default).id r.role)
 
 /-- Go's `report` (`step.go`): a report of a member of a group (`reportMember`) is read at the member's own place
 (`memberView`), under the group's take (`Stepping.group`), and the group takes what it came to (`afterMemberReport`),

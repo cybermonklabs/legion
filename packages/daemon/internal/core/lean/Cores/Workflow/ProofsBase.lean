@@ -1027,17 +1027,14 @@ theorem lateMember_reportOn {st : Stepping} {r : Report} {ti : Nat}
   unfold lateMember
   simp only [hc, ↓reduceIte]
 
-/-- Else a late member's report is counted nowhere: one effect tells its agent so, and the state keeps all but the
-allocator. -/
-theorem lateMember_tell {st : Stepping} {r : Report} {ti : Nat}
+/-- Else a late member's report is refused `HANDOFF_NO_RUN` by one effect, and the state keeps all but the allocator. -/
+theorem lateMember_refuse {st : Stepping} {r : Report} {ti : Nat}
     (h : (decide (r.returnTo < 0) || r.serving == 0 || r.serving != st.s.generation ||
       r.generation != st.s.generation) = false) :
-    lateMember st r ti = (emit st { (default : Effect) with
-      kind := EffectTell
-      tell := { claim := r.claim, role := r.role, task := (st.s.tasks.getD ti default).id,
-                why := lateMemberWords st.s.issue (st.s.tasks.getD ti default).id r.role } }).2.out := by
+    lateMember st r ti =
+      refuse st 409 "HANDOFF_NO_RUN" (lateMemberRefusedWords st.s.issue (st.s.tasks.getD ti default).id r.role) := by
   unfold lateMember
-  simp only [h, Bool.false_eq_true, ↓reduceIte, refuseLateMember]
+  simp only [h, Bool.false_eq_true, ↓reduceIte]
 
 /-- `afterMemberReport` of a stepping whose group took no report and owes no settle: the group is cleared and the task
 stands at `first` again. -/
@@ -1557,9 +1554,11 @@ theorem report_stale {s : State} {t : Core.Time} {r : Report} (h : StaleAttempt 
 /-! ### The refusals of a report whose task stands in no group
 
 Each is the refusal above, read on the input: `report` reads such a report as `reportOn` does from the input alone
-(`report_serial`). Each keeps its no-group hypothesis, since `report` answers a member's report otherwise: a late
-member's report of this generation is counted nowhere and told so, not refused (`GroupedReport.refusals_need_no_group`),
-and a standing member's report that serves no run is refused in the words of the member's phase
+(`report_serial`). Each keeps its no-group hypothesis, since `report` answers a member's report otherwise
+(`GroupedReport.refusals_need_no_group`): a late member's report of this generation is refused `HANDOFF_NO_RUN`,
+unspent, whatever rule would have refused it; a standing member's report is read at the member's own place, where it
+can be behind its run though it is ahead of the task's step, or current though the task's step is another phase; and a
+standing member's report that serves no run is refused in the words of the member's phase
 (`GroupedReport.serial_needs_no_group`). -/
 
 section Serial
@@ -1612,9 +1611,11 @@ end Serial
 On each state below, the statement named, without its no-group hypothesis, is false (CHECK's ruling of 2026-12-20: a
 statement keeps the hypothesis only where it does not hold without it). Task `a` runs an implementation at 1, then a
 tester at 2 and a step at 3 joined to it. Where `a` waits for its attestation, the member at 3 does not stand, and its
-report of this generation is counted nowhere and told so (`lateMember`), whatever rule would have refused it; where `a`
-stands at the tester, its reviewer at 3 stands beside it, and a report of the reviewer that serves no run is refused in
-the words of the reviewer's phase, not the task's. -/
+report of this generation is refused `HANDOFF_NO_RUN`, unspent (`lateMember`), whatever rule would have refused it;
+where `a` stands at the tester, its reviewer at 3 stands beside it, and a report of the reviewer that serves no run is
+refused in the words of the reviewer's phase, not the task's. The refusals by a code (`report_ahead`, `report_later`)
+hold of the late member's refusal too, so they are refuted on a standing member read at its own place (`ahead_member`,
+`later_member`): task `a` stands at its lint step (2), its tester (3) joined to it. -/
 
 namespace GroupedReport
 
@@ -1661,46 +1662,109 @@ theorem noRun_member :
           (reviewerReport "v" 0 0)).2.map (·.refuse.words) := by
   decide +kernel
 
+/-- The architect's late report is refused `HANDOFF_NO_RUN`, its key unspent. -/
 theorem late_noTask :
     Serves heldArchitect architectReport ∧ architectReport.role = Architect ∧
-      (report heldArchitect 5 architectReport).2.map (·.kind) = [EffectTell] := by
+      (report heldArchitect 5 architectReport).2.map (fun e => (e.kind, e.refuse.code)) =
+        [(EffectRefuse, "HANDOFF_NO_RUN")] ∧
+      (report heldArchitect 5 architectReport).1.applied = [] := by
   decide +kernel
 
 theorem late_author :
     AnotherAuthor (held false []) (reviewerReport "x" 0 1) ∧
-      (report (held false []) 5 (reviewerReport "x" 0 1)).2.map (·.kind) = [EffectTell] := by
+      (report (held false []) 5 (reviewerReport "x" 0 1)).2.map (fun e => (e.kind, e.refuse.code)) =
+        [(EffectRefuse, "HANDOFF_NO_RUN")] := by
   decide +kernel
 
 theorem late_superseded :
     RunSuperseded (held false [{ (default : Owed) with task := "a", place := 3, role := Reviewer, entry := 3 }])
         (reviewerReport "v" 0 1) ∧
       (report (held false [{ (default : Owed) with task := "a", place := 3, role := Reviewer, entry := 3 }]) 5
-        (reviewerReport "v" 0 1)).2.map (·.kind) = [EffectTell] := by
-  decide +kernel
-
-theorem late_ahead :
-    StaleEntryAhead (held false []) (reviewerReport "v" 3 1) ∧
-      (report (held false []) 5 (reviewerReport "v" 3 1)).2.map (·.kind) = [EffectTell] := by
+        (reviewerReport "v" 0 1)).2.map (fun e => (e.kind, e.refuse.code)) = [(EffectRefuse, "HANDOFF_NO_RUN")] := by
   decide +kernel
 
 theorem late_behind :
     StaleEntryBehind (held false []) (reviewerReport "v" 1 1) ∧
-      (report (held false []) 5 (reviewerReport "v" 1 1)).2.map (·.kind) = [EffectTell] := by
+      (report (held false []) 5 (reviewerReport "v" 1 1)).2.map (fun e => (e.kind, e.refuse.code)) =
+        [(EffectRefuse, "HANDOFF_NO_RUN")] := by
   decide +kernel
 
-theorem late_later :
-    Judged (held true []) (reviewerReport "v" 0 1) ∧ RefusedLater (held true []) (reviewerReport "v" 0 1) ∧
-      (report (held true []) 5 (reviewerReport "v" 0 1)).2.map (·.kind) = [EffectTell] := by
+/-- The lint step, at the step phase. -/
+def lintStep : LineStep := { (default : LineStep) with phase := StepPhase, role := "lint", claim := "l" }
+
+/-- The tester, joined to the lint step before it. -/
+def joinedTest : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t", together := true }
+
+/-- `a` at its group's first member, the lint step (2), waiting for nothing; its tester (3) stands beside it, the
+tester's run of entry 2 given; `rows` the state's rows. -/
+def lintStanding (rows : List Row) : State :=
+  { (default : State) with
+    issue := "LEG-7", generation := 1, rows,
+    tasks := [{ (default : Task) with id := "a", «at» := 2, state := TaskRunning, line := [implStep, lintStep, joinedTest] }],
+    runs := [{ (default : Run) with task := "a", place := 3, role := Tester, claim := "t", entry := 2, given := true }] }
+
+/-- The tester's report on `a`, of entry `entry`, of generation 1, with a body and no commit. -/
+def testerReport (entry : Int64) : Report :=
+  { (default : Report) with
+    key := "k", claim := "t", role := Tester, task := "a", generation := 1, serving := 1, entry, body := "{\"test\":1}" }
+
+/-- The tester's report of entry 1 is ahead of its run read at `a`'s place, where no tester runs (rule 8b); read at
+the tester's own place, where the tester runs, it is behind its run of entry 2 (rule 8c), and the run is owed to it
+again before the refusal: more than one effect. -/
+theorem ahead_member :
+    StaleEntryAhead (lintStanding []) (testerReport 1) ∧
+      (report (lintStanding []) 5 (testerReport 1)).2.map (·.kind) ≠ [EffectRefuse] := by
   decide +kernel
 
-/-- An output whose one effect is a tell is no refusal. -/
-theorem tell_ne_refuse {out : State × List Effect} (h : out.2.map (·.kind) = [EffectTell]) (st : Stepping)
-    (status : Int64) (code w : String) : out ≠ refuse st status code w := by
+/-- The tester's row of its run, completed before: the tester ran and reported. -/
+def testerRow : Row := { (default : Row) with task := "a", place := 3, role := Tester, claim := "t", completed := 1 }
+
+/-- The tester's report of its run's entry is judged, and refused by rule 10 read at `a`'s place: the lint step stands
+there, the report is of the tester's phase, and the tester left no phase it ran unreported. Read at the tester's own
+place it is current, refused by no later rule, and taken: no refusal. -/
+theorem later_member :
+    Judged (lintStanding [testerRow]) (testerReport 2) ∧ RefusedLater (lintStanding [testerRow]) (testerReport 2) ∧
+      (report (lintStanding [testerRow]) 5 (testerReport 2)).2.map (·.kind) ≠ [EffectRefuse] := by
+  decide +kernel
+
+/-- A refusal from a stepping with no effects leaves one effect, a refusal. -/
+theorem refuse_kinds (s : State) (t : Core.Time) (status : Int64) (code w : String) :
+    (refuse { s, effects := [], «at» := t } status code w).2.map (·.kind) = [EffectRefuse] := rfl
+
+/-- A refusal carries its code. -/
+theorem refuse_mem_code (st : Stepping) (status : Int64) (code w : String) :
+    (EffectRefuse, code) ∈ (refuse st status code w).2.map (fun e => (e.kind, e.refuse.code)) := by
+  simp [refuse, emit]
+
+/-- An output whose one effect is the refusal `code` is no refusal of another code. -/
+theorem refuse_code_ne {out : State × List Effect} {code : String}
+    (h : out.2.map (fun e => (e.kind, e.refuse.code)) = [(EffectRefuse, code)]) (st : Stepping) (status : Int64)
+    {code' : String} (hc : code' ≠ code) (w : String) : out ≠ refuse st status code' w := by
   intro he
-  have hm : EffectRefuse ∈ (refuse st status code w).2.map (·.kind) := by
-    simp [refuse, emit]
+  have hm := refuse_mem_code st status code' w
+  rw [← he, h, List.mem_singleton, Prod.mk.injEq] at hm
+  exact hc hm.2
+
+/-- A spent refusal holds the report's key in `applied`. -/
+theorem refuseSpent_applied (st : Stepping) (r : Report) (code w : String) :
+    { key := r.key, report := r.body } ∈ (refuseSpent st r code w).1.applied := by
+  show _ ∈ putApplied st.s.applied { key := r.key, report := r.body }
+  exact mem_put_self _ _ _
+
+/-- An output that spends no key is no spent refusal. -/
+theorem refuseSpent_ne {out : State × List Effect} (h : out.1.applied = []) (st : Stepping) (r : Report)
+    (code w : String) : out ≠ refuseSpent st r code w := by
+  intro he
+  have hm := refuseSpent_applied st r code w
   rw [← he, h] at hm
-  exact absurd hm (by decide)
+  exact absurd hm List.not_mem_nil
+
+/-- A refused report from a stepping with no effects leaves one effect, a refusal. -/
+theorem RefShape.kinds {s : State} {t : Core.Time} {r : Report} {out : State × List Effect}
+    (h : RefShape s t r out) : out.2.map (·.kind) = [EffectRefuse] := by
+  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩
+  · rfl
+  · exact refuse_kinds s t status code w
 
 /-- `reportMember_serial`, `report_serial` and `report_noRun` are false without their hypothesis. -/
 theorem serial_needs_no_group :
@@ -1736,25 +1800,23 @@ theorem refusals_need_no_group :
           else { s, effects := [], «at» := t }) 409 "HANDOFF_STALE_ENTRY" w) ∧
     ¬ (∀ (s : State) (t : Core.Time) (r : Report), Judged s r → RefusedLater s r → RefShape s t r (report s t r)) := by
   refine ⟨fun H => ?_, fun H => ?_, fun H => ?_, fun H => ?_, fun H => ?_, fun H => ?_⟩
-  · obtain ⟨hs, ha, ht⟩ := late_noTask
+  · obtain ⟨hs, ha, -, hk⟩ := late_noTask
     obtain ⟨code, w, he⟩ := H heldArchitect 5 architectReport ⟨hs, Or.inl ha⟩
-    exact tell_ne_refuse ht (spend _ _) 409 code w he
+    exact refuseSpent_ne hk _ _ code w he
   · obtain ⟨ha, ht⟩ := late_author
     obtain ⟨w, he⟩ := H _ 5 _ ha
-    exact tell_ne_refuse ht _ 409 _ w he
+    exact refuse_code_ne ht _ 409 (by decide) w he
   · obtain ⟨ha, ht⟩ := late_superseded
     obtain ⟨w, he⟩ := H _ 5 _ ha
-    exact tell_ne_refuse ht _ 409 _ w he
-  · obtain ⟨ha, ht⟩ := late_ahead
+    exact refuse_code_ne ht _ 409 (by decide) w he
+  · obtain ⟨ha, hk⟩ := ahead_member
     obtain ⟨code, w, he⟩ := H _ 5 _ ha
-    exact tell_ne_refuse ht _ 409 code w he
+    exact hk (by rw [he]; exact refuse_kinds _ _ 409 code w)
   · obtain ⟨ha, ht⟩ := late_behind
     obtain ⟨w, he⟩ := H _ 5 _ ha
-    exact tell_ne_refuse ht _ 409 _ w he
-  · obtain ⟨hj, hl, ht⟩ := late_later
-    rcases H _ 5 _ hj hl with ⟨code, w, he⟩ | ⟨status, code, w, he⟩
-    · exact tell_ne_refuse ht (spend _ _) 409 code w he
-    · exact tell_ne_refuse ht _ status code w he
+    exact refuse_code_ne ht _ 409 (by decide) w he
+  · obtain ⟨hj, hl, hk⟩ := later_member
+    exact hk (RefShape.kinds (H _ 5 _ hj hl))
 
 end GroupedReport
 
