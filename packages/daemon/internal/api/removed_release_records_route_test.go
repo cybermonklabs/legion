@@ -33,3 +33,10 @@ func TestTheReleaseRecordsRouteAnswersRouteRemoved(t *testing.T) {
 		t.Error("RemovedRoutes holds no POST /legion/v1/claims/release-records")
 	}
 }
+
+func TestTheRemovedTaskStopRouteDoesNotReadTheRequest(t *testing.T) {
+	h := newHarness(t)
+	const route = "/legion/v1/tasks/stop"
+	response := h.request(http.MethodPost, route, "{", nil)
+	refusedSaying(t, response, http.StatusGone, "ROUTE_REMOVED", "This route is removed: Legion stops no single task of a plan. To stop the issue, move it to backlog in Dispatch or remove its legion label.")
+}
