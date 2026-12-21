@@ -420,18 +420,15 @@ func recallKeepLoad(t *testing.T, admin *pgx.Conn, corpus recallCorpus, kept str
 		t.Fatalf("read the load's database name: %v", err)
 	}
 	keep := "create database " + pgx.Identifier{kept}.Sanitize() + " template " + pgx.Identifier{name}.Sanitize() + " strategy file_copy"
-	for attempt := 1; ; attempt++ {
+	testwait.Until(t, "the copy of the load as "+kept, func() (string, bool) {
 		if _, err := admin.Exec(ctx, `select pg_terminate_backend(pid) from pg_stat_activity where datname = $1`, name); err != nil {
 			t.Fatalf("end the load's sessions: %v", err)
 		}
-		if _, err = admin.Exec(ctx, keep); err == nil {
-			break
+		if _, err := admin.Exec(ctx, keep); err != nil {
+			return err.Error(), false
 		}
-		if attempt == 40 {
-			t.Fatalf("keep the load as %s: %v", kept, err)
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
+		return "", true
+	})
 	t.Logf("kept the load as %s in %s: %+v", kept, time.Since(started).Round(time.Second), census)
 }
 
