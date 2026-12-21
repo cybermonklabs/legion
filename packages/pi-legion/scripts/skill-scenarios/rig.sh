@@ -2200,7 +2200,7 @@ services_up() {
     # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
-      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:d0d99b798509b6c2b99a959d74fa8d6ff4fa6b09cb72903cb22cc0633d8a8b2c \
+      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:94311be7a0a147d2b358b40137c27ff7b1f0307fbb74c78c6b91e091c6549c3d \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
     # The hub's nats-server (lib/nats-image.sh reads testnats.HubImage): the listener and the daemon
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
