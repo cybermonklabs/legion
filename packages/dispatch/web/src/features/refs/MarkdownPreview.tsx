@@ -3,7 +3,6 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "
 import { flushSync } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { markdownClassName } from "./markdown-engine";
@@ -119,6 +118,9 @@ interface MarkdownPreviewProps {
    *  host's ellipsis ends it, where under a `white-space: nowrap` host the clamp would have no
    *  second line to cut and would clip the words with no ellipsis. */
   className?: string;
+  /** The `elementtiming` the element takes once a paint of the current text shows words, outside
+   *  an Inbox scope; inside one the element carries the open's identifier instead. */
+  elementTiming?: string;
   /** Whether a pointer reader sees the whole text on hover, for a surface whose text is long
    *  enough to be cut: its plain words, as `TruncatedText`'s `title` offers, never its source. */
   fullTitle?: boolean;
@@ -128,6 +130,8 @@ interface MarkdownPreviewProps {
   lead?: string;
   lines: 1 | 2 | 3;
   markdown: string;
+  /** Whether the finished preview contains nonblank text, not markup or image attributes. */
+  onTextPaint?: (hasWords: boolean) => void;
   /** The record this text is - the ask, comment, message or document version whose text it is
    *  (`TextSource`); none for text of no record, which links no `#id`. */
   source?: TextSource;
@@ -169,12 +173,14 @@ function wordsComplete(root: HTMLElement): boolean {
  *  paints and no frame shows the complete words in this one. */
 function PreviewRoot({
   className = "",
+  elementTiming,
   highlightClassName = "",
   inboxOpenTiming,
   lead,
   lines,
   markdown,
   onComplete,
+  onTextPaint,
   reads,
   source,
   taskComments,
@@ -190,6 +196,37 @@ function PreviewRoot({
   title: string | undefined;
 }): ReactNode {
   const root = useRef<HTMLSpanElement>(null);
+  const paint = useRef<
+    | {
+        markdown: string;
+        tree: DisplayTree | undefined;
+        lead: string | undefined;
+        hasWords: boolean;
+      }
+    | undefined
+  >(undefined);
+  const syncTiming = useCallback(() => {
+    const element = root.current;
+    if (element === null || inboxOpenTiming !== undefined) return;
+    const drawn = paint.current;
+    const mark =
+      drawn?.markdown === markdown && drawn.tree === tree && drawn.lead === lead && drawn.hasWords
+        ? (elementTiming ?? null)
+        : null;
+    if (element.getAttribute("elementtiming") === mark) return;
+    if (mark === null) element.removeAttribute("elementtiming");
+    else element.setAttribute("elementtiming", mark);
+  }, [elementTiming, inboxOpenTiming, lead, markdown, tree]);
+  const textPaint = (current: boolean) => {
+    if (!current) return;
+    const element = root.current;
+    if (element === null) return;
+    // The same text reading controls the mark here and the card's fallback.
+    const hasWords = Boolean(element.textContent?.trim());
+    paint.current = { markdown, tree, lead, hasWords };
+    syncTiming();
+    onTextPaint?.(hasWords);
+  };
   const decorate = useCallback<DecorateMarkdown>(
     (element) => {
       // The marks the paint drew; a mark a reference draws is React's, and it reads the class
@@ -220,15 +257,14 @@ function PreviewRoot({
       inInboxScope: inboxOpenTiming !== undefined,
       // A preview shows a body, so raw HTML in one reads as the text it shows: an HTML comment
       // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).
+      onRendered: elementTiming === undefined && onTextPaint === undefined ? undefined : textPaint,
       rawHtml: "text",
       references,
       taskComments,
       wholeText,
     }
   );
-  // A collapsed comment card draws no byline: in the Conversation tab's first card, its preview
-  // is the box that holds the card's first text (`components/turn-first-screen.ts`).
-  const firstScreen = useTurnFirstScreen();
+  useLayoutEffect(syncTiming, [syncTiming]);
   // After the paint's own layout effect, so an element painted in the commit that mounts it is
   // complete here and asks for nothing.
   useLayoutEffect(() => {
@@ -249,9 +285,8 @@ function PreviewRoot({
   }, [onComplete]);
   const timing =
     inboxOpenTiming === undefined
-      ? firstScreen
+      ? {}
       : { [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: inboxOpenTiming };
-
   return (
     <span
       className={`${CLAMP_CLASS[lines]} ${markdownClassName} max-w-none ${className}`}

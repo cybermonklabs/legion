@@ -1,0 +1,12 @@
+on:
+  workflow_call:
+    inputs:
+      x:
+        type: boolean
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: indexed
+        if: inputs['x']
+        run: echo indexed

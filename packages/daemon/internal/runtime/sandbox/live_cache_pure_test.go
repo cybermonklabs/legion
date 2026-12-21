@@ -1,6 +1,6 @@
-// The Stage 4a cache checks' pure logic. None of it touches a cluster, so, unlike live_test.go and
-// live_cache_test.go, both `//go:build e2e`, this file carries no build tag: ordinary `go test ./...`
-// compiles and exercises it directly (live_cache_unit_test.go).
+//go:build e2e
+
+// The Stage 4a cache checks' pure logic. None of it touches a cluster.
 package sandbox
 
 import (

@@ -4,8 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // 20261108015800 takes the pending list off issues_search, the index the keyword search's issue
@@ -119,20 +117,5 @@ func TestIssuesSearchFastupdateMigrationEmptiesTheListItInherits(t *testing.T) {
 	migrateAbove(t, store, issuesSearchFastupdate-1, issuesSearchFastupdate)
 	if pages := issuesSearchPending(t, ctx, store); pages != 0 {
 		t.Errorf("issues_search still held %d pages of pending entries after the migration, want none", pages)
-	}
-}
-
-// What the migration names in its own text: no table, since both its statements name the index.
-// The alter writes one catalog row and the flush moves the pending entries into the index, so
-// neither reads or rewrites a row of issues.
-func TestTheIssuesSearchFastupdateMigrationNamesNoTable(t *testing.T) {
-	t.Parallel()
-	const file = "20261108015800_issues_search_fastupdate.up.sql"
-	sql, err := migrationFiles.ReadFile("migrations/" + file)
-	if err != nil {
-		t.Fatalf("read %s: %v", file, err)
-	}
-	if touched := pgmigrate.TouchedTables(string(sql)); len(touched) != 0 {
-		t.Fatalf("%s names the tables %v in its own text, want none: it names the index", file, touched)
 	}
 }

@@ -39,6 +39,10 @@ export function PostPreview({
   return deleted === null ? (
     <MarkdownPreview {...preview} surface={surface} />
   ) : (
-    <DeletedBody className={preview.className} deleted={deleted} />
+    <DeletedBody
+      className={preview.className}
+      deleted={deleted}
+      elementTiming={preview.elementTiming}
+    />
   );
 }

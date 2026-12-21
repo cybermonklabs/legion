@@ -8,10 +8,9 @@
  *    developer's path on a machine with Docker and no Postgres binaries, and the path of every
  *    CI job that runs the suite on the runner rather than in the browser image and declares no
  *    Postgres of its own - the `visual`, `multiprocess` and `embedder` jobs of
- *    `.github/workflows/dispatch-browser.yaml`, and the cross-build targets of ci.yaml's
- *    test-x86_64 legs (//packages/dispatch:e2e_cross_build_previous and
- *    :e2e_cross_build_first_rollout) - since the binaries of an image a job does not run in are no
- *    route for it.
+ *    `.github/workflows/dispatch-browser.yaml`, and the cross-build target of ci.yaml's
+ *    test-x86_64 legs (//packages/dispatch:e2e_cross_build_previous) - since the binaries of
+ *    an image a job does not run in are no route for it.
  *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
  *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
  *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and
@@ -343,9 +342,7 @@ export interface StackPostgres {
  *  the binaries provider's own `pg_ctl` says so at once, but the image provider's server binds
  *  the path inside its container, where nothing this process reads says why, so the run would
  *  otherwise spend `ready`'s {@link readyMs} on a server that can never answer and then show
- *  psql's "too long" from the host side. Exported for `__tests__/harness-postgres-darwin.test.ts`,
- *  which holds both refusals: a start would reach this only after `go` has printed the connection
- *  limit and docker has pulled, which is minutes of work this says nothing about. */
+ *  psql's "too long" from the host side. */
 export function socketUrl(user: string, database: string, socketDirectory: string): string {
   if (socketDirectory.includes(",")) {
     throw new Error(
