@@ -23,7 +23,7 @@ go_analysis_test(
         "//packages/envoy/internal/dispatch/asks:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:go_files",  # keep
         "//packages/envoy/internal/dispatch/graphcensus:go_files",  # keep
-        "//packages/envoy/internal/dispatch/store/storetest:send_request_key_column.go",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest:go_files",  # keep
     ],
     embed = [":threadwrites"],
     deps = [
