@@ -26,7 +26,7 @@ body: |-
     lease.
     The daemon publishes each issue's role sessions to Dispatch at
     `PUT /api/v2/issues/{key}/role-holder-session-set` in place of the `/api/v1` route, so deploy
-    Dispatch first (`docs/kubernetes/contract-discipline.md`); a daemon deployed first waits and loses nothing. Every
+    Dispatch first (`docs/rollbacks/20261116165926_role_holders_publish.md`); a daemon deployed first waits and loses nothing. Every
     daemon on one database moves to this release together: `issue_releases.suspended` now holds the
     tokens of the claims a release suspended, not their roles, which the release before reads as
     roles, and a pod resume names its claim (`pod_resumes.claim`). With every daemon on the database

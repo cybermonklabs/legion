@@ -1062,7 +1062,7 @@ func wantTakeBackRefused(h *harness, doubt string, generation uint64) {
 //     runs.
 //   - takeBackConfirmation from letGo, for a confirmation that rests on its own send
 //     (sendUnproven): no row, since that is a let-go's own write, made once the process is stopped
-//     or released, and the next observation recovers the claim (docs/kubernetes.md, on a claim
+//     or released, and the next observation recovers the claim (docs/kubernetes/operator-configuration.md, on a claim
 //     write the store refused); TestALetGoTakesARestoredDoubtBack holds the let-go of a restored
 //     doubt.
 //   - interrupted from suspendAtTimeout (suspend.go), the held suspension's deadline in the turn:

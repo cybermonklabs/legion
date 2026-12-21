@@ -110,7 +110,7 @@ with 404, so on the gateway route run one `omp -p --model @<role> "Reply ok."` t
 An older model can leave all three once no role, no plan and no fallback chain names it.
 A resumed session does not need it, since each launch names its model with `--model`.
 The pinned Oh My Pi restores a session's saved model only for a launch that names none
-(`docs/kubernetes/operator-launched-controller.md`).
+(`docs/kubernetes/selecting-the-store.md`).
 
 `apply.sh` writes with a server-side apply under its own field manager,
 `legion-operator-route-apply`, and forces conflicts. When another tool wrote the ConfigMap before

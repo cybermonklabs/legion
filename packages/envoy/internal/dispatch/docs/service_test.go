@@ -5405,7 +5405,7 @@ func settleCurrentGeneration(t *testing.T, service *Service, artifactID string) 
 
 // appendStall is how long awaitRoomAppends lets the service land no append at all, while the room
 // it waits for still counts one, before it fails: three times the longest such stall measured, as
-// docs/testing/the-fixtures-a-test-takes-rather-than-copies.md asks of a bound. With this bound lifted to 10 min, the package as CI runs it, on
+// docs/testing/a-document-test-that-waits-for-a-rooms-appends.md asks of a bound. With this bound lifted to 10 min, the package as CI runs it, on
 // a 288-CPU machine at a load of 230 when it began (2026-11-16), had 927 of these waits go more
 // than 1 s with no append landing and the room's counts unchanged, 231 more than 3 s and 22 5 s
 // or more; the longest went 5.363 s.
@@ -6113,7 +6113,7 @@ func waitForDatabaseLock(t *testing.T, database *store.Store) {
 
 // databaseLockWaiters reads how many backends of database's own database wait on a lock, as the
 // reading of a wait for one: the tests beside this one hold the same tables and lock keys in
-// databases cloned from one template, so the predicate names this database (docs/testing/a-database-a-go-test-creates.md). It
+// databases cloned from one template, so the predicate names this database (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md). It
 // reads the wait through lockwaittest (storetest.CountLockWaits), as every lock wait of the three
 // modules is read.
 func databaseLockWaiters(t *testing.T, database *store.Store) (string, bool) {

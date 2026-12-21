@@ -582,7 +582,7 @@ runtime:
     #   min_age_minutes: 15            # min_age_minutes, and stops at the first reading at or below low_percent
     #   interval_seconds: 60           # unless something stops it sooner. These are the defaults. enabled: false
     #                                  # stops each pod's sweeping, and its trimmer then reads and deletes
-    #                                  # nothing until a daemon hands it settings again (docs/kubernetes/idle-release.md).
+    #                                  # nothing until a daemon hands it settings again (docs/kubernetes/configuration.md).
     kubeconfig: ./kubeconfig           # the daemon's own identity
     context: legion-daemon
     agent_secrets:                     # the secrets broker every pod enrolls with; dispatch_token_broker
@@ -608,7 +608,7 @@ runtime:
     #                                  # legion-v19.18.1 mounted that overlay with userxattr
     #                                  # (dispatch://INFRA-1262). This example skips the controller and
     #                                  # exits 0 when its install fails, so it stops no role
-    #                                  # (docs/kubernetes/kubernetes-runtime-typescript-daemon.md, Configuration).
+    #                                  # (docs/kubernetes/configuration.md, Configuration).
     #   - /bin/sh
     #   - -c
     #   - |
@@ -651,7 +651,7 @@ runtime:
             sources:
               - service_account_token: {audience: "model-gateway.example.com", expiration_seconds: 3600, path: token}
         # A Secret of your own, each file at mode 0440 rather than Kubernetes' default 0644,
-        # which every user in the pod can read (docs/kubernetes/kubernetes-runtime-typescript-daemon.md, Configuration):
+        # which every user in the pod can read (docs/kubernetes/configuration.md, Configuration):
         # - name: operator-key
         #   secret: {name: legion-operator-key, items: [{key: KEY, path: key}], default_mode: 0440}
         # An existing network share, mounted into every pod (docs/kubernetes/operator-configuration.md, Operator

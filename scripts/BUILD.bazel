@@ -160,7 +160,7 @@ bun_test(
 )
 
 # Job test-arm64: the guides' semantic line breaks (`bun test
-# scripts/semantic-line-breaks.guides.test.ts` from the root), over the guides it enumerates.
+# --timeout=60000 scripts/semantic-line-breaks.guides.test.ts` from the root).
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     srcs = ["semantic-line-breaks.guides.test.ts"],
@@ -219,6 +219,7 @@ bun_test(
 # are the files that project includes, whose two kubernetes patterns may match none.
 bun_script_test(
     name = "typecheck_guide_layout",
+    # Keep the data below in sync with the include list in scripts/tsconfig.guide-layout.json.
     command = [
         "bun",
         "x",

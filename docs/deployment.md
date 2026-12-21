@@ -208,7 +208,7 @@ Until then every bundle built for the pane succeeds and the refresh keeps writin
 The first build that mints that owner for real fails, naming the owner; from then every bundle built for the pane fails, no refresh writes any of its directories, and the pane keeps its last tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
 The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
-What an install changes for a running pod is in `docs/kubernetes/worker-image.md`.
+What an install changes for a running pod is in `docs/kubernetes/anatomy-of-a-sandbox-pod.md`.
 
 Each App needs its own `app_id` and exactly one credential source, and this runbook's is `token_command`.
 See [Rotating broker-held App keys](#rotating-broker-held-app-keys) for the rotation procedure.
@@ -773,7 +773,7 @@ after the step's snapshot stays in the working copy for the next jj command.
 Those ids stay valid unless another jj command, such as a `jj st` in the same workspace, rewrites
 those commits between the step's read and the real push.
 The daemon tells every workflow role's pane `LEGION_ROLE_IDENTITIES`, the git identity of each
-role of the issue as one JSON object (`docs/kubernetes/anatomy-of-a-sandbox-pod.md`, contract entry `20261125161436`).
+role of the issue as one JSON object (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md`, contract entry `20261125161436`).
 The step reads what the push sends from a dry run of the same push, and reads the author and the
 first `Legion-Role` trailer of each of those commits.
 jj keeps each of `--config` and `--config-file` only from the deepest of the three places of the
@@ -1046,7 +1046,7 @@ experiment and its commits, a plan, an issue's role holders) whatever session th
 them with its own traded token, never with the file's. `dispatch whoami` in a pane tells a shared
 token from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
-(`packages/envoy-client/src/dispatch-commands/session.ts`). A pod's side of this is in `docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md`,
+(`packages/envoy-client/src/dispatch-commands/session.ts`). A pod's side of this is in `docs/kubernetes/anatomy-of-a-sandbox-pod.md`,
 "Anatomy of a Sandbox pod". A person's own session on the same box trades the person's sign-in
 (`agent-secrets login`), or, on a machine with no identity of its own, a Dispatch sign-in the
 person approved for chosen scopes (`dispatch login --device --scope`); a personal token minted
@@ -1247,7 +1247,7 @@ Claude Code roles alone goes in the claim's directory instead, before the claim 
 `settings.json` there whose `apiKeyHelper` prints the key, as `scripts/e2e/claude-backend-tmux.sh`,
 the live proof, writes it. In a pod the route is the operator's the same way: `provider_keys`
 carries `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, which are not
-credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes/kubernetes-runtime-typescript-daemon.md`, "Configuration").
+credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes/configuration.md`, "Configuration").
 
 ### How a harness plugs in
 
@@ -2325,8 +2325,8 @@ The reviewer uses the runtime's normal Git path and configuration, without a rev
 Ordinary Git configuration can select external diff commands and text conversions.
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
 Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
-In issue pods, reviewers have no separate contract-floor launch or delivery wait; the general paced update round replaces a below-floor pod for every role ([Contract discipline](kubernetes/kubernetes-runtime-typescript-daemon.md#contract-discipline)).
-A role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes/kubernetes-runtime-typescript-daemon.md#contract-discipline)).
+In issue pods, reviewers have no separate contract-floor launch or delivery wait; the general paced update round replaces a below-floor pod for every role ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
+A role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 A review role's phase task adopts no working copy, and its turns, sends and background work hold another role's adoption of the shared working copy as every role's do.
@@ -2454,7 +2454,7 @@ waits on `/readyz` instead, with a bound on each try, since a try during the boo
 A Kubernetes deployment declares it as the daemon container's readiness probe. Those manifests are
 in another repository, not this one; the probe to declare on that container, and why it is a
 readiness probe and never a liveness probe, are in the Kubernetes guide's Configuration section
-(`docs/kubernetes/kubernetes-runtime-typescript-daemon.md`).
+(`docs/kubernetes/configuration.md`).
 
 ## Serving on a socket the harness holds
 

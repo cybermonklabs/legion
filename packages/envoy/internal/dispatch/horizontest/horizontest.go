@@ -30,8 +30,8 @@
 // A wait on a server of the test's own process (WaitInProcess, PollInProcess, AwaitPersisted and
 // NewWatchInProcess) reads no warning, and silence never ends it. Such a server's horizon logs to
 // slog.Default, which every test of the process shares, and a test that changes the default logger
-// cannot run beside the others (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md, "A test in internal/dispatch/api runs beside the
-// others"). And beside seven other tests a correct server can be slower than Base with nothing
+// cannot run beside the others (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md).
+// And beside seven other tests a correct server can be slower than Base with nothing
 // holding its horizon, so a bound on silence fails a row for the machine's speed.
 // Such a wait reads the database's oldest event writer itself, through the server's own
 // pool, and ends only when its result arrives, on a hold of the test's own database past

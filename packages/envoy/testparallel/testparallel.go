@@ -126,7 +126,7 @@ func report(t testing.TB, where string, read int, broken, marked []foundTest, er
 	}
 	if len(broken) > 0 {
 		t.Errorf("%d of the %d tests in %s break the rule of a package whose tests run beside each other:\n\t%s\n"+
-			"call t.Parallel() first, or write on the test's first line `// Not parallel:` and the call or bound that keeps it from running beside the others, never a line (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md)",
+			"call t.Parallel() first, or write on the test's first line `// Not parallel:` and the call or bound that keeps it from running beside the others, never a line (docs/testing/a-test-in-a-package-whose-tests-run-beside-each-other.md)",
 			len(broken), read, where, joined(broken, func(f foundTest) string { return f.at() + " " + f.note }))
 	}
 }

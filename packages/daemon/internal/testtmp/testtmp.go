@@ -61,7 +61,7 @@ const fallbackBase = "/tmp"
 // the directory, such as "g9/.s.PGSQL.5432". A test that binds a unix socket under a temporary
 // directory takes it from here rather than from t.TempDir(), whose path spells the whole of the
 // test's name under TMPDIR and so passes the socket bound on a machine whose temporary directory
-// is itself long (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
+// is itself long (docs/testing/unix-sockets-in-go-tests.md).
 //
 // Dir measures the directory it made rather than predicting one, so a caller gets one of four
 // answers:

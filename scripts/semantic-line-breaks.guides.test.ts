@@ -1,4 +1,4 @@
-// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI through Bazel.
+// Checks the guides through Bazel or locally: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
 import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -149,7 +149,13 @@ test("runbook links to Kubernetes and rollback procedures resolve", () => {
       const [path, anchor] = url.split("#", 2);
       if (!path?.endsWith(".md")) continue;
       const file = join(dirname(source), path);
-      if (!file.startsWith(`${KUBERNETES}/`) && !file.startsWith(`${ROLLBACKS}/`)) continue;
+      if (
+        file !== `${KUBERNETES}.md` &&
+        !file.startsWith(`${KUBERNETES}/`) &&
+        !file.startsWith(`${ROLLBACKS}/`)
+      ) {
+        continue;
+      }
       checked++;
       const location = `${source}:${position?.start.line} → ${url}`;
       if (!existsSync(resolve(REPO_ROOT, file))) {

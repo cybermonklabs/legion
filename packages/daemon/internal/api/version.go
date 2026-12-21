@@ -422,9 +422,8 @@ const DaemonAPIFirstFloor = 293
 // not renumbered with it: one added after the numbered series takes the UTC moment it was
 // created as its version, 14 digits YYYYMMDDHHMMSS, which sort above the numbered series, so two
 // branches open at once cannot claim one version and the file keeps the name it was written
-// with. A rollback that deletes the row a migration recorded, as the one in docs/kubernetes/the-ways-back-a-rollback-runs.md
-// does with `delete from schema_version where version = 54`, names that version, which for a
-// migration written since is its 14-digit timestamp.)
+// with. When a rollback deletes a row from schema_version, it names the version the migration
+// recorded, which for a migration written since is its 14-digit timestamp.)
 //
 // 40: a root whose architect asked a person a question and handed the turn back gives its
 // admission slot up in the new phase `awaiting_person`, and its strict state issue view gains
@@ -2035,7 +2034,7 @@ const DaemonAPIFirstFloor = 293
 // back-fills from the four `issues.memory_*` columns; those columns stay in the schema, are
 // written by nothing from this release on, are read by nothing this release's daemon runs but
 // that migration's back-fill, and by the copy by hand an operator runs on a roll forward
-// (`docs/kubernetes.md`), and a later release drops them.
+// (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md`), and a later release drops them.
 // (This entry took 60 when the base carried 59, 73 at the forward merge of 2026-11-11 that
 // brought main in, 74 at the push that followed, 86 at the forward merge of 2026-11-12 that
 // brought main in at 9009dc1d, 87 at the push after it, 90 at the push after that, 93 at the
@@ -2347,8 +2346,7 @@ const DaemonAPIFirstFloor = 293
 // out; the guard's report is those bytes too, since `cause` is left out when empty.
 //
 // An earlier loader refuses the `runtime.kubernetes.sandbox` key by name, so a file that sets it
-// takes the block out before an earlier image is pinned (docs/kubernetes/pods-in-microvms.md, "Issue pods in
-// microVMs").
+// takes the block out before an earlier image is pinned (docs/kubernetes/pods-in-microvms.md).
 // (This change took 151, the lowest number above main's 144 that no open pull request declared,
 // read on 2026-11-15 in each open head's own copy of this file: #3659 holds 145, #3711
 // 146, #4017 147, #4049 and #3519 148, #2731 149 and #3730 150. It keeps 151 at the forward merge

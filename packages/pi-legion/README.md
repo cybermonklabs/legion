@@ -31,7 +31,7 @@ differ, so upgrade them together. A daemon on the Kubernetes runtime needs no in
 host for its pods: the worker image carries both, packed from the same checkout as the `legion`
 binary, at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, and a pod loads each by path as an
 explicit extension, linked into no profile (`packages/daemon/docker/worker.Dockerfile`,
-`docs/kubernetes/operator-launched-controller.md`). The operator's own machine, where `legion controller start` runs the
+`docs/kubernetes/worker-image.md`). The operator's own machine, where `legion controller start` runs the
 controller, installs both the same way as the daemon's profile.
 
 ## Published package

@@ -214,7 +214,7 @@ func rejectLegacyIssueSandboxes(ctx context.Context, sandboxes dynamic.ResourceI
 // before per-issue volumes gave only the tree root's Sandbox a template, named
 // `tree`, which every child of the tree mounted, and its controller's Sandbox a `tree` template of
 // its own; a controller owning no volume comes from that layout too. A root's volume holds every
-// clone and workspace of its tree, which only the drained cutover docs/kubernetes/cutting-over-to-the-pod-owned-disk.md describes may
+// clone and workspace of its tree, which only the drained cutover docs/kubernetes/upgrading-a-deployment-with-running-trees.md describes may
 // take apart, so a Sandbox owning a `tree` template is never adopted.
 //
 // What the fence no longer catches is a **child** of that layout: it owned no template either, so

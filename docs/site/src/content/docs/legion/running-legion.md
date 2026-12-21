@@ -931,8 +931,7 @@ What each part is for:
   Until each issue pod's idle release, a role started in a kept pod is told only the arm's files
   that pod holds, and a unit whose pod lacks some of them runs outside the arm, which the launch's
   one warning names in `notCarried`; the issue's next pod mounts the files
-  ([Running Legion on Kubernetes](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md),
-  "Operator configuration").
+  ([Operator configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/operator-configuration.md#operator-configuration)).
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
 - **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
@@ -1287,8 +1286,8 @@ What each part is for:
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
   the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
   of the token
-  ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/kubernetes-runtime-typescript-daemon.md#configuration)
-  in docs/kubernetes/what-cloudsql-iam-puts-in-a-pod.md).
+  ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/configuration.md#configuration)
+  in docs/kubernetes/configuration.md).
 - **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
   [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
@@ -1784,7 +1783,7 @@ are drift that drains, so the pod opens no update round for it and no launch rep
 keep running in it on the overlays it holds, and the role stays on its old model until the pod's
 idle release, when the issue's next pod mounts the file; the controller's pod alone is replaced for
 it, at the restart where the controller runs and otherwise at its next launch (the
-`role_config_files` item above, and `docs/kubernetes/upgrading-a-deployment-with-running-trees.md`, "Rolling it out").
+`role_config_files` item above, and `docs/kubernetes/operator-configuration.md`, "Rolling it out").
 A role whose settings name no model runs on the `default` line.
 A role whose `roles.<name>.model` or whose plan's role block names a `model` runs on that model, in
 place of the `default` line.
@@ -2008,7 +2007,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    it. The issue's next pod, made after the pod's idle release or after an update round opened for
    another reason replaced it, runs the new image, and each agent comes back on it in its own
    session. A release whose daemon can no longer serve an older pod raises the floor, and the round
-   that the floor opens replaces each pod below it (`docs/kubernetes/contract-discipline.md` in the repository,
+   that the floor opens replaces each pod below it (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
    "Pinning a release that drops what a running pod still uses"). At a release that moves the
    daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
    knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,

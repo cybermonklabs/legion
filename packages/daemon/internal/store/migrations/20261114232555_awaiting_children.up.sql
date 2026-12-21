@@ -81,7 +81,7 @@
 -- children_waited_at in no statement: its reads leave them out, its inserts leave them null, and
 -- its upserts leave them as they are. So a rollback waits for no parent to stand in the phase, or
 -- moves each one out of it to the start this release's return would have given it, clearing the
--- held start and children_waited_at, by block D of that same way back; docs/kubernetes/the-ways-back-a-rollback-runs.md says what
+-- held start and children_waited_at, by block D of that same way back; docs/rollbacks/20261114064234_design_gate_basis.md says what
 -- an operator then starts by hand.
 --
 -- There is no down file: migrations here are forward-only.
