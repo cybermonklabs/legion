@@ -30,11 +30,16 @@ import (
 )
 
 // defaultSnapshotTables are the tables every effect snapshot compares row by row, beside the
-// case's own (identifierBuiltRequest.ExtraTables). The last two are a request's own effect: the
-// counted tables' triggers write search_coverage_deltas inside the request's write (migration
-// 20261124011834), and the fold that the write gives work moves them into search_coverage_counts
-// (embedqueue/counts.go RunCounts, every coverageFoldInterval, 10 s, plus up to 1 s at W, B and
-// H), which the settle after the request waits for (quiesceResult).
+// case's own (identifierBuiltRequest.ExtraTables). search_coverage_deltas and
+// search_coverage_counts are a request's own effect: the counted tables' triggers write
+// search_coverage_deltas inside the request's write (migration 20261124011834), and the fold that
+// the write gives work moves them into search_coverage_counts (embedqueue/counts.go RunCounts,
+// every coverageFoldInterval, 10 s, plus up to 1 s at W, B and H), which the settle after the
+// request waits for (quiesceResult). The last four are the kept backlink counts' (B's 848e8ab9fd):
+// a write's triggers mark the asks it reaches in backlink_marks and backlink_pending inside the
+// write, and refs.KeptCounts, which every B and H process runs, turns them into a count in
+// backlink_counts after the commit and deletes them (store/migrations/20261221015400 to
+// 20261221015412 at B); the settle waits for it (identifierKeptCountsOwed). W has none of the four.
 var defaultSnapshotTables = []string{
 	"issues",
 	"near_copy_checks",
@@ -46,6 +51,64 @@ var defaultSnapshotTables = []string{
 	"message_send_request_keys",
 	"search_coverage_deltas",
 	"search_coverage_counts",
+	"backlink_counts",
+	"backlink_marks",
+	"backlink_pending",
+	"backlink_count_epochs",
+}
+
+// identifierKeptCountsOwedQuery reads the work the kept backlink counts' worker owes: the marks it
+// has yet to count, the pending rows it has yet to turn into marks, and the asks with no count,
+// which it fills (refs/kept_counts_worker.go fillNext at B). Only a database with backlink_marks
+// has these tables.
+const identifierKeptCountsOwedQuery = `SELECT (SELECT count(*) FROM backlink_marks), (SELECT count(*) FROM backlink_pending),
+	(SELECT count(*) FROM asks a WHERE NOT EXISTS (SELECT FROM backlink_counts c WHERE c.target_kind = 'ask' AND c.target_id = a.id::text))`
+
+// identifierKeptCountsOwed is a settle's reading of the kept backlink counts' worker on a database
+// that has its tables (present): owed while a mark, a pending row or an ask with no count stands.
+// Each such fact is its own kind, so that a settle's waits name the fact it waited for, and the
+// reason names each with its table and count.
+func identifierKeptCountsOwed(present bool, marks, pending, uncounted int) (kinds []string, reason string) {
+	if !present {
+		return nil, ""
+	}
+	var facts []string
+	for _, fact := range []struct {
+		kind, text string
+		n          int
+	}{
+		{"kept_counts_marks", "backlink_marks rows the kept backlink counts' worker has not counted", marks},
+		{"kept_counts_pending", "backlink_pending rows the kept backlink counts' worker has not expanded", pending},
+		{"kept_counts_uncounted", "asks with no backlink_counts row", uncounted},
+	} {
+		if fact.n > 0 {
+			kinds = append(kinds, fact.kind)
+			facts = append(facts, fmt.Sprintf("%s: %d", fact.text, fact.n))
+		}
+	}
+	return kinds, strings.Join(facts, "; ")
+}
+
+// identifierKeptCountsSettle is a settle's reading of the kept backlink counts' worker: the marks,
+// pending rows and asks with no count its first check found (identifierKeptCountsOwedQuery), and how
+// long it then waited until none was owed. read is false on a database with none of the worker's
+// tables (W's).
+type identifierKeptCountsSettle struct {
+	read                      bool
+	marks, pending, uncounted int
+	waited                    time.Duration
+}
+
+// String is the reading as a settle's log line states it, the same whether the settle waited or
+// not.
+func (k *identifierKeptCountsSettle) String() string {
+	switch {
+	case k == nil:
+		return "kept_counts=[unread]"
+	case !k.read:
+		return "kept_counts=[no tables]"
+	}
+	return fmt.Sprintf("kept_counts=[marks=%d pending=%d uncounted=%d waited=%s]", k.marks, k.pending, k.uncounted, k.waited.Round(time.Millisecond))
 }
 
 // identifierKeylessComparedTables are tables whose key is a number drawn in the order concurrent
@@ -5009,4 +5072,86 @@ func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestIdentifierKeptCountsOwedNamesEachFact holds the settles' reading of the kept backlink counts'
+// worker (identifierKeptCountsOwed): a mark left from before a window opens, a count not drained
+// before its closing snapshot, a pending row and an ask with no count are each owed, each fact its
+// own kind, named by its table and count; nothing owed, and W's database, which has none of the
+// tables, owe nothing.
+func TestIdentifierKeptCountsOwedNamesEachFact(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name                      string
+		present                   bool
+		marks, pending, uncounted int
+		kinds, words              []string
+	}{
+		{"a mark left from before the window opens", true, 1, 0, 0, []string{"kept_counts_marks"}, []string{"backlink_marks rows the kept backlink counts' worker has not counted: 1"}},
+		{"a count not drained before the closing snapshot", true, 2, 1, 1, []string{"kept_counts_marks", "kept_counts_pending", "kept_counts_uncounted"},
+			[]string{"backlink_marks rows the kept backlink counts' worker has not counted: 2", "backlink_pending rows the kept backlink counts' worker has not expanded: 1", "asks with no backlink_counts row: 1"}},
+		{"a pending row", true, 0, 3, 0, []string{"kept_counts_pending"}, []string{"backlink_pending rows the kept backlink counts' worker has not expanded: 3"}},
+		{"an ask with no count", true, 0, 0, 2, []string{"kept_counts_uncounted"}, []string{"asks with no backlink_counts row: 2"}},
+		{"nothing owed", true, 0, 0, 0, nil, nil},
+		{"W's database, which has none of the tables", false, 1, 1, 1, nil, nil},
+	} {
+		kinds, reason := identifierKeptCountsOwed(c.present, c.marks, c.pending, c.uncounted)
+		if !slices.Equal(kinds, c.kinds) || (reason == "") != (len(c.words) == 0) {
+			t.Errorf("%s: kinds %v reason %q, want kinds %v and a reason exactly when owed", c.name, kinds, reason, c.kinds)
+		}
+		for _, word := range c.words {
+			if !strings.Contains(reason, word) {
+				t.Errorf("%s: reason %q does not name %q", c.name, reason, word)
+			}
+		}
+	}
+}
+
+// TestIdentifierKeptCountRowsCompareByValue holds a B-to-H comparison of the rows the kept backlink
+// counts' worker writes in two windows: the rows pass equal with each side's storage identity
+// paired one to one and counted_at inside each side's window; a count or a delta changed on H, a
+// storage of B paired with two of H, and another definition each fail, named by their place.
+func TestIdentifierKeptCountRowsCompareByValue(t *testing.T) {
+	t.Parallel()
+	row := func(ask, storage, count, definition string, win identifierTimeWindow) r4TableRow {
+		key := "target_kind=ask,target_id=" + ask
+		return wtobFxRow(key, "added", nil, map[string]any{
+			"target_kind": "ask", "target_id": ask, "definition": definition, "storage": storage, "count": json.Number(count),
+			"keys": []any{"a ada"}, "deltas": []any{json.Number("1")}, "counted_at": win.Start.Add(time.Second).Format(time.RFC3339Nano)})
+	}
+	const askA, askB = "0b6f1e52-7c3a-4d8e-9f10-2a3b4c5d6e7f", "1c7a2f63-8d4b-4e9f-a021-3b4c5d6e7f80"
+	compare := func(left, right []r4TableRow) identifierComparisonResult {
+		l := wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"backlink_counts": left}, nil, nil), nil)
+		r := wtobFxNeutral(wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"backlink_counts": right}, nil, nil), nil)
+		return compareIdentifierAnswersUnrecorded(l, r, identifierComparisonConfig{Mode: compareBToH, IDBinder: newIdentifierIDBinder()})
+	}
+	both := func(storage string, win identifierTimeWindow) []r4TableRow {
+		return []r4TableRow{row(askA, storage, "2", "def", win), row(askB, storage, "0", "def", win)}
+	}
+	res := compare(both("storage-of-B", wtobFxLWin), both("storage-of-H", wtobFxRWin))
+	if !res.Equal {
+		t.Fatalf("two windows' counts, each under its own storage, must compare equal: %v", res.Differences)
+	}
+	if !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Kind == "storage-identity" }) {
+		t.Errorf("the comparison must record the storage identity's binding, got %+v", res.Bindings)
+	}
+	for _, c := range []struct {
+		name, want string
+		right      []r4TableRow
+	}{
+		{"a count changed on H", "after.count", []r4TableRow{row(askA, "storage-of-H", "3", "def", wtobFxRWin), row(askB, "storage-of-H", "0", "def", wtobFxRWin)}},
+		{"a storage of B paired with two of H", "after.storage is not one storage identity of each side, paired one to one",
+			[]r4TableRow{row(askA, "storage-of-H", "2", "def", wtobFxRWin), row(askB, "another-storage-of-H", "0", "def", wtobFxRWin)}},
+		{"another definition on H", "after.definition", []r4TableRow{row(askA, "storage-of-H", "2", "other", wtobFxRWin), row(askB, "storage-of-H", "0", "def", wtobFxRWin)}},
+	} {
+		res := compare(both("storage-of-B", wtobFxLWin), c.right)
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.want) }) {
+			t.Errorf("%s must fail naming %q: %v", c.name, c.want, res.Differences)
+		}
+	}
+	changedDelta := both("storage-of-H", wtobFxRWin)
+	changedDelta[0].Columns["after"].(map[string]any)["deltas"] = []any{json.Number("2")}
+	if res := compare(both("storage-of-B", wtobFxLWin), changedDelta); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "after.deltas") }) {
+		t.Errorf("a delta changed on H must fail at its deltas: %v", res.Differences)
+	}
 }

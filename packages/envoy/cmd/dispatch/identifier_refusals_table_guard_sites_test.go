@@ -285,7 +285,9 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // document's settlement whose timer may still be armed (doc_settlements_pending marked within 5 s
 // of an artifact not deleted, and no statement on that table running, its hasSettlements check),
 // the check states settler settling each mark due (identifierCheckStatesOwedBusy, its
-// hasCheckStatesOwed check), the keyword spec vector pass marking each replaced issue version
+// hasCheckStatesOwed check), the kept backlink counts' worker leaving no mark, no pending row and
+// no ask without a count (identifierKeptCountsOwed, its hasKeptCounts check), the keyword spec
+// vector pass marking each replaced issue version
 // (identifierSpecVectorsBusy, its hasSpecMarks wait), each delivery attempt something running
 // ends (identifierDeliveryOwedSQL) but those the case holds (identifierPendingDeliveriesBusy), and
 // each related-terms refresh a check started committing its project's totals
@@ -357,6 +359,15 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 		}
 		if reason, owed := identifierCheckStatesOwedBusy(hasCheckStatesOwed, dueMarks); owed {
 			busy = append(busy, reason)
+		}
+		if exists("backlink_marks") {
+			var marks, pending, uncounted int
+			if err := s.Pool.QueryRow(ctx, identifierKeptCountsOwedQuery).Scan(&marks, &pending, &uncounted); err != nil {
+				t.Fatalf("%s R4 window: read the kept backlink counts' work owed: %v", label, err)
+			}
+			if owed, reason := identifierKeptCountsOwed(true, marks, pending, uncounted); len(owed) > 0 {
+				busy = append(busy, reason)
+			}
 		}
 		if exists("search_text_versions_spec") {
 			if reason, owed := identifierSpecVectorsBusy(count(identifierSpecVectorsOwedQuery)); owed {
@@ -1738,8 +1749,9 @@ type r4SettleRule struct {
 // coverage counts' fold, a document's settlement while its timer may be armed
 // (r4SettlementArmed), the check states settler's settle of a mark due (r4CheckStateMarkDue), the
 // keyword spec vector pass's mark of each issue version a keyword row replaced
-// (r4SpecVectorOwes) and the related-terms refresh a check started committing its project's totals
-// (identifierRelatedCheckRefreshOwed).
+// (r4SpecVectorOwes), the related-terms refresh a check started committing its project's totals
+// (identifierRelatedCheckRefreshOwed), and the kept backlink counts' worker deleting each mark and
+// pending row as it counts, and counting each ask a window added (r4AskUncounted).
 // A pending event is not in flight, but one backing off to a later attempt is: it retries and can
 // land in a later window, and the poll of a window's end is that window's only exit. The core's
 // settle leaves a backed-off event out, so that a case that makes one does not hang the settle
@@ -1765,6 +1777,28 @@ var r4SettleRules = map[string][]r4SettleRule{
 	"check_states_owed": {{worker: "check states settler", unsettled: r4CheckStateMarkDue, settled: "due_at > now()"}},
 	"related_checks": {{worker: "related-terms stats refresh", unsettled: identifierRelatedCheckRefreshOwed,
 		settled: "exists (select from public.search_term_totals t where t.project_key = related_checks.project_key)"}},
+	"backlink_marks":   {{worker: "kept backlink counts", gone: true}},
+	"backlink_pending": {{worker: "kept backlink counts", gone: true}},
+	"asks": {{worker: "kept backlink counts", unsettled: r4AskUncounted,
+		settled: "exists (select from public.backlink_counts c where c.target_kind = 'ask' and c.target_id = asks.id::text)"}},
+}
+
+// r4AskUncounted is whether an ask's row, on a database whose window read backlink_counts (B's and
+// H's; W has none), has no count there yet: the kept backlink counts' worker counts each ask after
+// the commit that marked it (refs/kept_counts_worker.go at B).
+func r4AskUncounted(row map[string]any, after identifierEffectSnapshot) bool {
+	counts, kept := after.Rows["backlink_counts"]
+	id, ok := identifierLeafText(row["id"])
+	if !kept || !ok {
+		return false
+	}
+	for _, count := range counts.Rows {
+		var kind, target string
+		if json.Unmarshal(count["target_kind"], &kind) == nil && json.Unmarshal(count["target_id"], &target) == nil && kind == "ask" && target == id {
+			return false
+		}
+	}
+	return true
 }
 
 func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
@@ -6515,5 +6549,98 @@ func TestIdentifierR4ListenerReadyLeadFollowsTheStacksOwnLastWindow(t *testing.T
 	err := identifierListenerReadyInWindow(w.Role, opened, w.listenerReadyReports())
 	if err == nil || !strings.Contains(err.Error(), "W-control listener logged 1 listener_ready reports inside the window") {
 		t.Fatalf("a report forced inside a window must fail it by name: %v", err)
+	}
+}
+
+// TestIdentifierR4WindowWaitsForTheKeptCounts holds an R4 window's end to the kept backlink
+// counts' worker: a mark and a pending row a window added wait until the worker deletes them, and
+// an ask the window added waits for its count where the window read backlink_counts, and not on
+// W's database, which has none.
+func TestIdentifierR4WindowWaitsForTheKeptCounts(t *testing.T) {
+	t.Parallel()
+	for _, table := range []string{"backlink_marks", "backlink_pending"} {
+		rules := r4SettleRules[table]
+		if len(rules) != 1 || !rules[0].gone || rules[0].worker != "kept backlink counts" {
+			t.Errorf("a %s row must wait until the kept backlink counts' worker deletes it, got %+v", table, rules)
+		}
+	}
+	const ask = "0b6f1e52-7c3a-4d8e-9f10-2a3b4c5d6e7f"
+	counted := func(target string) identifierEffectSnapshot {
+		return identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{"backlink_counts": {Rows: map[string]map[string]json.RawMessage{
+			"k": {"target_kind": json.RawMessage(`"ask"`), "target_id": json.RawMessage(strconv.Quote(target))}}}}}
+	}
+	image := map[string]any{"id": ask}
+	for _, c := range []struct {
+		name  string
+		after identifierEffectSnapshot
+		want  bool
+	}{
+		{"an ask with no count", counted("another"), true},
+		{"an ask with its count", counted(ask), false},
+		{"W's database, which has no backlink_counts", identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{}}, false},
+	} {
+		if got := r4AskUncounted(image, c.after); got != c.want {
+			t.Errorf("%s: uncounted=%t, want %t", c.name, got, c.want)
+		}
+	}
+}
+
+// TestIdentifierClosingSettleWaitsForAKeptCountsMark holds a capture's closing settle to the kept
+// backlink counts' worker on a database every migration made: a mark that stands when the settle
+// starts holds it until a stand-in for the worker deletes it as the worker does, under the guard's
+// setting, and the settle's reading states the mark it found and how long it waited; a settle that
+// finds no mark states the same facts at zero.
+func TestIdentifierClosingSettleWaitsForAKeptCountsMark(t *testing.T) {
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	stack := &identifierRoleStack{Role: "H", Pool: pool}
+	settle := func() (identifierSettleWaits, *identifierKeptCountsSettle, error) {
+		closing, kept := identifierSettleWaits{}, &identifierKeptCountsSettle{}
+		err := stack.quiesceResult(ctx, "inventory after request", true, 0, closing, kept, true)
+		t.Logf("closing-settle: role=%s case=%s waits=[%s] %s", stack.Role, t.Name(), closing, kept)
+		return closing, kept, err
+	}
+	if _, kept, err := settle(); err != nil || !kept.read || kept.marks != 0 || kept.pending != 0 || kept.uncounted != 0 || kept.waited != 0 {
+		t.Fatalf("a settle with no mark must read the kept counts at zero and wait for none, got %s, %v", kept, err)
+	}
+	if _, err := pool.Exec(ctx, `insert into backlink_marks (target_kind, target_id) values ('ask', 'a-1')`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		closing identifierSettleWaits
+		kept    *identifierKeptCountsSettle
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		closing, kept, err := settle()
+		done <- result{closing, kept, err}
+	}()
+	const held = 500 * time.Millisecond
+	testwait.Quiet(t, "the closing settle", done, held,
+		"the settle polls the kept counts on its own loop, which no state of the test reaches: while the mark stands it must not close")
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `delete from backlink_marks`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the closing settle once the mark is gone", done)
+	// The settle counts its wait up to its last poll that found the mark, a poll interval (25 ms)
+	// and a read at most before the mark went.
+	if least := held - 100*time.Millisecond; got.err != nil || !got.kept.read || got.kept.marks != 1 || got.kept.waited < least || got.closing["kept_counts_marks"] < least {
+		t.Fatalf("the settle must wait for the mark, read as marks=1, at least %s, got %s waits=[%s], %v", least, got.kept, got.closing, got.err)
 	}
 }
