@@ -224,11 +224,12 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 	})
 	slices.SortStableFunc(pass.patches, failureFirst)
 	pass.left = len(pass.patches) + len(pass.creates)
-	ordinary := slices.IndexFunc(pass.creates, func(c change) bool { return !c.group })
-	if ordinary < 0 {
-		ordinary = len(pass.creates)
+	firstOrdinary := slices.IndexFunc(pass.creates, func(c change) bool { return !c.group })
+	if firstOrdinary < 0 {
+		firstOrdinary = len(pass.creates)
 	}
-	for _, writes := range [][]change{pass.creates[:ordinary], pass.patches, pass.creates[ordinary:]} {
+	groupCreates, ordinaryCreates := pass.creates[:firstOrdinary], pass.creates[firstOrdinary:]
+	for _, writes := range [][]change{groupCreates, pass.patches, ordinaryCreates} {
 		for _, change := range writes {
 			if pass.stopped {
 				break
@@ -246,7 +247,7 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 
 func namedChange(post HeadPost, row verdictRow, summary string, group, create, update bool) change {
 	return change{verdict: HeadVerdict{Head: post.Head, Conclusion: post.Conclusion, Title: post.Title, Summary: post.Summary},
-		row: row, group: group, create: create, update: update, capWait: create && !group,
+		row: row, group: group, create: create, update: update,
 		summary: summary, revision: post.Revision, current: post.Current}
 }
 

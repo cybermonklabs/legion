@@ -14,12 +14,12 @@ func ReserveCheckWrite(ctx context.Context, pool *store.Pool, installation strin
 	if pool == nil {
 		return 0, time.Time{}, errors.New("check-write budget has no database")
 	}
-	return reserveCheckWrite(ctx, pool, WindowTables, "", installation, nil, PostsPerMinute, PostsPerHour)
+	return windowJournal.reserveCheckWrite(ctx, pool, installation, nil, PostsPerMinute, PostsPerHour)
 }
 
 // The window supplies its own clock and cap-wait limits; other writers use database time.
 // The transaction ends before any caller sends its HTTP request.
-func reserveCheckWrite(ctx context.Context, pool *store.Pool, tables PublicationTables, checkName, installation string, at *time.Time, perMinute, perHour int) (int64, time.Time, error) {
+func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.Pool, installation string, at *time.Time, perMinute, perHour int) (int64, time.Time, error) {
 	if installation == "" {
 		return 0, time.Time{}, errors.New("check-write token has no installation scope")
 	}
@@ -68,8 +68,8 @@ func reserveCheckWrite(ctx context.Context, pool *store.Pool, tables Publication
 		return 0, due, tx.Commit(ctx)
 	}
 	var id int64
-	if tables == CheckRunTables {
-		err = tx.QueryRow(ctx, `insert into check_run_post_attempts(installation,attempted_at,check_name) values($1,$2,$3) returning id`, installation, now, checkName).Scan(&id)
+	if j.named() {
+		err = tx.QueryRow(ctx, `insert into check_run_post_attempts(installation,attempted_at,check_name) values($1,$2,$3) returning id`, installation, now, j.checkName).Scan(&id)
 	} else {
 		err = tx.QueryRow(ctx, `insert into merge_window_post_attempts(installation,attempted_at) values($1,$2) returning id`, installation, now).Scan(&id)
 	}

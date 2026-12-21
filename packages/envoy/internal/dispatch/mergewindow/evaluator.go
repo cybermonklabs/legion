@@ -1377,13 +1377,17 @@ func (e *Evaluator) renew(p *publication) {
 	p.stop(p.state.mintRetryAt)
 }
 
-// post makes one post of repository p within PostsPerMinute and PostsPerHour, or for the numbers
-// of a wait for the queue cap within CapWaitPostsPerMinute and CapWaitPostsPerHour. A refused
-// reservation, a lost journal, GitHub's rate limit and a token GitHub no longer takes end p's
-// posting (stop); any other failure leaves p incomplete and goes on. An acknowledged GitHub create
-// is logged with the run's id and why the head got a new run (change.reason), so a churn of runs
-// at a head shows in the log even if recording the verdict fails. The request is sent only until
-// postSendBy after the reservation, so a read postSettled after it can settle the attempt.
+// post makes at most one write of c for repository p: a create, a conclusion update or an output
+// patch. It reserves within PostsPerMinute and PostsPerHour, or within CapWaitPostsPerMinute and
+// CapWaitPostsPerHour for a patch of a verdict that waits for the queue cap (change.capWait) and
+// for each new run of a named check outside a live merge group. A refused or failed reservation, a
+// failed journal of the intent, GitHub's rate limit, a token GitHub no longer takes, and, before a
+// named success is sent, a failed check of its decision or a failed restore of its journal end p's
+// posting (stop); a named success that is no longer current is skipped (superseded); any other
+// failure leaves p incomplete and goes on. An acknowledged GitHub create is logged with the run's
+// id and, for the window, why the head got a new run (change.reason), so a churn of runs at a head
+// shows in the log even if recording the verdict fails. The request is sent only until postSendBy
+// after the reservation, so a read postSettled after it can settle the attempt.
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
 	j := p.journal
@@ -1394,11 +1398,11 @@ func (e *Evaluator) post(p *publication, c change) {
 		log = log.With("queue_position", p.groupPosition(c.verdict.Head))
 	}
 	perMinute, perHour := PostsPerMinute, PostsPerHour
-	if c.capWait {
+	if c.capWait || (j.named() && c.create && !group) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
 	reservedAt := e.clock().Now()
-	reservation, due, err := reserveCheckWrite(ctx, e.Pool, j.tables, j.checkName, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
+	reservation, due, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error(j.logPrefix+" reserve a check-write attempt", "error", err)
 		p.stop(time.Time{})
