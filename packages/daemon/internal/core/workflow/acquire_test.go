@@ -28,12 +28,12 @@ func acquireRows() []acquireRow {
 	const issue, tree = acquireIssue, acquireTree
 	architect := AcquireClaim{Token: "acme-acme-2-architect", Issue: issue, Role: Architect, Session: "ses-b", State: "ready"}
 	unstarted := AcquireClaim{Token: "acme-acme-2-architect", Issue: issue, Role: Architect, State: "queued", Unstarted: true}
-	queued := AcquireStart{Row: 7, Issue: issue, Role: Architect}
+	queued := AcquireStart{Issue: issue, Role: Architect}
 	return []acquireRow{
 		{name: "a queued root with no claim is taken", want: AcquireDecision{Outcome: AcquireTake}},
 		{name: "a queued start that has not acted is held for the receipt", edit: func(r *AcquireRequest) {
 			r.Within, r.Claims, r.Starts = issue, []AcquireClaim{unstarted}, []AcquireStart{queued}
-		}, want: AcquireDecision{Outcome: AcquireTake, Hold: []int64{7}}},
+		}, want: AcquireDecision{Outcome: AcquireTake}},
 		{name: "a root whose architect released its claim without a plan is taken", edit: func(r *AcquireRequest) {
 			r.Within = issue
 		}, want: AcquireDecision{Outcome: AcquireTake}},

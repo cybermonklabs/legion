@@ -220,7 +220,7 @@ func (e *Engine) takeInHolders(ctx context.Context, tx pgx.Tx, project string, i
 	}
 	for _, start := range starts {
 		if issue.Tree == "" || start.Generation == issue.GenerationOf("start", start.Role) {
-			r.Starts = append(r.Starts, core.AcquireStart{Row: start.ID, Issue: issue.Key, Role: string(start.Role), Acting: start.Acting})
+			r.Starts = append(r.Starts, core.AcquireStart{Issue: issue.Key, Role: string(start.Role), Acting: start.Acting})
 		}
 	}
 	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
