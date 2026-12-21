@@ -617,13 +617,9 @@ func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {
 // hold, 400 POSITION_INVALID naming after and the two fields (R5): no thread has been dismissed at
 // or after it, so it names no row this log has written.
 func (s *server) dismissedAfterWritten(ctx context.Context, caller model.Actor, raw string, after *myRepliesCursor) error {
-	visibility, err := conversationVisibility(ctx, s.deps.Store.Pool)
-	if err != nil {
-		return err
-	}
 	var reached bool
 	if err := s.deps.Store.Pool.QueryRow(ctx, myDismissedReachesQuery,
-		model.CanonicalLogin(caller.ID), after.at, after.thread, visibility).Scan(&reached); err != nil {
+		model.CanonicalLogin(caller.ID), after.at, after.thread).Scan(&reached); err != nil {
 		return fmt.Errorf("read the newest dismissal of %s: %w", caller.ID, err)
 	}
 	if !reached {

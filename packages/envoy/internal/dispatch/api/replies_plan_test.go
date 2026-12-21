@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -60,7 +58,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		return append([]any{"alice", "", nil}, extra...)
 	}
 	agentArgs := func(extra ...any) []any {
-		return append([]any{"alice", "alice", access.VisibilityArgument(*model.ServerViewer)}, extra...)
+		return append([]any{"alice", "alice", nil}, extra...)
 	}
 	for _, query := range []struct {
 		name  string

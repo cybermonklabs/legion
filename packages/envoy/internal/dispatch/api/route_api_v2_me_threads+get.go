@@ -14,7 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"default) lists the threads they wrote in - an ask, a comment thread, an issue message thread - that somebody " +
 			"else has written in (under state=dismissed, also a thread they dismissed that nobody else has written in), " +
 			"less an open ask on an open issue or a project document that waits on them, which GET /api/v2/asks?waiting_on=me " +
-			"lists; agent lists their readable direct conversations that hold a reply, including those taken as a turn " +
+			"lists; agent lists their direct messages to an agent session holding a reply, including those taken as a turn " +
 			"except / or ! commands taken as a turn; reply,agent lists " +
 			"both in one order. state is unread (the default), the rows somebody else has written in since they read them, " +
 			"newest reply first; inbox, the rows in their Inbox, read or not, dismissed ones aside, newest reply first; or " +

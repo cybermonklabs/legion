@@ -1,19 +1,22 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
@@ -21,7 +24,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	issue := createInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	seedMember(t, database, deps, "bob", "full", "")
@@ -51,39 +54,42 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	}
 }
 
-func TestAgentMessageListRespectsIssueLessSessionVisibility(t *testing.T) {
+func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.T) {
 	t.Parallel()
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	testcleanup.Add(t, listener.Close)
+	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	createInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
-	seedMember(t, database, deps, "bob", "full", "")
+	seedMember(t, deps.Store, deps, "bob", "full", "")
 	response := postAgentMessage(t, handler, "s1", map[string]any{"body": "A direct message", "delivery": "btw"}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("send direct message: %d %s", response.Code, response.Body.String())
 	}
 	id := decodeBody[model.Message](t, response).ID
-	seedExec(t, database, "filled session projects", `insert into session_projects_filled default values on conflict do nothing`)
-	seedExec(t, database, "session acted in VAULT", `insert into session_projects (session_id, project_key) values ('s1', 'VAULT') on conflict do nothing`)
-	seedExec(t, database, "Alice proved s1", `insert into session_owners (session_id, login) values ('s1', 'alice')`)
 
-	for _, tc := range []struct {
-		name, login string
-		want        []string
-	}{
-		{"public project", "bob", []string{id}},
-		{"private project member", "alice", []string{id}},
-		{"private project nonmember", "bob", nil},
-	} {
-		if tc.name == "private project member" {
-			makeMessageProjectPrivate(t, deps)
-		}
-		t.Run(tc.name, func(t *testing.T) {
-			assertAgentMessageList(t, handler, tc.login, tc.want)
-			assertAgentMessagePage(t, handler, tc.login, "?limit=1", len(tc.want), tc.want)
-		})
+	assertAgentMessageList(t, handler, "bob", []string{id})
+	makeMessageProjectPrivate(t, deps)
+	for _, login := range []string{"alice", "bob"} {
+		assertAgentMessageList(t, handler, login, []string{id})
+		assertAgentMessagePage(t, handler, login, "?limit=1", 1, []string{id})
+	}
+
+	token := mintPersonalToken(t, handler, "alice", "session owner", []string{model.ScopePerson})
+	v1 := agentRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages?session=s1", nil, token.Token)
+	if v1.Code != http.StatusOK {
+		t.Fatalf("v1 as the session owner's token: %d %s", v1.Code, v1.Body.String())
+	}
+	if rows := decodeBody[[]agentConversationRead](t, v1); len(rows) != 1 || rows[0].Message.ID != id {
+		t.Errorf("v1 hid the session owner's direct message: %s", v1.Body.String())
+	}
+	v2 := agentRequest(t, handler, http.MethodGet, "/api/v2/agents/s1/messages?session=s1", nil, token.Token)
+	if v2.Code != http.StatusOK {
+		t.Fatalf("v2 as the session owner's token: %d %s", v2.Code, v2.Body.String())
+	}
+	if read := decodeBody[page[agentMessageV2]](t, v2); read.Total != 1 || len(read.Items) != 1 || read.Items[0].ID != id {
+		t.Errorf("v2 hid the session owner's direct message: %s", v2.Body.String())
 	}
 }
 
@@ -99,18 +105,36 @@ func makeMessageProjectPrivate(t *testing.T, deps Deps) {
 	})
 }
 
-func TestAgentUnreadCountsExcludeAnUnreadableConversation(t *testing.T) {
+func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	t.Parallel()
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	testcleanup.Add(t, listener.Close)
+	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	issue := createInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
-	seedMember(t, database, deps, "bob", "full", "")
-	seedExec(t, database, "filled session projects", `insert into session_projects_filled default values on conflict do nothing`)
-	seedExec(t, database, "session acted in VAULT", `insert into session_projects (session_id, project_key) values ('s1', 'VAULT') on conflict do nothing`)
-	seedExec(t, database, "Alice proved s1", `insert into session_owners (session_id, login) values ('s1', 'alice')`)
+	seedMember(t, deps.Store, deps, "bob", "full", "")
+	var issueRoots []string
+	for _, login := range []string{"bob", "alice"} {
+		root := createIssueMessage(t, handler, issue.Key, map[string]any{
+			"body": "An issue update from " + login, "target": "session:s1", "delivery": "btw",
+		}, login)
+		issueRoots = append(issueRoots, root.ID)
+	}
+	makeMessageProjectPrivate(t, deps)
+	for _, id := range issueRoots {
+		if response := replyTo(t, handler, id, "Seen."); response.Code != http.StatusCreated {
+			t.Fatalf("reply to the issue message: %d %s", response.Code, response.Body.String())
+		}
+	}
+	t.Run("issue replies alone", func(t *testing.T) {
+		assertAgentMessagePage(t, handler, "alice", "", 2, []string{issueRoots[1], issueRoots[0]})
+		assertAgentMessagePage(t, handler, "bob", "", 0, nil)
+		for _, login := range []string{"alice", "bob"} {
+			assertAgentUnreadCount(t, handler, login, 0)
+			assertAgentMessagePage(t, handler, login, "?unread=true", 0, nil)
+		}
+	})
 
 	roots := map[string]string{}
 	for _, login := range []string{"alice", "bob"} {
@@ -125,51 +149,12 @@ func TestAgentUnreadCountsExcludeAnUnreadableConversation(t *testing.T) {
 		}
 	}
 
-	t.Run("public", func(t *testing.T) { assertAgentUnreadCount(t, handler, "bob", 1) })
-	makeMessageProjectPrivate(t, deps)
-	t.Run("private", func(t *testing.T) {
-		assertAgentUnreadCount(t, handler, "alice", 1)
-		assertAgentUnreadCount(t, handler, "bob", 0)
-	})
-
-	root := createIssueMessage(t, handler, issue.Key, map[string]any{
-		"body": "A private issue update", "target": "session:s1", "delivery": "btw",
-	}, "alice")
-	if response := replyTo(t, handler, root.ID, "Seen."); response.Code != http.StatusCreated {
-		t.Fatalf("reply to the issue message: %d %s", response.Code, response.Body.String())
-	}
-	t.Run("private issue reply", func(t *testing.T) {
-		assertAgentUnreadCount(t, handler, "alice", 1)
-		assertAgentUnreadCount(t, handler, "bob", 0)
-	})
-
-	t.Run("dismissed cursor", func(t *testing.T) {
-		at := time.Now().UTC().Truncate(time.Microsecond)
-		for _, tc := range []struct {
-			login      string
-			rows, code int
-		}{
-			{"alice", 1, http.StatusOK},
-			{"bob", 0, http.StatusBadRequest},
-		} {
-			seedExec(t, database, "dismissal stored while the root was readable",
-				`insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ($1, $2, $3)`,
-				tc.login, roots[tc.login], at)
-			path := "/api/v2/me/threads?kind=agent&state=dismissed"
-			list := dispatchRequest(t, handler, http.MethodGet, path, nil, tc.login)
-			if list.Code != http.StatusOK {
-				t.Fatalf("read dismissed as %s: %d %s", tc.login, list.Code, list.Body.String())
-			}
-			if got := len(decodeBody[myThreadsV2](t, list).Items); got != tc.rows {
-				t.Errorf("dismissed as %s: got %d rows, want %d", tc.login, got, tc.rows)
-			}
-			cursor := url.QueryEscape(at.Format(time.RFC3339Nano) + "," + roots[tc.login])
-			after := dispatchRequest(t, handler, http.MethodGet, path+"&after="+cursor, nil, tc.login)
-			if after.Code != tc.code {
-				t.Errorf("after dismissed root as %s: %d %s, want %d", tc.login, after.Code, after.Body.String(), tc.code)
-			} else if tc.code == http.StatusBadRequest {
-				requireOpenedHitRefused(t, "after a hidden dismissal", after, apicode.PositionInvalid)
-			}
+	t.Run("with direct replies", func(t *testing.T) {
+		for login := range roots {
+			assertAgentUnreadCount(t, handler, login, 1)
+		}
+		for login, rootID := range roots {
+			assertAgentMessagePage(t, handler, login, "?unread=true", 1, []string{rootID})
 		}
 	})
 }
@@ -234,5 +219,72 @@ func assertAgentMessagePage(t *testing.T, handler http.Handler, login, query str
 	}
 	if read.Items == nil || !slices.Equal(ids, want) || read.Total != total {
 		t.Errorf("v2%s as %s: got %v (null: %t), total %d; want %v, total %d", query, login, ids, read.Items == nil, read.Total, want, total)
+	}
+}
+
+type holdConversationStatement struct {
+	prefix string
+	before atomic.Pointer[func()]
+}
+
+func (h *holdConversationStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, h.prefix) {
+		if before := h.before.Swap(nil); before != nil {
+			(*before)()
+		}
+	}
+	return ctx
+}
+
+func (*holdConversationStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			database := storetest.Open(t)
+			probe := &holdConversationStatement{prefix: agentConversationRootsCTE}
+			handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{
+				store:    &store.Store{Pool: storetest.Traced(t, database.Pool, probe, nil)},
+				identity: headerIdentity(database),
+			})
+			deps.Store = database
+			issue := createInteractionIssue(t, handler, "VAULT", "Snapshot review", "Read only the visible draft.")
+			seedMember(t, database, deps, "bob", "full", "")
+			const early, late = "Public draft", "Private draft"
+			message := createIssueMessage(t, handler, issue.Key, map[string]any{
+				"body": early, "target": "session:s1", "delivery": "btw",
+			}, "alice")
+			before := func() {
+				makeMessageProjectPrivate(t, deps)
+				seedExec(t, database, "messages written after the project became private", `
+					insert into messages (issue_key, author, body, target, in_reply_to)
+					select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $2::text, target, id from messages where id = $1
+					union all
+					select $3, '{"kind":"user","id":"alice"}', $2, 'session:s1', null
+				`, message.ID, late, issue.Key)
+			}
+			probe.before.Store(&before)
+			path := "/api/" + version + "/agents/s1/messages"
+			answer := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+			if probe.before.Load() != nil {
+				t.Fatal("the read never reached the statement that releases the private write")
+			}
+			if answer.Code != http.StatusOK {
+				t.Fatalf("read as Bob: %d %s", answer.Code, answer.Body.String())
+			}
+			switch version {
+			case "v1":
+				rows := decodeBody[[]agentConversationRead](t, answer)
+				if len(rows) != 1 || rows[0].Message.ID != message.ID || len(rows[0].Replies) != 0 {
+					t.Errorf("v1 exposed a row or reply written after the visibility read: %s", answer.Body.String())
+				}
+			case "v2":
+				read := decodeBody[page[agentMessageV2]](t, answer)
+				if read.Total != 1 || len(read.Items) != 1 || read.Items[0].ID != message.ID || len(read.Items[0].Replies) != 0 {
+					t.Errorf("v2 exposed a row, count, or reply written after the visibility read: %s", answer.Body.String())
+				}
+			}
+		})
 	}
 }

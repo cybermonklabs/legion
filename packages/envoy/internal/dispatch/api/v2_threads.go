@@ -949,26 +949,7 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[agentMessagesV2Query](r)
-	visibility, err := conversationVisibility(r.Context(), s.deps.Store.Pool)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	args := append(unreadDirectRepliesArgs(actor.ID, &sessionID), visibility, query.Unread)
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), agentConversationRootsCTE+`
-		select count(*) from roots where not $5::boolean or unread
-	`, args...).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the session's conversations: %w", err))
-		return
-	}
-	reads, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`
-		select `+messageColumns+`, unread
-		from roots
-		where not $5::boolean or unread
-		order by moved desc, id desc
-		limit $6 offset $7
-	`, append(args, query.Limit, query.Offset), wantsDisplayTrees(r))
+	reads, total, err := s.agentConversations(r.Context(), actor, sessionID, &query, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

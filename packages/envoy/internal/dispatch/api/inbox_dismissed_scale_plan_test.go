@@ -12,8 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -569,7 +567,7 @@ func dismissedScaleStatements() []dismissedScaleExplained {
 // ever sent, with one lateral per dismissed root scanning that whole CTE again. It is a14's
 // negative control - put the per-root Agent count back and the Dismissed pages go far above their
 // bound - so it is spelled out rather than built from the live constants, which no longer hold it.
-var dismissedScaleControlAgentCount = `
+const dismissedScaleControlAgentCount = `
 	with recursive` + unreadDirectRepliesCTE + `,
 	one_off_replies as (
 		select dt.root_id, dt.session_id, dt.id as reply_id, dt.created_at, dt.author
@@ -617,7 +615,7 @@ func dismissedScaleNegativeControl(
 	defer connection.Release()
 	control, _ := countDismissedScale(t, connection.Conn(),
 		"negative control (the per-root Agent count over the recursive thread query) @ "+shape.name,
-		dismissedScaleControlAgentCount, append(unreadDirectRepliesArgs(dismissedScaleLogin, nil), access.VisibilityArgument(*model.ServerViewer)), false)
+		dismissedScaleControlAgentCount, []any{dismissedScaleLogin, dismissedScaleLogin, nil}, false)
 	with := page
 	with.add(control)
 	rows, buffers := with.rows/baseline.rows, with.buffers/baseline.buffers

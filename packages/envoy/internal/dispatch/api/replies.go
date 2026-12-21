@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -370,16 +369,14 @@ func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
 // position ($2 the time as the caller's own text, $3 the id), among the Reply rows and the Agent
 // roots both: an after above every mark is above the log's last written position, which R5
 // refuses (dismissedAfterWritten).
-var myDismissedReachesQuery = `
+const myDismissedReachesQuery = `
 	select exists (
 		select 1 from user_threads u
 		where u.login = $1 and u.dismissed_at is not null
 		  and (u.dismissed_at, u.thread_id) >= ($2::text::timestamptz, $3::uuid)
 	) or exists (
 		select 1 from user_agent_thread_dismissed d
-		join messages m on m.id = d.message_id
 		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
-		  and ` + access.MessageClause("m", "$4") + `
 	)`
 
 // parseThreadOwner reads the owner that narrows an Inbox read to one thread owner: an issue key
@@ -750,10 +747,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	if wantAgent {
 		// The Agent half answers its own total beside its rows when the read is counted, rather
 		// than in a second statement: it reads every root the state holds either way.
-		args, err := inboxAgentArgs(ctx, tx, caller.ID)
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
+		args := unreadDirectRepliesArgs(caller.ID, nil)
 		pageQuery := myAgentPageQuery(state, from, counted)
 		if forward {
 			pageQuery = myAgentDismissedForwardQuery(from)
