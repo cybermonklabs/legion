@@ -211,6 +211,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
+      # Routes with no arm64 leg run the graph checks here; no job condition reads this step.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}

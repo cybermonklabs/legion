@@ -525,6 +525,13 @@ class Routes(unittest.TestCase):
              [("        if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || "
                "(steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}\n", "")],
              "pull request", [arm], [targets, arm]),
+            ("a second targets gate duplicates only release",
+             [("      # Routes with no arm64 leg run the graph checks here; no job condition reads this step.\n",
+               '      - name: Duplicate the graph checks on release\n'
+               "        if: ${{ steps.route.outputs.route == 'release' }}\n"
+               f'        run: {GRAPH_COMMAND}\n'
+               "      # Routes with no arm64 leg run the graph checks here; no job condition reads this step.\n")],
+             "release at a tag", [targets], [targets, targets]),
         ):
             with self.subTest(label=label):
                 case = next(case for case in CASES if case.name == case_name)

@@ -108,9 +108,9 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if results := placeholder.MintedPrefix(oauthwire.AirlockResultsWord); !placeholder.Whole(grant.Placeholder, results) {
-		// The placeholder goes on stdout as a workflow command in a GitHub job, and into the
-		// child's environment and its proxy's URL in every run: a line break in it would let the
-		// broker's answer write workflow commands of its own into the job's log.
+		// The placeholder goes into the mask's workflow command in a GitHub job (maskPlaceholder),
+		// and into the child's environment and its proxy's URL in every run: a line break in it
+		// would let the broker's answer write workflow commands of its own into the job's log.
 		fmt.Fprintf(stderr, "agent-secrets result-grant: the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits); nothing was run\n",
 			results, placeholder.Length)
 		return 1

@@ -255,10 +255,11 @@
 # .github/scripts/ci-tools.test.sh serves all four sources from a local HTTP origin through
 # those five seams, so every case runs this file's own code and no case reaches the network.
 
-. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
+ci_tools__scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit "$?"
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$ci_tools__scripts/ci-log-command.sh" || exit "$?"
 # shellcheck source=.github/scripts/ci-log-guard.sh
-. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh" || exit "$?"
-ci_tools__scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || return 1
+. "$ci_tools__scripts/ci-log-guard.sh" || exit "$?"
 
 ci_tools__error() {
   { printf 'ci-tools: %s' "$*" | ci_log_command error || exit "$?"; }
@@ -314,9 +315,7 @@ ci_tools__manifest() {
     printf '%s\n' "$CI_TOOLS_MANIFEST"
     return 0
   fi
-  local here
-  here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || return 1
-  printf '%s\n' "$here/../ci-tools.yaml"
+  printf '%s\n' "$ci_tools__scripts/../ci-tools.yaml"
 }
 
 # The rows this process has already read, keyed by the manifest's path and the row's name, and
@@ -344,10 +343,14 @@ ci_tools__row() {
     ci_tools__row_fields=${ci_tools__row_cache[$key]}
     return 0
   fi
-  ci_tools__row_fields=$(CI_TOOLS_ROW="$row" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_tools__scripts${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
+  ci_tools__row_fields=$(CI_TOOLS_ROW="$row" CI_TOOLS_FILE="$manifest" CI_TOOLS_SCRIPTS="$ci_tools__scripts" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
+import sys
 
 import yaml
+
+# The directory goes on sys.path whole: on PYTHONPATH a ':' in the checkout's path would split it.
+sys.path.insert(0, os.environ["CI_TOOLS_SCRIPTS"])
 from ci_log_command import emit
 
 path = os.environ["CI_TOOLS_FILE"]
@@ -529,10 +532,13 @@ ci_tools_rows() {
   fi
   local manifest names
   manifest=$(ci_tools__manifest) || return 1
-  names=$(CI_TOOLS_SECOND="${1:-}" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_tools__scripts${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
+  names=$(CI_TOOLS_SECOND="${1:-}" CI_TOOLS_FILE="$manifest" CI_TOOLS_SCRIPTS="$ci_tools__scripts" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
+import sys
 
 import yaml
+
+sys.path.insert(0, os.environ["CI_TOOLS_SCRIPTS"])
 from ci_log_command import emit
 
 path = os.environ["CI_TOOLS_FILE"]

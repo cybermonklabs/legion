@@ -159,9 +159,10 @@ _WALK_CHECKS = {
     },
 }
 
-# Each file and walk check writes its findings through ci_log_command.py, which runs the
-# ci-log-command writer beside it, so both are data of every one.
-_WRITER = [
+# A check that writes its findings through ci_log_command.py, which runs the ci-log-command
+# writer beside it, names both as data: every file and walk check, and the targets below that use
+# the Python adapter.
+_PYTHON_WRITER = [
     "ci-log-command",
     "ci_log_command.py",
 ]
@@ -262,10 +263,8 @@ def tree_checks_targets():
     harness_test(
         name = "check_fireevent_reasons_test",
         src = "check-fireevent-reasons.test.sh",
-        data = [
+        data = _PYTHON_WRITER + [
             "check-fireevent-reasons.sh",
-            "ci-log-command",
-            "ci_log_command.py",
             "test-lib.sh",
             "//packages/dispatch:reads_github_scripts",
         ],
@@ -276,16 +275,17 @@ def tree_checks_targets():
     harness_test(
         name = "check_readers_place_test",
         src = "check-readers-place.test.sh",
-        data = [
+        data = _PYTHON_WRITER + [
             "check-readers-place.sh",
-            "ci-log-command",
-            "ci_log_command.py",
             "test-lib.sh",
             "//packages/dispatch:reads_github_scripts",
             "//packages/proof-editor:reads_github_scripts",
         ],
     )
 
+    # Job test-arm64: the whole-tree Biome check. Each fixture links the node_modules of the
+    # install that the Bun runner puts in the target's copy (bazel/bun/runner.sh), from the
+    # install's inputs, and runs its Biome.
     bun_script_test(
         name = "check_biome_tree_test",
         command = [
@@ -371,7 +371,7 @@ def tree_checks_targets():
         tool_harness_test(
             name = name,
             src = src,
-            data = data + _WRITER,
+            data = data + _PYTHON_WRITER,
             tools = ["pyyaml"],
         )
 
@@ -384,7 +384,7 @@ def tree_checks_targets():
         tool_harness_test(
             name = name,
             src = check["src"],
-            data = check["data"] + _WRITER + [":%s_files" % name],
+            data = check["data"] + _PYTHON_WRITER + [":%s_files" % name],
             tools = ["pyyaml"],
         )
 
@@ -405,9 +405,7 @@ def tree_checks_targets():
         name = "check_azure_cli_lock",
         timeout = "short",
         src = "check-azure-cli-lock.sh",
-        data = [
-            "ci-log-command",
-            "ci_log_command.py",
+        data = _PYTHON_WRITER + [
             "//packages/daemon:docker/azure-cli/requirements.in",
             "//packages/daemon:docker/azure-cli/requirements.txt",
         ],

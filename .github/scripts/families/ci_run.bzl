@@ -82,6 +82,7 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the Postgres service settings and their read-back.
     harness_test(
         name = "postgres_service_settings_test",
         src = "postgres-service-settings.test.sh",

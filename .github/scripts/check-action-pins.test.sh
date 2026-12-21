@@ -21,7 +21,6 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows"
   ln -s "$check_script" "$root/.github/scripts/check-action-pins.sh"
   ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
-  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   echo "$root"
 }
 

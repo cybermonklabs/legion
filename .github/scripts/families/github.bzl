@@ -168,6 +168,8 @@ def github_targets():
         ],
     )
 
+    # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded
+    # histories.
     harness_test(
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",

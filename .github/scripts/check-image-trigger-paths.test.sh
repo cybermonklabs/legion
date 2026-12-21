@@ -32,7 +32,6 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
-  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   ln -s "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
   # The two files the check reads its context trees from: CONTEXT_TREES of tree-aggregates.sh and
   # CONTEXT_EXCLUDED of defs.bzl, linked as they stand.

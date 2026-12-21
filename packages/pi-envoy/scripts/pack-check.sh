@@ -40,5 +40,12 @@ for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-
   fi
 done
 tar xzf "${tarballs[0]}" -C "$scratch" package/dist/envoy.js
-bun scripts/host-imports.ts "$scratch/package/dist/envoy.js"
+if bun scripts/host-imports.ts "$scratch/package/dist/envoy.js" 2> "$scratch/host-imports.err"; then
+  cat "$scratch/host-imports.err" >&2
+else
+  while IFS= read -r failure; do
+    [ -z "$failure" ] || { printf '%s' "$failure" | ci_log_command error || exit "$?"; }
+  done < "$scratch/host-imports.err"
+  exit 1
+fi
 echo "pack-check.sh: ${tarballs[0]} ships pi-envoy's bundle, notices and skills, nothing of the Legion plugin's, and imports from Oh My Pi only what every recorded host serves"

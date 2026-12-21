@@ -19,7 +19,6 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/packages/alpha" "$root/packages/beta" "$root/docker"
   ln -s "$check_script" "$root/.github/scripts/check-bun-workspace-manifests.sh"
   ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
-  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   cat > "$root/package.json" <<'JSON'
 {
   "workspaces": ["packages/alpha", "packages/beta"]

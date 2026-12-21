@@ -34,32 +34,6 @@ run_check() {
 errors() { grep -c '^::error file=' <<<"$1" || true; }
 has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
-# The runner decodes command data after recognizing the command, not before.
-unescape_data() {
-  local value=${1//\%0D/$'\r'}
-  value=${value//\%0A/$'\n'}
-  printf '%s' "${value//\%25/%}"
-}
-
-# Properties have their own delimiters and escape set in ActionCommand.cs.
-error_property() {
-  local lines pair value
-  local -a pairs
-  lines=$(grep '^::error ' <<<"$1" || true)
-  [ -n "$lines" ] && [ "$(wc -l <<<"$lines")" -eq 1 ] || return 0
-  lines=${lines#::error }
-  IFS=, read -ra pairs <<<"${lines%%::*}"
-  for pair in "${pairs[@]}"; do
-    [ "${pair%%=*}" = "$2" ] || continue
-    value=${pair#*=}
-    value=${value//\%0D/$'\r'}
-    value=${value//\%0A/$'\n'}
-    value=${value//\%3A/:}
-    value=${value//\%2C/,}
-    printf '%s' "${value//\%25/%}"
-  done
-}
-
 workflow() {
   cat > "$1" <<'YAML'
 name: Build
@@ -415,10 +389,9 @@ for order in per-stream stderr-first stdout-first stdout-in-block; do
 done
 message=$(awk -F'\t' '$1 == "per-stream" && $3 == "error" { print $4 }' <<<"$commands")
 check "its message names the file and both keys as they are written" \
-  "$(has_text "$(unescape_data "$message")" ".github/workflows/a,b:c.yaml:5: the mapping key 'X##[GROUP]' is the key 'x##[group]' of line 4 again")"
-log=$(cat "$root.out" "$root.err")
-check "its file property reads as the file's own name" "$(is "$(error_property "$log" file)" .github/workflows/a,b:c.yaml)"
-check "and its line property as the line of the second key" "$(is "$(error_property "$log" line)" 5)"
+  "$(has_text "$message" ".github/workflows/a,b:c.yaml:5: the mapping key 'X##[GROUP]' is the key 'x##[group]' of line 4 again")"
+check "escapes the file property's comma and colon" \
+  "$(has_text "$(cat "$root.out" "$root.err")" "::error file=.github/workflows/a%2Cb%3Ac.yaml,line=5::")"
 
 echo "case: a workflow file that is not valid YAML"
 root=$(fixture bad-yaml)

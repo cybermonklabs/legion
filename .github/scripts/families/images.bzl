@@ -97,6 +97,7 @@ def images_targets():
         tools = _PYYAML,
     )
 
+    # Job test-arm64: the frozen Bun workspace manifest check.
     harness_test(
         name = "check_bun_workspace_manifests_test",
         src = "check-bun-workspace-manifests.test.sh",
@@ -120,6 +121,8 @@ def images_targets():
         ],
     )
 
+    # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
+    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
     tool_harness_test(
         name = "check_image_trigger_paths_test",
         src = "check-image-trigger-paths.test.sh",
@@ -136,6 +139,8 @@ def images_targets():
         tools = _PYYAML,
     )
 
+    # Job test-arm64: the image build input check. Its cases run each fixture's Bun builds with the
+    # declared Bun.
     tool_harness_test(
         name = "check_image_build_inputs_test",
         src = "check-image-build-inputs.test.sh",
@@ -153,6 +158,12 @@ def images_targets():
         ],
     )
 
+    # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
+    # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
+    # every file of that row's Dockerfile directory (.github/docker for the browser image,
+    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
+    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
+    # it reads in every file of CI's reach.
     tool_harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
@@ -275,6 +286,9 @@ def images_targets():
         tools = _PYYAML,
     )
 
+    # Job test-arm64: the Azure CLI lock check, which :check_azure_cli_lock runs on every change. Its
+    # one case copies the worker image's requirements.in and its lock into a fixture and spells the
+    # pinned name another way, which PEP 503 reads as the same name.
     harness_test(
         name = "check_azure_cli_lock_test",
         src = "check-azure-cli-lock.test.sh",
@@ -352,6 +366,9 @@ def images_targets():
         tags = ["no-sandbox"],
     )
 
+    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
+    # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
+    # own. Each fixture holds the check's two Python readers, as the checkout does.
     harness_test(
         name = "check_go_work_sum_test",
         src = "check-go-work-sum.test.sh",

@@ -19,7 +19,6 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/packages/app/src" "$root/data" "$root/docker"
   ln -s "$check_script" "$root/.github/scripts/check-image-build-inputs.sh"
   ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
-  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   printf '{"name":"app"}\n' > "$root/packages/app/package.json"
   cat > "$root/packages/app/src/main.ts" <<'TS'

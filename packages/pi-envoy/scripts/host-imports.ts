@@ -145,8 +145,9 @@ if (import.meta.main) {
   const imports = bundleImports(await Bun.file(bundle).text());
   const failures = hostImportFailures(imports, recordedHosts);
   if (failures.length > 0) {
+    // One plain line per failure: pack-check.sh writes each through the step's writer.
     for (const failure of failures) {
-      console.error(`::error::host-imports.ts: ${bundle}: ${failure}`);
+      console.error(`host-imports.ts: ${bundle}: ${failure}`);
     }
     process.exit(1);
   }

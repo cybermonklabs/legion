@@ -104,7 +104,6 @@ fixture() {
     "$root/packages/daemon/docker" "$root/packages/envoy/infra/internal/pulumitest"
   ln -s "$check_script" "$root/.github/scripts/check-ci-tools.sh"
   ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
-  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   # The gate reads this repository's own name out of what repo-paths.sh answers, and stops with
   # no verdict at all when it cannot run it, so the fixture holds the real script beside the
   # gate. The name every fixture is judged against is the one that script defaults to,
