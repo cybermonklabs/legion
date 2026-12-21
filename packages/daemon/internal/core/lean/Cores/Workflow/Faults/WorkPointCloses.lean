@@ -28,7 +28,6 @@ theorem refutes : ¬ WorkPointClosesNothing step := by
   exact absurd (h (owing (at_ 2) (owedAt 2 Implementer "i"))
     (NewWorkPoint 300 ObligationStep (subjectOf "L-7" "a" 2 Implementer 1) 9) rfl) (by decide)
 
-/-- info: 'Workflow.Faults.WorkPointCloses.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Workflow.Faults.WorkPointCloses

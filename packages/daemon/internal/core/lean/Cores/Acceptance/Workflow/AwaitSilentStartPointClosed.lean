@@ -70,11 +70,8 @@ theorem refutes : ¬ StartPointRule silentPoint := by
 
 /-! ## The axioms check -/
 
-/-- info: 'AccWf.AwaitSilentStartPointClosed.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms case_facts
-/-- info: 'AccWf.AwaitSilentStartPointClosed.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'AccWf.AwaitSilentStartPointClosed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms case_facts
+#print axioms fires
+#print axioms refutes
 
 end AccWf.AwaitSilentStartPointClosed

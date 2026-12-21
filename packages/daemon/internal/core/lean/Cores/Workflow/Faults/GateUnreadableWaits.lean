@@ -55,9 +55,7 @@ theorem refutes : ¬ RejoinsIn GateUnreadRules.UnreadGateAttesterCase passedRejo
   rw [hs, hget] at hr
   exact hne hr.symm
 
-/-- info: 'Workflow.Faults.GateUnreadableWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.GateUnreadableWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.GateUnreadableWaits

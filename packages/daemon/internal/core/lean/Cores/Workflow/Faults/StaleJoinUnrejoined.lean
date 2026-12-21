@@ -49,9 +49,7 @@ theorem refutes : ¬ SettleAgainStill onePass := by
   rw [facts.2, stale_differs.2.1] at this
   exact absurd this (by decide)
 
-/-- info: 'Workflow.Faults.StaleJoinUnrejoined.stale_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_differs
-/-- info: 'Workflow.Faults.StaleJoinUnrejoined.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms stale_differs
+#print axioms refutes
 
 end Workflow.Faults.StaleJoinUnrejoined

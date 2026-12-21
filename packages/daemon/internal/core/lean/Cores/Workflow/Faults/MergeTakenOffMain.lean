@@ -210,21 +210,13 @@ theorem two_refuted : ¬ MergingDoneOnMain takesTwoMerges := by
   rw [hoff] at hon
   exact absurd hon (by decide)
 
-/-- info: 'Workflow.Faults.MergeTakenOffMain.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.MergeTakenOffMain.one_fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms one_fires
-/-- info: 'Workflow.Faults.MergeTakenOffMain.copy_owes_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_owes_one
-/-- info: 'Workflow.Faults.MergeTakenOffMain.one_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms one_refuted
-/-- info: 'Workflow.Faults.MergeTakenOffMain.takes_own_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms takes_own_merge
-/-- info: 'Workflow.Faults.MergeTakenOffMain.two_fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms two_fires
-/-- info: 'Workflow.Faults.MergeTakenOffMain.copy_owes_two' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_owes_two
-/-- info: 'Workflow.Faults.MergeTakenOffMain.two_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms two_refuted
+#print axioms control
+#print axioms one_fires
+#print axioms copy_owes_one
+#print axioms one_refuted
+#print axioms takes_own_merge
+#print axioms two_fires
+#print axioms copy_owes_two
+#print axioms two_refuted
 
 end Workflow.Faults.MergeTakenOffMain

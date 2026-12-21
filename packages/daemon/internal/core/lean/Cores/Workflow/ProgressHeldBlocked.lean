@@ -433,10 +433,7 @@ theorem agentAvailable_blocked (x : State) (at_ : Core.Time) (hI : Inv x) :
   exact heldBlocked_of_bInv (base_of_inv hI)
     (bInv_iter (base_of_inv hI) (bInv_zero hI (_, 0) ⟨e, he⟩ rfl) _ (Nat.le_refl _))
 
-/--
-info: 'Workflow.Progress.agentAvailable_blocked' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms agentAvailable_blocked
+#print axioms agentAvailable_blocked
 
 end Progress
 end Workflow

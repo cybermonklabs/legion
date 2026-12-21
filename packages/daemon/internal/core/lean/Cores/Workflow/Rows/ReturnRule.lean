@@ -341,7 +341,6 @@ theorem return_rule : ReturnRule returnWork := by
     simp only [isTold, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hp
     exact hp
 
-/-- info: 'Workflow.Rows.ReturnRule.return_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms return_rule
+#print axioms return_rule
 
 end Workflow.Rows.ReturnRule

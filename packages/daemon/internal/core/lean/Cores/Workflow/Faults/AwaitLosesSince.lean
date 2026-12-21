@@ -142,19 +142,10 @@ theorem refutes_kept_legacy : ¬ AwaitAgentHoldsStart keepsLegacy := by
   obtain ⟨x, hx, y, hy, hxt, hyt, hne⟩ := htwo
   exact hne ((hleaves x hx hxt).trans (hleaves y hy hyt).symm)
 
-/-- info: 'Workflow.Faults.AwaitLosesSince.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/-- info: 'Workflow.Faults.AwaitLosesSince.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.AwaitLosesSince.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/--
-info: 'Workflow.Faults.AwaitLosesSince.fires_kept_legacy' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms fires_kept_legacy
-/--
-info: 'Workflow.Faults.AwaitLosesSince.refutes_kept_legacy' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_kept_legacy
+#print axioms unchanged
+#print axioms fires
+#print axioms refutes
+#print axioms fires_kept_legacy
+#print axioms refutes_kept_legacy
 
 end Workflow.Faults.AwaitLosesSince

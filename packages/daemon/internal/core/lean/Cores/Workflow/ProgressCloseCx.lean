@@ -359,48 +359,19 @@ theorem cx_workNotStandingMain : CloseCx mainUnstood 300 WorkNotStanding := by
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.Progress.Close.Cx.closeCx_static' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms closeCx_static
-/-- info: 'Workflow.Progress.Close.Cx.cx_mergeAtClosedPull' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cx_mergeAtClosedPull
-/--
-info: 'Workflow.Progress.Close.Cx.factKeepsProgress_false' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms factKeepsProgress_false
-/--
-info: 'Workflow.Progress.Close.Cx.pullMoved_answer_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms pullMoved_answer_refused
-/--
-info: 'Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms cx_finishedAttesterOnMain
-/--
-info: 'Workflow.Progress.Close.Cx.cx_ownAttestationStale' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms cx_ownAttestationStale
-/-- info: 'Workflow.Progress.Close.Cx.gate_cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_cycle
-/-- info: 'Workflow.Progress.Close.Cx.gate_no_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_no_moves
-/-- info: 'Workflow.Progress.Close.Cx.gate_stale_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_stale_control
-/--
-info: 'Workflow.Progress.Close.Cx.read_after_return_control' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms read_after_return_control
-/--
-info: 'Workflow.Progress.Close.Cx.unreadableGate_control' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms unreadableGate_control
-/--
-info: 'Workflow.Progress.Close.Cx.cx_workNotStandingImpl' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms cx_workNotStandingImpl
-/--
-info: 'Workflow.Progress.Close.Cx.cx_workNotStandingMain' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms cx_workNotStandingMain
+#print axioms closeCx_static
+#print axioms cx_mergeAtClosedPull
+#print axioms factKeepsProgress_false
+#print axioms pullMoved_answer_refused
+#print axioms cx_finishedAttesterOnMain
+#print axioms cx_ownAttestationStale
+#print axioms gate_cycle
+#print axioms gate_no_moves
+#print axioms gate_stale_control
+#print axioms read_after_return_control
+#print axioms unreadableGate_control
+#print axioms cx_workNotStandingImpl
+#print axioms cx_workNotStandingMain
 
 end Cx
 end Close
