@@ -30,6 +30,7 @@ import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
+import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
 
 const widths = [1440, 1024, 390] as const;
 const agent = {
@@ -50,52 +51,98 @@ async function inboxCard(page: Page, id: string, rowId = id): Promise<Locator> {
   return card;
 }
 
-test("issue ask cards use their list without reading each ask", async ({ page }) => {
-  await seedProject();
-  const seed = await seedSurface("reading pane", { title: "One list for issue ask cards" });
-  const another = await createAsk(
-    seed.issueKey,
-    { question: "Another question for this issue", options: [...OPTIONS] },
-    agent
-  );
-  const ids = new Set([seed.askId, another.id]);
-  const listPath = `/api/v1/issues/${seed.issueKey}/asks`;
-  const lists: string[] = [];
+/** Count each ask read, including each member of a reference-read batch. */
+function askHostReads(traffic: ApiRequests, ids: ReadonlySet<string>, listPath: string) {
   const individual: string[] = [];
-  page.on("request", (request) => {
-    if (request.method() !== "GET") return;
-    const { pathname, searchParams } = new URL(request.url());
-    const reads =
-      pathname === "/api/v1/reference-reads" ? searchParams.getAll("read") : [pathname];
-    for (const read of reads) {
-      const match = /^\/api\/v1\/asks\/([^/?]+)(?:\?|$)/.exec(read);
-      if (match?.[1] && ids.has(match[1])) individual.push(read);
+  const batched: string[] = [];
+  const lists: string[] = [];
+  for (const { method, path } of traffic.requests) {
+    if (method !== "GET") continue;
+    const { pathname, searchParams } = new URL(path, "http://ask-card.test");
+    const batch = pathname === "/api/v1/reference-reads";
+    for (const read of batch ? searchParams.getAll("read") : [pathname]) {
+      const id = /^\/api\/v1\/asks\/([^/?]+)(?:\?|$)/.exec(read)?.[1];
+      if (id !== undefined && ids.has(id)) (batch ? batched : individual).push(id);
     }
     if (pathname === listPath && searchParams.get("state") === "all") {
       lists.push(searchParams.get("thread") ?? "bare");
     }
-  });
-
-  // Keep today's review sheet closed so the traffic belongs to the page host, not the margin.
-  await page.setViewportSize({ width: 1024, height: 900 });
-  for (const route of ["dashboard", "dashboard?issue_page=new", "decisions?issue_page=new"]) {
-    const dashboard = route.startsWith("dashboard");
-    lists.length = 0;
-    await page.goto(`/issues/${seed.issueKey}/${route}`);
-    for (const id of ids) {
-      const host = dashboard
-        ? page.getByTestId(`dashboard-item-question-${id}`)
-        : page.locator(`[data-row-ask-card="${id}"]`);
-      const card = host.locator(`[data-ask-card="${id}"]`);
-      await expect(card, route).toBeVisible();
-      await card.scrollIntoViewIfNeeded();
-      await expect(card.getByRole("button", { name: /^Snooze / })).toBeEnabled();
-    }
-    expect(individual, route).toEqual([]);
-    expect(lists.filter((shape) => shape === "1"), route).toEqual(["1"]);
-    if (dashboard) expect(lists, route).toContain("bare");
   }
-});
+  return { batched, individual, lists };
+}
+
+for (const surface of [
+  { name: "isolated hosts", width: 1024 },
+  { name: "desktop composition", width: 1440 },
+] as const) {
+  // SLOW(>=2s): measure complete loads of both Dashboards and Decisions, plus the desktop control.
+  test(`issue ask cards use their list without reading each ask: ${surface.name}`, async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await seedProject();
+    const seed = await seedSurface("reading pane", { title: "One list for issue ask cards" });
+    const another = await createAsk(
+      seed.issueKey,
+      { question: "Another question for this issue", options: [...OPTIONS] },
+      agent
+    );
+    const ids = new Set([seed.askId, another.id]);
+    const listPath = `/api/v1/issues/${seed.issueKey}/asks`;
+    const traffic = watchApiRequests(page);
+    await page.setViewportSize({ width: surface.width, height: 900 });
+    const margin = page.getByTestId("margin-sheet");
+    let marginMembers: readonly string[] = [];
+    if (surface.width === 1440) {
+      // Activity has the same desktop margin but no ask cards of its own. Measure what that
+      // margin can read independently so the real Dashboard load need not hide it.
+      await page.goto(`/issues/${seed.issueKey}/activity`);
+      for (const id of ids) {
+        const card = margin.locator(`[data-ask-card="${id}"]`);
+        await expect(card).toBeVisible();
+        await card.scrollIntoViewIfNeeded();
+      }
+      await expectLoadSettled(traffic);
+      const control = askHostReads(traffic, ids, listPath);
+      expect(control.individual, "the companion margin batches its ask reads").toEqual([]);
+      expect(control.batched.toSorted(), "the margin-only control must exercise both asks").toEqual(
+        [...ids].sort()
+      );
+      expect(control.lists).not.toContain("1");
+      marginMembers = control.batched;
+    }
+
+    for (const route of ["dashboard", "dashboard?issue_page=new", "decisions?issue_page=new"]) {
+      const dashboard = route.startsWith("dashboard");
+      const composed = surface.width === 1440 && route === "dashboard";
+      traffic.reset();
+      await page.goto(`/issues/${seed.issueKey}/${route}`);
+      for (const id of ids) {
+        const host = dashboard
+          ? page.getByTestId(`dashboard-item-question-${id}`)
+          : page.locator(`[data-row-ask-card="${id}"]`);
+        const card = host.locator(`[data-ask-card="${id}"]`);
+        await expect(card, route).toBeVisible();
+        await card.scrollIntoViewIfNeeded();
+        await expect(card.getByRole("button", { name: /^Snooze / })).toBeEnabled();
+        if (composed) await expect(margin.locator(`[data-ask-card="${id}"]`)).toBeVisible();
+      }
+      await expectLoadSettled(traffic);
+      const reads = askHostReads(traffic, ids, listPath);
+      expect(reads.individual, route).toEqual([]);
+      if (composed) {
+        // The Dashboard's aggregate may reach the shared thread cache before the margin asks.
+        // Permit fewer members than the control, but no extra member or duplicate for either ID.
+        expect(new Set(reads.batched).size, route).toBe(reads.batched.length);
+        expect(reads.batched.filter((id) => !marginMembers.includes(id)), route).toEqual([]);
+      } else {
+        expect(reads.batched, route).toEqual([]);
+      }
+      expect(reads.lists.filter((shape) => shape === "1"), route).toEqual(["1"]);
+      if (dashboard) expect(reads.lists, route).toContain("bare");
+    }
+  });
+}
 
 test("issue thread lists show the viewer's saved snooze", async ({ page }) => {
   await seedProject();
