@@ -39,6 +39,7 @@ go_library(
         "kept_delivery_expiries.go",
         "large_arguments.go",
         "machine_login_revocations.go",
+        "maintenance_identity.go",
         "meaning_vectors_fill.go",
         "meaning_vectors_indexes.go",
         "meaning_vectors_owner_repair.go",
