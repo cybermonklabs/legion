@@ -516,8 +516,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
+	var project string
 	if dependencyWrite || ruleStatus || input.Rank != nil {
-		var project string
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -591,9 +591,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		named = append(named, *parent)
 		if checkStatusRights {
 			// The dependency lock holds the proposed parent's chain still while we collect the
-			// owner locks that keep its labels and role holders in place.
-			ancestors, err := refs.IssueAncestors(ctx, tx, *parent)
-			if err != nil {
+			// owner locks that keep the labels and role holders of its part in this project in place.
+			var ancestors []string
+			if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *parent, project).Scan(&ancestors); err != nil {
 				return issueWriteResult{}, err
 			}
 			named = append(named, ancestors...)
@@ -617,8 +617,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// A listed child's status depends on the whole chain even when the child is open. A reopen
-	// can also change the chain in a project that does not itself hold the rule.
+	// A listed child's status depends on its chain in its own project even when the child is open.
+	// A reopen can also change the chain in a project that does not itself hold the rule.
 	var chain []string
 	if input.Status != nil || parentProvided {
 		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
@@ -762,6 +762,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	if reopen == reopenAsController && s.deps.ParentStatusRule.holds(before.Project) {
+		// decidePatchReopen matched the status binding, and reopen.recheck holds it until commit.
+		statusAuthority.controller = true
 	}
 	var labelController bool
 	if input.Labels != nil {
