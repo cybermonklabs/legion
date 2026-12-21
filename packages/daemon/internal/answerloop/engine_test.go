@@ -2,6 +2,8 @@ package answerloop
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -191,6 +193,86 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestA20MentionedThreadRepliesCanAskNothingOrGetAnAnswer(t *testing.T) {
+	const answerText = "The code word is plum."
+	for _, tc := range []struct {
+		name, body, kind, text string
+		thread, suppress       bool
+	}{
+		{name: "mentioned thanks posts nothing", body: "@tester Thanks, that settles it.", kind: "none", thread: true},
+		{name: "mentioned question gets an answer", body: "@tester What is the code word?", kind: "answered", text: answerText, thread: true},
+		{name: "top-level mention cannot ask nothing", body: "@tester What is the code word?", kind: "answered", text: answerText},
+		{name: "control suppresses none only for a mentioned reply", body: "@tester Thanks, that settles it.", kind: "none", thread: true, suppress: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := []string{agentNoted}
+			for i := 1; i <= 8; i++ {
+				steps = append(steps, replyCall(fmt.Sprintf("toolu_a20_%d", i), tc.kind, tc.text))
+			}
+			e := newEngineRig(t, steps...)
+			session, _ := e.agentSession()
+			if tc.suppress {
+				realAnswer := e.answer
+				e.answer = func(req answer.Request) (answer.Reply, error) {
+					req.MayAskNothing = false
+					return realAnswer(req)
+				}
+			}
+			payload := map[string]any{"id": "c-a20-mentioned", "issue_key": "LEGION-9", "body": tc.body}
+			if tc.thread {
+				payload["reply_to"] = threadRoot
+			}
+			before := len(e.endpoint.requestBodies())
+			e.receive(dispatchHandoff(session, frame("comment.created", person, new("LEGION-9"), payload,
+				map[string]any{"attempt": 1, "mode": "btw", "comment_id": "c-a20-mentioned", "target": "role:" + string(testerToken)})))
+			e.drain()
+			q := e.only()
+			bodies := e.endpoint.requestBodies()[before:]
+			if len(bodies) == 0 {
+				t.Fatal("the mentioned reply made no model request")
+			}
+			type declaredTool struct {
+				Name        string `json:"name"`
+				InputSchema struct {
+					Properties map[string]struct {
+						Description string `json:"description"`
+					} `json:"properties"`
+				} `json:"input_schema"`
+			}
+			var sent struct {
+				Tools []declaredTool `json:"tools"`
+			}
+			if err := json.Unmarshal([]byte(bodies[0]), &sent); err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(sent.Tools, func(tool declaredTool) bool { return tool.Name == "reply" })
+			if i < 0 {
+				t.Fatal("the model was not offered reply")
+			}
+			if got, want := strings.Contains(sent.Tools[i].InputSchema.Properties["kind"].Description, `"none"`), tc.thread && !tc.suppress; got != want {
+				t.Fatalf("reply schema offers none = %t; want %t", got, want)
+			}
+			posts := e.dispatch.posts()
+			noPost := q.State == store.QuestionDropped && q.ReplyKind == "none" && len(posts) == 0 && len(e.listener.posts()) == 0
+			switch {
+			case tc.suppress:
+				if noPost || q.PassReason == "" || len(posts) != 1 {
+					t.Fatalf("suppression did not produce the fault post: %#v, %s", q, describe(posts))
+				}
+			case tc.kind == "none":
+				if !noPost {
+					t.Fatalf("wanted no post: %#v, %s", q, describe(posts))
+				}
+			default:
+				if q.State != store.QuestionPosted || len(posts) != 1 ||
+					!strings.HasPrefix(posts[0].Body["body"].(string), answerText+"\n\n"+intake.AnswerMarker) {
+					t.Fatalf("wanted the answer posted: %#v, %s", q, describe(posts))
+				}
+			}
+		})
 	}
 }
 
