@@ -63,10 +63,8 @@ func (r *podUpdateRig) reregistersStale(role claim.Role) {
 // published is the hold role's machine publishes now, and the launch it holds.
 func (r *podUpdateRig) published(role claim.Role) (supervise.RefreshHold, uint64) {
 	r.t.Helper()
-	m, ok := r.sup.Machine(r.tokens[role])
-	if !ok {
-		r.t.Fatalf("%s is not supervised", role)
-	}
+	m, release := r.pinnedMachine(role)
+	defer release()
 	v := m.View()
 	return v.RefreshHold, v.RefreshHoldGeneration
 }

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -282,13 +281,17 @@ type unheardRig struct {
 	clock      time.Time
 	messageIDs map[string][]int64
 	alertIDs   map[string][]int64
+	// alertKeys is the alert route's key of each refresh-held-alert row noted, by its id: the row's
+	// id and created_at (controllerNotice), read while the row is queued, since its finish deletes it.
+	alertKeys map[int64]string
 }
 
 func newUnheardRig(t *testing.T, opts unheardOptions) *unheardRig {
 	t.Helper()
 	r := &unheardRig{t: t, ctx: context.Background(), pool: isolatedOutboxPool(t), records: record.NewStore(),
 		listener: newUnheardListener(), dispatch: &unheardDispatch{postingDispatch: postingDispatch{t: t}}, topic: &pubsubStandin{},
-		opts: opts, clock: time.Now().UTC().Truncate(time.Microsecond), messageIDs: map[string][]int64{}, alertIDs: map[string][]int64{}}
+		opts: opts, clock: time.Now().UTC().Truncate(time.Microsecond), messageIDs: map[string][]int64{}, alertIDs: map[string][]int64{},
+		alertKeys: map[int64]string{}}
 	r.root = noticeTree(t, r.pool, r.records, opts.lingers)
 	registerProjectControllerAs(t, r.pool.Config().ConnString(), "LEGION", "ses_controller")
 	r.listener.holds(legionController, "ses_controller", notify.StateLive)
@@ -333,7 +336,7 @@ func (r *unheardRig) withClaims(claims []supervise.Claim) {
 	}
 	for _, c := range claims {
 		c.Project, c.Generation, c.SessionFile = "legion", 1, "/sessions/"+c.Session+".jsonl"
-		if _, _, err := sup.Create(r.ctx, c, ""); err != nil {
+		if _, _, _, err := sup.Create(r.ctx, c, ""); err != nil {
 			r.t.Fatalf("create %s: %v", c.Token, err)
 		}
 	}
@@ -408,23 +411,24 @@ func (r *unheardRig) drain(rounds int) {
 }
 
 // note records the id of each Dispatch message row and refresh-held-alert row the outbox holds now
-// that the rig has not noted yet, by its issue.
+// that the rig has not noted yet, by its issue, and each alert row's key (alertKeys).
 func (r *unheardRig) note() {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select id, kind, issue from outbox
+	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, created_at from outbox
 		where kind = $1 or (kind = $2 and payload->>'kind' = $3) order by id`,
 		string(record.OutboxKindDispatchMessage), string(record.OutboxKindControllerNotice), string(record.RefreshHeldAlertNotice))
 	if err != nil {
 		r.t.Fatalf("read the message and alert rows: %v", err)
 	}
 	type queued struct {
-		id    int64
-		kind  string
-		issue string
+		id        int64
+		kind      string
+		issue     string
+		createdAt time.Time
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queued, error) {
 		var q queued
-		return q, row.Scan(&q.id, &q.kind, &q.issue)
+		return q, row.Scan(&q.id, &q.kind, &q.issue, &q.createdAt)
 	})
 	if err != nil {
 		r.t.Fatalf("read the message and alert rows: %v", err)
@@ -433,11 +437,23 @@ func (r *unheardRig) note() {
 		ids := r.alertIDs
 		if q.kind == string(record.OutboxKindDispatchMessage) {
 			ids = r.messageIDs
+		} else {
+			r.alertKeys[q.id] = fmt.Sprintf("outbox/%d/%d", q.id, q.createdAt.UnixMicro())
 		}
 		if !slices.Contains(ids[q.issue], q.id) {
 			ids[q.issue] = append(ids[q.issue], q.id)
 		}
 	}
+}
+
+// alertKey is the alert route's key of the refresh-held-alert row id that note recorded.
+func (r *unheardRig) alertKey(id int64) string {
+	r.t.Helper()
+	key, noted := r.alertKeys[id]
+	if !noted {
+		r.t.Fatalf("refresh-held-alert row %d was never noted while queued", id)
+	}
+	return key
 }
 
 // rowsOf is the id of each outbox row of kind whose payload is of the notice kind named, in order.
@@ -550,7 +566,7 @@ func (r *unheardRig) wantUnheard(want unheardWant) {
 	if len(taken) != 1 {
 		r.t.Fatalf("the alert topic took %d refresh-held-alerts of %s, want one: %v", len(taken), want.issue, r.alertsTaken())
 	}
-	for key, value := range map[string]string{"key": "legion/LEGION/outbox/" + strconv.FormatInt(alerts[0], 10),
+	for key, value := range map[string]string{"key": "legion/LEGION/" + r.alertKey(alerts[0]),
 		"summary": "refresh-held-alert on " + want.issue + ", role " + string(want.told.Role) + ": " + unheardSinceText} {
 		if taken[0][key] != value {
 			r.t.Errorf("the alert's %s is %q, want %q", key, taken[0][key], value)
