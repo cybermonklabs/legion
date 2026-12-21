@@ -345,23 +345,19 @@ func (s *Store) indexDocumentSearchRebuild(ctx context.Context, invalidVector, i
 		strconv.FormatInt(pgmigrate.IndexBuildLockTimeout.Milliseconds(), 10)); err != nil {
 		return err
 	}
-	for _, statement := range []struct {
-		invalid      bool
-		drop, create string
-	}{
-		{invalidVector, `drop index concurrently if exists document_search_rebuild_vector`,
-			`create index concurrently if not exists document_search_rebuild_vector on document_search_rebuild using gin (search) with (fastupdate = off)`},
-		{invalidCreatedAt, `drop index concurrently if exists document_search_rebuild_created_at`,
-			`create index concurrently if not exists document_search_rebuild_created_at on document_search_rebuild (created_at)`},
-	} {
-		if statement.invalid {
-			if _, err := conn.Exec(building, statement.drop); err != nil {
-				return err
-			}
-		}
-		if _, err := conn.Exec(building, statement.create); err != nil {
+	if invalidVector {
+		if _, err := conn.Exec(building, `drop index concurrently if exists document_search_rebuild_vector`); err != nil {
 			return err
 		}
 	}
-	return nil
+	if _, err := conn.Exec(building, `create index concurrently if not exists document_search_rebuild_vector on document_search_rebuild using gin (search) with (fastupdate = off)`); err != nil {
+		return err
+	}
+	if invalidCreatedAt {
+		if _, err := conn.Exec(building, `drop index concurrently if exists document_search_rebuild_created_at`); err != nil {
+			return err
+		}
+	}
+	_, err = conn.Exec(building, `create index concurrently if not exists document_search_rebuild_created_at on document_search_rebuild (created_at)`)
+	return err
 }
