@@ -19,6 +19,20 @@ func TestAnalyzeReadsNestedDynamicSQL(t *testing.T) {
 		{"a static return query is no dynamic SQL", `create function f() returns setof integer language plpgsql as $$ begin return query select 1; end $$`, Finding{}},
 		{"a static open is no dynamic SQL", `do $$ declare cursor refcursor; begin open cursor for select 1; end $$`, Finding{}},
 		{"a static return query is still read", `create function f() returns setof bigint language plpgsql as $$ begin return query select nextval('events_id_seq'); end $$`, Finding{Kind: SequenceCall, Name: "nextval"}},
+		{"a format of integer bounds is read", `do $$
+declare h integer;
+begin
+  select (regexp_match(pg_get_constraintdef(c.oid), 'version < (\d+)'))[1]::integer into h
+    from pg_constraint c
+   where c.conrelid = 'public.text_trees_legacy'::regclass and c.conname = 'text_trees_legacy_versions' and c.convalidated;
+  if h is null then raise exception 'text_trees_legacy_versions is missing or not validated'; end if;
+  execute format('alter table public.text_trees attach partition public.text_trees_legacy for values from (minvalue) to (%s)', h);
+end $$`, Finding{}},
+		{"a format of a text bound is dynamic", `do $$ declare h text := '1'; begin execute format('alter table public.text_trees attach partition public.text_trees_legacy for values from (minvalue) to (%s)', h); end $$`, Finding{Kind: DynamicSQL, Name: "execute"}},
+		{"a format of integer bounds is still read for a draw", `do $$ declare n bigint := 1; begin execute format('select nextval(''events_id_seq'') + %s', n); end $$`, Finding{Kind: SequenceCall, Name: "nextval"}},
+		{"a format with an identifier specifier is dynamic", `do $$ declare n integer := 1; begin execute format('select %s from %I', n, n); end $$`, Finding{Kind: DynamicSQL, Name: "execute"}},
+		{"a format specifier inside a quoted name is dynamic", `do $$ declare n integer := 1; begin execute format('select nextval(''events_id_seq%s'')', n); end $$`, Finding{Kind: DynamicSQL, Name: "execute"}},
+		{"a format specifier joined to a name is dynamic", `do $$ declare n integer := 1; begin execute format('select nextval%s(''events_id_seq'')', n); end $$`, Finding{Kind: DynamicSQL, Name: "execute"}},
 		{"a restart of the sequence", `alter sequence events_id_seq restart with 1`, Finding{Kind: SequenceAlter, Name: "an ALTER, rename or move of events_id_seq"}},
 		{"a negative increment of the qualified sequence", `alter sequence public.events_id_seq increment by -1`, Finding{Kind: SequenceAlter, Name: "an ALTER, rename or move of events_id_seq"}},
 		{"a restart inside a do block", `do $$ begin alter sequence events_id_seq restart; end $$`, Finding{Kind: SequenceAlter, Name: "an ALTER, rename or move of events_id_seq"}},

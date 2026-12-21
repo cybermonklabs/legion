@@ -32,8 +32,8 @@ const (
 // EventWriteWithoutColumns, EventWriteExplicitID or DerivedEventTable finding, whose Kind says
 // what was found. Statement is the top-level statement of the analysed text that contains it,
 // with Location its byte offset in that text: a sequence function's own call where the call is in
-// that statement's text, else the statement's start, so a finding inside a routine body, a
-// constant EXECUTE or a ts_stat query names the statement that holds it. Safe is a sequence call
+// that statement's text, else the statement's start, so a finding inside a routine body, an
+// EXECUTE it reads or a ts_stat query names the statement that holds it. Safe is a sequence call
 // that draws no event id: the one pg_catalog.currval read of the latest event id
 // (store.LatestEventID), or a nextval or setval of one plain string literal naming another
 // sequence. A SequenceFunctionNamed finding is nextval or setval named other than as the function
@@ -60,9 +60,9 @@ type parsedStatement struct {
 }
 
 // Analyze parses sql with PostgreSQL's parser and walks each statement's tree, with the routine
-// bodies, DO blocks, constant EXECUTE strings and constant ts_stat and ts_rewrite queries it holds.
-// Findings with Safe set draw no event id; every other finding is an offence for its caller to
-// report.
+// bodies, DO blocks, constant EXECUTE strings, EXECUTE statements of format() over integers
+// (formatOfIntegers) and constant ts_stat and ts_rewrite queries it holds. Findings with Safe set
+// draw no event id; every other finding is an offence for its caller to report.
 func Analyze(sql string) (Analysis, error) {
 	statements, err := parseStatements(sql)
 	if err != nil {
@@ -158,6 +158,9 @@ type sqlWalker struct {
 	location      int
 	findings      []Finding
 	seen          map[Finding]bool
+	// integerVars is each variable name of the PL/pgSQL routine being walked whose every
+	// declaration there is of an integer type (formatOfIntegers).
+	integerVars map[string]bool
 }
 
 func (w *sqlWalker) add(kind FindingKind, name string) {
@@ -972,7 +975,52 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	if err := w.readRecordDefaults(tree, body); err != nil {
 		return err
 	}
+	vars, err := integerVariables(tree)
+	if err != nil {
+		return err
+	}
+	outer := w.integerVars
+	w.integerVars = vars
+	defer func() { w.integerVars = outer }()
 	return w.walkPLValue(json.RawMessage(tree))
+}
+
+// integerVariables answers each name a datum of a parsed PL/pgSQL routine holds, true where every
+// datum of that name, in any of its blocks, is a variable of an integer type (integerTypes), false
+// where one is of another type or is a record or a row.
+func integerVariables(tree string) (map[string]bool, error) {
+	var functions []struct {
+		Function struct {
+			Datums []map[string]struct {
+				Refname  string `json:"refname"`
+				Datatype *struct {
+					Type struct {
+						Typname string `json:"typname"`
+					} `json:"PLpgSQL_type"`
+				} `json:"datatype"`
+			} `json:"datums"`
+		} `json:"PLpgSQL_function"`
+	}
+	if err := json.Unmarshal([]byte(tree), &functions); err != nil {
+		return nil, fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
+	}
+	vars := map[string]bool{}
+	for _, function := range functions {
+		for _, datum := range function.Function.Datums {
+			for kind, fields := range datum {
+				if fields.Refname == "" {
+					continue
+				}
+				integer := kind == "PLpgSQL_var" && fields.Datatype != nil &&
+					integerTypes[strings.ToLower(strings.TrimSpace(fields.Datatype.Type.Typname))]
+				if previous, declared := vars[fields.Refname]; declared {
+					integer = integer && previous
+				}
+				vars[fields.Refname] = integer
+			}
+		}
+	}
+	return vars, nil
 }
 
 // readRecordDefaults refuses a routine that gives one of its record variables a default.
@@ -1207,6 +1255,11 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage) error {
 		return err
 	}
 	if !ok {
+		if constant, ok, err = w.formatOfIntegers(query); err != nil {
+			return err
+		}
+	}
+	if !ok {
 		w.add(DynamicSQL, "execute")
 		return nil
 	}
@@ -1309,35 +1362,183 @@ func routineParts(raw json.RawMessage) (language string, bodies []string, asLoca
 }
 
 func constantSQL(expression string) (string, bool, error) {
-	statements, err := parseStatements("/* event-id guard */ select " + expression)
-	if isFatalParserError(err) {
+	value, ok, err := selectedValue(expression)
+	if err != nil || !ok {
 		return "", false, err
 	}
+	text, ok := plainStringConstant(value)
+	return text, ok, nil
+}
+
+// selectedValue is the parse tree of expression as the one value of a SELECT, false where it is
+// not one expression.
+func selectedValue(expression string) (json.RawMessage, bool, error) {
+	statements, err := parseStatements("/* event-id guard */ select " + expression)
+	if isFatalParserError(err) {
+		return nil, false, err
+	}
 	if err != nil || len(statements) != 1 {
-		return "", false, nil
+		return nil, false, nil
 	}
 	selectBody, ok := namedNode(statements[0].stmt, "SelectStmt")
 	if !ok {
-		return "", false, nil
+		return nil, false, nil
 	}
 	selectFields, ok := objectFields(selectBody)
 	if !ok {
-		return "", false, nil
+		return nil, false, nil
 	}
 	targets, ok := rawList(selectFields["targetList"])
 	if !ok || len(targets) != 1 {
-		return "", false, nil
+		return nil, false, nil
 	}
 	target, ok := namedNode(targets[0], "ResTarget")
 	if !ok {
-		return "", false, nil
+		return nil, false, nil
 	}
 	targetFields, ok := objectFields(target)
 	if !ok {
+		return nil, false, nil
+	}
+	return targetFields["val"], true, nil
+}
+
+// integerTypes are the spellings of PostgreSQL's integer types a PL/pgSQL declaration can write,
+// as libpg_query's tree keeps them: as written, since it reads no catalog.
+var integerTypes = map[string]bool{
+	"smallint": true, "integer": true, "bigint": true,
+	"int": true, "int2": true, "int4": true, "int8": true,
+}
+
+// formatOfIntegers reads expression, the text an EXECUTE runs, as format() of a constant template
+// whose every other argument is an integer literal or a variable the routine declares with an
+// integer type (integerVars), and answers the statement it runs for zeros (formatWithZeros). Any
+// other expression, template or argument answers false: another specifier (%I, %%, a position or
+// a width), a specifier the statement could read otherwise for another value, a count of
+// specifiers that is not the count of arguments, or a variable any declaration of which is not an
+// integer.
+func (w *sqlWalker) formatOfIntegers(expression string) (string, bool, error) {
+	value, ok, err := selectedValue(expression)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	call, ok := namedNode(value, "FuncCall")
+	if !ok {
 		return "", false, nil
 	}
-	value, ok := plainStringConstant(targetFields["val"])
-	return value, ok, nil
+	fields, ok := objectFields(call)
+	if !ok || !(functionIs(fields["funcname"], "format") || functionIs(fields["funcname"], "pg_catalog", "format")) {
+		return "", false, nil
+	}
+	for field := range fields {
+		switch field {
+		case "funcname", "args", "funcformat", "location":
+		default:
+			return "", false, nil
+		}
+	}
+	args, ok := rawList(fields["args"])
+	if !ok || len(args) < 2 {
+		return "", false, nil
+	}
+	template, ok := plainStringConstant(args[0])
+	if !ok {
+		return "", false, nil
+	}
+	for _, arg := range args[1:] {
+		if !w.integerArgument(arg) {
+			return "", false, nil
+		}
+	}
+	statement, specifiers, ok := formatWithZeros(template)
+	if !ok || specifiers != len(args)-1 {
+		return "", false, nil
+	}
+	return statement, true, nil
+}
+
+// integerArgument reports an integer literal, or a bare name of a variable every declaration of
+// which is an integer (integerVars).
+func (w *sqlWalker) integerArgument(raw json.RawMessage) bool {
+	if body, ok := namedNode(raw, "A_Const"); ok {
+		fields, ok := objectFields(body)
+		if !ok {
+			return false
+		}
+		_, integer := fields["ival"]
+		return integer
+	}
+	body, ok := namedNode(raw, "ColumnRef")
+	if !ok {
+		return false
+	}
+	fields, ok := objectFields(body)
+	if !ok {
+		return false
+	}
+	names, ok := rawList(fields["fields"])
+	if !ok || len(names) != 1 {
+		return false
+	}
+	return w.integerVars[rawStringValue(names[0])]
+}
+
+// formatWithZeros is template with 0 in place of each %s and '0' in place of each %L, as format()
+// writes a zero, and how many it replaced. Another integer differs from zero by its digits and a
+// sign, and a NULL one, which %s writes as nothing and %L as NULL, by a missing token or that word.
+// Where each specifier stands alone (formatSpecifierStandsAlone) outside every quoted string and
+// identifier, none of those joins another token, opens a comment or ends a quote, so the statement
+// names no function and no string the zeros' statement does not. A template with a specifier
+// anywhere else, any other '%', a '$', a backslash or a comment answers false.
+func formatWithZeros(template string) (string, int, bool) {
+	if strings.ContainsAny(template, `$\`) || strings.Contains(template, "--") || strings.Contains(template, "/*") {
+		return "", 0, false
+	}
+	var statement strings.Builder
+	specifiers := 0
+	var quote byte
+	for index := 0; index < len(template); index++ {
+		character := template[index]
+		switch {
+		case quote != 0 && character == '%':
+			return "", 0, false
+		case quote != 0:
+			if character == quote {
+				quote = 0
+			}
+		case character == '\'' || character == '"':
+			quote = character
+		case character == '%':
+			if index+1 == len(template) || !formatSpecifierStandsAlone(template, index) {
+				return "", 0, false
+			}
+			switch template[index+1] {
+			case 's':
+				statement.WriteString("0")
+			case 'L':
+				statement.WriteString("'0'")
+			default:
+				return "", 0, false
+			}
+			specifiers++
+			index++
+			continue
+		}
+		statement.WriteByte(character)
+	}
+	if quote != 0 {
+		return "", 0, false
+	}
+	return statement.String(), specifiers, true
+}
+
+// formatSpecifierStandsAlone reports whether the two-character specifier at index of template
+// has, on each side, the template's edge, white space (a tab, newline, form feed, carriage return
+// or space), a parenthesis or a comma.
+func formatSpecifierStandsAlone(template string, index int) bool {
+	before := index == 0 || strings.IndexByte(" \t\n\f\r(,", template[index-1]) >= 0
+	after := index+2 >= len(template) || strings.IndexByte(" \t\n\f\r),", template[index+2]) >= 0
+	return before && after
 }
 
 func functionName(raw json.RawMessage) (string, bool) {
