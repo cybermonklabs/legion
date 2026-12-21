@@ -206,8 +206,8 @@ func TestAChildsCheckWaitsThroughItsParentsMergeIntoItsOwnJoinBranch(t *testing.
 // legion/ACME-0.b and closes, so its check waits for that branch. #44 merges into
 // legion/ACME-0.b.join, which leaves the wait on legion/ACME-0.b, since the join was made of #44's
 // own head (stackedMergePath). z then joins b, after #43's merge, so z's branch holds merge-43,
-// and z's own #45 merges legion/ACME-0 into main at merge-45. #45's merge asks GitHub whether
-// merge-45 holds merge-43, the merge on legion/ACME-0.b at or before the wait's time
+// and z's own #45, at head-45, merges legion/ACME-0 into main at merge-45. #45's merge asks GitHub
+// whether head-45 holds merge-43, the merge on legion/ACME-0.b at or before the wait's time
 // (waitingMergeCommit), and the answer ahead opens ACME-1's check on #45. The controls: a wait on
 // another issue's branch (legion/ACME-7) and a wait whose time is later than #45's merge (#44
 // merged a minute after #45, its event first) are not carried: no read is asked for either, no
@@ -255,7 +255,7 @@ func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.
 			}
 			assertWaitOf(t, pool, child, tc.base, waitAfter)
 			apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
-			reads := answerCarryReads(t, pool, apply, child, map[string][]string{"merge-45": {"merge-43"}}, "")
+			reads := answerCarryReads(t, pool, apply, child, map[string][]string{"head-45": {"merge-43"}}, "")
 			check := productionCheck(t, pool, child)
 			if !tc.opens {
 				if len(reads) != 0 || check != nil {
@@ -265,11 +265,11 @@ func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.
 				assertWaitOf(t, pool, child, tc.base, waitAfter)
 				return
 			}
-			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "merge-45"}}; !slices.Equal(reads, want) {
+			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {
 				t.Errorf("the stacked carry reads after #45 merged into main = %+v, want %+v: the compare of #43's merge on %s with #45's", reads, want, task)
 			}
 			if check == nil || !check.Open() || check.Number != 45 || check.MergeSHA != "merge-45" {
-				t.Errorf("production check of %s after z's #45 merged into main = %+v, want open on #45's merge-45: GitHub shows merge-45 holding merge-43", child, check)
+				t.Errorf("production check of %s after z's #45 merged into main = %+v, want open on #45's merge-45: GitHub shows #45's head-45 holding merge-43", child, check)
 			}
 		})
 	}

@@ -17,8 +17,8 @@ import (
 // legion/ACME-0, needs b on legion/ACME-0.b. b is done and z stands at its merge place, so z's join
 // took b before anything below. Only then does ACME-1, a child of ACME-0, merge #43 into
 // legion/ACME-0.b and close: its change is on b's branch after z's join, so z's branch does not
-// hold it, and z's #45 merging legion/ACME-0 into main at merge-45 carries nothing of it. #45's
-// merge asks GitHub whether merge-45 holds merge-43 (readStackedCarry), the compare answers
+// hold it, and z's #45, at head-45, merging legion/ACME-0 into main carries nothing of it. #45's
+// merge asks GitHub whether head-45 holds merge-43 (readStackedCarry), the compare answers
 // diverged (answerCarryReads, nothing held), and no production check of ACME-1 opens: its wait is
 // spent and its architect is told once that Legion cannot confirm the change reached main
 // (uncarriedWait). The control: the same child merged into z's own branch legion/ACME-0, which
@@ -61,7 +61,7 @@ func TestReview11337ProbeNeededBranchAfterJoinIsNotCarried(t *testing.T) {
 				}
 				return
 			}
-			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "merge-45"}}; !slices.Equal(reads, want) {
+			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {
 				t.Errorf("the stacked carry reads after #45 merged into main = %+v, want %+v", reads, want)
 			}
 			assertUncarried(t, pool, child, told, check)
@@ -74,12 +74,15 @@ func TestReview11337ProbeNeededBranchAfterJoinIsNotCarried(t *testing.T) {
 // 2026-12-21 00:27Z), and the merge of the task that merges opens no check it is not shown to
 // carry. ACME-0's plan holds z, the task that merges, on legion/ACME-0, which needs b on
 // legion/ACME-0.b, which needs c on legion/ACME-0.c; ACME-1, a child of ACME-0, merges #43 into a
-// branch of that plan and closes, and z's #45 merges into main at merge-45. Each case:
-//   - transitive_need: #43 into c's branch after z's join, which z records no head of; merge-45
+// branch of that plan and closes, and z's #45, at head-45, merges into main. Each case:
+//   - transitive_need: #43 into c's branch after z's join, which z records no head of; head-45
 //     does not hold merge-43 (diverged): no check, the wait spent, one notice.
 //   - legacy_plan: the plan records no task attestations (record.StoredPlan.TaskAttestations), so
-//     no passed or joined head of b; #43 into b's branch before z's join, so merge-45 holds
+//     no passed or joined head of b; #43 into b's branch before z's join, so head-45 holds
 //     merge-43 (ahead): the check opens on #45.
+//   - squash_merge: as legacy_plan, but GitHub squashed #45 into main, so its merge commit
+//     squash-45 descends from no commit of z's branch and holds merge-43 by no ancestry; head-45
+//     does (ahead), and the squash put head-45's tree on main: the check opens on #45.
 //   - failed_read: #43 into b's branch, and the read of GitHub fails at its last attempt: no
 //     check, the wait spent, one notice that names the failure.
 //   - no_merge_commit: #43's merge into b's branch is recorded with no merge commit, so there is
@@ -96,14 +99,18 @@ func TestAStackedCarryReadDecidesAWaitOnAnotherTasksBranch(t *testing.T) {
 		name     string
 		base     string
 		mergeSHA string
-		holds    map[string][]string
-		failed   string
-		read     bool
-		opens    bool
+		// squash is a merge of #45 that GitHub squashed: its merge commit descends from no
+		// commit of z's branch.
+		squash bool
+		holds  map[string][]string
+		failed string
+		read   bool
+		opens  bool
 	}{
 		{name: "transitive_need", base: transitive, mergeSHA: "merge-43", read: true},
-		{name: "legacy_plan", base: needed, mergeSHA: "merge-43", holds: map[string][]string{"merge-45": {"merge-43"}}, read: true, opens: true},
-		{name: "failed_read", base: needed, mergeSHA: "merge-43", holds: map[string][]string{"merge-45": {"merge-43"}}, failed: "502 Bad Gateway", read: true},
+		{name: "legacy_plan", base: needed, mergeSHA: "merge-43", holds: map[string][]string{"head-45": {"merge-43"}}, read: true, opens: true},
+		{name: "squash_merge", base: needed, mergeSHA: "merge-43", squash: true, holds: map[string][]string{"head-45": {"merge-43"}, "squash-45": {}}, read: true, opens: true},
+		{name: "failed_read", base: needed, mergeSHA: "merge-43", holds: map[string][]string{"head-45": {"merge-43"}}, failed: "502 Bad Gateway", read: true},
 		{name: "no_merge_commit", base: needed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,19 +130,23 @@ func TestAStackedCarryReadDecidesAWaitOnAnotherTasksBranch(t *testing.T) {
 			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: tc.base, HeadSHA: "head", State: record.PullRequestOpen})
 			mergeChildAtAndClose(t, pool, apply, tc.base, tc.mergeSHA, childAt)
 			told := len(noticesOf(t, pool, child, record.PRMergedIntoBaseNotice))
-			apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
+			merged := intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: childAt.Add(2 * time.Minute)}
+			if tc.squash {
+				merged.MergeSHA = "squash-45"
+			}
+			apply("root-merged", merged)
 			reads := answerCarryReads(t, pool, apply, child, tc.holds, tc.failed)
 			var want []carryRead
 			if tc.read {
-				want = []carryRead{{issue: child, base: tc.base, commit: "merge-43", head: "merge-45"}}
+				want = []carryRead{{issue: child, base: tc.base, commit: "merge-43", head: "head-45"}}
 			}
 			if !slices.Equal(reads, want) {
 				t.Errorf("the stacked carry reads after #45 merged into main = %+v, want %+v", reads, want)
 			}
 			check := productionCheck(t, pool, child)
 			if tc.opens {
-				if check == nil || !check.Open() || check.Number != 45 || check.MergeSHA != "merge-45" {
-					t.Errorf("production check of %s after #45 merged into main = %+v, want open on #45's merge-45: GitHub shows merge-45 holding merge-43", child, check)
+				if check == nil || !check.Open() || check.Number != 45 || check.MergeSHA != merged.MergeSHA {
+					t.Errorf("production check of %s after #45 merged into main at %s = %+v, want open on #45's %s: GitHub shows #45's head-45 holding merge-43", child, merged.MergeSHA, check, merged.MergeSHA)
 				}
 				return
 			}

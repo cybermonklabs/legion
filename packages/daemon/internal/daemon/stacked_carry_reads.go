@@ -22,9 +22,9 @@ import (
 // Each attempt first reads the row's issue, and finishes the row without reading GitHub where the
 // record holds no such issue or holds it not done: the fact would decide nothing. Otherwise it asks
 // GitHub, in the issue's repository with the implement App (branchClient), for the compare of the
-// waiting merge's commit with the merge commit of the pull request that merged into the default
-// branch, the ancestry read the join makes of its inputs (taskBranch): ahead or identical where
-// that merge holds the commit. A read that fails, or answers a status GitHub does not define, is
+// waiting merge's commit with the head of the pull request that merged into the default branch,
+// the ancestry read the join makes of its inputs (taskBranch): ahead or identical where that head
+// holds the commit. A read that fails, or answers a status GitHub does not define, is
 // read again after the runtime's wait, or after GitHub's Retry-After when that is longer
 // (readAgainAfter), up to mergeStateLadderReads attempts in all; the last attempt applies its
 // failure in the fact (Unread), which spends the wait, so the architect is told whatever GitHub
@@ -76,8 +76,8 @@ func (r *outbox) stackedCarryRead(ctx context.Context, row record.OutboxRow, pay
 	return nil
 }
 
-// compareStackedCarry is GitHub's compare of payload's waiting merge commit with the merge commit
-// that may carry it, bounded by branchRowTimeout, since the row's context has no deadline: one of
+// compareStackedCarry is GitHub's compare of payload's waiting merge commit with the head of the
+// pull request that may carry it, bounded by branchRowTimeout, since the row's context has no deadline: one of
 // the four statuses GitHub defines, or an error.
 func (r *outbox) compareStackedCarry(ctx context.Context, issue record.Issue, payload record.StackedCarryRead) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)

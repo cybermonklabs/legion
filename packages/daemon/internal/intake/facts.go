@@ -1963,7 +1963,7 @@ func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue,
 // wait as the read was queued (the branch of Issue's pull request that holds it, the branch it is
 // on, and the time after which a merge of that branch carries it); Commit the merge commit at
 // which the change stands on Base; Repo, Number and Head the pull request that merged into the
-// default branch and its merge commit. Status is GitHub's compare of Commit with Head (ahead,
+// default branch and its head at that merge. Status is GitHub's compare of Commit with Head (ahead,
 // behind, identical or diverged), "" where the read failed at its last attempt, and Unread why it
 // failed, "" where it was read. The workflow's handler opens the check on that merge where Status
 // is ahead or identical, and otherwise clears the wait and tells the issue's architect that

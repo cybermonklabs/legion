@@ -10,8 +10,9 @@ body: >-
   end a root or a child. Before, a merge into the issue's own join branch moved the issue to
   `verifying` and closed the other tasks' pull requests with `Merged in #<n>.`. A done child's
   production check that waits on the branch of another task of its parent is carried by the merge
-  of the parent's task that merges into the default branch only where GitHub's compare shows that
-  merge holding the child's merge commit; otherwise, or where the read fails, the wait is spent,
+  of the parent's task that merges into the default branch only where GitHub's compare shows the
+  head of that pull request holding the child's merge commit, whether the pull request was merged
+  or squashed; otherwise, or where the read fails, the wait is spent,
   no check opens, and the child's architect is told in `pr-merged-into-base` that Legion cannot
   confirm the change reached the default branch.
 time: 2026-12-20T19:40:13Z

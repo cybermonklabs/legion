@@ -642,9 +642,10 @@ func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequ
 // wait as the row was queued: the branch of its pull request that holds the wait
 // (StackedCheckWait.Branch), the branch the wait is on, and the time after which a merge of that
 // branch carries it. Commit is the merge commit at which the change stands on Base (the waiting
-// merge), and Number and Head the pull request that merged into the default branch and its merge
-// commit. The read answers whether Commit is an ancestor of Head or Head itself (ahead or
-// identical), applied as intake.StackedCarryReadDone. It is a durable row for the reason
+// merge), and Number and Head the pull request that merged into the default branch and its head
+// at that merge, whose tree the merge puts on the default branch whether GitHub made a merge
+// commit or a squash commit. The read answers whether Commit is an ancestor of Head or Head itself
+// (ahead or identical), applied as intake.StackedCarryReadDone. It is a durable row for the reason
 // MergeQueueRead is: a restart between the merge and the read loses nothing. No earlier release
 // decodes the kind, so the way back of migration 20261221003949 deletes its unsent rows.
 type StackedCarryRead struct {

@@ -1537,10 +1537,14 @@ func (e *Engine) stackedBasesCarriedBy(ctx context.Context, tx pgx.Tx, merged *r
 // readStackedCarry queues GitHub's answer to whether merged's merge into the default branch holds
 // the change issue's production check waits for on base, the branch of another task of merged's
 // issue (record.StackedCarryRead): the compare of the waiting merge's commit
-// (waitingMergeCommit) with merged's merge commit. The read's fact opens the check or spends the
-// wait (stackedCarryRead). Where either commit is unrecorded, nothing can be read: the wait is
-// spent and the architect told that Legion cannot confirm the change reached the default branch
-// (uncarriedWait), and no check opens.
+// (waitingMergeCommit) with merged's head, the commit the record holds for merged at its merge.
+// The waiting merge's commit is an ancestor of that head exactly where merged's branch held the
+// change, and the merge into the default branch puts that head's tree there, whether GitHub made a
+// merge commit or a squash commit, which descends from no commit of the branch (LEGION 2026-12-21,
+// the target changed from the merge commit for that reason). The read's fact opens the check or
+// spends the wait (stackedCarryRead). Where either commit is unrecorded, nothing can be read: the
+// wait is spent and the architect told that Legion cannot confirm the change reached the default
+// branch (uncarriedWait), and no check opens.
 func (e *Engine) readStackedCarry(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait, base string, merged *record.PullRequest) error {
 	commit, err := e.waitingMergeCommit(ctx, tx, merged.Repo, base, wait.After)
 	if err != nil {
@@ -1550,14 +1554,14 @@ func (e *Engine) readStackedCarry(ctx context.Context, tx pgx.Tx, issue record.I
 	case commit == "":
 		return e.uncarriedWait(ctx, tx, issue, wait, base, merged.Repo, merged.Number,
 			fmt.Sprintf("the record holds no merge commit of a merge into `%s` at or before %s, so there is nothing to compare", base, wait.After.UTC().Format(time.RFC3339)))
-	case merged.MergeSHA == "":
+	case merged.HeadSHA == "":
 		return e.uncarriedWait(ctx, tx, issue, wait, base, merged.Repo, merged.Number,
-			fmt.Sprintf("the record holds no merge commit of %s, so there is nothing to compare", prName(merged.Repo, merged.Number)))
+			fmt.Sprintf("the record holds no head of %s at its merge, so there is nothing to compare", prName(merged.Repo, merged.Number)))
 	}
-	e.logOnCommit(ctx, "workflow: a stacked check waits on a branch of another task; GitHub is asked whether the merge of the task that merges holds its change",
-		"issue", issue.Key, "base", base, "commit", commit, "pullRequest", merged.Number, "mergeCommit", merged.MergeSHA)
+	e.logOnCommit(ctx, "workflow: a stacked check waits on a branch of another task; GitHub is asked whether the head of the task that merges holds its change",
+		"issue", issue.Key, "base", base, "commit", commit, "pullRequest", merged.Number, "head", merged.HeadSHA)
 	return e.enqueue(ctx, tx, issue.Key, record.StackedCarryRead{Repo: merged.Repo, Branch: wait.Branch, Base: base, After: wait.After,
-		Commit: commit, Number: merged.Number, Head: merged.MergeSHA})
+		Commit: commit, Number: merged.Number, Head: merged.HeadSHA})
 }
 
 // waitingMergeCommit is the merge commit at which a change waiting on base after the time after
@@ -1595,11 +1599,12 @@ func (e *Engine) waitingMergeCommit(ctx context.Context, tx pgx.Tx, repo, base s
 // stackedCarryRead applies GitHub's answer to a stacked carry read (intake.StackedCarryReadDone,
 // record.StackedCarryRead). It decides nothing where the issue is no longer a done issue whose
 // check a merge in that repository can open, or its wait no longer stands as the read was queued
-// (a merge moved or spent it since). Where the waiting merge's commit is the merge commit of the
-// pull request that merged into the default branch, or an ancestor of it (ahead or identical),
-// that merge carries the wait (carryWait), which opens the check on it. Any other answer, and a
-// read that failed, spends the wait and tells the architect that Legion cannot confirm the change
-// reached the default branch (uncarriedWait).
+// (a merge moved or spent it since). Where the waiting merge's commit is the head of the pull
+// request that merged into the default branch, or an ancestor of it (ahead or identical), that
+// merge carries the wait (carryWait), which opens the check on it. Any other answer, a read that
+// failed, and a pull request the record no longer holds merged at that head spend the wait and
+// tell the architect that Legion cannot confirm the change reached the default branch
+// (uncarriedWait).
 func (e *Engine) stackedCarryRead(ctx context.Context, tx pgx.Tx, fact intake.StackedCarryReadDone) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
@@ -1632,12 +1637,12 @@ func (e *Engine) stackedCarryRead(ctx context.Context, tx pgx.Tx, fact intake.St
 	case fact.Unread != "":
 		why = "the read of GitHub's compare of " + fact.Commit + " with " + fact.Head + " failed: " + fact.Unread
 	case fact.Status != "ahead" && fact.Status != "identical":
-		why = fmt.Sprintf("GitHub's compare of %s, the merge on `%s` the check waits from, with %s, the merge commit of %s, is %q", fact.Commit, fact.Base, fact.Head,
+		why = fmt.Sprintf("GitHub's compare of %s, the merge on `%s` the check waits from, with %s, the head of %s at its merge, is %q", fact.Commit, fact.Base, fact.Head,
 			prName(fact.Repo, fact.Number), fact.Status)
-	case carrier == nil || carrier.State != record.PullRequestMerged || carrier.MergeSHA != fact.Head:
-		why = fmt.Sprintf("the record no longer holds %s merged at %s", prName(fact.Repo, fact.Number), fact.Head)
+	case carrier == nil || carrier.State != record.PullRequestMerged || carrier.HeadSHA != fact.Head:
+		why = fmt.Sprintf("the record no longer holds %s merged at the head %s", prName(fact.Repo, fact.Number), fact.Head)
 	default:
-		e.logOnCommit(ctx, "workflow: GitHub shows the merge of the task that merges holding a stacked change; it carries the wait",
+		e.logOnCommit(ctx, "workflow: GitHub shows the head of the task that merges holding a stacked change; its merge carries the wait",
 			"issue", fact.Issue, "base", fact.Base, "commit", fact.Commit, "pullRequest", fact.Number, "status", fact.Status)
 		return intake.Result{}, e.carryWait(ctx, tx, *issue, wait, carrier)
 	}

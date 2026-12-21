@@ -38,13 +38,13 @@ func (c *carriedReads) applied() []intake.StackedCarryReadDone {
 	return append([]intake.StackedCarryReadDone(nil), c.facts...)
 }
 
-// A stacked carry read asks GitHub's compare of the waiting merge's commit with the merge commit
-// that may carry it, in the issue's repository, and applies the status GitHub answered
-// (stackedCarryRead): the compare of a real repository behind the fake GitHub. The child LEGION-209
-// is done and its check waits on legion/LEGION-208.b, where its change stands at commit X. Each
-// case:
-//   - held: the merge commit is a later commit of that branch, so it holds X: ahead.
-//   - not_held: the merge commit is a commit of main that X never reached: diverged.
+// A stacked carry read asks GitHub's compare of the waiting merge's commit with the head of the
+// pull request that may carry it, in the issue's repository, and applies the status GitHub
+// answered (stackedCarryRead): the compare of a real repository behind the fake GitHub. The child
+// LEGION-209 is done and its check waits on legion/LEGION-208.b, where its change stands at commit
+// X. Each case:
+//   - held: the head is a later commit of that branch, so it holds X: ahead.
+//   - not_held: the head is a commit of main that X never reached: diverged.
 //   - unknown_commit: the waiting commit is none the repository holds, so each compare answers 404;
 //     the row reads again after each failed attempt and the last of mergeStateLadderReads applies
 //     the failure (Unread) with no status.
@@ -61,7 +61,7 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		// head makes the merge commit that may carry the wait, after the waiting commit.
+		// head makes the head of the pull request that may carry the wait, after the waiting commit.
 		head func(t *testing.T, rig *taskBranchRig) string
 		// unknown names a waiting commit the repository does not hold.
 		unknown bool

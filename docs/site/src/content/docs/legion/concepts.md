@@ -864,10 +864,11 @@ a root, without waiting for the base to merge. The merge that carries the change
 branch or to a branch that is not another issue's closes the open pull requests of the issue's
 other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
 for it. A wait on the branch of another task of the other issue is carried by the merge of that
-issue's task that merges into the default branch only where GitHub shows that merge holding the
-change: the daemon asks GitHub's compare of the merge commit the change stands at on that branch
-with the merge commit on the default branch, and opens the check where the answer is ahead or
-identical. Any other answer, a failed read, or a merge commit the record does not hold spends the
+issue's task that merges into the default branch only where GitHub shows that task's branch
+holding the change: the daemon asks GitHub's compare of the merge commit the change stands at on
+that branch with the head of the merged pull request, whose tree the merge puts on the default
+branch whether GitHub merged or squashed it, and opens the check where the answer is ahead or
+identical. Any other answer, a failed read, or a commit the record does not hold spends the
 wait, opens no check, and tells the architect in a `pr-merged-into-base` notice that Legion cannot
 confirm the change reached the default branch. A merge into the join branch made of the pull
 request's own head leaves the wait on that head, which a later merge of it carries. A path into

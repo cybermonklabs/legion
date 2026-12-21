@@ -688,7 +688,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case StackedCarryRead:
 		if value.Repo == "" || value.Branch == "" || value.Base == "" || value.After.IsZero() || value.Commit == "" || value.Number < 1 || value.Head == "" {
-			return fmt.Errorf("a stacked carry read names the repository, the wait's pull request branch, base and time, the waiting merge's commit, and the pull request that merged and its merge commit; it names %q, %q on %q at %v, %q, #%d and %q",
+			return fmt.Errorf("a stacked carry read names the repository, the wait's pull request branch, base and time, the waiting merge's commit, and the pull request that merged and its head; it names %q, %q on %q at %v, %q, #%d and %q",
 				value.Repo, value.Branch, value.Base, value.After, value.Commit, value.Number, value.Head)
 		}
 	default:
