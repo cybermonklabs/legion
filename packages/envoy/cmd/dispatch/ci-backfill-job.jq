@@ -66,7 +66,7 @@ def set: with_entries(select(.value != null));
           restartPolicy: "Never",
           serviceAccountName: $app.serviceAccountName,
           securityContext: $app.securityContext,
-          initContainers: [$app.initContainers[]? | select(.name == "cloud-sql-proxy")],
+          initContainers: [$app.initContainers[]?],
           containers: [({
             name: "ci-backfill",
             image: .image,
