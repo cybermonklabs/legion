@@ -139,7 +139,7 @@ export function AskCard({
   headIn,
   head = {},
   marks,
-  palette,
+  palette = "main",
   agentNames = "live",
   renderText = markdownText,
   approvalState,

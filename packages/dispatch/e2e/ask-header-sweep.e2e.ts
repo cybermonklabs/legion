@@ -214,50 +214,51 @@ function frameBoxes<Name extends string>(
   widths: readonly number[],
   fields: Readonly<Record<Name, string>>
 ) {
-  return head.evaluate(
-    (element, { widths, fields }) => {
-      const card = element.closest<HTMLElement>("[data-ask-card]");
-      if (card === null) throw new Error("the head has no ask card");
-      const boxes = Object.entries<string>(fields).map(([name, selector]) => {
-        const part = card.querySelector(selector);
-        if (part === null) throw new Error(`the card draws no ${name} (${selector})`);
-        return [name, part] as const;
-      });
-      const read = (width: number | null) => {
-        if (width !== null) {
-          card.style.width = `${width}px`;
-          card.style.maxWidth = "none";
-          card.style.minWidth = "0px";
-          card.style.flex = "none";
-        }
-        return Object.fromEntries(
-          boxes.map(([name, part]) => {
-            const { bottom, height, left, right, top, width } = part.getBoundingClientRect();
-            if (width === 0 || height === 0) throw new Error(`the card hides ${name}`);
-            return [name, { bottom, height, left, right, top, width }];
-          })
-        ) as Record<
-          Name,
-          {
-            bottom: number;
-            height: number;
-            left: number;
-            right: number;
-            top: number;
-            width: number;
-          }
-        >;
-      };
-      const style = card.getAttribute("style");
-      try {
-        return [read(null), ...widths.map(read)];
-      } finally {
-        if (style === null) card.removeAttribute("style");
-        else card.setAttribute("style", style);
+  const input: { fields: Readonly<Record<string, string>>; widths: readonly number[] } = {
+    fields,
+    widths,
+  };
+  return head.evaluate((element, { widths, fields }) => {
+    const card = element.closest<HTMLElement>("[data-ask-card]");
+    if (card === null) throw new Error("the head has no ask card");
+    const boxes = Object.entries(fields).map(([name, selector]) => {
+      const part = card.querySelector(selector);
+      if (part === null) throw new Error(`the card draws no ${name} (${selector})`);
+      return [name, part] as const;
+    });
+    const read = (width: number | null) => {
+      if (width !== null) {
+        card.style.width = `${width}px`;
+        card.style.maxWidth = "none";
+        card.style.minWidth = "0px";
+        card.style.flex = "none";
       }
-    },
-    { fields, widths }
-  );
+      return Object.fromEntries(
+        boxes.map(([name, part]) => {
+          const { bottom, height, left, right, top, width } = part.getBoundingClientRect();
+          if (width === 0 || height === 0) throw new Error(`the card hides ${name}`);
+          return [name, { bottom, height, left, right, top, width }];
+        })
+      ) as Record<
+        Name,
+        {
+          bottom: number;
+          height: number;
+          left: number;
+          right: number;
+          top: number;
+          width: number;
+        }
+      >;
+    };
+    const style = card.getAttribute("style");
+    try {
+      return [read(null), ...widths.map(read)];
+    } finally {
+      if (style === null) card.removeAttribute("style");
+      else card.setAttribute("style", style);
+    }
+  }, input);
 }
 
 async function holdsQuestion(host: Locator, what: string, person = false): Promise<void> {

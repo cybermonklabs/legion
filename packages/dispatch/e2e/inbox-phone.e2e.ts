@@ -790,9 +790,9 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
     const card = view.locator(`[data-ask-card="${last}"]`);
     await card.locator("[data-ask-answer]").fill("Only on a cold start.");
     await resolveAsk(last, { kind: "retracted", reason: "Answered on another issue." }, session);
-    await expect(
-      card.getByText("Retracted", { exact: true, selector: "[data-ask-state]" })
-    ).toBeVisible();
+    const state = card.locator('[data-ask-card-head] [data-ask-state="resolved"]');
+    await expect(state).toHaveText("Retracted");
+    await expect(state).toBeVisible();
     await expect(view).toHaveAttribute("data-inbox-reading-row", last);
 
     const strip = view.locator("[data-inbox-reading-bar]");
