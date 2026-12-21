@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `InboxIssue` and `OpenAskIssue` accept an optional `status`, and `MyReplyReply` accepts an
+  optional `first_line_tree` for requests that opt into display trees.
+time: 2026-12-21T07:01:12Z
+custom:
+  Issue: INFRA-6758

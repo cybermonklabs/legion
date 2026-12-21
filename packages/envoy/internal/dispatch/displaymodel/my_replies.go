@@ -55,9 +55,9 @@ type MyReplyRow struct {
 	// DeletedAt and DeletedBy mark a thread whose root post its author deleted: Subject is then
 	// empty, and the row says that the post is deleted rather than showing an empty line. An
 	// ask's thread has no such root and never carries them.
-	DeletedAt *time.Time         `json:"deleted_at,omitempty"`
-	DeletedBy *model.Actor       `json:"deleted_by,omitempty"`
-	Reply     model.MyReplyReply `json:"reply"`
+	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
+	Reply     MyReplyReply `json:"reply"`
 	// RootAuthor is the actor who wrote the thread's root, in the shape of Reply.Author and as it
 	// is stored: an ask's asker, a comment thread's root comment's author or a message thread's
 	// root message's author, so a root the Legion daemon wrote reads as its session,
@@ -93,6 +93,22 @@ type MyReplyRow struct {
 	Version *int64 `json:"version,omitempty"`
 	// NamedDocument names, for the reader, the document a `#id` in Subject resolves against:
 	// the scope of the thread's root, and null on an Agent row's direct message, which has none.
+	model.NamedDocument
+}
+
+// MyReplyReply is the newest reply or answer somebody else wrote in the thread.
+type MyReplyReply struct {
+	ID             string       `json:"id"`
+	Kind           string       `json:"kind"`
+	Author         model.Actor  `json:"author"`
+	FirstLine      string       `json:"first_line"`
+	FirstLineTree  DisplayTree  `json:"first_line_tree,omitempty"`
+	FirstLinePiece bool         `json:"-"`
+	CreatedAt      time.Time    `json:"created_at"`
+	DeletedAt      *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy      *model.Actor `json:"deleted_by,omitempty"`
+	// The document a `#id` in FirstLine resolves against: the reply's scope, or the ask's
+	// for an answer.
 	model.NamedDocument
 }
 
