@@ -51,6 +51,7 @@ var rendererEntries = map[string]rendererEntry{
 	"NewMisread":                entrySearching,
 	"RefuseMisreadDocument":     entrySearching,
 	"RefuseMisreadWrite":        entrySearching,
+	"RefuseMisreadStored":       entrySearching,
 	"AgreeWithReadBack":         entrySearching,
 	"FragmentReadsAs":           entrySearching,
 	"ParseForWrite":             entrySearching,

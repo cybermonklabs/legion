@@ -157,6 +157,13 @@ func (s *Spellings) NewMisread(form Form, before, after *Node) (string, error) {
 	return found.reason, err
 }
 
+// RefuseMisreadStored is RefuseMisreadStored of markdown, the text a write stores as after, over
+// before stored as previous, its searches made through s within form's place. A lookup-only view's
+// *NeedsSpelling is its error.
+func (s *Spellings) RefuseMisreadStored(form Form, before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
+	return refuseMisreadStoredIn(before, previous, after, markdown, s.searcher(form))
+}
+
 // blockReadBack is one read-back of a block a write's Spellings keeps (Spellings.ReadBackBlock): a
 // copy of the block and what it read back as, whose tree's ids the parse minted.
 type blockReadBack struct {

@@ -172,6 +172,18 @@ func (w writeSearches) newMisread(before, after *pmdoc.Node) (string, error) {
 	return misread, err
 }
 
+// refuseMisreadStored judges markdown, the text a write stores as after, as an upload of it would be
+// judged (pmdoc.Spellings.RefuseMisreadStored).
+func (w writeSearches) refuseMisreadStored(before *pmdoc.Node, previous string, after *pmdoc.Node, markdown string) (pmdoc.StoredVerdict, error) {
+	var verdict pmdoc.StoredVerdict
+	err := w.search(func(memo *pmdoc.Spellings, form pmdoc.Form) error {
+		var err error
+		verdict, err = memo.RefuseMisreadStored(form, before, previous, after, markdown)
+		return err
+	})
+	return verdict, err
+}
+
 // readBackBlock is block's markdown read back once (pmdoc.Spellings.ReadBackBlock). A read-back
 // the run makes before its next try, or the search's own failure, is both verdicts, as a refusal
 // is.

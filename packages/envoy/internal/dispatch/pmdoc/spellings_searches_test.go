@@ -366,6 +366,65 @@ func TestALookupOnlyViewSearchesNothingAndFillMakesTheNextCallAHit(t *testing.T)
 	}
 }
 
+// A stored text's judgement through a write's Spellings answers as RefuseMisreadStored answers and
+// reads back the parts the parser refuses within the write's place: a write beside an old paragraph
+// that opens with inline HTML, which the release before writes as block HTML, is excused by both,
+// the read-back telling the place of its search, and a lookup-only view answers *NeedsSpelling,
+// searching nothing, until Fill has made each search it lacks.
+func TestAStoredTextsJudgementSearchesWithinItsPlace(t *testing.T) {
+	t.Parallel()
+	before := roundTripDoc(seededParagraph(seededHTML("<div>"), seededText("x"), seededHTML("</div>"), seededText(" bar")), seededParagraph(seededText("kept")))
+	EnsureBlockIDs(before)
+	after := cloneNode(before)
+	after.Children = append(after.Children, seededParagraph(seededText("new")))
+	EnsureBlockIDs(after)
+	previous, err := LossyAsBaseBytes(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, err := LossyAsBaseBytes(after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseRendering(markdown); err == nil {
+		t.Fatalf("the stored text %q has no part the parser refuses", markdown)
+	}
+	want, err := RefuseMisreadStored(before, previous, after, markdown)
+	if err != nil || want.Refusal != nil || len(want.Excused) == 0 {
+		t.Fatalf("RefuseMisreadStored answers %+v, %v: want the old paragraph excused", want, err)
+	}
+	place := farPlace()
+	var full Spellings
+	if got, err := full.RefuseMisreadStored(Form{}.In(place), before, previous, after, markdown); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("through a write's Spellings: %+v, %v, want %+v", got, err, want)
+	}
+	if place.searches == 0 {
+		t.Fatal("the judgement told its place of no search, want the read-back of the old paragraph")
+	}
+	var s Spellings
+	view := s.LookupOnly()
+	lookup := farPlace()
+	for fills := 0; ; fills++ {
+		got, err := view.RefuseMisreadStored(Form{}.In(lookup), before, previous, after, markdown)
+		need, _ := needsSpelling(err)
+		if need == nil {
+			if err != nil || !reflect.DeepEqual(got, want) || fills == 0 {
+				t.Fatalf("after %d fills the lookup-only view answers %+v, %v, want *NeedsSpelling first and then %+v", fills, got, err, want)
+			}
+			break
+		}
+		if fills == 10 {
+			t.Fatalf("the lookup-only view still answers %v after 10 fills", need)
+		}
+		if err := s.Fill(need, Form{}.In(farPlace())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lookup.searches != 0 {
+		t.Fatalf("the lookup-only view told its place of %d searches, want none", lookup.searches)
+	}
+}
+
 // A write's search stops at its work bound: the crafted paragraph's nearest losses through a write's
 // Spellings stop at the first check past the bound of the document's first choice, after telling
 // the place of each search, and name the nodes the stop left in their nearest spelling with cause

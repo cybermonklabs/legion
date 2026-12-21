@@ -668,11 +668,12 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 		case spelled != nil && spelled.spelling.Held == nil:
 			judged = spelled.written
 		}
-		stored, previous, err := s.searchesOf(ctx).judgedTexts(prior, judged, spelled.changed(), stored, previous)
+		searches := s.searchesOf(ctx)
+		stored, previous, err := searches.judgedTexts(prior, judged, spelled.changed(), stored, previous)
 		if err != nil {
 			return nil, err
 		}
-		excused, err = judge.judgeStored(prior != nil, previous, judged, stored)
+		excused, err = judge.judgeStored(searches, prior != nil, previous, judged, stored)
 		if err != nil {
 			return nil, err
 		}
@@ -3133,8 +3134,9 @@ func (w *batchWrite) options() liveWriteOptions {
 }
 
 // judgeStored judges markdown, the text the write stores as after, as an upload of it would be
-// judged (pmdoc.RefuseMisreadStored), and answers the blocks that judgement excused, or its
-// refusal named by the operation that wrote the refused block (editBatch.storedRefusal).
+// judged, its searches made through the write's (writeSearches.refuseMisreadStored), and answers
+// the blocks that judgement excused, or its refusal named by the operation that wrote the refused
+// block (editBatch.storedRefusal).
 // previous is the text the document was stored as before the write. It is compared with the tree
 // the batch started from (editBatch.beforeTree), not the one the operation read: a block a
 // browser added has no id until settlement stamps it, and the edit stamps it first
@@ -3142,12 +3144,12 @@ func (w *batchWrite) options() liveWriteOptions {
 // the write, which the judgement matches the two texts' blocks by. Where the tree the operation
 // read before the write was outside the schema (beforeValid false), no text of it excuses
 // anything, and the judgement is against nothing.
-func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
+func (w *batchWrite) judgeStored(searches writeSearches, beforeValid bool, previous string, after *pmdoc.Node, markdown string) ([]pmdoc.StoredMisread, error) {
 	var before *pmdoc.Node
 	if beforeValid {
 		before = w.batch.beforeTree
 	}
-	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
+	verdict, err := searches.refuseMisreadStored(before, previous, after, markdown)
 	if err != nil {
 		return nil, err
 	}
