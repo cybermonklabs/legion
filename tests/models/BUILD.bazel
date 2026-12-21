@@ -96,14 +96,15 @@ exports_files(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# Validation walks the model directories for Quint imports and opens the
-# manifest's fault patches, including when the runner copies its checkout.
+# Validation checks each model's README, walks its directory for Quint imports,
+# and opens the manifest's fault patches.
 # keep
 filegroup(
     name = "manifest_paths",
     srcs = ["manifest.json"] + glob([
         "**/*.patch",
         "**/*.qnt",
+        "*/README.md",
     ]),
     visibility = [
         "//tools/models/internal/manifest:__pkg__",
