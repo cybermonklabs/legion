@@ -504,11 +504,7 @@ func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
 				// refusal (warnRefusal): a held row asks again at each attempt of its backoff,
 				// and several rows of one claim take turns (outbox.unheldWarned).
 				if _, seen := r.unheldWarned.LoadOrStore(token, true); !seen {
-					log := r.log
-					if log == nil {
-						log = slog.Default()
-					}
-					log.Warn("outbox: not publishing to a claim that records a session it does not hold",
+					r.logger().Warn("outbox: not publishing to a claim that records a session it does not hold",
 						"topic", topic, "claim", token, "key", dedupeKey, "error", err)
 				}
 				return fmt.Errorf("%w: %s records a session it does not hold, so nothing is published to it: %w", notify.ErrNoHolder, token, err)
@@ -563,6 +559,15 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		_ = r.runRow(ctx, row)
 	}
 	return nil
+}
+
+// logger is the runner's logger, or slog's default where it has none: newOutbox and RunOnce give
+// it one, and a caller that runs a row itself (execute, as a test does) may have given none.
+func (r *outbox) logger() *slog.Logger {
+	if r.log == nil {
+		return slog.Default()
+	}
+	return r.log
 }
 
 // outboxErrorInFull is the message of the lines that carry a failed run's whole error, in parts
@@ -828,7 +833,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		follow = func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }
 		told = func() {
-			r.log.Error("outbox Dispatch comment refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
+			r.logger().Error("outbox Dispatch comment refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
 		}
 	case record.ClaimRelease:
 		// Nobody is told: the claim stands where it was, which is the state the daemon would
@@ -2856,7 +2861,7 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 	}
 	for _, post := range posts {
 		if strings.Contains(post.Body, marker) {
-			r.log.Info("outbox notice found posted already, so it is not posted again",
+			r.logger().Info("outbox notice found posted already, so it is not posted again",
 				"row", row.ID, "issue", row.Issue, "event", post.Event)
 			return nil
 		}
@@ -2908,7 +2913,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content)
 	}
 	if refusal, permanent := dispatch.PermanentRefusal(err); permanent {
-		r.log.Error("outbox Dispatch comment's document refused by Dispatch; the comment is posted and says so",
+		r.logger().Error("outbox Dispatch comment's document refused by Dispatch; the comment is posted and says so",
 			"row", row.ID, "issue", row.Issue, "artifact", artifact.Name, "status", refusal.Status, "code", refusal.Code, "error", err)
 		return refusal, nil
 	}
