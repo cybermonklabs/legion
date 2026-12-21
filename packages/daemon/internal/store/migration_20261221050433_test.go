@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// 20261220043735 gives each phases row that holds a completion, a handoff commit or a handoff
+// 20261221050433 gives each phases row that holds a completion, a handoff commit or a handoff
 // record, at the zero time a completion time: an implementer's row at a step place its entry's
 // raise, else its issue's moved_at, below the earliest real completion of its own task; every other
 // row 1970-01-01T00:00:00.001Z. It sets no other row, and it records each row it set, with the

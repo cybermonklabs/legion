@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// 20261220043735 sets completed_at on the rows that hold a commit or a record at the zero time. Its
+// 20261221050433 sets completed_at on the rows that hold a commit or a record at the zero time. Its
 // update re-checks both on the row it writes, so under READ COMMITTED a row another transaction
 // changed and committed while the update waited on its lock keeps what that transaction wrote
 // (PostgreSQL re-evaluates the update's own WHERE on the newest row version), and the backfill

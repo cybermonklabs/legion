@@ -228,7 +228,7 @@ Two contracts on a loaded plan's lines and rows, stated in [LoadedPlan.lean](Loa
   step.
 - `CompletionsCompleted`: every kept row that holds a completion (a Commit or a Record) has Completed above 0. The
   core's report writes the commit, the record and the time together, and each clear empties the commit and the record;
-  migration `20261220043735_phase_completed_at_backfill` gives a time to the rows written before the column, and
+  migration `20261221050433_phase_completed_at_backfill` gives a time to the rows written before the column, and
   `TestEveryLoadedRowWithACompletionIsCompleted` (`corerun/workflowcore/completions_completed_test.go`) checks the
   loader keeps it.
 

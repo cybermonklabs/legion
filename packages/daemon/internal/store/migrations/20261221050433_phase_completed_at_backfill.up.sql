@@ -1,4 +1,4 @@
--- 20261220043735_phase_completed_at_backfill.up.sql — every kept phases row that holds a completion,
+-- 20261221050433_phase_completed_at_backfill.up.sql — every kept phases row that holds a completion,
 -- a handoff commit or a handoff record, has a completion time above the zero time.
 --
 -- The workflow core reads a row's completed_at as the row's Completed (corerun/workflowcore's
@@ -80,7 +80,7 @@
 -- begin;
 -- update phases p set completed_at = '0001-01-01 00:00:00+00' from phase_completed_at_backfill b where p.issue = b.issue and p.role = b.role and p.step_task = b.step_task and p.step_place = b.step_place and p.completed_at = b.completed_at;
 -- drop table phase_completed_at_backfill;
--- delete from schema_version where version = 20261220043735;
+-- delete from schema_version where version = 20261221050433;
 -- commit;
 create table if not exists phase_completed_at_backfill (
 	issue text not null,

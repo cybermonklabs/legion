@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The way back of 20261220043735 (migrations.WayBack), run as an operator runs it, goes up, back and
+// The way back of 20261221050433 (migrations.WayBack), run as an operator runs it, goes up, back and
 // up again on a seeded database of the release before, which holds a completion at the zero time
 // on each kind of row the migration sets: the implementer's at a step place, which takes its raise
 // or its issue's last move, and the implementer's at the retro, a reviewer's and a planner's of no

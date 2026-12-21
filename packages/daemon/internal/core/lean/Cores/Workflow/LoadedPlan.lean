@@ -39,7 +39,7 @@ columns keeps the shape: the core's row is saved with its Commit, Record and Com
 (`corerun/workflowcore/save.go:145-146`), which the core's report writes together, its completion the report's time
 (`report`); the clear of a handoff empties all three (`phaseHandoff{}.onto`, `workflow/effects_handoffs.go:117-123`, at
 `:50` and `:369`); the generation clear empties the Commit and the Record (`record/store_generation.go:400-402`). The
-rows written before `completed_at` was hold the zero time, and migration `20261220043735_phase_completed_at_backfill`
+rows written before `completed_at` was hold the zero time, and migration `20261221050433_phase_completed_at_backfill`
 gives each a time before the earliest real completion of its own task. `TestEveryLoadedRowWithACompletionIsCompleted`
 (`corerun/workflowcore/completions_completed_test.go`) loads the rows a taken completion leaves, with the control of a
 row that holds a Commit and no completion. -/
