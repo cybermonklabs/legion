@@ -3,7 +3,7 @@
 This proof shows that a pod update round's read of an issue workspace has a budget of its own: at least 30 minutes, or `slow_command_timeout_seconds` where that is longer.
 It runs a whole daemon, a listener built from the checkout, scratch Dispatch, NATS and PostgreSQL, and launches one issue in a real Legion Sandbox pod under gVisor on a private kind cluster.
 The issue's repository is the driver's own https git origin, whose default branch holds one commit of 451,940 files in 1,393 folders, 578,480,128 bytes.
-The driver is `TestThePodUpdateRoundReadsAFullCheckoutLive` in `packages/daemon/internal/daemon/round_read_full_checkout_live_test.go`; its header says what it holds and how.
+The driver is `TestThePodUpdateRoundReadsAFullCheckoutLive` in `packages/daemon/internal/daemon/round_read_full_checkout_live_test.go`, whose header says what it holds and how; its fixture, the origin, the daemon's boot and the model stand-in, is in `round_read_full_checkout_fixture_test.go` beside it.
 
 ## Steps
 
@@ -15,7 +15,7 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
    The store holds the issue in implementing, the owner's plan at version 1 (task a: the implementer; task b, waiting on a: the reviewer), and the implementer's start.
 
 3. `the-pod-holds-the-full-checkout`: within 30 minutes the implementer runs in its pod, the daemon logs its adoption of the working copy, and the model stand-in holds its first turn.
-   Read as the implementer's worker-shim runs its commands, the workspace holds 451,940 tracked files and is clean, and the pod's watchman serves nothing.
+   Read as the implementer's worker-shim runs its commands, the working copy is the whole tree (`jj sparse list` prints `.`, and 451,940 files are on disk outside `.git` and `.jj`), git tracks 451,940 files, it is clean, and the pod's watchman serves nothing.
 
 4. `probe`: the driver times the round read's snapshot, `jj log -R <workspace> -r @ --no-graph -T 'commit_id ++ " " ++ empty'`, three times as the shim runs it.
    The small setting is a third of the fastest run, in whole seconds, and at least 1 s.
@@ -27,7 +27,7 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 
 7. `the-round-reads-the-full-checkout`: the run waits up to the round's bound and 35 minutes for the round's outcome for the pod.
    Until the outcome is logged, every read of the stand-in finds the implementer's turn held, but where the replacement is already deleting the pod.
-   It passes when the implementer's read found no work, the daemon replaced the pod within 30 minutes and a sweep of the bound, and a pod whose launchers serve `implementer-2` replaced it.
+   It passes when the implementer's read found no work, the daemon replaced the pod at the round's bound and logged it within 30 minutes and a sweep of the bound, and a pod whose launchers serve `implementer-2` replaced it.
    It fails when the round kept the pod on a failed read: then the failure names whether the read timed out after the small setting in its snapshot of the checkout, and prints the read's error.
 
 8. The script checks that the daemon registered at least one role's session at the broker.
@@ -35,7 +35,7 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 The run ends void, exit 2, when the first probe's fastest run is under 3 s, when the second is under twice the small setting, or when the kind volumes' directory has under 10 GB free.
 A watchman that serves answers this snapshot in about a tenth of a second, so the void rules also fail a run whose watchman is not stopped.
 `report.json` in the evidence holds every value the run measured: the probe runs, the small setting, the restart, the round, its outcome line and the time from the round's bound to that line.
-That time is an upper bound of the read's time, since the daemon logs no start of the read; its lower bound is the second probe.
+That time is an upper bound of the read's time, since the daemon logs no start of the read; the second probe is a separate snapshot of the same checkout, measured before the round, and bounds nothing of the round's read.
 
 ## Arms
 
@@ -57,7 +57,7 @@ gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=ro
 
 ## What is not claimed
 
-- The issue, plan version 1, the implementer's claim and its phase task are seeded into the daemon's store, not made through Dispatch and the daemon's routes.
+- The issue is created in scratch Dispatch through its API, but its daemon record, plan version 1, the implementer's claim and its phase task are seeded into the daemon's store, not made by the daemon from Dispatch and its routes.
 
 - Plan version 2 is applied with `intake.ApplyFact` under `register_plan`'s id, as that route applies it, not through the route itself.
 
@@ -73,9 +73,10 @@ gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=ro
 
 ## Running it
 
-Run from an amd64 Linux checkout with Docker, kubectl, curl, jq, Git, bun, openssl, df and the head worker image available by digest:
+Run from an amd64 Linux checkout with Docker, kubectl, curl, jq, Git, bun, openssl, df and the head worker image available by digest, after installing the checkout's packages, which the driver packs the panes' plugins through:
 
 ```sh
+bun install --frozen-lockfile --ignore-scripts
 LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
   bash scripts/e2e/round-read-full-checkout-kind.sh
 ```
@@ -84,5 +85,5 @@ Without `LEGION_E2E_IMAGE`, the script names the head worker image of the checko
 The proof runs in a container of that image on the kind network, beside the run's PostgreSQL, with a test timeout of 150 minutes.
 The kind node's local-path volumes go to `/mnt/legion-e2e`, made with sudo, on a GitHub-hosted runner, and under the run's work directory, in `RUNNER_TEMP` or `/tmp`, elsewhere.
 The run creates its own kind cluster and PostgreSQL container and removes both, and its volumes, at exit.
-Set `ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR` to choose the evidence directory.
+Set `ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR` to choose the evidence directory, a fresh one: the run refuses a directory that holds `void`, `report.json` or `transcript.log` of an earlier run.
 Set `LEGION_E2E_RACE=1` to build the daemon test driver with the race detector.
