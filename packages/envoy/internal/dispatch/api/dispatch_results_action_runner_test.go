@@ -638,3 +638,63 @@ func (s *resultsActionSuite) runMixedWithSpecReporter(t *testing.T, script strin
 	}
 	rig.holds(t, 0)
 }
+
+func (s *resultsActionSuite) writesAtSHA256CheckRunHead(t *testing.T) {
+	suite := *s
+	suite.repo = newResultsActionRepo(t, "sha256")
+	head, workflow := suite.repo.head, suite.repo.queue
+	if len(head) != 64 || len(workflow) != 64 || head == workflow {
+		t.Fatalf("want two distinct 64-digit fixture commits, got head %q and workflow %q", head, workflow)
+	}
+	rig, served := suite.newRig(t)
+	claims := []func(map[string]any){
+		eventRun("merge_group", actionsQueueRef, head, resultsActionPullLegCheckRun),
+		workflowRefs(resultsActionCalledPath),
+		func(claims map[string]any) { claims["job_workflow_sha"] = workflow },
+	}
+	run := suite.runAction(t, rig, suite.repo.checkout(t, "head"), "merge_group", claims,
+		suite.inputsOf(served, actionsProject, map[string]string{"report": suite.report}), true)
+	suite.wrote(t, rig, run, "merge_group", head, suite.legs("leg 3"))
+	if reports := rig.readAt(t, workflow); len(reports) != 0 {
+		t.Errorf("stored %d results at the workflow commit, want none", len(reports))
+	}
+}
+
+func (s *resultsActionSuite) refusesInvalidCommitIDs(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		value string
+	}{
+		{"41 digits", strings.Repeat("a", 41)},
+		{"uppercase 40 digits", strings.Repeat("A", 40)},
+	} {
+		for _, field := range []string{"job_workflow_sha", "head_sha"} {
+			t.Run(field+"/"+row.name, func(t *testing.T) {
+				rig, served := s.newRig(t)
+				claims := s.queueRunOf(resultsActionLegCheckRun)
+				want := "no commit of its workflow file (" + row.value + ")"
+				if field == "job_workflow_sha" {
+					claims = append(claims, func(claims map[string]any) { claims[field] = row.value })
+				} else {
+					rig.github.mu.Lock()
+					checkRun := rig.github.checkRuns[resultsActionLegCheckRun]
+					checkRun.headSHA = row.value
+					rig.github.checkRuns[resultsActionLegCheckRun] = checkRun
+					rig.github.mu.Unlock()
+					want = "no name and head_sha:"
+				}
+				run := s.runAction(t, rig, s.repo.checkout(t, "queue"), "merge_group", claims,
+					s.inputsOf(served, actionsProject, map[string]string{"report": s.report}), true)
+				if _, ran := run.codes["report"]; run.codes["plan"] != 1 || ran || run.tokens != 1 || len(run.built) != 0 {
+					t.Errorf("plan exit %d, report ran=%t, tokens=%d, built %q; want exit 1, no report, only the read token, and no build",
+						run.codes["plan"], ran, run.tokens, run.built)
+				}
+				errs := run.annotations("::error")
+				if len(errs) != 1 || !strings.Contains(errs[0], want) || !strings.Contains(errs[0], row.value) {
+					t.Errorf("got errors %q; want one identifying %s and its invalid value %q", errs, field, row.value)
+				}
+				rig.holds(t, 0)
+			})
+		}
+	}
+}

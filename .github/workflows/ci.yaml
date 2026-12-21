@@ -4,20 +4,14 @@ name: CI
 # merge bot's staging push among them, keeps the title GitHub gives it.
 run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
-# What a run tests and where, and ALL, the event condition each job writes out in full:
 # why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
 
 on:
-  # Every event of a non-draft head, a label's too, runs the cheap checks (gate, targets, pr-title,
-  # build, the reached fast tests) and its ci-ok judges them; merge-window:held starts no build or
-  # test. A draft's events run gate, pr-title's report and ci-ok.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
-  # The merge bot's staging pushes (ci-route.sh's group route): each staging's
-  # automation/merge-bot/<staging>/<n> starts that tree's CI.
   # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   push:
     branches: ['automation/merge-bot/**']
@@ -80,7 +74,6 @@ env:
   CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
 
 jobs:
-  # First on each pull_request run, a draft's too: decides, and cancels older runs it replaces.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   gate:
     if: github.event_name == 'pull_request'
@@ -145,7 +138,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
           printf 'route=%s\n' "$(cat "$RUNNER_TEMP/route")" >> "$GITHUB_OUTPUT"
-      # This job's one fetch of history, which every job that reads history makes after checkout.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Fetch HEAD's and main's history, without their files
         timeout-minutes: 2
@@ -219,7 +211,6 @@ jobs:
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # Sends targets' selection snapshot to Dispatch unchanged, in the same run and attempt.
   # why: .github/actions/dispatch-results/README.md#the-selection-report
   selection-report:
     needs: [gate, targets]
@@ -851,7 +842,6 @@ jobs:
       LEGION_TEST_NATS_MONITOR_URL: http://127.0.0.1:8222
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
-      # The release route's previous build (the two-build wrappers' PREVIOUS); empty elsewhere.
       TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
     steps:
       - *checkout
@@ -875,7 +865,6 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
       # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's host-go build of the SDK.
@@ -920,7 +909,6 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.first-rollout }}
       - *setup-bun
-      # The docs site's build runs on Node 24.
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -959,7 +947,6 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      # Restore only on the leg that declares this cache, never on the cold comparison.
       # why: .github/ci-notes/ci-job-worker-image.md#how-ci-reuses-the-tar-compile
       - id: worker-tar-cache
         if: steps.restores.outputs.worker-tar-cache == 'true' && !inputs.fresh && env.CI_DAILY_PAIR != 'true'
