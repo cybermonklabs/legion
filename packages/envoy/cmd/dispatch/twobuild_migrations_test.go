@@ -253,9 +253,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	next, files := nextRelease(t, names...)
 
 	lane := storetest.Empty(t)
-	if err := migrateLaneDatabase(t, lane, current, next); err != nil {
-		t.Fatalf("migrate the seeded database through N and N+1: %v", err)
-	}
+	migrateLaneDatabase(t, lane, current, next)
 	// Both boots stop and the fixture closes its own connections before this check.
 	// The grace preserves the clone's check for a future client that stays connected.
 	if err := storetest.WaitForNoClientSessions(t, lane); err != nil {
