@@ -41,6 +41,7 @@ go_test(
         "refusal_text_test.go",
         "servicebindings_test.go",
         "stored_principals_test.go",
+        "typed_claims_test.go",
     ],
     # BOUNDARY runs in boot_boundary_test below.
     args = [
@@ -59,6 +60,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/github:all_files",  # keep
         "//packages/envoy/internal/cipher/identity/google:all_files",  # keep
         "//packages/envoy/internal/cipher/identity/kubernetes:all_files",  # keep
+        "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",  # keep
     ],
     embed = [":boot"],
     services = ["postgres"],

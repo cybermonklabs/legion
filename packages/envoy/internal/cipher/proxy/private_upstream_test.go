@@ -133,7 +133,7 @@ func newDispatchStandIn(t *testing.T, key *ecdsa.PrivateKey) *dispatchStandIn {
 	broker := ciphertokentest.NewStubBroker(t)
 	broker.Says(mintedToken, ciphertoken.Introspection{
 		Active: true, Session: mintedSession, Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
 	})
 	accountFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(accountFile, []byte("dispatchs-own-account-token\n"), 0o600); err != nil {

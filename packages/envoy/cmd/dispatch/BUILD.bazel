@@ -302,7 +302,6 @@ go_binary(
     name = "dispatch_test_decisions_b",
     embed = [":dispatch_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_decisions_b"][1]},
 )
 
