@@ -378,6 +378,10 @@ func readBackLaneControl(ctx context.Context, q store.Queryer, report laneReport
 	var other *laneControlRow
 	var readErr error
 	for {
+		var cursor int64
+		if q.QueryRow(ctx, `select last_applied_seq from ci_event_positions where durable = 'dispatch-ci' and worker = 0`).Scan(&cursor) == nil && uint64(cursor) >= seq {
+			return report.done(0, "applied")
+		}
 		var reason, text string
 		err := q.QueryRow(ctx, `select reason, coalesce(error, '') from ci_event_parked
 			where delivery = $1 and stream_epoch = $2 and stream_seq = $3`, c.MessageID(), epoch, int64(seq)).Scan(&reason, &text)
