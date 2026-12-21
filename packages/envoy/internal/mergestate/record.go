@@ -21,8 +21,12 @@
 package mergestate
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -133,35 +137,82 @@ type Record struct {
 	Closed   bool  `json:"closed,omitempty"`
 	ClosedAt int64 `json:"closed_at,omitempty"`
 	Merged   bool  `json:"merged,omitempty"`
-	// Triggers are GitHub's delivery GUIDs of the last triggerMemory deliveries that owed the record
-	// a read, oldest first (Record.trigger): GitHub sends a redelivery under the delivery's own GUID,
-	// and the webhook listener tells the merge state of it as of the first, so a repeat owes no
-	// second read. They outlive a read's reset of a closed record (Apply).
-	Triggers []string `json:"triggers,omitempty"`
+	// Triggers holds, under GitHub's GUID of each delivery that owed the record a read, when the
+	// listener last took it (Unix milliseconds), for triggerWindow (Record.trigger): GitHub sends a
+	// redelivery under the delivery's own GUID, and the webhook listener tells the merge state of it
+	// as of the first, so a repeat owes no second read. They outlive a read's reset of a closed
+	// record (Apply) and the compaction of one (Listener.pruneOne).
+	Triggers map[string]int64 `json:"triggers,omitempty"`
 }
 
-// triggerMemory is how many delivery GUIDs a record keeps (Record.Triggers). The repeat the
-// redelivery sweep sends, of a delivery a person redelivered before a sweep decided its failure,
-// comes about one sweep interval after the delivery it repeats, and a record takes far fewer
-// pushes, closes and base pushes than this in that time. A repeat of an older one owes one read
-// again: one GitHub `mergeable` read, which tells nobody twice (Apply tells a head once).
-const triggerMemory = 64
+// triggerWindow is how long a record keeps a delivery's GUID after the listener last took it.
+// GitHub redelivers a delivery for three days after it delivered it
+// (https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks),
+// and the hour past them covers a redelivery asked for at their end that GitHub sends late. A
+// redelivery is a delivery GitHub can redeliver for three days too, so each one the listener takes
+// renews its GUID's time; an attempt the listener never took renews nothing.
+const triggerWindow = 73 * time.Hour
 
-// trigger notes delivery, GitHub's GUID of the delivery that owes the record a read, and reports
-// whether it is new: false for a GUID the record already holds, which owes nothing again. An empty
-// GUID names no delivery and is always new.
-func (r *Record) trigger(delivery string) bool {
+// triggerMemory caps the GUIDs a record keeps within triggerWindow. Each push to a pull request's
+// base is a trigger of it: legion's main took 709 pushes in the busiest 72 hours to 2026-12-21
+// (`git log --first-parent`), up from 444 in November, and the cap is over five times that. A key
+// is at most triggerKeyBytes, so the GUIDs take at most 331,777 bytes of JSON (81 bytes a key and
+// time), under a third of the largest value the bucket takes: it sets no max value size, so the hub's
+// max_payload of 1 MiB bounds it. GitHub's GUIDs, 36-byte UUIDs, take 217,089. Past the cap the
+// GUID taken longest ago goes, and its redelivery owes one read again: one GitHub `mergeable` read,
+// which tells nobody twice (Apply tells a head once).
+const triggerMemory = 4096
+
+// triggerKeyBytes bounds the key a record keeps a delivery under (triggerKey).
+const triggerKeyBytes = 64
+
+// triggerKey is the key a record keeps delivery under: the GUID itself when it is at most
+// triggerKeyBytes of letters, digits, `-`, `_` and `.`, which JSON writes as they are, as GitHub's
+// are; otherwise its SHA-256. No signature covers X-GitHub-Delivery, so a signed body sent again
+// under a forged header chooses the id.
+func triggerKey(delivery string) string {
+	if len(delivery) <= triggerKeyBytes && !strings.ContainsFunc(delivery, notKeyRune) {
+		return delivery
+	}
+	sum := sha256.Sum256([]byte(delivery))
+	return "sha256:" + base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func notKeyRune(c rune) bool {
+	return !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' || c == '_' || c == '.')
+}
+
+// expireTriggers forgets each GUID the listener last took more than triggerWindow before now, which
+// GitHub can no longer redeliver.
+func (r *Record) expireTriggers(now time.Time) {
+	t := ms(now)
+	maps.DeleteFunc(r.Triggers, func(_ string, at int64) bool { return t-at > triggerWindow.Milliseconds() })
+}
+
+// trigger notes delivery, GitHub's GUID of the delivery that owes the record a read, taken at now,
+// and reports whether it is new: false for a GUID the record holds, which owes nothing again but
+// renews the GUID's time. An empty GUID names no delivery and is always new.
+func (r *Record) trigger(delivery string, now time.Time) bool {
 	if delivery == "" {
 		return true
 	}
-	if slices.Contains(r.Triggers, delivery) {
-		return false
+	r.expireTriggers(now)
+	key := triggerKey(delivery)
+	at, seen := r.Triggers[key]
+	if r.Triggers == nil {
+		r.Triggers = map[string]int64{}
 	}
-	r.Triggers = append(r.Triggers, delivery)
-	if over := len(r.Triggers) - triggerMemory; over > 0 {
-		r.Triggers = slices.Clone(r.Triggers[over:])
+	r.Triggers[key] = max(at, ms(now))
+	if !seen && len(r.Triggers) > triggerMemory {
+		oldest, oldestAt := "", int64(math.MaxInt64)
+		for k, at := range r.Triggers {
+			if at < oldestAt {
+				oldest, oldestAt = k, at
+			}
+		}
+		delete(r.Triggers, oldest)
 	}
-	return true
+	return !seen
 }
 
 // Answer is GitHub's answer for one pull request.
