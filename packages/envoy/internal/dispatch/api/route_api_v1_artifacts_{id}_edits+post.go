@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -27,12 +26,7 @@ var _ = declareRoute(routeDecl{
 		fmt.Sprintf("It refuses an edit if the Markdown that GET .../text returns would exceed %d MiB ", pmdoc.MaxDocumentBytes>>20) +
 		"and be longer than before. It also refuses an increase in rendered Markdown weight if the result " +
 		routeDescriptionNumbers.Sprintf("exceeds %d weighted elements. ", pmdoc.MaxDocumentElements) +
-		routeDescriptionNumbers.Sprintf("A live document keeps the items its earlier versions deleted, so an edit can leave a live state past "+
-			"the %d items ygo decodes in one update even with small text. When no process may hold the document's room, "+
-			"Dispatch then replaces the stored history with a single update, keeps saved versions, block IDs, anchors and "+
-			"margin records, and applies the edit. When a process may hold it, the edit is refused with the cause and the "+
-			"next step. ", docs.MaxUpdateItems()) +
-		"Each refusal returns 413 CAP_EXCEEDED, puts the reason in error and writes nothing.",
+		editDecodeCapDescription + ". Each refusal returns 413 CAP_EXCEEDED, puts the reason in error and writes nothing.",
 	Handler:    (*server).editArtifact,
 	Successor:  successorIs(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass: scopeProject,
