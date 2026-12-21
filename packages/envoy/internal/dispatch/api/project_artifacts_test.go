@@ -277,7 +277,7 @@ func seedProjectOrderArtifacts(t *testing.T, r *crossRankRig) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 		t.Fatalf("turn the triggers off: %v", err)
 	}
@@ -443,7 +443,7 @@ func projectOrderPageIDs(t *testing.T, r *crossRankRig, statement, project strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	for _, setting := range projectOrderWithoutIndexes {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
