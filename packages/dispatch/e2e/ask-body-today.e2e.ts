@@ -1433,7 +1433,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const threadReads = new Set([
     `${api}/comments/${data.threads.comment}`,
     `${issue}/messages/${data.threads.message}`,
-    `${issue}/messages/${data.threads.daemon}`,
   ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
