@@ -130,7 +130,9 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 // owes its merger and then the first rerun (core/workflow's enter, afterEntry): that merger holds,
 // told hold at the new head, and it is the one told to merge once the stale steps pass
 // (rerunPassed, tellMerger). The control is a merge wait with no rerun, whose one start is the
-// merger told what its wait kept.
+// merger told what its wait kept. A held rerun whose own pull request closed unmerged before the
+// hand-over is not carried (record.Store.CarryPlan keeps reruns only for an open own pull request,
+// whose row the re-admission's clear keeps), so the hand-over starts no stale step of b at all.
 func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -143,11 +145,16 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 		// told wantTask; wantTold is what the merger was last told of the head.
 		resumesMerger bool
 		wantTold      string
+		// closed closes #43 unmerged after the new head; carried is task b's reruns after the carry.
+		closed  bool
+		carried []int64
 	}{
 		{name: "a held tester rerun", reruns: []int64{2, 3}, wantPhase: phase.Testing, wantRole: "tester",
-			wantTask: "Task b waits at its merge: the head changed without a forward merge of main.", resumesMerger: true, wantTold: "hold@head-after"},
+			wantTask: "Task b waits at its merge: the head changed without a forward merge of main.", resumesMerger: true, wantTold: "hold@head-after",
+			carried: []int64{2, 3}},
 		{name: "an ordinary merge wait", wantPhase: phase.Merging, wantRole: "merger", wantTask: "Merge the widget at the recorded head.",
 			wantTold: "merge@head-before"},
+		{name: "a held rerun of a pull request closed unmerged", reruns: []int64{2, 3}, closed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -229,6 +236,12 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if tc.closed {
+					// GitHub closed #43 unmerged at its new head while b still waited at its merge.
+					if _, err := tx.Exec(ctx, `update pull_requests set state = 'closed' where lower(repo) = lower($1) and number = 43`, repo); err != nil {
+						t.Fatal(err)
+					}
+				}
 				// Remove the old occupant without applying an intervening fact that could release the wait.
 				if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, child, 1, "a"), first, record.TaskDone); err != nil {
 					t.Fatal(err)
@@ -261,23 +274,31 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 					starts = append(starts, start)
 				}
 			}
-			var told, others []record.SuperviseRequest
-			for _, start := range starts {
-				if start.Phase == tc.wantPhase && string(start.Role) == tc.wantRole {
-					told = append(told, start)
-				} else {
-					others = append(others, start)
+			if tc.closed {
+				for _, start := range starts {
+					if start.Role == "tester" || start.Role == "reviewer" || strings.Contains(start.Task, "waits at its merge") {
+						t.Fatalf("task b's generation 2 starts = %+v, want no stale step of b started for its closed pull request", starts)
+					}
 				}
-			}
-			if len(told) != 1 || !strings.Contains(told[0].Task, tc.wantTask) {
-				t.Fatalf("task b's generation 2 starts = %+v, want one %s in %s told %q", starts, tc.wantRole, tc.wantPhase, tc.wantTask)
-			}
-			// The rerun's words (core/workflow's rerunWords) belong to the rerun's start alone.
-			for _, other := range others {
-				if !tc.resumesMerger || len(others) > 1 || string(other.Role) != "merger" || other.Phase != phase.Merging ||
-					strings.Contains(other.Task, "waits at its merge") {
-					t.Fatalf("task b's generation 2 starts = %+v, want beside the %s told %q at most the merger's resume of its own merge work",
-						starts, tc.wantRole, tc.wantTask)
+			} else {
+				var told, others []record.SuperviseRequest
+				for _, start := range starts {
+					if start.Phase == tc.wantPhase && string(start.Role) == tc.wantRole {
+						told = append(told, start)
+					} else {
+						others = append(others, start)
+					}
+				}
+				if len(told) != 1 || !strings.Contains(told[0].Task, tc.wantTask) {
+					t.Fatalf("task b's generation 2 starts = %+v, want one %s in %s told %q", starts, tc.wantRole, tc.wantPhase, tc.wantTask)
+				}
+				// The rerun's words (core/workflow's rerunWords) belong to the rerun's start alone.
+				for _, other := range others {
+					if !tc.resumesMerger || len(others) > 1 || string(other.Role) != "merger" || other.Phase != phase.Merging ||
+						strings.Contains(other.Task, "waits at its merge") {
+						t.Fatalf("task b's generation 2 starts = %+v, want beside the %s told %q at most the merger's resume of its own merge work",
+							starts, tc.wantRole, tc.wantTask)
+					}
 				}
 			}
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -285,12 +306,19 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if b, ok := stored.TaskOf("b"); !ok || b.Place != merge || b.StepWait != record.StepWaitNone || !slices.Equal(b.Reruns, tc.reruns) {
-					t.Fatalf("carried task b = %+v, want it still at the merge with no wait and reruns %v", b, tc.reruns)
+				if b, ok := stored.TaskOf("b"); !ok || b.Place != merge || b.StepWait != record.StepWaitNone || !slices.Equal(b.Reruns, tc.carried) {
+					t.Fatalf("carried task b = %+v, want it still at the merge with no wait and reruns %v", b, tc.carried)
 				}
 				pr, err := records.PullRequestRowByNumber(ctx, tx, repo, 43)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if tc.closed {
+					// The re-admission's clear deleted the closed row, the reason its reruns went too.
+					if pr != nil {
+						t.Fatalf("the closed #43 stands after the hand-over: %+v, want the clear to have deleted it", pr)
+					}
+					return
 				}
 				if pr == nil || pr.Approval == nil || pr.Approval.MergerTold != tc.wantTold {
 					t.Fatalf("the merger of carried task b was last told %+v, want %s", pr, tc.wantTold)

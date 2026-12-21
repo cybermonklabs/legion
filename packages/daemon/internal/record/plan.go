@@ -1592,7 +1592,8 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // holds, counts, branches, joins, the stale steps that run again at its merge (reruns, which the
 // workflow core then starts in the new generation: its settle's oweCarriedReruns) and the start a
 // step waiting for its join keeps; a step's wait for its agent is the workflow core's, of the
-// generation that opened it, and is not carried (agent_wait_effect stays at its default). The issue
+// generation that opened it, and is not carried (agent_wait_effect stays at its default). A task's
+// reruns are carried only where its own pull request stands open (keepOpenReruns). The issue
 // retains its own wait for children.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
@@ -1658,7 +1659,44 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			return fmt.Errorf("%s: %w", describe, err)
 		}
 	}
+	if carried {
+		if err := keepOpenReruns(ctx, tx, issue, to); err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
+		}
+	}
 	noteRecordWrite(ctx)
+	return nil
+}
+
+// keepOpenReruns empties, at generation to, the reruns of each carried task whose own pull request
+// (ownOfTask) is not open, or that has none. The reruns were owed against that pull request's
+// approval, and the re-admission's clear deletes each row of the issue that is not open
+// (clearPullRequests, notOpen), so the reruns go with the row. The carry runs before the issue is
+// written at generation to and before that clear, so the own pull request is read as the record
+// holds it at the generation the issue leaves.
+func keepOpenReruns(ctx context.Context, tx pgx.Tx, issue string, to uint64) error {
+	rows, err := tx.Query(ctx, `select task from plan_tasks where issue = $1 and generation = $2 and cardinality(reruns) > 0 order by task`,
+		issue, int64(to))
+	if err != nil {
+		return fmt.Errorf("read the carried tasks with reruns: %w", err)
+	}
+	tasks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the carried tasks with reruns: %w", err)
+	}
+	for _, task := range tasks {
+		own, err := ownOfTask(ctx, tx, issue, task, "CarryPlan")
+		if err != nil {
+			return err
+		}
+		if own != nil && own.State == PullRequestOpen {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set reruns = '{}' where issue = $1 and generation = $2 and task = $3`,
+			issue, int64(to), task); err != nil {
+			return fmt.Errorf("drop the reruns of task %s, whose own pull request is not open: %w", task, err)
+		}
+	}
 	return nil
 }
 
