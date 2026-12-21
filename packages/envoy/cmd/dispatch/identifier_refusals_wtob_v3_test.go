@@ -24,6 +24,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
+// ---- WB-1 (amended): an unknown audience where B's listener read failed ----
+
+// wtobEnvoyRefused is whether the case's answer was sent on a stack whose Envoy URL refused a
+// connection when the stack started (identifierWToBFixture.EnvoyRefused). B's writeRecipients
+// reads each subject's interests through Envoy, and a failed read makes the audience unknown
+// (api/write_recipients.go:272-276 at B, ba3eaa4467), so the contract's value is unknown there.
+func wtobEnvoyRefused(c *identifierWToBCase) bool {
+	return c.Fixture.EnvoyRefused[c.Answer]
+}
+
+// wtobEnvoyRefusedAudience is whether want is the one value list v3 admits on such a stack: an
+// unknown audience with no item and the ids of the events B's window appended, which B keeps
+// when the interest read fails.
+func wtobEnvoyRefusedAudience(c *identifierWToBCase, want expectedWriteRecipients) bool {
+	return wtobEnvoyRefused(c) && !want.Known && len(want.Items) == 0 && len(want.EventIDs) > 0
+}
+
 // ---- WB-9d: the agreements read answers where W had no route ----
 
 var wtobWB9dPatterns = []string{"/api/v1/me/agreements"}
