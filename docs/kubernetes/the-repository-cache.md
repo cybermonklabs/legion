@@ -120,8 +120,11 @@ So the count of those lines, by rule, counts the windows the drops cost.
 - `rewritten`: the clone's default branch no longer reaches a ref the snapshot holds, after a force-push or a default branch renamed to another history.
   Streaming the snapshot would hand pods history the default branch dropped, as `/packs` stops answering a set made before the narrowing that follows.
   The cache asks the clone as it stands, at each fetch, before any other step of it can fail, and at its start, so a fetch cut off after it moved the branch (a cache pod replaced mid-fetch) is found by the next process before it serves; the process that was cut off forgets the snapshot at once.
+
 - `unreadable`: git cannot answer whether the default branch reaches the snapshot, as when the clone no longer holds its history; the cache drops it rather than stream history it cannot place.
+
 - `out-of-space`: the clone was removed because its narrowing repack ran out of space; the snapshot's links would hold the room the removal freed, and the fresh fill after it needs that room.
+
 - `unheld`: the snapshot holds a pack or index the clone no longer does, as after a repack whose check failed, or with the clone removed, and either a repack is about to run, the daily one or a narrowing's, or a fetch, a fresh fill too, just failed for lack of space.
   A repack writes its packs beside the clone's, so the kept snapshot would hold a third set on the volume through it, and a full volume needs the room back.
   So a snapshot is held past a repack whose check failed until the next repack at most.
