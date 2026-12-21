@@ -782,19 +782,16 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 // the releases before it read them and staged them: the plan_role block, read from version 13,
 // check's ci_repo, read from version 14, plan_task's size, read from version 16, plan_task's issue,
 // read from version 17, and check's branches, read from version 18, each created from version 19.
-// It reads a requirement, check, plan task or reading whose children keep block+ and break the
-// type's own paragraph+, from version 20, and creates none at any version: the entry's
-// creatable_since is null, so no raise makes it creatable, and the element carries no element
-// versions of its own (Versions answers false for it). This build reads a document that holds any
-// of these elements and edits beside it; it writes each of the decision group and the five into a
-// document that holds none and into no document, and refuses a write that puts a widened block into
-// one, saying it cannot write it yet (api's TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass
-// runs the write routes under the manifest of the build at 12, which reads the decision group and
-// creates none of it). This case reads the shipped manifest as it is, so it fails when blocks.json
-// moves a since or a creatable_since of these elements, makes a widened block creatable, or stays
-// at a version below 19, where each write of plan_role, ci_repo, issue and branches is refused as
-// an element the build reads but cannot write yet (a build of 18 takes a size and writes it as F0
-// does; TestAVersionReadListsTaskSizeSkillsAndDocs fails there).
+// This build reads a document that holds any of these elements and edits beside it; it writes each
+// of them into a document that holds none and into no document (api's
+// TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
+// of the build at 12, which reads the decision group and creates none of it). The block+ content of
+// the four widened types, read and created from version 20, is
+// TestTheFourTypesCreateTheirBlockContentAtThisRelease's. This case reads the shipped manifest as
+// it is, so it fails when blocks.json moves a since or a creatable_since of these elements, or
+// stays at a version below 19, where each write of plan_role, ci_repo, issue and branches is
+// refused as an element the build reads but cannot write yet (a build of 18 takes a size and
+// writes it as F0 does; TestAVersionReadListsTaskSizeSkillsAndDocs fails there).
 func TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()
@@ -825,18 +822,6 @@ func TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read an ask: %v", err)
 	}
-	for _, typ := range widenedTypes {
-		element := widenedElement(typ)
-		if entry, declared := element.ContentVersions(); !declared || entry.Since != widenedContentSince || entry.CreatableSince != nil {
-			t.Errorf("%s.ContentVersions() = %+v, %t; want it read from version %d and created by none", element, entry, declared, widenedContentSince)
-		}
-		if versions, declared := element.Versions(); declared {
-			t.Errorf("%s.Versions() = %+v, true; want none, since its versions are its content_versions entry", element, versions)
-		}
-		if ContentCreatable(element) {
-			t.Errorf("ContentCreatable(%s) = true at version %d, want false", element, version)
-		}
-	}
 	for _, write := range []struct {
 		what     string
 		element  Element
@@ -850,10 +835,6 @@ func TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19(t *testing.T) {
 		{"a plan task's size", Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}, question + "\n:::plan_task{#t1 size=\"90\"}\nBuild the parser.\n:::\n"},
 		{"a plan task's issue", Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, question + "\n" + issueTask},
 		{"a check's branches", Element{Kind: AttributeElement, Block: "check", Name: "branches"}, question + "\n:::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"},
-		{"a requirement holding a list", widenedElement("requirement"), question + "\n:::requirement{#r1}\nThe rule.\n\n- late-requirement-1\n:::\n"},
-		{"a check holding a list", widenedElement("check"), question + "\n:::check{#c1}\nThe check.\n\n- late-check-1\n:::\n"},
-		{"a plan task holding a list", widenedElement("plan_task"), question + "\n:::plan_task{#t1}\nThe task.\n\n- late-plan_task-1\n:::\n"},
-		{"a reading holding a list", widenedElement("reading"), question + "\n::::decision{#d1}\nWe chose Friday.\n\n:::reading{#r1}\n- late-reading-1\n:::\n::::\n"},
 	} {
 		stored, err := Parse(write.markdown)
 		if err != nil {

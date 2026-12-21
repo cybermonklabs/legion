@@ -111,15 +111,17 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 	}
 }
 
-// The shipped manifest's wider rule admits, under each node type that declares it, a child the
-// type's own rule does not, where the document already holds that shape or this build creates it,
-// and never otherwise. The answer names that shape for each such child, admitted or refused, and
-// says the child brings it (Created) only where this build's creating it admits the child and the
-// document does not hold it. A child the type's own rule admits is admitted as AdmitsChild admits
-// it, by no shape and without asking holds.
+// A wider rule admits, under each node type that declares it, a child the type's own rule does
+// not, where the document already holds that shape or this build creates it, and never otherwise.
+// The manifest is the shipped one with the four entries' creatable_since null (widenedEntries), so
+// whether this build creates the shape is the subtest's to decide. The answer names that shape for
+// each such child, admitted or refused, and says the child brings it (Created) only where this
+// build's creating it admits the child and the document does not hold it. A child the type's own
+// rule admits is admitted as AdmitsChild admits it, by no shape and without asking holds.
 func TestAdmitsChildHolding(t *testing.T) {
-	// Not parallel: a subtest makes this process create what its manifest stages
-	// (CreateStagedForTest), which is the whole process's.
+	// Not parallel: it installs a manifest of its own, and a subtest makes this process create what
+	// its manifest stages (CreateStagedForTest), each the whole process's.
+	manifestWithEntries(t, widenedEntries())
 	blocks := []string{
 		"paragraph", "heading", "blockquote", "bullet_list", "ordered_list",
 		"code_block", "hr", "table", "footnote_definition", "frontmatter",

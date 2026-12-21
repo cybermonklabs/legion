@@ -2,7 +2,6 @@ package schemanodes
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -16,9 +15,9 @@ import (
 
 const futureAttributeKey = "future_attribute_key"
 
-// contentShapeSince is the version from which a build reads a requirement, plan task, check or
-// reading whose children keep block+ and break the type's own paragraph+: the since of each of
-// their content_versions entries, which no build creates (creatable_since null).
+// contentShapeSince is the version from which a build reads and creates a requirement, plan task,
+// check or reading whose children keep block+ and break the type's own paragraph+: the since and
+// the creatable_since of each of their content_versions entries.
 const contentShapeSince = 20
 
 func TestEverySupertagHasATypedStruct(t *testing.T) {
@@ -76,7 +75,7 @@ func TestEverySupertagHasATypedStruct(t *testing.T) {
 	}
 	t.Logf("checked %d supertags and decoded %d nodes from the migrated store", len(names), len(nodes))
 	// The store holds the block schema at this build's version, so each type node decodes strictly,
-	// a content_versions entry and its null creatable_since included.
+	// a content_versions entry and its creatable_since included.
 	if version := readSchemaVersion(t, ctx, pool); version != pmdoc.BuiltSchemaVersion() {
 		t.Fatalf("the migrated store holds block schema version %d, want this build's %d", version, pmdoc.BuiltSchemaVersion())
 	}
@@ -86,8 +85,8 @@ func TestEverySupertagHasATypedStruct(t *testing.T) {
 			t.Fatalf("read the supertag %s strictly: held %t, %v", name, held, err)
 		}
 		entry, declared := node.Attributes.(SupertagAttributes).ContentVersions[string(pmdoc.BlockContentBlocks)]
-		if !declared || entry.Since != contentShapeSince || entry.CreatableSince != nil {
-			t.Errorf("supertag %s carries content_versions %+v, want %s read from %d and created by none",
+		if !declared || entry.Since != contentShapeSince || entry.CreatableSince == nil || *entry.CreatableSince != contentShapeSince {
+			t.Errorf("supertag %s carries content_versions %+v, want %s read and created from %d",
 				name, node.Attributes.(SupertagAttributes).ContentVersions, pmdoc.BlockContentBlocks, contentShapeSince)
 		}
 	}
@@ -108,7 +107,8 @@ func readSchemaVersion(t *testing.T, ctx context.Context, pool *store.Pool) int 
 // A store a newer build migrated, above this build's version, installs at this build's version. It
 // keeps each content_versions entry, since this build declares the key and the read of a newer store
 // skips only a key the build does not declare, and ignores a member of the entry that a later
-// release adds; the install then reads a requirement holding a list and refuses creating one.
+// release adds; the install then reads a requirement holding a list and creates one, as the entry
+// is created from this build's version.
 func TestANewerSchemaStoreInstallsAtTheBuiltVersion(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -130,15 +130,15 @@ func TestANewerSchemaStoreInstallsAtTheBuiltVersion(t *testing.T) {
 		t.Fatalf("read the unmodified row directly: %v, want an error naming %q", err, futureAttributeKey)
 	}
 	widened := pmdoc.Element{Kind: pmdoc.ContentElement, Block: "requirement", Name: string(pmdoc.BlockContentBlocks)}
-	if entry, declared := widened.ContentVersions(); !declared || entry.Since != contentShapeSince || entry.CreatableSince != nil {
-		t.Errorf("the newer store installs %s as %+v, %t; want it read from %d and created by none", widened, entry, declared, contentShapeSince)
+	if entry, declared := widened.ContentVersions(); !declared || entry.Since != contentShapeSince || entry.CreatableSince == nil || *entry.CreatableSince != contentShapeSince {
+		t.Errorf("the newer store installs %s as %+v, %t; want it read and created from %d", widened, entry, declared, contentShapeSince)
 	}
 	const listed = ":::requirement{#r1}\nThe rule.\n\n- one\n:::\n"
 	if _, err := pmdoc.Parse(listed); err != nil {
 		t.Errorf("read a requirement holding a list under the newer store's schema: %v", err)
 	}
-	if _, err := pmdoc.ParseForWrite(listed, nil); !errors.Is(err, pmdoc.ErrSchema) || !strings.Contains(err.Error(), widened.String()) {
-		t.Errorf("create a requirement holding a list under the newer store's schema = %v, want ErrSchema naming %s", err, widened)
+	if _, err := pmdoc.ParseForWrite(listed, nil); err != nil {
+		t.Errorf("create a requirement holding a list under the newer store's schema: %v", err)
 	}
 }
 

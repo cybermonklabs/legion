@@ -567,11 +567,13 @@ func ContentBreak(block *Node, children []*Node) (rule BlockContentRule, broken 
 // IntroducedContentBreak is the content rule of parent, the block an insert or a move writes blocks
 // into (Boundary.Holder) as the tree before that write holds it, and what of the children children
 // builds, parent's children after the write, breaks it (ContentBreak). broken is "" where those
-// children keep the rule, where parent holds the write by no such rule - the document (parent nil),
-// a list that list content joins - and where parent's own children already broke it before the
-// write: an ask a browser edit left so is no reason to refuse the write, since Validate keeps such
-// an ask and the writer's ask check weighs the one the write leaves (AskContentError). children is
-// called only where the rule decides, so a write the rule does not weigh builds no children.
+// children keep the rule, or keep a wider rule parent's type declares whose shape this build
+// creates (creatableRuleKept), as the editor's rule for that type is the wider one; where parent
+// holds the write by no such rule - the document (parent nil), a list that list content joins -
+// and where parent's own children already broke it before the write: an ask a browser edit left
+// so is no reason to refuse the write, since Validate keeps such an ask and the writer's ask check
+// weighs the one the write leaves (AskContentError). children is called only where the rule
+// decides, so a write the rule does not weigh builds no children.
 func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockContentRule, broken string) {
 	if parent == nil {
 		return "", ""
@@ -579,7 +581,11 @@ func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockCo
 	if rule, broken = ContentBreak(parent, parent.Children); rule == "" || broken != "" {
 		return rule, ""
 	}
-	return ContentBreak(parent, children())
+	written := children()
+	if rule, broken = ContentBreak(parent, written); broken != "" && creatableRuleKept(parent.Type, written) {
+		return rule, ""
+	}
+	return rule, broken
 }
 
 // RuleBreak is a write the content rule of the block it lands in cannot hold where it lands: an

@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -335,11 +337,13 @@ func TestAContentVersionIgnoresAMemberALaterReleaseAdds(t *testing.T) {
 // task or reading whose children break its own rule, paragraph+, and keep block+.
 const widenedContentSince = 20
 
-// widenedTypes is each node type the reader release widens to block+ (widenedEntries).
+// widenedTypes is each node type the shipped manifest widens to block+.
 var widenedTypes = []string{"requirement", "check", "plan_task", "reading"}
 
-// stagedBlockPlus is the content_versions entry of a widened type: block+, read from
-// widenedContentSince and created by no version.
+// stagedBlockPlus is the content_versions entry of a widened type in the test manifests that hold
+// the rule of a null creatable_since (manifestWithEntries): block+, read from widenedContentSince
+// and created by no version. The shipped manifest creates the shape from that version
+// (TestTheFourTypesCreateTheirBlockContentAtThisRelease).
 var stagedBlockPlus = fmt.Sprintf(`{"block+":{"since":%d,"creatable_since":null}}`, widenedContentSince)
 
 // widenedEntries gives each of widenedTypes the entry stagedBlockPlus.
@@ -687,9 +691,10 @@ func TestACompiledContentVersionRefusesAnInvalidEntry(t *testing.T) {
 	}
 }
 
-// A null creatable_since keeps the shape uncreatable at every manifest version: no raise of the
-// version for another element makes it creatable, and it raises nothing a reader is told it may be
-// sent (SchemaCreatable). A number makes it creatable from that version, as any element's does.
+// A null creatable_since keeps the shape uncreatable at every manifest version, in a test manifest
+// that gives the four widened types that entry (widenedEntries): no raise of the version for
+// another element makes it creatable, and it raises nothing a reader is told it may be sent
+// (SchemaCreatable). A number makes it creatable from that version, as any element's does.
 func TestAContentVersionIsNeverCreatableAtAnyVersion(t *testing.T) {
 	runsAlone(t)
 	requirement := widenedElement("requirement")
@@ -729,6 +734,239 @@ func TestAContentVersionIsNeverCreatableAtAnyVersion(t *testing.T) {
 			t.Errorf("a write of a requirement holding a list where the entry is creatable: %v", err)
 		}
 	})
+}
+
+// This release creates the content it reads: the shipped manifest gives each of the four widened
+// types the entry block+, read and created from widenedContentSince, with no element versions of
+// its own, so SchemaCreatable, the version a reader needs to read all this build writes, is that
+// version. Each corpus file is written into no document and into a document that holds no such
+// shape, and stored over an empty one, and a write beside one stored is taken.
+func TestTheFourTypesCreateTheirBlockContentAtThisRelease(t *testing.T) {
+	t.Parallel()
+	if got := SchemaCreatable(); got != widenedContentSince {
+		t.Errorf("SchemaCreatable() = %d, want %d", got, widenedContentSince)
+	}
+	for _, typ := range widenedTypes {
+		element := widenedElement(typ)
+		entry, declared := element.ContentVersions()
+		if !declared || entry.Since != widenedContentSince || entry.CreatableSince == nil || *entry.CreatableSince != widenedContentSince {
+			t.Errorf("%s.ContentVersions() = %+v, %t; want it read and created from version %d", element, entry, declared, widenedContentSince)
+		}
+		if !ContentCreatable(element) {
+			t.Errorf("ContentCreatable(%s) = false at version %d", element, SchemaVersion())
+		}
+		if versions, declared := element.Versions(); declared {
+			t.Errorf("%s.Versions() = %+v, true; want none, since its versions are its content_versions entry", element, versions)
+		}
+	}
+	plain := mustParse(t, ":::ask{#a1}\nWhich day?\n\n- Friday\n- Monday\n:::\n")
+	for _, file := range widenedCorpus(t) {
+		t.Run(file.name, func(t *testing.T) {
+			if _, err := ParseForWrite(file.markdown, nil); err != nil {
+				t.Errorf("write it into no document: %v", err)
+			}
+			if _, err := ParseForWrite(file.markdown, plain); err != nil {
+				t.Errorf("write it into a document that holds no such shape: %v", err)
+			}
+			stored := mustParse(t, file.markdown)
+			empty := crdt.New()
+			fragment := empty.GetXmlFragment("prosemirror")
+			if err := empty.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, stored) }); err != nil {
+				t.Errorf("store it over an empty document: %v", err)
+			}
+			if _, err := ParseForWrite(file.markdown+"\nMore.\n", stored); err != nil {
+				t.Errorf("write beside it in a document that holds it: %v", err)
+			}
+		})
+	}
+}
+
+// A move and an anchored insert, the transforms behind the edits route, hold the block they land
+// in to the wider rule of its type where this build creates that shape (IntroducedContentBreak),
+// as the browser editor's rule for such a type is the wider one. A list moved beside the paragraph
+// of a requirement, or of a reading under a decision, a list inserted anchored on a requirement's
+// paragraph, as the edits route weighs and writes it (insertDoesNotFit and landInsert in
+// docs/edits.go), and one inserted into a requirement (InsertInto) are each taken into a document
+// that holds no such shape. Each leaves the tree the browser editor reads from the corpus file the
+// list came from (engineNamedReadings): the whole file for the requirement, its decision for the
+// reading.
+func TestAMoveAndAnAnchoredInsertReadTheWidenedRule(t *testing.T) {
+	t.Parallel()
+	names := []string{"content-versions-requirement-paragraph-then-list.md", "content-versions-reading-paragraph-then-list.md"}
+	markdowns := make([]string, len(names))
+	for index, name := range names {
+		markdown, err := os.ReadFile(filepath.Join(contentVersionsCorpus, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		markdowns[index] = string(markdown)
+	}
+	editor := engineNamedReadings(t, names, markdowns)
+	// unlisted is the corpus file at index read as Go reads it, with the list that its block of
+	// type typ holds after that block's paragraph taken out: the tree, the block and the list.
+	unlisted := func(t *testing.T, index int, typ string) (tree, block, list *Node) {
+		t.Helper()
+		tree, err := ParseWithBlockIDs(markdowns[index], counterBlockIDs())
+		if err != nil {
+			t.Fatalf("parse %s: %v", names[index], err)
+		}
+		Walk(tree, func(node *Node) bool {
+			if block == nil && node.Type == typ {
+				block = node
+			}
+			return block == nil
+		})
+		if block == nil || len(block.Children) != 2 || block.Children[0].Type != "paragraph" || block.Children[1].Type != "bullet_list" {
+			t.Fatalf("%s holds no %s of a paragraph then a list", names[index], typ)
+		}
+		list = block.Children[1]
+		block.Children = block.Children[:1]
+		return tree, block, list
+	}
+	held := func(t *testing.T, tree *Node) {
+		t.Helper()
+		if got := ContentSince(tree); got != 0 {
+			t.Fatalf("the document the write starts from holds widened content (ContentSince %d)", got)
+		}
+	}
+	rendered := func(t *testing.T, list *Node) string {
+		t.Helper()
+		markdown, err := Render(&Node{Type: "doc", Children: []*Node{list}})
+		if err != nil {
+			t.Fatalf("render the list: %v", err)
+		}
+		return markdown
+	}
+	paragraphRange := func(t *testing.T, tree, block *Node) Range {
+		t.Helper()
+		r, err := blockRange(tree, block.Children[0].ID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	same := func(t *testing.T, what string, out, want *Node) {
+		t.Helper()
+		if !out.Equal(want) {
+			outJSON, _ := out.JSON()
+			wantJSON, _ := want.JSON()
+			t.Errorf("%s leaves\n%s\nthe browser editor reads\n%s", what, outJSON, wantJSON)
+		}
+	}
+
+	t.Run("a list moved into a requirement", func(t *testing.T) {
+		tree, requirement, list := unlisted(t, 0, "requirement")
+		tree.Children = append(tree.Children, list)
+		held(t, tree)
+		out, err := MoveBlock(tree, list.ID(), paragraphRange(t, tree, requirement), true)
+		if err != nil {
+			t.Fatalf("move the list beside the requirement's paragraph: %v", err)
+		}
+		same(t, "the move", out, editor[0])
+	})
+
+	t.Run("a list moved into a reading under a decision", func(t *testing.T) {
+		tree, reading, list := unlisted(t, 1, "reading")
+		tree.Children = []*Node{tree.Children[0], list}
+		held(t, tree)
+		out, err := MoveBlock(tree, list.ID(), paragraphRange(t, tree, reading), true)
+		if err != nil {
+			t.Fatalf("move the list beside the reading's paragraph: %v", err)
+		}
+		decision := *editor[1]
+		decision.Children = editor[1].Children[:1]
+		same(t, "the move", out, &decision)
+	})
+
+	t.Run("a list inserted anchored on a requirement's paragraph", func(t *testing.T) {
+		tree, requirement, list := unlisted(t, 0, "requirement")
+		held(t, tree)
+		valid, err := ValidateDocument(tree, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		boundary, err := valid.ListBoundary(paragraphRange(t, tree, requirement), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if boundary.Holder == nil || boundary.Holder.Type != "requirement" || boundary.Holder.ID() != requirement.ID() {
+			t.Fatalf("the boundary after the requirement's paragraph lands in %v, want the requirement", boundary.Holder)
+		}
+		with, err := ParseFragmentInto(rendered(t, list), boundary.Holder.Type, NewWriteBudget(), tree)
+		if err != nil {
+			t.Fatalf("read the list as a requirement's content: %v", err)
+		}
+		holder := boundary.Holder
+		if rule, broken := IntroducedContentBreak(holder, func() []*Node {
+			return slices.Concat(holder.Children[:boundary.Index], with.Children, holder.Children[boundary.Index:])
+		}); broken != "" {
+			t.Fatalf("the insert breaks the requirement's rule %s with %s", rule, broken)
+		}
+		out, err := valid.Splice(Range{From: boundary.Position, To: boundary.Position}, with)
+		if err != nil {
+			t.Fatalf("write the list at the boundary: %v", err)
+		}
+		same(t, "the insert", out, editor[0])
+	})
+
+	t.Run("a list inserted into a requirement", func(t *testing.T) {
+		tree, requirement, list := unlisted(t, 0, "requirement")
+		held(t, tree)
+		valid, err := ValidateDocument(tree, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _, err := valid.InsertInto(requirement.ID(), func(parent string) (*Node, error) {
+			return ParseFragmentInto(rendered(t, list), parent, NewWriteBudget(), tree)
+		})
+		if err != nil {
+			t.Fatalf("insert the list into the requirement: %v", err)
+		}
+		same(t, "the insert", out, editor[0])
+	})
+}
+
+// contentSincePath is the golden of ContentSince over the content-versions corpus, which
+// packages/proof-editor's holdsWidenedContent is held to: a JSON array of contentSinceRow, one for
+// each file of widenedCorpus, in the order of their names.
+var contentSincePath = filepath.Join(contentVersionsCorpus, "content-since.json")
+
+// contentSinceRow is one row of contentSincePath: a corpus file's name and ContentSince of the
+// document it holds.
+type contentSinceRow struct {
+	File         string `json:"file"`
+	ContentSince int    `json:"content_since"`
+}
+
+// ContentSince of each document of the content-versions corpus, the version its widened content
+// needs as each type's base content rule judges it, is the golden contentSincePath; -update writes
+// it, and the test fails where it differs from what this build computes.
+func TestTheContentSinceGoldenIsCurrent(t *testing.T) {
+	t.Parallel()
+	files := widenedCorpus(t)
+	rows := make([]contentSinceRow, 0, len(files))
+	for _, file := range files {
+		rows = append(rows, contentSinceRow{File: file.name, ContentSince: ContentSince(mustParse(t, file.markdown))})
+	}
+	slices.SortFunc(rows, func(a, b contentSinceRow) int { return strings.Compare(a.File, b.File) })
+	encoded, err := json.MarshalIndent(rows, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = append(encoded, '\n')
+	if *updateGoldens {
+		if err := os.WriteFile(contentSincePath, encoded, 0o644); err != nil {
+			t.Fatalf("write %s: %v", contentSincePath, err)
+		}
+		return
+	}
+	committed, err := os.ReadFile(contentSincePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", contentSincePath, err)
+	}
+	if !bytes.Equal(committed, encoded) {
+		t.Errorf("%s differs from what this build computes:\n%s\nrun `go test ./internal/dispatch/pmdoc/ -run '^%s$' -update`", contentSincePath, encoded, t.Name())
+	}
 }
 
 // ContentSince is the highest since among the content elements a document holds, and 0 where it
@@ -861,11 +1099,13 @@ func TestAStoreOfALaterReleaseKeepsTheEntryUncreatable(t *testing.T) {
 	held(t, asOf)
 }
 
-// The content element is an element this build reads but may not create (the shared test above): a
-// requirement holding a list reads, and no writer introduces one into a document that holds none,
-// while each writer takes one beside a requirement that holds one already. A move never introduces
-// one, since a move is held to the base rule, and a deletion or a replacement that leaves one out is
-// taken, the document's last one included. A paragraph-only requirement is still created and edited.
+// Under a test manifest whose four entries keep creatable_since null (widenedEntries), the content
+// element is an element this build reads but may not create (the shared test above): a requirement
+// holding a list reads, and no writer introduces one into a document that holds none, while each
+// writer takes one beside a requirement that holds one already. A move never introduces one, since
+// a move is held to the base rule where this build creates no wider shape, and a deletion or a
+// replacement that leaves one out is taken, the document's last one included. A paragraph-only
+// requirement is still created and edited.
 func contentElementIsReadAndNeverCreated(t *testing.T) {
 	manifestWithEntries(t, widenedEntries())
 	const instruction = "Remove it from your markdown, or write it again after the next release"

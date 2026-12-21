@@ -181,6 +181,18 @@ func (m *compiledManifest) widerRuleKept(typeName string, children []*Node) (Blo
 	return "", false
 }
 
+// creatableRuleKept reports whether children, the children of a block of node type typeName,
+// keep a wider rule the installed manifest declares for that type (widerRuleKept), weighed as
+// contentElement weighs them, whose content element this build creates (ContentCreatable).
+func creatableRuleKept(typeName string, children []*Node) bool {
+	manifest := active.Load()
+	if _, typed := manifest.types[typeName]; typed {
+		children, _ = splitAdmitted(typeName, children)
+	}
+	rule, kept := manifest.widerRuleKept(typeName, children)
+	return kept && ContentCreatable(Element{Kind: ContentElement, Block: typeName, Name: string(rule)})
+}
+
 // uncreatableContent is the content element block holds (contentElement) where this build may not
 // create it (ContentCreatable) and held, the document the write starts from, holds none of it
 // anywhere, as refuseUncreatable judges every element; and false otherwise. A write that changes

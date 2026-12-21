@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -119,7 +120,7 @@ var closedSupertags = []string{
 // writes the closed list as nodes, a typed block type's attributes come from blocks.json field
 // for field, the schema the server serves and validates against is built from those nodes, and
 // nothing but a migration writes one. A type that exists only in the file, or only in the
-// store, fails here. A content_versions entry holds its creatable_since as an explicit null, and
+// store, fails here. A content_versions entry holds its creatable_since as a JSON number, and
 // one without it is refused. A pointer is listed by its target's type as that type stands at each
 // read, and a pointer whose rows name its node by the targets its attribute node holds at that read.
 //
@@ -141,24 +142,25 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
 	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
-	requireEachContentEntryHoldsItsNull(t, ctx, pool)
+	requireEachContentEntryHoldsItsCreationVersion(t, ctx, pool)
 	requireNoRouteOrCommandWritesAType(t)
 	requireTheServedSchemaFollowsTheNodes(t, ctx, pool)
 	requireAPointerReadsItsTargetsTypeAtEachRead(t, ctx, pool)
 	requireAnUnknownKindIsSkipped(t, ctx, pool, file)
 }
 
-// requireEachContentEntryHoldsItsNull holds the raw row of each block type's supertag node to its
-// content_versions entry, which the typed reads cannot tell from a missing key: each of
-// widenedTypes carries block+ with `creatable_since` as an explicit JSON null, and no other block
-// type carries the key. An entry without creatable_since is refused rather than read as creatable:
-// with the key dropped from requirement's row, the schema read and the server's install refuse the
-// store, naming creatable_since, and the row is then put back.
-func requireEachContentEntryHoldsItsNull(t *testing.T, ctx context.Context, pool *store.Pool) {
+// requireEachContentEntryHoldsItsCreationVersion holds the raw row of each block type's supertag
+// node to its content_versions entry, which the typed reads cannot tell from a missing key: each of
+// widenedTypes carries block+ with `creatable_since` as the JSON number widenedCreatableSince, and
+// no other block type carries the key. An entry without creatable_since is refused rather than read
+// as creatable: with the key dropped from requirement's row, the schema read and the server's
+// install refuse the store, naming creatable_since, and the row is then put back.
+func requireEachContentEntryHoldsItsCreationVersion(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
 		select id, attributes ? 'content_versions',
-		       coalesce(jsonb_typeof(attributes #> '{content_versions,block+,creatable_since}'), 'missing')
+		       coalesce(jsonb_typeof(attributes #> '{content_versions,block+,creatable_since}'), 'missing'),
+		       coalesce(attributes #>> '{content_versions,block+,creatable_since}', '')
 		from graph_nodes
 		where kind = $1 and coalesce((attributes->>'block_type')::boolean, false)
 		order by id
@@ -169,9 +171,9 @@ func requireEachContentEntryHoldsItsNull(t *testing.T, ctx context.Context, pool
 	defer rows.Close()
 	var widened []string
 	for rows.Next() {
-		var id, creatable string
+		var id, kind, creatable string
 		var carries bool
-		if err := rows.Scan(&id, &carries, &creatable); err != nil {
+		if err := rows.Scan(&id, &carries, &kind, &creatable); err != nil {
 			t.Fatalf("read a block type's content_versions: %v", err)
 		}
 		switch {
@@ -179,8 +181,8 @@ func requireEachContentEntryHoldsItsNull(t *testing.T, ctx context.Context, pool
 			if carries {
 				t.Errorf("block type %s carries content_versions, which only %v carry", id, widenedTypes)
 			}
-		case creatable != "null":
-			t.Errorf("block type %s holds content_versions.block+.creatable_since as %s, want an explicit null", id, creatable)
+		case kind != "number" || creatable != strconv.Itoa(widenedCreatableSince):
+			t.Errorf("block type %s holds content_versions.block+.creatable_since as the %s %q, want the number %d", id, kind, creatable, widenedCreatableSince)
 		default:
 			widened = append(widened, id)
 		}
@@ -189,7 +191,7 @@ func requireEachContentEntryHoldsItsNull(t *testing.T, ctx context.Context, pool
 		t.Fatalf("read the block types' content_versions: %v", err)
 	}
 	if !slices.Equal(widened, widenedTypes) {
-		t.Errorf("the block types whose content_versions entry holds a null creatable_since are %v, want %v", widened, widenedTypes)
+		t.Errorf("the block types whose content_versions entry is created from %d are %v, want %v", widenedCreatableSince, widened, widenedTypes)
 	}
 
 	var row string
@@ -422,8 +424,12 @@ const (
 )
 
 // widenedTypes are the block types whose supertag nodes carry a content_versions entry, block+
-// read from version 20 and created by no version, which contentVersionsMigration writes.
+// read from version 20, which contentVersionsMigration writes, and created from
+// widenedCreatableSince, which 20261221193200_content_versions_creatable sets.
 var widenedTypes = []string{"check", "plan_task", "reading", "requirement"}
+
+// widenedCreatableSince is the creatable_since of each of widenedTypes' content_versions entry.
+const widenedCreatableSince = 20
 
 // TestTheContentVersionsMigrationOverTheReleaseBeforeLeavesTheFilesSchema migrates the release
 // before, whose store builds block schema 19 with no content_versions entry, then applies the

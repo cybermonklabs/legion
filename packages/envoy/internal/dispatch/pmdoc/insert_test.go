@@ -514,11 +514,13 @@ func TestMoveBlockFindsItsAnchorAgainOnceTheBlockIsOut(t *testing.T) {
 
 // A moved block the content rule of the parent it lands in cannot hold there is refused, as an
 // insert of it there is, with a *MoveDoesNotFitError naming that parent, its rule and what breaks
-// it, which is ErrSchema: a heading beside a requirement's paragraph, whose rule is paragraph+, and
-// a heading before a list item's text, whose rule is paragraph block*. After the item's text, the
-// rule holds the heading, and the move lands it there.
+// it, which is ErrSchema: a heading beside a requirement's paragraph, whose rule is paragraph+ in a
+// manifest whose requirement entry keeps creatable_since null (widenedEntries), and a heading
+// before a list item's text, whose rule is paragraph block*. After the item's text, the rule holds
+// the heading, and the move lands it there. Where this build creates the requirement's wider rule,
+// a move is held to that rule (TestAMoveAndAnAnchoredInsertReadTheWidenedRule).
 func TestMoveBlockRefusesABlockItsParentCannotHold(t *testing.T) {
-	t.Parallel()
+	manifestWithEntries(t, widenedEntries())
 	const fixture = ":::requirement{#r1}\nThe read succeeds.\n:::\n\n- one\n- two\n\n## Latency\n"
 	itemOf := func(t *testing.T, doc *Node, text string) string {
 		t.Helper()

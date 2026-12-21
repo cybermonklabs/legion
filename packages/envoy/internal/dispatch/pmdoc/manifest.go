@@ -795,11 +795,12 @@ func unknownBeside(doc *Node, err error) error {
 // run in the validation of every tree a write produces: markdown parsed for a write, Update, and
 // the transforms that add content (Splice, InsertTableRows, RetypeBlock, SetBlockAttributes,
 // SetBlockBody, InsertInto, InsertAt). A transform that only deletes or moves blocks adds no
-// element: a move is held to the base rule of the block it lands in (IntroducedContentBreak), so it
-// never gives a block children that keep only a wider rule (ContentElement). Reading a stored tree
-// or stored markdown never refuses one. held is the document the write starts from, nil for a
-// write that starts from nothing: an element held already holds anywhere is not created by the
-// write, which keeps what a newer build wrote and edits beside it. A `minutes`
+// element: a move is held to the base rule of the block it lands in, or to a wider rule whose
+// content element this build creates (IntroducedContentBreak), so it gives a block children that
+// keep only a wider rule (ContentElement) only where this build creates that shape. Reading a
+// stored tree or stored markdown never refuses one. held is the document the write starts from,
+// nil for a write that starts from nothing: an element held already holds anywhere is not created
+// by the write, which keeps what a newer build wrote and edits beside it. A `minutes`
 // attribute this build reads but cannot create yet is no such element: a write sets and changes it
 // as the version-16 build that stored its `m` form does, and every rendering writes it in that form
 // (refuseSetMinutes). A `minutes` value is judged first, on the block it stands on
