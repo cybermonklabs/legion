@@ -8,9 +8,11 @@ import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-q
 import {
   Fragment,
   type KeyboardEvent,
+  lazy,
   type ReactNode,
   type Ref,
   type RefObject,
+  Suspense,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -49,7 +51,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
-import { AnswerPanel } from "../going/card/AnswerPanel";
 import { NO_MODEL_WORDS } from "../going/run-states";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
@@ -92,6 +93,11 @@ import {
 import { useBarScope } from "./useBarScope";
 import { useGoingBar } from "./useGoingBar";
 import { useTieredSearch } from "./useTieredSearch";
+
+// Load the answer renderer only for a question, while the card waits for the typing pause.
+const readAnswerPanel = () =>
+  import("../going/card/AnswerPanel").then(({ AnswerPanel }) => ({ default: AnswerPanel }));
+const AnswerPanel = lazy(readAnswerPanel);
 
 const emptyResults: SearchResult[] = [];
 const emptyProjects: Project[] = [];
@@ -703,6 +709,15 @@ function PaletteDialog({
     project: filters.project ?? "",
     words: searchText,
   });
+  useEffect(() => {
+    if (answerCard.canAsk) void readAnswerPanel().catch(() => undefined);
+  }, [answerCard.canAsk]);
+  const stopAnswer = answerCard.stoppable
+    ? () => {
+        answerCard.stopAnswer();
+        inputRef.current?.focus();
+      }
+    : undefined;
   // An action whose label the query starts (every action, while the query is empty) is the one
   // the reader is typing, and it heads the list. One that holds the query further in (`issue` in
   // `Close issue`, `status` in `Move card to the next status`) is a coincidence of words: it is
@@ -1051,19 +1066,28 @@ function PaletteDialog({
             </p>
           ) : null}
           {answerCard.answer !== undefined ? (
-            <AnswerPanel
-              answer={answerCard.answer}
-              onOpenInPanel={undefined}
-              onStop={
-                answerCard.stoppable
-                  ? () => {
-                      answerCard.stopAnswer();
-                      inputRef.current?.focus();
-                    }
-                  : undefined
+            <Suspense
+              fallback={
+                <section aria-busy="true" aria-label="Answer" className="shrink-0 px-3 py-2">
+                  <p className={barNoteClassName} data-testid="going-answer-status" role="status">
+                    Answering…
+                  </p>
+                  {stopAnswer === undefined ? null : (
+                    <button onClick={stopAnswer} type="button">
+                      Stop
+                    </button>
+                  )}
+                </section>
               }
-              stale={false}
-            />
+            >
+              <AnswerPanel
+                answer={answerCard.answer}
+                onOpenInPanel={undefined}
+                onPaint={answerCard.recordPaintedAnswer}
+                onStop={stopAnswer}
+                stale={false}
+              />
+            </Suspense>
           ) : null}
           {rows.length === 0 ? null : (
             // Its options are out of the tab order (the arrows in the search box move through

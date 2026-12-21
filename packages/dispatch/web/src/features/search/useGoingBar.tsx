@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api, apiErrorMessage, isRefusal } from "../../api/client";
 import { goingCapabilityQuery } from "../../api/queries";
@@ -115,7 +115,7 @@ export function useGoingBar(input: CardInput) {
   }, [canAsk, login, project, words]);
 
   const answer = canAsk && shown?.words === words ? shown : undefined;
-  useLayoutEffect(() => {
+  const recordPaintedAnswer = () => {
     const active = run.current;
     if (answer === undefined || active === undefined || active.answer !== answer || active.reported)
       return;
@@ -137,12 +137,14 @@ export function useGoingBar(input: CardInput) {
     } else {
       rumMark(TIMING_MARK.modelAid, { aid: "bar-card", outcome: "failed" });
     }
-  }, [answer]);
+  };
 
   const stoppable = answer !== undefined && !answerSettled(answer);
   return {
     answer,
     answersOff: enabled && configured === false,
+    canAsk,
+    recordPaintedAnswer,
     stoppable,
     stopAnswer: () => {
       const active = run.current;

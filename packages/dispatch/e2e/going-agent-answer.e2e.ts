@@ -2,6 +2,7 @@
 import type { GoingCapability } from "@legion/contracts";
 import { createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
+import { waitForKeywordHit } from "./search-fixture";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -15,6 +16,7 @@ for (const [name, text] of [
     const context = await asUser(browser, "alice");
     const wholeSearch = Promise.withResolvers<void>();
     try {
+      await waitForKeywordHit(context.request, "quasar", { id: issue.key, kind: "issue" });
       const page = await context.newPage();
       const writes: string[] = [];
       page.on("request", (request) => {

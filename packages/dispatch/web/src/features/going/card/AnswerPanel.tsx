@@ -5,7 +5,7 @@ import {
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SERVER_BUSY,
 } from "@legion/contracts";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useLayoutEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import { textPrimaryOnSurface } from "../../../theme/classes";
@@ -144,6 +144,7 @@ function issueOf(href: string): string | undefined {
 export function AnswerPanel({
   answer,
   onOpenInPanel,
+  onPaint,
   onStop,
   stale,
 }: {
@@ -151,6 +152,7 @@ export function AnswerPanel({
   /** Submits the words in the box as a run in the panel; undefined where the card offers none,
    *  as the bar passes it for a `stale` answer. */
   readonly onOpenInPanel: (() => void) | undefined;
+  readonly onPaint?: () => void;
   /** Stops the answer to the words in the box and cancels its run: the card's Stop. The bar
    *  passes it only while that answer can be stopped - asked or streaming - and undefined
    *  otherwise, so the card offers no Stop on an answer that has settled, or on the last answer
@@ -159,6 +161,7 @@ export function AnswerPanel({
   /** Whether `answer` answers words the person has typed past. */
   readonly stale: boolean;
 }): ReactNode {
+  useLayoutEffect(() => onPaint?.(), [onPaint]);
   const answering = !stale && !answerSettled(answer);
   // A Dispatch with no answering model says its one sentence and offers no step.
   const offered = onOpenInPanel !== undefined && answer.error !== GOING_ERROR_NO_MODEL_CONFIGURED;
