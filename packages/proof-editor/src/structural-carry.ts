@@ -38,11 +38,14 @@ import {
   type TargetToken,
 } from "./structural-carry-alignment";
 import {
+  addedBy,
   appendNode,
   blockIdBefore,
+  characterAt,
   collectedArrived,
   elementBefore,
   entryBefore,
+  formatted,
   lastValue,
   marksKey,
   members,
@@ -646,8 +649,12 @@ class Carry {
    * back, which the alignment did not pair with it, since the Undo can place it among equal
    * letters elsewhere and a third writer's letter that Yjs orders before it can cross the pairing.
    * A letter typed again wears its own look, and the copy holds the deleted one in that one's
-   * look. A letter written after the copy is no copy, though y-prosemirror's diff can give it the
-   * copied letter's look.
+   * look; in that look it takes only a spare beyond the letters of that content and look the
+   * update brought into the replaced element from writers other than the page
+   * (`broughtLetters`): the copy can hold each of those, the other writer's own new letter, in the
+   * deleted one's look. Where the page cannot tell whether she held such a letter, the count
+   * leans to carrying. A letter written after the copy is no copy, though y-prosemirror's diff
+   * can give it the copied letter's look.
    * Nor is a character whose marks name its author, where such a spare stands anywhere in the
    * update: the replacer copied it, and the alignment paired the letters around it otherwise.
    * Without an authorship mark, a spare equal to it can be another writer's letter, so it is
@@ -696,6 +703,7 @@ class Carry {
       return known;
     };
     let spare: LookCounts | undefined;
+    let brought: Map<string, number> | undefined;
     let unlike: UnlikePool | undefined;
     let lastMatched = -1;
     // How many letters of each content the page holds of its own, visible before the transaction
@@ -724,8 +732,10 @@ class Carry {
     ): SparedLetter["pool"] | undefined => {
       spare ??= sparePool(this.reading, this.log, unit, boundary);
       if (spare.take(token.key, look)) return "spare";
-      if (deletedLook !== undefined && deletedLook !== look && spare.take(token.key, deletedLook)) {
-        return "spare";
+      if (deletedLook !== undefined && deletedLook !== look) {
+        brought ??= broughtLetters(this.reading.transaction, this.own, unit.element);
+        const kept = brought.get(`${deletedLook}\u0000${token.key}`) ?? 0;
+        if (spare.takeBeyond(token.key, deletedLook, kept)) return "spare";
       }
       // A letter the page wrote after a deliberate delete in the textblock, where it has another of
       // its content, was typed again: it takes only the copy beside it.
@@ -879,6 +889,43 @@ class Carry {
     }
     return false;
   }
+}
+
+/**
+ * The letters `transaction` brought into the texts of `element`, a replaced textblock, of writers
+ * other than the page (`own`), by look and content as `${look}\u0000${letter}`: each in the look
+ * the format items that stood around it give it, those deleted before the transaction left out.
+ */
+function broughtLetters(
+  transaction: Y.Transaction,
+  own: ReadonlySet<number>,
+  element: Y.XmlElement | undefined
+): Map<string, number> {
+  const brought = new Map<string, number>();
+  for (let child = element?._start ?? null; child !== null; child = child.right) {
+    carryWork.walked += 1;
+    const { content } = child;
+    if (!(content instanceof Y.ContentType) || !(content.type instanceof Y.XmlText)) continue;
+    const current = new Map<string, unknown>();
+    let marks = marksKey({});
+    for (let item = content.type._start; item !== null; item = item.right) {
+      carryWork.walked += 1;
+      const added = addedBy(transaction, item);
+      if (!added && item.deleted && !Y.isDeleted(transaction.deleteSet, item.id)) continue;
+      if (item.content instanceof Y.ContentFormat) {
+        marks = formatted(current, item.content);
+      } else if (added && item.content instanceof Y.ContentString && !own.has(item.id.client)) {
+        const { str } = item.content;
+        for (let at = 0; at < str.length; ) {
+          const letter = characterAt(str, at);
+          at += letter.length;
+          const key = `${marks}\u0000${letter}`;
+          brought.set(key, (brought.get(key) ?? 0) + 1);
+        }
+      }
+    }
+  }
+  return brought;
 }
 
 /**

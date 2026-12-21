@@ -2600,6 +2600,136 @@ describe("a restored character retires its entry", () => {
     page.receive(alice.flush());
     expect(resultText(page, watch, unit)).toBe("xbc");
   });
+
+  /**
+   * Carol types b after x, and the page deletes it and types b again at its place, strong; Carol,
+   * unseen, types c at the end, which Yjs orders before the page's b. Then `typist` types a new b
+   * before the c, which reaches the page in one frame with Alice's Tab; Alice saw the page's
+   * delete where `sawDelete`. Answers what the room read with every edit but the Tab, and what the
+   * page, Alice, Carol and the room read once the page's plan is written.
+   */
+  function newBBesideARetypedB(typist: "Carol" | "Alice", sawDelete: boolean) {
+    const list = seed("- A\n- x\n");
+    const unit = textblockId(list.doc, "x");
+    // Yjs orders inserts after the same item by client, the lower first: Carol's c before the
+    // page's b.
+    const { books, page, watch } = bookedPage(list, LATER_PAGE);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    const room = new Writer(SERVER, list);
+    carol.write(typing(unit, "b"));
+    const carolsB = carol.flush();
+    for (const writer of [page, alice, room]) writer.receive(carolsB);
+    page.write(deleteAt(unit, 1));
+    expect(books.log.characters(unit).map(({ content }) => content)).toEqual(["b"]);
+    const deleted = page.flush();
+    if (sawDelete) alice.receive(deleted);
+    room.receive(deleted);
+    page.write(typingStrong(unit, "b"));
+    expect(books.log.characters(unit)).toEqual([]);
+    room.receive(page.flush());
+    carol.write(typing(unit, "c"));
+    const carolsC = carol.flush();
+    for (const writer of [page, alice, room]) writer.receive(carolsC);
+    expect(liveCharacters(page.doc, unit).map(({ text }) => text)).toEqual(["x", "c", "b"]);
+    const writer = typist === "Carol" ? carol : alice;
+    writer.write(typing(unit, "b", textOf(elementById(writer.doc, unit)).indexOf("c")));
+    const newB = writer.flush();
+    if (writer === carol) alice.receive(newB);
+    room.receive(newB);
+    const withoutTab = textOf(elementById(room.doc, unit));
+    alice.write(tab(unit));
+    const tabbed = alice.flush();
+    room.receive(tabbed);
+    page.receiveMerged([...newB, ...tabbed]);
+    return { reads: textsOf(resultDocs(page, watch, [alice, carol, room]), unit), withoutTab };
+  }
+
+  test("Carol types b after x, and the page deletes it, which Alice sees, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, then a second b before her c, which Alice has and the page has not; Alice Tabs, and the page gets her Tab and Carol's second b in one frame: her copy's b, in the deleted b's look, is Carol's second b, so the page's b is carried and every page reads xbcb", () => {
+    const { reads, withoutTab } = newBBesideARetypedB("Carol", true);
+    expect(withoutTab).toBe("xbcb");
+    expect(reads).toEqual(["xbcb", "xbcb", "xbcb", "xbcb"]);
+  });
+
+  test("Carol types b after x, and the page deletes it, which Alice sees, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b; Alice types a b of her own before the c and Tabs, and the page gets both in one frame: her copy's b, in the deleted b's look, is her own new b, so the page's b is carried and every page reads xbcb", () => {
+    const { reads, withoutTab } = newBBesideARetypedB("Alice", true);
+    expect(withoutTab).toBe("xbcb");
+    expect(reads).toEqual(["xbcb", "xbcb", "xbcb", "xbcb"]);
+  });
+
+  test("Carol types b after x, and the page deletes it, which Alice does not see, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, then a second b before her c, which Alice has and the page has not; Alice Tabs, and the page gets her Tab and Carol's second b in one frame: her copy holds the deleted b and Carol's second b, one more than the frame brought, which stands for the page's b, so it is not carried and every page reads xbbc", () => {
+    const { reads, withoutTab } = newBBesideARetypedB("Carol", false);
+    expect(withoutTab).toBe("xbcb");
+    expect(reads).toEqual(["xbbc", "xbbc", "xbbc", "xbbc"]);
+  });
+
+  /**
+   * Carol types b after x, and the page deletes it, which Alice does not see, and types b again at
+   * its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b,
+   * and Alice, who has Carol's c, Tabs. Then Carol, who has not had the Tab, types a second b
+   * before her c, which Alice never has, and the page gets it and the Tab in one frame. Carol,
+   * whose page carries too, gets the page's edits and the Tab as `carolGets` says. Answers what
+   * the room read with every edit but the Tab, and what the page, Alice, Carol and the room read
+   * once each page's plan is written and every document has what the others hold.
+   */
+  function secondBAliceNeverHad(carolGets: "the edits, then the Tab" | "both in one frame") {
+    const list = seed("- A\n- x\n");
+    const unit = textblockId(list.doc, "x");
+    // Yjs orders inserts after the same item by client, the lower first: Carol's c before the
+    // page's b.
+    const { books, page, watch } = bookedPage(list, LATER_PAGE);
+    const carols = bookedPage(list, CAROL);
+    const carol = carols.page;
+    const alice = new Writer(ALICE, list);
+    const room = new Writer(SERVER, list);
+    carol.write(typing(unit, "b"));
+    const carolsB = carol.flush();
+    for (const writer of [page, alice, room]) writer.receive(carolsB);
+    page.write(deleteAt(unit, 1));
+    expect(books.log.characters(unit).map(({ content }) => content)).toEqual(["b"]);
+    page.write(typingStrong(unit, "b"));
+    expect(books.log.characters(unit)).toEqual([]);
+    const edits = page.flush();
+    room.receive(edits);
+    carol.write(typing(unit, "c"));
+    const carolsC = carol.flush();
+    for (const writer of [page, alice, room]) writer.receive(carolsC);
+    expect(liveCharacters(page.doc, unit).map(({ text }) => text)).toEqual(["x", "c", "b"]);
+    alice.write(tab(unit));
+    const tabbed = alice.flush();
+    carol.write(typing(unit, "b", 2));
+    const secondB = carol.flush();
+    room.receive(secondB);
+    const withoutTab = textOf(elementById(room.doc, unit));
+    room.receive(tabbed);
+    page.receiveMerged([...secondB, ...tabbed]);
+    if (carolGets === "both in one frame") carol.receiveMerged([...edits, ...tabbed]);
+    else carol.receive(edits).receive(tabbed);
+    const written = (writer: Writer, { mutated, plans }: Watch): Y.Doc => {
+      expect(mutated).toBe(false);
+      expect(plans.length).toBeLessThanOrEqual(1);
+      return plans.length === 0 ? documentOf(Y.encodeStateAsUpdate(writer.doc)) : carried(plans[0]);
+    };
+    const docs = [written(page, watch), alice.doc, written(carol, carols.watch), room.doc];
+    for (const to of docs) {
+      for (const from of docs) {
+        if (to !== from) Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
+      }
+    }
+    return { reads: textsOf(docs, unit), withoutTab };
+  }
+
+  test("Carol types b after x, and the page deletes it, which Alice does not see, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, and Alice Tabs; Carol, who has not had the Tab, types a second b before her c, which Alice never has, and the page gets it and the Tab in one frame; Carol gets the page's edits and the Tab in one frame: the page cannot tell the copy's b, the deleted one's, from a copy of Carol's second b, so it carries its b, Carol carries hers, and every page reads xbbcb", () => {
+    const { reads, withoutTab } = secondBAliceNeverHad("both in one frame");
+    expect(withoutTab).toBe("xbcb");
+    expect(reads).toEqual(["xbbcb", "xbbcb", "xbbcb", "xbbcb"]);
+  });
+
+  test("Carol types b after x, and the page deletes it, which Alice does not see, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before the page's b, and Alice Tabs; Carol, who has not had the Tab, types a second b before her c, which Alice never has, and the page gets it and the Tab in one frame; Carol gets the page's edits, then the Tab: her page pairs her second b with the copy's b and carries nothing, the page carries its b, and every page reads xbcb", () => {
+    const { reads, withoutTab } = secondBAliceNeverHad("the edits, then the Tab");
+    expect(withoutTab).toBe("xbcb");
+    expect(reads).toEqual(["xbcb", "xbcb", "xbcb", "xbcb"]);
+  });
 });
 
 describe("an element entry's window", () => {

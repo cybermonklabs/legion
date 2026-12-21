@@ -48,9 +48,17 @@ export class LookCounts {
 
   /** Takes one of `key` in `marks` out of the pool, answering whether one was left. */
   take(key: string, marks: string | undefined): boolean {
+    return this.takeBeyond(key, marks, 0);
+  }
+
+  /**
+   * Takes one of `key` in `marks` out of the pool where more than `kept` of them are left,
+   * answering whether it took one.
+   */
+  takeBeyond(key: string, marks: string | undefined, kept: number): boolean {
     const keys = this.counts.get(marks);
     const left = keys?.get(key) ?? 0;
-    if (keys === undefined || left <= this.everyLook) return false;
+    if (keys === undefined || left <= this.everyLook + kept) return false;
     keys.set(key, left - 1);
     this.total -= 1;
     return true;

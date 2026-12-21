@@ -1,20 +1,25 @@
 /**
  * Main's result in the five examples of the structural carry's second case: a delete of a break
  * or letter of Bob's, the typist's, that reaches his page in one frame with the copy that Alice's
- * stale Tab writes, and a delete that reaches the room after that copy. Each row plays the steps
- * and the delivery of the head's row for its example on Bob's real editor, main's page, and reads
- * every page and the room once every write has gone round. Where the head's row writes as the
- * binding does on a bare document, so does the row here.
+ * stale Tab writes, and a delete that reaches the room after that copy; and in one example of its
+ * sixth case: a letter Bob typed again where he deleted one, where Alice's copy holds the deleted
+ * one and Carol's equal letter, which Alice never had, reaches his page in one frame with that
+ * copy. Each row plays the steps and the delivery of the head's row for its example on Bob's real
+ * editor, main's page, and reads every page and the room once every write has gone round. Where
+ * the head's row writes as the binding does on a bare document, so does the row here.
  *
  * The rows hold main's result only where the tree under test is main's, the merge base of the
- * change that adds the carry, so they run only where `PROOF_EDITOR_MERGE_BASE` names that commit,
- * as the check that lays this file over the merge base sets it. Every other tree runs its own
- * editor, which carries, so the rows skip there. Besides `./ygo-answer.ts`, a model of how ygo cuts
- * a state answer that the check lays over the merge base with this file, the file imports only
- * modules the merge base has.
+ * change that adds the carry. So they run only where `PROOF_EDITOR_MERGE_BASE` is set, as the check
+ * that lays this file over the merge base sets it to that commit, and where the package has no
+ * `src/structural-carry.ts`, the carry's module, which the merge base lacks and every tree with the
+ * carry holds. Every other tree runs its own editor, which carries, so the rows skip there, with
+ * the variable set or not. Besides `./ygo-answer.ts`, a model of how ygo cuts a state answer that
+ * the check lays over the merge base with this file, the file imports only modules the merge base
+ * has.
  */
 
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import type { Node, Schema } from "@milkdown/kit/prose/model";
 import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -29,6 +34,7 @@ import { cutAsYgo } from "./ygo-answer";
 
 const ITEM_BCD = "- first\n- bc\\\n  d\n";
 const ITEM_AB = "- first\n- a\\\n  b\n";
+const ITEM_X = "- first\n- x\n";
 const FIRST = "first";
 
 /**
@@ -325,7 +331,11 @@ function bobsBreaksAroundBc({
   return first._item.id;
 }
 
-describe.skipIf((process.env.PROOF_EDITOR_MERGE_BASE ?? "") === "")(
+const atMergeBase =
+  (process.env.PROOF_EDITOR_MERGE_BASE ?? "") !== "" &&
+  !existsSync(new URL("../src/structural-carry.ts", import.meta.url));
+
+describe.skipIf(!atMergeBase)(
   "the second case's examples as main runs them, at the merge base `PROOF_EDITOR_MERGE_BASE` names",
   () => {
     test("in bc, a break and d, Bob puts a break at the start, which every page has, then deletes d and the seed's break and puts a break at the end; Alice deletes his first break and Tabs; his edits reach the room first, a frame each, then her delete and her Tab reach his page in one merged frame, which holds both: every page and the room read bc, a break and d, her copy, and his first break stays deleted", async () => {
@@ -435,5 +445,48 @@ describe.skipIf((process.env.PROOF_EDITOR_MERGE_BASE ?? "") === "")(
         expect(read).toEqual(onEveryPage("a<hardbreak>b"));
       });
     }
+  }
+);
+
+describe.skipIf(!atMergeBase)(
+  "the sixth case's example as main runs it, at the merge base `PROOF_EDITOR_MERGE_BASE` names",
+  () => {
+    test("in x, Carol types b after x, which every page has; Bob deletes it, which only the room gets, and types b again at its place, strong; Carol, unseen, types c at the end, which Yjs orders before his b, and Alice, who has the c and none of his edits, Tabs; Carol, who has not had the Tab, types a second b before her c, which Alice never has; her b and the Tab reach Bob in one frame, and his edits and the Tab reach Carol a frame each or in one frame: every page and the room read x, b and c, Alice's copy, without his b or Carol's second b", async () => {
+      for (const delivery of ["his edits, then the Tab", "both in one frame"] as const) {
+        const read = await play(ITEM_X, "neither", (played) => {
+          const { aliceDoc, bob, bobDoc, carolDoc, relay, schema, server, take } = played;
+          // Yjs orders inserts after the same item by client, the lower first: Carol's c before
+          // Bob's b.
+          carolDoc.clientID = 1;
+          const carolTypes = (letter: string, before?: string) =>
+            writeAsBinding(carolDoc, schema, (state) => {
+              const { end, start, text } = unitIn(state.doc);
+              const at = before === undefined ? end : start + text.indexOf(before);
+              return state.tr.insertText(letter, at).doc;
+            });
+          carolTypes("b");
+          relay(take(carolDoc), [server, aliceDoc, bobDoc]);
+          deleteAt(bob, 1);
+          const { end } = unitIn(bob.state.doc);
+          const strong = bob.state.schema.text("b", [bob.state.schema.marks.strong.create()]);
+          bob.dispatch(bob.state.tr.insert(end, strong));
+          const edits = take(bobDoc);
+          relay(edits, [server]);
+          carolTypes("c");
+          relay(take(carolDoc), [server, aliceDoc, bobDoc]);
+          expect(unitIn(bob.state.doc).text).toBe("xcb");
+          tabs(aliceDoc, schema);
+          const tabbed = take(aliceDoc);
+          carolTypes("b", "c");
+          const secondB = take(carolDoc);
+          relay([...secondB, ...tabbed], [server]);
+          relay([Y.mergeUpdates([...secondB, ...tabbed])], [bobDoc]);
+          if (delivery === "both in one frame") {
+            relay([Y.mergeUpdates([...edits, ...tabbed])], [carolDoc]);
+          } else relay([...edits, ...tabbed], [carolDoc]);
+        });
+        expect([delivery, read]).toEqual([delivery, onEveryPage("xbc")]);
+      }
+    });
   }
 );
