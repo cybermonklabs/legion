@@ -28,7 +28,6 @@ import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "../doc/document-references";
-import { referenceSeed } from "../doc/drawn-titles";
 import { createDoc, type EditorHandle } from "../doc/editor";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
@@ -38,6 +37,7 @@ import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import { drawnTree, WHOLE_TEXT } from "../refs/task-comments";
 import type { PaintMarkdown } from "../refs/useRenderedMarkdown";
+import { referenceSeed } from "./description-titles";
 import {
   answered,
   arrival,
@@ -71,14 +71,14 @@ function editorBoxes(body: ReactNode): ReactNode {
 function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
   return (element, parsed, { renderSpec, serializer }, taskComments, beforeAttach) => {
     const tree = drawnTree(parsed, taskComments);
-    let fragment: DocumentFragment;
+    let bodyFragment: DocumentFragment;
     if (titles === undefined) {
-      fragment = document.createDocumentFragment();
-      serializer.serializeFragment(tree.content, undefined, fragment);
-      beforeAttach?.(fragment);
+      bodyFragment = document.createDocumentFragment();
+      serializer.serializeFragment(tree.content, undefined, bodyFragment);
+      beforeAttach?.(bodyFragment);
     } else {
       const slots: [HTMLElement, EditorReferenceTarget][] = [];
-      fragment = serializeWithTitles(
+      bodyFragment = serializeWithTitles(
         tree,
         serializer,
         renderSpec,
@@ -90,12 +90,12 @@ function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
           return slot;
         }
       );
-      beforeAttach?.(fragment);
+      beforeAttach?.(bodyFragment);
       for (const [slot, target] of slots) {
         slot.replaceWith(drawReferenceTitle(document, target, titles.statusMark));
       }
     }
-    element.replaceChildren(fragment);
+    element.replaceChildren(bodyFragment);
     markFirstTextBlock(element, element.getAttribute("elementtiming"));
   };
 }

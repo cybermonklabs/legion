@@ -94,7 +94,7 @@ export function linkTitleMax(route: DispatchReferenceRoute | undefined): number 
  *  the actor of its delete by the page's own rule instead (`issue-page/row-references.ts`'s
  *  `rowReferenceNames`), from the facts the store hands on beside each name
  *  (`KnownReferences.cited`). A text whose titles a page's read answered names its posts' authors
- *  by it too (`doc/drawn-titles.ts`'s `referenceSeed`), so a title never changes when the
+ *  by it too (`priorities/description-titles.ts`'s `referenceSeed`), so a title never changes when the
  *  registry answers. */
 export const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
   author: (actor) => (actor === undefined ? "" : actorLabelText(actor)),

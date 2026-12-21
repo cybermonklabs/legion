@@ -10,10 +10,10 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { plainReferenceNames } from "../doc/drawn-titles";
 import { PlainText } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { plainReferenceNames } from "./description-titles";
 import type { WriteAnswer } from "./field-arrival";
 import { PriorityDescription } from "./PriorityDescription";
 import {

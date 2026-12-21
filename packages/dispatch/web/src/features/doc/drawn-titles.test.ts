@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { Actor, ReferenceTarget } from "../../api/types";
-import { plainReferenceNames, referenceSeed } from "./drawn-titles";
+import { plainReferenceNames, referenceSeed } from "../priorities/description-titles";
 
 const alice: Actor = { id: "alice", kind: "user" };
 
