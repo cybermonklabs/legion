@@ -12,6 +12,7 @@ go_test(
         "playwright_test.go",
         "ran_diff_test.go",
         "ran_test.go",
+        "verdict_build_failure_test.go",
         "verdict_status_test.go",
         "verdict_test.go",
     ],

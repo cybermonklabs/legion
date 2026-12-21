@@ -319,9 +319,10 @@ export function statusesByRoute(har: Har): Map<string, string> {
  *
  *  Four guards divide the work, and this is the third of them. The generated contract holds the
  *  client and the server to one shape at compile time (dispatch://INFRA-1406). The contract
- *  test holds every committed recording's **body** to that shape on every pull request
+ *  test holds every committed recording's **body** to that shape in every merge group
  *  (`e2e/__tests__/stub-recordings.test.ts`), which is where a renamed, removed or retyped
- *  field fails, on the commit that causes it. This watches the **status of each route**, which
+ *  field fails, before the commit that causes it merges. This watches the **status of each
+ *  route**, which
  *  no schema sees and which does not vary with the data: a row whose recording holds a 200
  *  where the server now answers 404 or 403 is stale, and a stubbed row would keep passing on
  *  the old answer until someone looked. And the rows that stayed on the real stack hold the

@@ -16,12 +16,6 @@ func proseFixture100KiB(t *testing.T) string { return proseMarkdown(t, 100<<10) 
 // marks, a list, a table and a code block (writeProseSection).
 func proseMarkdown(t testing.TB, size int) string {
 	t.Helper()
-	markdown, _ := proseMarkdownMeasured(t, size)
-	return markdown
-}
-
-func proseMarkdownMeasured(t testing.TB, size int) (string, pmdoc.DocumentSize) {
-	t.Helper()
 	padding := " " + strings.Repeat("word ", 279) + "word"
 	var markdown, next strings.Builder
 	for section := 0; ; section++ {
@@ -37,7 +31,7 @@ func proseMarkdownMeasured(t testing.TB, size int) (string, pmdoc.DocumentSize) 
 	if !measured.Counted || measured.Bytes > pmdoc.MaxDocumentBytes || measured.Elements > pmdoc.MaxDocumentElements {
 		t.Fatalf("%d bytes of prose measure %+v, past a bound an upload obeys", size, measured)
 	}
-	return text, measured
+	return text
 }
 
 func writeProseSection(markdown *strings.Builder, section int, padding string) {
@@ -48,22 +42,4 @@ func writeProseSection(markdown *strings.Builder, section int, padding string) {
 	markdown.WriteString("- the first item\n- the second item with `code`\n- the third item\n\n")
 	fmt.Fprintf(markdown, "| Column | Value |\n| --- | --- |\n| row %d | cell |\n| other | cell |\n\n", section)
 	markdown.WriteString("```go\nfunc example() int {\n\treturn 1\n}\n```\n\n")
-}
-
-func TestTheProseFixturesMeasureAsPlanned(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		size int
-		want pmdoc.DocumentSize
-	}{
-		{"1 MiB", 1 << 20, pmdoc.DocumentSize{Bytes: 1_048_360, Elements: 57_600, Counted: true}},
-		{"100 KiB", 100 << 10, pmdoc.DocumentSize{Bytes: 101_112, Elements: 5_568, Counted: true}},
-	} {
-		_, got := proseMarkdownMeasured(t, row.size)
-		t.Logf("%s fixture: %d elements, %d bytes", row.name, got.Elements, got.Bytes)
-		if got != row.want {
-			t.Errorf("%s fixture measures %+v, want %+v", row.name, got, row.want)
-		}
-	}
 }

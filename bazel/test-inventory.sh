@@ -59,8 +59,8 @@
 #   must still track, and each "# expect: <label>" line is a test the answer must name: the tests
 #   that read that file at the commit it was captured at. Every other line is a label the tool
 #   printed. The expectation is the capture's, not the head's: a test added later is in no answer
-#   captured before it, and the fixture is evidence of the tool's answer, which a change to these
-#   files captures again.
+#   captured before it, and the fixture is evidence of the tool's answer, which only a new capture
+#   changes: no line of it is edited by hand, not even for a rename (each fixture's header says so).
 # The pins, bazel-diff's answer for go.work's go line, REPO.bazel's ignored directories and the
 # tree aggregates are the graph-input audit's (.github/scripts/graph_inputs.py); the one command
 # .github/scripts/graph-checks.sh runs both, this one under its 360 s ceiling.
@@ -97,6 +97,7 @@ scripts/nats-census/* a Go module with no test, which no job runs
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
+tools/bazelci/cmd/ci-size/testdata/cases/* the case trees that TestCases of ci-size copies into a scratch repository and reads: their test-named files are the data its runner invocations select, which no runner runs as tests
 .github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
 .github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable

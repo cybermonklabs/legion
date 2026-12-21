@@ -504,7 +504,13 @@ type ItemIndexing struct {
 	removed       []string
 	pairs         []blockPair
 	firstIndexing bool
-	moved         []Target
+	// replyShown reports that a block the item's index held before this one changes what a reply
+	// naming it shows (ReplyBlocks): its text, its type or its excerpt changes, or it is removed or
+	// restored. A block this index makes for the first time is named by no reply yet, since a reply
+	// reads the block it names from the index (api's namedReplyBlock), so an index that only adds
+	// blocks, as an ask's answer does, raises no comment list (queueReplyListsRaise).
+	replyShown bool
+	moved      []Target
 	// current is the excerpt of each block the body holds, by block id: what a reply naming one
 	// of them reads of the index before it is written (Block).
 	current map[string]string
@@ -633,15 +639,20 @@ func planItemBlocks(
 			if previous.Position != position || previous.Type != block.Type {
 				indexing.changed = true
 			}
+			if excerpt, read := index.excerpts[row.id]; previous.Type != block.Type || read && excerpt != row.excerpt {
+				indexing.replyShown = true
+			}
 			continue
 		}
 		indexing.written = append(indexing.written, row)
 		indexing.changed = true
+		indexing.replyShown = indexing.replyShown || held
 	}
 	for _, block := range stored {
 		if _, untaken := byID[block.ID]; untaken && block.Position >= 0 {
 			indexing.removed = append(indexing.removed, block.ID)
 			indexing.changed = true
+			indexing.replyShown = true
 		}
 	}
 
@@ -805,16 +816,90 @@ func (i ItemIndexing) SettlingGrammar() ItemIndexing {
 }
 
 // Queue queues the index's writes on a write phase's batch: the item's state row taken first,
-// the blocks the body changed and removed, the block texts of a kind that records them, the
-// links its blocks hold, and last the statement that records the item indexed
-// (queueRecordIndexed).
+// the blocks the body changed and removed, the block texts of a kind that records them, the links
+// its blocks hold, and last the statement that records the item indexed (queueRecordIndexed). An
+// index that changed what a reply shows of a block of a comment or an ask (replyShown) also names
+// the item for the mark of the replies naming those blocks, which the batch sends after every
+// other statement (queueReplyListsRaise).
 func (i ItemIndexing) Queue(b *store.WriteBatch) {
 	i.queueStateLock(b)
 	if i.changed {
 		i.queueBlocks(b)
+		if i.replyShown {
+			queueReplyListsRaise(b, i.kind, i.itemID)
+		}
 	}
 	i.queueBlockRefs(b)
 	i.queueRecordIndexed(b)
+}
+
+// replyListsRaise is the key under which every index of a batch names its item for the batch's
+// one mark of the replies naming the items' blocks (store.WriteBatch.QueueLast).
+const replyListsRaise = "mark the replies naming the blocks a batch indexed"
+
+// raisedItem is a comment or an ask whose blocks an index of the batch changed.
+type raisedItem struct {
+	kind ItemKind
+	id   string
+}
+
+// queueReplyListsRaise names the comment or ask itemID for the mark of each reply that names one
+// of its blocks (comment_list_mark, migration 20261213074229), which raises the watermark of the
+// reply's comment list and marks the reply with it. A reply carries the text of the block it
+// answers, and whether it is removed, read from these rows (ReplyBlocks): a block of the comment
+// it answers, or a part of the ask it was asked under. The list's validator stands on that
+// watermark (api's readCommentListBasis), and the triggers that mark a comment watch comments,
+// comment_mentions and comment_deliveries, none of which an index of an item's blocks writes. The
+// block-index reconciliation (IndexOwedItemBlocks), a re-index under this build's grammar
+// (ReindexOwed, ReindexScopeSource) and the restoration of a decided ask's wording (docs'
+// restoreWordings) write an item's blocks with no event and no row of those tables, so without
+// this mark a reader of the list kept the old text, or was answered 304 for it, until the list's
+// next write (INFRA-4345 R22). The mark names the reply, as a write of the reply's own row would,
+// so a list kept at the old watermark is read again from the marked rows (api's
+// commentList.continuedBy refuses a raise that marks no comment). A message's blocks are named by
+// message replies alone, and no message list answers under this watermark, so a message marks
+// nothing.
+//
+// The mark holds each list's watermark row until the transaction commits, and a writer of a
+// comment marks under the same row at its own commit, while it may hold a row this batch takes
+// later: the state row of the next item the batch indexes, an item of another owner where no one
+// owner lock covers the batch, as at the boot's restoration, which holds the copy locks alone. So
+// the batch marks every reply once, in one statement sent after every other statement of the
+// batch (store.WriteBatch.QueueLast), in the order of the replies' lists.
+func queueReplyListsRaise(b *store.WriteBatch, kind ItemKind, itemID string) {
+	if kind != ItemComment && kind != ItemAsk {
+		return
+	}
+	b.QueueLast(replyListsRaise, raisedItem{kind: kind, id: itemID}, replyListsRaiseStatement)
+}
+
+// replyListsRaiseStatement is the one statement of the batch's mark over the items its indexes
+// named (queueReplyListsRaise): the replies are read by their indexed replies_to_block, so items
+// whose blocks no reply names mark nothing, and each reply is marked once, in the order of its
+// list and then of its id. The mark is volatile, so Postgres runs it after the sort
+// (make_sort_input_target), reply by reply in that order.
+func replyListsRaiseStatement(values []any) (string, string, []any) {
+	comments, asks := []string{}, []string{}
+	for _, value := range values {
+		if item := value.(raisedItem); item.kind == ItemAsk {
+			asks = append(asks, item.id)
+		} else {
+			comments = append(comments, item.id)
+		}
+	}
+	return fmt.Sprintf("mark the replies naming the blocks of %d comments and %d asks", len(comments), len(asks)), `
+		select comment_list_mark(replies.issue_key, replies.artifact_id, replies.id)
+		from (
+			select reply.issue_key, reply.artifact_id, reply.id
+			from comment_blocks b join comments reply on reply.replies_to_block = b.node_id
+			where b.comment_id = any($1::uuid[])
+			union
+			select reply.issue_key, reply.artifact_id, reply.id
+			from ask_blocks b join comments reply on reply.replies_to_block = b.node_id
+			where b.ask_id = any($2::uuid[])
+		) replies
+		order by replies.issue_key, replies.artifact_id, replies.id
+	`, []any{comments, asks}
 }
 
 // queueRecordIndexed queues the statement that records the item indexed from the text whose sum

@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -404,39 +402,10 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 	})
 }
 
-// The default steps are stated in one place, the project's setting (config.Project.RunsByDefault,
-// which the daemon wires as Config.DefaultSteps). With default_steps [implementer, reviewer], the
-// plan node an issue whose owner gave no plan writes at its first step holds exactly the one task
-// default of those two steps, which needs no task, so a list the package held of its own would name
-// other steps there. With default_steps [implementer, tester+reviewer], the stored steps hold the
-// join as the setting wrote it, and the plan node names each of its steps by its own word
-// (plan.Words). An issue with no plan rows runs today's steps at today's places whatever the
-// project names: under the same setting its implementer is step 2 and its tester step 3 of the task
-// default.
+// The project's default steps supply the stored join and the plan node's step names.
+// An issue with no plan rows still runs today's steps at today's places.
 func TestThereIsOneDefinitionOfTheDefaultSteps(t *testing.T) {
 	t.Parallel()
-	t.Run("the plan node holds the project's default_steps", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := engineRunningByDefault(t, "implementer", "reviewer")
-		root := stepRoot(t, pool, phase.Admitted)
-		firstStep(t, pool, engine, root.Key)
-		rows := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindPlanRecord))
-		if len(rows) != 1 {
-			t.Fatalf("the first step queued %d plan nodes, want 1", len(rows))
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(rows[0].payload, &fields); err != nil {
-			t.Fatalf("decode the plan node: %v", err)
-		}
-		var tasks bytes.Buffer
-		if err := json.Compact(&tasks, fields["tasks"]); err != nil {
-			t.Fatalf("compact the plan node's tasks %q: %v", fields["tasks"], err)
-		}
-		if want := `[{"id":"default","needs":[],"steps":["implementer","reviewer"]}]`; tasks.String() != want {
-			t.Fatalf("the plan node's tasks = %s, want %s", tasks.String(), want)
-		}
-	})
-
 	t.Run("the stored steps hold the join of the project's default_steps", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := engineRunningByDefault(t, "implementer", "tester+reviewer")

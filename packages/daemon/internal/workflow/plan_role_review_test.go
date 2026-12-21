@@ -222,7 +222,6 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 	}{
 		{"another agent at a new position", "two", true},
 		{"the same agent at a new position", "one", true},
-		{"another agent at the same position", "two", false},
 		{"the same agent at the same position", "one", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

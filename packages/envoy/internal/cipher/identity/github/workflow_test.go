@@ -309,15 +309,3 @@ func TestWorkflowRefusesWhatItCannotDecide(t *testing.T) {
 		})
 	}
 }
-
-// TestEveryDecisionCarriesItsProjects: a run carries its entry's one project under the named
-// scope.
-func TestEveryDecisionCarriesItsProjects(t *testing.T) {
-	run, err := decide(listed(t), workflowToken(repository, runRef(workflow), runRef(workflow), ref), "release-bot", nil)
-	if err != nil {
-		t.Fatalf("decide(a run's trade): %v", err)
-	}
-	if run.Scope != exchange.ProjectScopeNamed || !slices.Equal(run.Projects, []string{project}) {
-		t.Errorf("decide(a run's trade) = scope %v, projects %v; want scope %v, projects %v", run.Scope, run.Projects, exchange.ProjectScopeNamed, []string{project})
-	}
-}

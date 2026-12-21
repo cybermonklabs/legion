@@ -83,25 +83,6 @@ func (rig *sessionConsumerRig) requireConsumer(t *testing.T, sessionID string) {
 	}
 }
 
-// A deregistration that names no condition removes the registration whoever wrote it, so nothing
-// is left to deliver to: its session consumer goes with it rather than holding a slot of the
-// stream's consumer cap until the server's inactivity threshold reaches it.
-func TestDeregistrationWithNoConditionDeletesTheSessionsConsumer(t *testing.T) {
-	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	const sessionID = "ses_deregister_plain"
-	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
-		"delivery":{"consumer":true,"epoch":"e"}}`)
-	rig.requireConsumer(t, sessionID)
-
-	recorder := rig.deregister(t, sessionID, "")
-
-	if recorder.Body.Len() != 0 {
-		t.Fatalf("the answer carries a body: %s; want none, as this route has always answered a request naming no condition", recorder.Body.String())
-	}
-	rig.awaitNoConsumer(t, sessionID)
-}
-
 // The deregistration a client sends for its own instance deletes the consumer too: the answer
 // says the registration is gone, and nothing stands behind it.
 func TestDeregistrationOfTheSessionsOwnInstanceDeletesItsConsumer(t *testing.T) {

@@ -24,6 +24,7 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 		Capabilities:     append([]string{}, body.Capabilities...),
 		SelfSubscribed:   body.SelfSubscribed,
 		Host:             body.Host,
+		MachineLabel:     strings.TrimSpace(body.MachineLabel),
 		TmuxPlace:        body.TmuxPlace,
 		Plugin:           strings.TrimSpace(body.Plugin),
 		PluginVersion:    strings.TrimSpace(body.PluginVersion),

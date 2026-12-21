@@ -104,7 +104,7 @@ var stagingSetupSteps = [...]string{
 	"Run actions/setup-node",
 	"Run ./.github/actions/setup-bun",
 	"Set up Bazel",
-	"Set up Bazel and bazel-diff",
+
 	"Set up Bazel for the graph checks",
 	"Run actions/cache/restore",
 	"Make the module cache writable for the go-envoy-test restore",
@@ -113,7 +113,6 @@ var stagingSetupSteps = [...]string{
 	"Point the darwin vet at its build cache",
 	"Fetch HEAD's and main's history, without their files",
 	"Resolve the earlier Dispatch builds",
-	"Keep the restored rollback build apart from the previous release",
 	"Download this run's selection",
 	"Read what this leg's part needs",
 	"Read whether this leg runs a test that reads the build graph",

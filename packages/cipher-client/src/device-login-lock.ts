@@ -303,47 +303,65 @@ export async function withLoginLock<T>(
   const locked = `the lock beside ${named}`;
   const mine = `${process.pid} ${randomUUID()}\n`;
   const wait = options.sleep ?? ((ms: number, signal?: AbortSignal) => sleep(ms, signal, true));
-  while (true) {
-    if (options.signal?.aborted === true) {
-      throw new LockHeldError(locked, { cause: options.signal.reason });
-    }
-    if (await createOwn(lock, mine, named)) break;
-    if (await takeStale(lock, mine, named, options)) continue;
-    await wait(LOCK_RETRY_MS, options.signal);
-  }
-  // Each beat is the touch itself, so a caller of the timer's callback can await the touch.
-  const beat = setInterval(async () => {
-    const now = new Date();
-    // A touch that fails leaves the lock as it was; the holder is still the one working.
-    await utimes(lock, now, now).catch(() => {});
-  }, LOCK_HEARTBEAT_MS);
-  beat.unref();
-  let answer: T;
+  taking.set(path, (taking.get(path) ?? 0) + 1);
   try {
-    answer = await work(async () => (await look(lock, locked))?.value === mine);
-  } catch (error) {
+    while (true) {
+      if (options.signal?.aborted === true) {
+        throw new LockHeldError(locked, { cause: options.signal.reason });
+      }
+      if (await createOwn(lock, mine, named)) break;
+      if (await takeStale(lock, mine, named, options)) continue;
+      await wait(LOCK_RETRY_MS, options.signal);
+    }
+    // Each beat is the touch itself, so a caller of the timer's callback can await the touch.
+    const beat = setInterval(async () => {
+      const now = new Date();
+      // A touch that fails leaves the lock as it was; the holder is still the one working.
+      await utimes(lock, now, now).catch(() => {});
+    }, LOCK_HEARTBEAT_MS);
+    beat.unref();
+    let answer: T;
+    try {
+      answer = await work(async () => (await look(lock, locked))?.value === mine);
+    } catch (error) {
+      clearInterval(beat);
+      await removeOwn(lock, mine, locked).catch((released: unknown) =>
+        keepReleaseFailure(error, released)
+      );
+      throw error;
+    }
     clearInterval(beat);
-    await removeOwn(lock, mine, locked).catch((released: unknown) =>
-      keepReleaseFailure(error, released)
-    );
-    throw error;
+    await removeOwn(lock, mine, locked);
+    return answer;
+  } finally {
+    const left = (taking.get(path) ?? 1) - 1;
+    if (left === 0) taking.delete(path);
+    else taking.set(path, left);
   }
-  clearInterval(beat);
-  await removeOwn(lock, mine, locked);
-  return answer;
 }
+
+/**
+ * The logins whose lock this process holds or is taking, each with how many of its calls of
+ * {@link withLoginLock} do. `createOwn` creates the lock and writes this process's pid into it one
+ * step later, so a lock read between the two names no holder, and an exit decided on that read
+ * (`loginLockHeldBy`) would leave the lock empty, which every other process then waits out as
+ * stale.
+ */
+const taking = new Map<string, number>();
 
 /**
  * Whether process `pid` holds the lock of the device login at `path` (`<path>.lock`, whose first
  * word is its holder's pid, {@link withLoginLock}), read synchronously and opened as {@link look}
  * opens a lock: never waiting on a named pipe, never following a link, a regular file only, and
  * at most {@link DEVICE_LOGIN_MOST_BYTES} read. Synchronous for a caller that must act on the
- * answer before any other task of its process runs: claude-envoy's open-asks hook asks it and
- * exits in one step, so its own trade cannot take the lock, and start a refresh the exit would
- * cut, between the two. No lock, and one that cannot be read, is held by no process; no error
+ * answer before any other task of its process runs: claude-envoy's hooks and their detached reader
+ * ask it and exit in one step, so their own trade cannot take the lock, and start a refresh the
+ * exit would cut, between the two. This process counts as holding it from before it tries to take
+ * it ({@link taking}). No lock, and one that cannot be read, is held by no other process; no error
  * leaves it.
  */
 export function loginLockHeldBy(path: string, pid: number): boolean {
+  if (pid === process.pid && taking.has(path)) return true;
   let fd: number;
   try {
     fd = openSync(`${path}.lock`, LOCK_READ);

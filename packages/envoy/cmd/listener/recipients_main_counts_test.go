@@ -20,11 +20,9 @@ import (
 // update has the fixture test named by -run write what it computed rather than compare it.
 // TestRecipientCountsEqualMainsOverOneThousandPublishes writes testdata/recipient-counts-at-main.json
 // at the baseline commit testdata/README.md names, with the files it names copied in.
-// TestTheProjectWakeFixtureIsTheListenersEnvelope writes packages/contracts/fixtures/legion-wake-envelopes.json
-// at this tree, as legion-wake-envelopes.README.md beside it says.
 // TestTheTooLargeNoticeFixtureIsTheBuildersOwn writes packages/contracts/fixtures/relay-too-large-notice.json
 // at this tree, as its test's command says.
-var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json at its documented baseline, or packages/contracts/fixtures/{legion-wake-envelopes,relay-too-large-notice}.json at this tree")
+var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json at its documented baseline, or packages/contracts/fixtures/relay-too-large-notice.json at this tree")
 
 // recipientCountsAtMain holds the recipient counts the listener's main branch answered, at the
 // commit testdata/README.md names, for the publishes of recipientCountCases.

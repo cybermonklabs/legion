@@ -177,8 +177,8 @@ retro, the rule's `Settle` writes one effect, `broken` three. -/
 theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   intro h
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
-  obtain ⟨hK, hidle, -, -, -, -, -, -, -⟩ := hA
-  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hidle (Or.inl rfl)
+  have hK := hA.kept
+  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
   subst hA0
   have hfin : ∀ k, k < s0.tasks.length → ¬ SettlePasses.HeldAtRetro (s0.tasks.getD k default) := by decide +kernel
   obtain ⟨hDe, -⟩ := SettlePasses.later_effects hK rfl hB hC hD hfin

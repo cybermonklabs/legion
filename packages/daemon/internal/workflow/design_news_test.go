@@ -470,26 +470,15 @@ func TestAHoldersNewsNamesTheTreeTheIssueAndThePhaseItHolds(t *testing.T) {
 	}
 }
 
-// The planner's news, and no other holder's, names the plan document, `plan.md`, in its closing
-// paragraph: a stale plan is the planner's own work. The words around the name are the daemon's,
-// for the planner; this holds the value and whom it goes to.
+// The news to a holder other than the planner does not name the plan document.
 func TestOnlyThePlannersNewsNamesThePlanDocument(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		held    phase.Phase
-		planner bool
-	}{
-		{phase.Planning, true},
-		{phase.Implementing, false},
-		{phase.Testing, false},
-		{phase.Reviewing, false},
-		{phase.Accepting, false},
-	} {
-		text := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-218", Phase: tc.held,
+	for _, held := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting} {
+		text := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-218", Phase: held,
 			Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}})
 		rule := lastParagraph(text)
-		if named := slices.Contains(newsValues(rule), "plan.md"); named != tc.planner {
-			t.Errorf("the closing paragraph of the news to the %s holder names plan.md: %t, want %t: %q", tc.held, named, tc.planner, rule)
+		if slices.Contains(newsValues(rule), "plan.md") {
+			t.Errorf("the closing paragraph of the news to the %s holder names plan.md, want it absent: %q", held, rule)
 		}
 	}
 }

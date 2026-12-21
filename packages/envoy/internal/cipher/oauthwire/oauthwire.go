@@ -794,11 +794,13 @@ type Introspection struct {
 	// again, or until a refresh confirms them with Google: Google refused their Dispatch sign-in,
 	// or no refresh has confirmed them for 24 hours. The broker's introspection writes it, from
 	// its hold gate (internal/cipher/hold), for an active token naming a person, as `person` or,
-	// for a machine login's own token, as its operator. The Envoy listener reads it
+	// for a machine login's own token, as its operator, and for a machine's token traded under a
+	// person's session name with the key of that person's enrollment, which names no person, for
+	// that person. The Envoy listener reads it
 	// (ciphertoken.Caller.Held) after its own checks and refuses the token 401 MEMBERSHIP_HELD;
 	// Dispatch will refuse it the same way once it reads it, and does not yet.
 	// A held token is still active: a hold revokes nothing, and the token works again once the
-	// hold ends. It is false for a token naming no person.
+	// hold ends. It is false for every other token naming no person.
 	Held bool `json:"held,omitempty"`
 	// NotHeldUntil is when the broker's answer that the person this token names is not held stops
 	// being good, in seconds since the epoch, rounded down: the deadline an IAP deployment's

@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A Dispatch delivery or Legion state intake no longer loses the messages a stopped take-over left
+  it. A standby reads its durable's hold, then takes it. Between the two, another process could
+  take the hold, record its take-over's start, delete the durable, and stop before its create,
+  lapsing the hold with that start recorded. The standby's take then replaced the start with the
+  older token it had read, and its take-over created the durable after the stream's last message,
+  so every message from the recorded start to the stream's end was never delivered. The take now
+  replaces the hold's row only while it still records the token the standby read
+  (`duty.HoldOptions.CompareToken`). Otherwise it takes nothing, and the standby's next try, one
+  bind interval later, reads the start and creates the durable there. During the rolling release
+  that ships this, a standby still on the build before takes the hold as it did, so the loss stays
+  possible until every process runs this build.
+time: 2026-12-18T23:49:38Z
+custom:
+    Issue: pr10644

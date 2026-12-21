@@ -94,7 +94,7 @@ async function drawDetails(
     }, drawing);
 }
 
-test("Details still opens when its click returns @pr", async ({ page }) => {
+test("Details still opens when its click returns", async ({ page }) => {
   // A busy click handler recovers inside `fast`'s click bound.
   await drawDetails(page, { blockForMs: recoveringHoldMs });
 
@@ -102,7 +102,7 @@ test("Details still opens when its click returns @pr", async ({ page }) => {
 });
 
 // SLOW(>=2s): Its click holds the renderer past `fast`'s click bound and the probe after it.
-test("Details reports the renderer stopped answering when its click wedges the page @pr", async ({
+test("Details reports the renderer stopped answering when its click wedges the page", async ({
   page,
 }) => {
   await drawDetails(page, { blockForMs: wedgingHoldMs });
@@ -111,7 +111,7 @@ test("Details reports the renderer stopped answering when its click wedges the p
 });
 
 // SLOW(>=2s): The click runs past `fast`'s completion bound, then its unchanged state is read for its judgment bound.
-test("Details reports a responsive renderer when its click does not land @pr", async ({ page }) => {
+test("Details reports a responsive renderer when its click does not land", async ({ page }) => {
   await drawDetails(page, { opens: false });
   const button = page.getByRole("button", { exact: true, name: "Details" });
   const click = button.click.bind(button);
@@ -126,16 +126,14 @@ test("Details reports a responsive renderer when its click does not land @pr", a
 });
 
 // The completed click leaves Details shut, so its state is read for `fast`'s judgment bound.
-test("Details reports a completed click that leaves Details shut @pr", async ({ page }) => {
+test("Details reports a completed click that leaves Details shut", async ({ page }) => {
   await drawDetails(page, { opens: false });
 
   await expect(openIssueDetails(page, fast)).rejects.toThrow("the renderer answered the click");
 });
 
 // SLOW(>=2s): A control disabled for two of `fast`'s click bounds and a second outlasts both attempts if the trial wait is removed.
-test("Details keeps the normal actionability wait before bounding its click @pr", async ({
-  page,
-}) => {
+test("Details keeps the normal actionability wait before bounding its click", async ({ page }) => {
   await drawDetails(page);
   const button = page.getByRole("button", { exact: true, name: "Details" });
   await button.evaluate(
@@ -152,9 +150,7 @@ test("Details keeps the normal actionability wait before bounding its click @pr"
 });
 
 // SLOW(>=2s): The renderer stops after Playwright has completed the actual click, past `fast`'s state read and probe.
-test("Details probes a renderer that stops while verifying a completed click @pr", async ({
-  page,
-}) => {
+test("Details probes a renderer that stops while verifying a completed click", async ({ page }) => {
   await drawDetails(page, { opens: false });
   const button = page.getByRole("button", { exact: true, name: "Details" });
   const click = button.click.bind(button);
@@ -182,7 +178,7 @@ test("Details probes a renderer that stops while verifying a completed click @pr
 });
 
 // The dispatched click leaves Details shut, so its state is read for `fast`'s judgment bound.
-test("Details never retries a dispatched click with earlier visibility failures @pr", async ({
+test("Details never retries a dispatched click with earlier visibility failures", async ({
   page,
 }) => {
   await drawDetails(page, { opens: false });
@@ -212,7 +208,7 @@ for (const scenario of [
   { name: "still fails", failures: 2, dispatched: "0" },
 ] as const) {
   // When both attempts fail, each timeout must exhaust its state check before retrying.
-  test(`Details retries only once when a pre-dispatch visibility failure ${scenario.name} @pr`, async ({
+  test(`Details retries only once when a pre-dispatch visibility failure ${scenario.name}`, async ({
     page,
   }) => {
     await drawDetails(page);
@@ -244,7 +240,7 @@ for (const scenario of [
 }
 
 // SLOW(>=2s): The click promise stays pending for `fast`'s completion bound, then its state is read.
-test("Details bounds a click promise that ignores Playwright's deadline @pr", async ({ page }) => {
+test("Details bounds a click promise that ignores Playwright's deadline", async ({ page }) => {
   await drawDetails(page);
   const button = page.getByRole("button", { exact: true, name: "Details" });
   const click = button.click.bind(button);
@@ -260,7 +256,7 @@ test("Details bounds a click promise that ignores Playwright's deadline @pr", as
 });
 
 // SLOW(>=2s): The real click stays pending past `fast`'s completion bound before its JavaScript probe fails.
-test("Details reports a failed JavaScript probe without claiming the renderer answers @pr", async ({
+test("Details reports a failed JavaScript probe without claiming the renderer answers", async ({
   page,
 }) => {
   await drawDetails(page, { opens: false });
@@ -288,7 +284,7 @@ test("Details reports a failed JavaScript probe without claiming the renderer an
 });
 
 // SLOW(>=2s): A handler that recovers inside `fast`'s click bound must pass; a renderer held past that bound and the probe after it must fail.
-test("the generic click helper reports a renderer that stops answering @pr", async ({ page }) => {
+test("the generic click helper reports a renderer that stops answering", async ({ page }) => {
   await drawDetails(page, { blockForMs: recoveringHoldMs });
   const recovering = page.getByRole("button", { exact: true, name: "Details" });
   await clickWithRendererDiagnosis("Details", recovering, fast);
@@ -303,9 +299,7 @@ test("the generic click helper reports a renderer that stops answering @pr", asy
   );
 });
 
-test("Details opens when its state arrives seconds after a completed click @pr", async ({
-  page,
-}) => {
+test("Details opens when its state arrives seconds after a completed click", async ({ page }) => {
   await drawDetails(page, { opens: false });
   const button = page.getByRole("button", { exact: true, name: "Details" });
   // The panel opens three of `fast`'s state reads after a click that returned, inside its
@@ -325,7 +319,7 @@ test("Details opens when its state arrives seconds after a completed click @pr",
 });
 
 // SLOW(>=2s): The renderer stops answering before the click and stays stopped past `fast`'s probe window and probe.
-test("Details reports a renderer that stopped answering before its click, before the action timeout @pr", async ({
+test("Details reports a renderer that stopped answering before its click, before the action timeout", async ({
   page,
 }, testInfo) => {
   await drawDetails(page);
@@ -351,7 +345,7 @@ test("Details reports a renderer that stopped answering before its click, before
   expectSuiteBoundsUnderActionTimeout(testInfo);
 });
 
-test("the generic click helper retries once when a pre-dispatch delay ends its click @pr", async ({
+test("the generic click helper retries once when a pre-dispatch delay ends its click", async ({
   page,
 }) => {
   await drawDetails(page);
@@ -378,7 +372,7 @@ test("the generic click helper retries once when a pre-dispatch delay ends its c
 });
 
 // A second click could open what the first one's late input closes.
-test("the generic click helper never retries a dispatched click @pr", async ({ page }) => {
+test("the generic click helper never retries a dispatched click", async ({ page }) => {
   await drawDetails(page);
   const button = page.getByRole("button", { exact: true, name: "Details" });
   const click = button.click.bind(button);
@@ -405,7 +399,7 @@ test("the generic click helper never retries a dispatched click @pr", async ({ p
 });
 
 // SLOW(>=2s): The renderer stops answering before the opener reads Details' state and stays stopped past `fast`'s probe window and probe.
-test("Details reports a renderer that stopped answering before its state is read, before the action timeout @pr", async ({
+test("Details reports a renderer that stopped answering before its state is read, before the action timeout", async ({
   page,
 }, testInfo) => {
   await drawDetails(page);
@@ -434,7 +428,7 @@ test("Details reports a renderer that stopped answering before its state is read
 // its trial click, then disabled while the page answers, so the real click never finishes.
 for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as const) {
   // SLOW(>=2s): The real click runs to `fast`'s click bound twice before the helper names why it did not finish.
-  test(`${helper} names a click that never finishes after its trial, before the action timeout @pr`, async ({
+  test(`${helper} names a click that never finishes after its trial, before the action timeout`, async ({
     page,
   }, testInfo) => {
     await drawDetails(page);
@@ -459,7 +453,7 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
 
 for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as const) {
   // SLOW(>=2s): A real pre-dispatch timeout at `fast`'s click bound precedes a retry whose handler holds the renderer past its post-trial deadline.
-  test(`${helper} keeps its post-trial deadline when a held control's retry wedges the renderer @pr`, async ({
+  test(`${helper} keeps its post-trial deadline when a held control's retry wedges the renderer`, async ({
     page,
   }, testInfo) => {
     // The retry's click lands as the retry starts, about one click bound after the trial, so a
@@ -507,7 +501,7 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
 }
 
 // SLOW(>=2s): A held control's click times out twice around a busy renderer probe, and the helper fails inside `fast`'s post-trial deadline.
-test("a held control with slow answering probes keeps the generic helper's post-trial deadline @pr", async ({
+test("a held control with slow answering probes keeps the generic helper's post-trial deadline", async ({
   page,
 }, testInfo) => {
   await drawDetails(page);
@@ -561,7 +555,7 @@ test("a held control with slow answering probes keeps the generic helper's post-
 });
 
 // SLOW(>=2s): The retry enables its held control and clicks it under 1 s before `fast`'s post-trial deadline.
-test("clickExpandedControl passes a held control that its retry opens in the last second before the post-trial deadline @pr", async ({
+test("clickExpandedControl passes a held control that its retry opens in the last second before the post-trial deadline", async ({
   page,
 }) => {
   await drawDetails(page);

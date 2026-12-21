@@ -42,7 +42,7 @@ const longNameTest = stubbed(async () => {
   return { issue: issue.key, reply: reply.id, root: root.id, title };
 });
 
-test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only @pr", async ({
+test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only", async ({
   page,
   scene,
 }) => {
@@ -88,7 +88,7 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
 // The narrow-screen half of the registry walk in `agent-name.e2e.ts`: the claim chip and the
 // agent turns carry a session's whole name, and on a phone that name is the widest thing the
 // Conversation draws, so this is where one that cannot wrap would widen the page.
-test("a claimed issue's Conversation fits a phone screen with its agent turns @phone @phone-only @pr", async ({
+test("a claimed issue's Conversation fits a phone screen with its agent turns @phone @phone-only", async ({
   page,
   scene,
 }) => {
@@ -105,7 +105,7 @@ test("a claimed issue's Conversation fits a phone screen with its agent turns @p
   expect(widths.scroll).toBe(widths.client);
 });
 
-test("a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent @pr", async ({
+test("a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent", async ({
   page,
   scene,
 }) => {
@@ -150,7 +150,7 @@ test("a claimed List row and Board card open their issue by keyboard, and the cl
 // A board card is itself a drag handle, so the agent link inside it has to navigate under a
 // finger rather than lifting the card. The keyboard walk above cannot see that; only a real tap
 // can, so it is a phone row of its own.
-test("a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only @pr", async ({
+test("a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only", async ({
   page,
   scene,
 }) => {
@@ -168,7 +168,7 @@ test("a tap on a board card's agent link opens the agent rather than dragging th
 // reply, such a name must wrap or shorten inside the turn and never widen the page, as the claim
 // chip, the Inbox ask card and the margin already hold at both widths.
 longNameTest(
-  "a long agent name with no space never widens the Conversation tab @pr",
+  "a long agent name with no space never widens the Conversation tab",
   async ({ page, scene }) => {
     for (const { height, width } of [
       { height: 844, width: 390 },

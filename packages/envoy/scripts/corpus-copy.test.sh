@@ -188,7 +188,8 @@ control_must_fail() {
 # CORPUS_COPY_SCRIPT, so they run no controls of their own.
 if [ -z "${CORPUS_COPY_SCRIPT:-}" ]; then
   mkdir -p "$tmp/control/lib"
-  cp "$script" "$tmp/control/corpus-copy.sh"
+  cp "$script" "$tmp/control/corpus-copy.sh" &&
+    chmod u+w "$tmp/control/corpus-copy.sh" || exit 1
   cp "$here/lib/pg-url.sh" "$tmp/control/lib/"
   printf 'pg_container_compression_off() { return 0; }\n' >"$tmp/control/lib/pg-compression.sh"
   control_must_fail stopped-container 'FAIL: unflagged stopped container must be refused before download or start'

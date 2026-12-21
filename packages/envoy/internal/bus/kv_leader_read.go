@@ -44,8 +44,9 @@
 //     read at the pass's start, within kvchunk.WriteBound (1 minute) (kvchunk.CollectionReady,
 //     which says why that names every chunk a manifest stored before that read of the stream
 //     names, and kvwatch.Watcher.WaitCaughtUp the one window it waits out: a manifest the
-//     replaced watcher delivered and the current read swept; a pass whose copy stays behind is
-//     skipped with a WARN).
+//     replaced watcher delivered before the current read installed, which that read completes
+//     only once its own watcher has delivered; a pass whose copy stays behind is skipped with a
+//     WARN).
 //   - A known-session write's delete of the chunks of the record it replaces (session's
 //     KnownSessions.writeWithin, through kvchunk.Write), whose layout is this listener's copy of
 //     that record. The record's head is written only at the revision the write read (kv.Update
@@ -360,13 +361,14 @@ func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revisi
 	return entry, nil
 }
 
-// LeaderReads is a bucket handle that answers a read from the stream's leader itself, in place of
-// the stream: the fault seam for a test whose wrapper of a handle (NewKeyValue, KeyValue.Legacy)
-// plants a fault in every read of the bucket, the leader's included. NewestFromLeader, and so
-// GetFromLeader, ReadFromLeader and GetLatestFromLeader, asks a handle that implements it after its
-// own refusals and sends nothing to the stream. No nats.go handle implements it, so every
-// production read goes to the stream's leader, and a wrapper that does not implement it leaves the
-// leader's reads to the stream, as a copy that is behind leaves them.
+// LeaderReads is a bucket handle that answers a read of one key from the stream's leader itself, in
+// place of the stream: the fault seam for a test whose wrapper of a handle (NewKeyValue,
+// KeyValue.Legacy) plants a fault in every read of a key, the leader's included. NewestFromLeader,
+// and so GetFromLeader, ReadFromLeader and GetLatestFromLeader, asks a handle that implements it
+// after its own refusals and sends nothing to the stream. LastRevisionFromLeader, a read of a
+// pattern of keys, has a seam of its own (LastRevisionReads). No nats.go handle implements either,
+// so every production read goes to the stream's leader, and a wrapper that does not implement them
+// leaves the leader's reads to the stream, as a copy that is behind leaves them.
 type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
@@ -398,6 +400,40 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 		return nil, err
 	}
 	return kv.entryOf(key, message), nil
+}
+
+// LastRevisionReads is a legacy KV handle that answers LastRevisionFromLeader itself, as
+// LeaderReads answers NewestFromLeader: a test's stand-in for a read the leader does not answer.
+type LastRevisionReads interface {
+	LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error)
+}
+
+// LastRevisionFromLeader is the stream sequence of the newest message the bucket's stream holds on
+// a key keys matches (a pattern of keys, as kvwatch.WithKeys names one, wildcards allowed), read
+// from the stream's leader with a stream message get of last_by_subj, as NewestFromLeader reads one
+// key's; 0 where no key it matches holds a message. It makes no RefusesRead check: keys is a
+// pattern, which names no one key a refusal could be judged for. A read the grant refuses draws no
+// answer and fails at the read's bound; on a handle a bus client owns, whose record holds that
+// refusal, the error names it (refusedAfter). The bound, errors and ctx are leaderMessage's. A
+// legacy handle that implements LastRevisionReads answers it instead.
+//
+// kvwatch's settleFor reads it for the newest record a read's consumer must deliver before the read
+// completes, not the stream's LastSeq: that may be a key a watcher of some keys does not watch,
+// which its consumer never delivers.
+func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
+	if reads, ok := kv.legacy.(LastRevisionReads); ok {
+		return reads.LastRevisionFromLeader(ctx, keys)
+	}
+	message, err := kv.leaderMessage(ctx, keys, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+keys, opt)
+	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return message.Sequence, nil
 }
 
 // leaderMessage sends one stream message get of the bucket's stream, which its leader alone

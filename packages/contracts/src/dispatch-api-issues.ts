@@ -466,8 +466,9 @@ export const CHECK_CI_CASES_ENDED = [
 
 /** The cases of such a check whose job has not ended at the head, or whose end could not be read:
  *  its run has not concluded, no run of its name that can prove the check is on the head (a run
- *  of ci-ok's that started at or after 2026-12-19T02:00:00Z, from when a pull request's run
- *  tests nothing, counts as none), no head is held to read at,
+ *  of ci-ok's that started at or after 2026-12-19T02:00:00Z counts as none, since a check names
+ *  the job or the test target that proves it, and ci-ok, which judges every job of its run, names
+ *  neither), no head is held to read at,
  *  GitHub did not answer, a result of the job named no repository that could be resolved, or the
  *  read had not started when its batch's bound ended. Generated into Go as
  *  `contracts.CheckCICasesNotEnded`. */

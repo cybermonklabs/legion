@@ -38,7 +38,8 @@ Part | Content
 Use a `:::check` block only where it can show a real failure.
 Its fields are `serves`, `surface`, `run`, `when` and `negative_control`, the failure it shows.
 A `run` that names tests names specific tests or files.
-A whole suite names its CI job in `ci_check`, takes no `run`, and belongs to CI.
+A `ci_check` names only a job, other than `ci-ok`, that runs on the pull request; such a check takes no `run`, and belongs to CI.
+A whole suite or all of CI gets no check: the merge group or train tests every target that the change reaches before it lands.
 
 `serves` and `needs` name a block of this issue or an ancestor.
 Another agent can tell from these alone what to deliver and what failure each check shows.
