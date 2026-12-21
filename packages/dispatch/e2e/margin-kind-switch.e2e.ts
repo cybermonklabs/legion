@@ -100,8 +100,7 @@ async function undoUndoRedo(page: Page): Promise<void> {
   await page.keyboard.press("ControlOrMeta+Shift+z");
 }
 
-// @pr: The live document: a composer switched from Comment to Ask has to retype its mark and ask about the text that was selected.
-test("switching an anchored composer from Comment to Ask retypes its mark and asks about the selected text @pr", async ({
+test("switching an anchored composer from Comment to Ask retypes its mark and asks about the selected text", async ({
   browser,
 }) => {
   await withReaders(

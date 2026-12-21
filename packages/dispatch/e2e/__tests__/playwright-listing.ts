@@ -29,11 +29,11 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
  *  line this run prints on its own stderr.
  *
  *  `from` is the caller's `import.meta.url`, which is the file that cost line names. It is
- *  needed because four callers start the same default listing with the same config path and the
- *  same empty environment, and nothing else in the command tells those four apart.
+ *  needed because several callers start the same default listing with the same config path and
+ *  the same empty environment, and nothing else in the command tells them apart.
  *
  *  `extra` is where a caller names the projects or the grep whose selection it is reading -
- *  `e2e/__tests__/pull-request-lane.test.ts` lists the lane the shard job runs. It goes before
+ *  `e2e/__tests__/full-lane.test.ts` lists the projects the shard job runs. It goes before
  *  `--list` because Playwright reads the `--list` of `--grep --list` as that option's value.
  *
  *  `reporters` are loaded beside the JSON one, which stays first so stdout is still the listing:
@@ -71,8 +71,8 @@ export async function listing(
 }
 
 /** The `--project` arguments naming `projects` on such a command line, in the list's own order.
- *  The five readers of a listing that names its projects - this directory's `no-browser-rows`,
- *  `pull-request-lane`, `reading-walk` and `row-configurations` tests, and
+ *  The five readers of a listing that names its projects - this directory's `full-lane`,
+ *  `no-browser-rows`, `reading-walk` and `row-configurations` tests, and
  *  `e2e/tools/row-map.ts` - spell them through this rather than each its own way, and they spell
  *  them attached, which is the one spelling this suite writes: the option is variadic, so
  *  `--project <name>` reads whatever follows it as a second name

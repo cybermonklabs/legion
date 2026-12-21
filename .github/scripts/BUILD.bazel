@@ -78,7 +78,7 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's pull-request-lane test reads each shard lane's project selection.
+    # dispatch's full-lane and shard-split tests read the shard runner's project selection.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )

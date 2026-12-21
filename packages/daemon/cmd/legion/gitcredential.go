@@ -34,16 +34,14 @@ var gitCredentialStdin io.Reader = os.Stdin
 // shared clone sets): its first two segments are that repository, and the directory is the one
 // the bundle under LEGION_GH_OWNERS_DIR holds for it (ghroute.DirFor), or, for a fork of a
 // served repository, the one below; it is never a directory outside the bundle. A role's
-// bundle holds at most one directory per owner of a repository of its claim that the role's App
-// is installed on, and the lease in it names the claim's repositories of that owner, so the
+// bundle holds a directory per installed owner, whose token reaches its entire installation. The
 // owner's own directory answers for
 // every repository of that owner but one a configured rename moved to another owner: that one is
 // answered from the directory of the owner it moved to, which the bundle's pairs file names, and
 // the path's second segment is what tells the two apart.
 //
-// A path whose owner the bundle holds no directory for, an owner of no repository of the claim,
-// or one the role's App is not installed on, may still name a fork of a repository the bundle
-// serves: an outside author's fork that holds
+// A path whose owner the bundle holds no directory for may still name a fork of a repository
+// the bundle serves: an outside author's fork that holds
 // the head of a pull request to it. For such a path `get` reads the repository from GitHub once,
 // with GH_CONFIG_DIR's token and within forkReadBound and ctx (forkUpstreamDir). Where the bundle
 // holds a directory for the owner of the fork's parent, `get` answers what a request for the

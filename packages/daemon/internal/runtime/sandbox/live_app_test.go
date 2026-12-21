@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// implementTokens is the harness's ProvisionTokens: the implement App's installation token on
-// the owner of the repository it is minted for, narrowed to reading, from the token command the
-// caller hands the harness (resolveApp), so the harness holds no App key. repos are the run's
+// implementTokens is the harness's ProvisionTokens: the implement App's installation-wide
+// read-only token for the repository's owner, from the token command the caller hands the harness
+// (resolveApp), so the harness holds no App key. repos are the run's
 // repositories, the first the run's own. installed and left are the two records the bundles
 // write and the directory set reads — the owners each App's last bundle read installed, and
 // what those mints find GitHub refuses — as the daemon's three share one pair
@@ -37,19 +37,16 @@ func (t implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (str
 	// The reading lease and nothing else, as the daemon's own adapter mints it (internal/daemon's
 	// implementTokens): a refusal is returned as it came, since the App is this run's own and a
 	// refusal here is a misconfigured proof that must fail the run loudly.
-	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner(), []string{"legion"})
+	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
 	return lease.Token, err
 }
 
-// Credential is the credential the harness's bundles are over (appauth.BundlesOf): the daemon's
-// own bundle (appauth.GitHubCredential) over the owners the implement App is installed on, with
-// every lease minted as that App, the one the harness holds — at most one directory per owner, each
-// holding that owner's lease at the App's permissions cut to its grant (INFRA-2543). Every role is
-// rendered as the implementer's, so Stage 4a proves the files reach each role, follow the lease
-// and pick the directory a command names, not which App a role writes as.
+// Credential is the harness's role bundle (appauth.GitHubCredential), using the implement App
+// and the implementer lease role for every slot. It proves that the files reach each role, follow
+// the lease and pick the directory a command names; it does not prove which App a role uses.
 func (t implementTokens) Credential(ctx context.Context, issue string, _ claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	return appauth.GitHubCredential(implementApp{t.apps}, servesOneOf(t.repositories), ghrepo.Renames{},
-		t.installed, t.left, appauth.RoleApps{}, claimsOfListed(t.repositories),
+	return appauth.GitHubCredential(t.apps, servesOneOf(t.repositories), ghrepo.Renames{},
+		t.installed, t.left, appauth.RoleApps{},
 		slog.Default())(ctx, issue, claim.RoleImplementer, repo)
 }
 
@@ -59,7 +56,7 @@ func (t implementTokens) Credential(ctx context.Context, issue string, _ claim.R
 // the harness holds, where the daemon's own mints as the review App (implementApp).
 func (t implementTokens) ControllerCredential(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 	return appauth.ControllerCredential(implementApp{t.apps}, servesOneOf(t.repositories), ghrepo.Renames{},
-		t.installed, t.left, t.repositories,
+		t.installed, t.left,
 		slog.Default())(ctx, defaultOwner)
 }
 
@@ -67,12 +64,12 @@ func (t implementTokens) ControllerCredential(ctx context.Context, defaultOwner 
 // App role asks: the harness holds that App alone.
 type implementApp struct{ apps *appauth.Manager }
 
-func (a implementApp) Token(ctx context.Context, _ appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	return a.apps.Token(ctx, appauth.Implement, owner, []string{"legion"})
+func (a implementApp) Token(ctx context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
+	return a.apps.Token(ctx, appauth.Implement, owner)
 }
 
-func (a implementApp) ReadToken(ctx context.Context, _ appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	return a.apps.ReadToken(ctx, appauth.Implement, owner, []string{"legion"})
+func (a implementApp) ReadToken(ctx context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
+	return a.apps.ReadToken(ctx, appauth.Implement, owner)
 }
 
 func (a implementApp) InstalledOwners(ctx context.Context, _ appauth.AppRole) ([]string, error) {
@@ -84,7 +81,7 @@ func (a implementApp) InstalledOwners(ctx context.Context, _ appauth.AppRole) ([
 // wrote, which is what Credential renders, so the two answers move together as the daemon's own
 // do.
 func (t implementTokens) ProjectDirs(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-	return appauth.GitHubDirs(servesOneOf(t.repositories), ghrepo.Renames{}, t.installed, t.left, t.repositories, roles, repo)
+	return appauth.GitHubDirs(servesOneOf(t.repositories), ghrepo.Renames{}, t.installed, t.left, roles, repo)
 }
 
 // repositories is the run's repositories, which the harness serves (servesOneOf) as the daemon
@@ -111,7 +108,7 @@ func (r *liveRig) resolveApp() (err error) {
 	branches := make([]string, 2)
 	var identity runtime.GitIdentity
 	for i, repo := range []ghrepo.Repository{r.env.repo, r.env.repoSecondOwner} {
-		lease, err := apps.Token(r.ctx, appauth.Implement, repo.Owner(), []string{"legion"})
+		lease, err := apps.Token(r.ctx, appauth.Implement, repo.Owner())
 		if err != nil {
 			return fmt.Errorf("minting the implement App's installation token for %s: %w", repo.Owner(), err)
 		}

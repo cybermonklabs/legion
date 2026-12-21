@@ -8,8 +8,7 @@
 // Dispatch in three places, each with its own projected ServiceAccount token: its model judge,
 // whether an issue is open (BROKER_JUDGE_DISPATCH_URL); its project access, whether a person may
 // see the projects a token names (BROKER_PROJECT_ACCESS_URL); and which repositories a project's
-// issues resolve to, which it relays to an edge listener and holds a project-form GitHub profile
-// to (BROKER_PROJECT_REPOSITORIES_URL).
+// issues resolve to, which it relays to an edge listener (BROKER_PROJECT_REPOSITORIES_URL).
 package main
 
 import (
@@ -422,10 +421,8 @@ func main() {
 	// names the broker's build in its User-Agent (buildRelease). The reader of which repositories a
 	// project's issues resolve to is built from BROKER_PROJECT_REPOSITORIES_URL and its token file
 	// alone (projectRepositoriesClient), since Dispatch admits that route to the broker's own machine
-	// identity alone: GET /v1/project-repositories relays its answer to an edge listener, and the
-	// request machine holds each project-form GitHub profile to it; a broker with none answers every
-	// edge listener 503 REPOSITORIES_UNKNOWN and refuses every project-form request 503
-	// PROJECT_ACCESS_UNAVAILABLE. projectAccess is projectClient, for the hold
+	// identity alone: GET /v1/project-repositories relays its answer to an edge listener; a broker
+	// with none answers that route 503 REPOSITORIES_UNKNOWN. projectAccess is projectClient, for the hold
 	// gate below, which reads its person answers (hold.Config.Access) from the cache the token
 	// exchange fills. The client keeps each person answer it fetches in one write: its member kind
 	// in person_member_kind, so that while Dispatch cannot be asked a person last answered a full
@@ -593,7 +590,7 @@ func main() {
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, kms, dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
-	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
+	reqMachine.Issuers = identities.Issuers
 	reqMachine.Persons = enr
 	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
 	reqMachine.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)

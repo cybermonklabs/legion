@@ -62,7 +62,7 @@ func (s *server) heldRootRead(w http.ResponseWriter, r *http.Request, recorded r
 		return unread(err)
 	}
 	repository := s.serving(recordedRepo)
-	lease, err := s.tokens.ReadToken(ctx, appauth.Implement, repository.Owner(), []string{repository.Name()})
+	lease, err := s.tokens.ReadToken(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
 		return unread(fmt.Errorf("mint the implement App's read token for %s: %w", repository, err))
 	}

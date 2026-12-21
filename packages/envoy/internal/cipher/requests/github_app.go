@@ -212,89 +212,43 @@ func (m *Machine) checkGitHubAppField(set *policy.Set, name string, requester po
 	return candidates, nil
 }
 
-// gitHubAppProfile is the name a request for the stored secret name carrying narrowing is served
-// as: of the profiles the one gate answers (checkGitHubAppField), in the profiles file's order
-// with name's own entry first, the one of the highest score the policy grants requester at once
-// and whose scope holds narrowing's target (gitHubScope). Where none is, and where the gate
-// refuses, the request is refused (ErrGitHubAppFieldRefused): there is no wider path. A name served
-// as a profile of another source is refused too: a released client names the stored secret.
-//
-// A profile in the project form holds the target only where Dispatch lists each of its
-// repositories for the requesting credential's projects, and Dispatch is read for that only once
-// such a profile is the best left: a profile of another form never needs its answer, so a broker
-// that reads no project's repositories serves every other profile as before, a project-form
-// profile the requester is not granted beside it. The answer read is answered beside the choice,
-// for Create's later checks of the same target. A project-form profile Dispatch does not list the
-// target for is passed over for the next; one Dispatch could not be asked about refuses the
-// request ErrProjectAccessUnavailable, so the choice never moves to another profile on an outage.
-func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, *projectRepositories, error) {
+// gitHubAppProfile selects the highest-permission profile granted for the requested target.
+func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
 	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
-		return "", nil, gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
+		return "", gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
 	}
 	requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	candidates, err := m.checkGitHubAppField(set, name, requester)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	type choice struct {
-		name         string
-		writes, all  int
-		readsProject bool
-	}
-	var choices []choice
+	best, bestWrites, bestAll := "", -1, -1
 	for _, candidate := range candidates {
 		if e, err := m.evaluate(set, []string{candidate}, requester, reason); err != nil || e.state != "granted" {
 			continue
 		}
 		served := narrowedServed(set.Secrets[candidate], narrowing)
-		// With no answer of Dispatch's, gitHubScope builds a project-form profile's scope and
-		// refuses it ErrProjectAccessUnavailable only once every other rule holds, so that refusal
-		// is the one this candidate may still pass once Dispatch is read.
-		_, err := gitHubScope(candidate, served, narrowing.target(), nil)
-		readsProject := projectForm(served) && errors.Is(err, ErrProjectAccessUnavailable)
-		if err != nil && !readsProject {
+		if _, err := gitHubScope(candidate, served, narrowing.target()); err != nil {
 			continue
 		}
-		// The score is the count of the scope's permissions above read, then the sum of every
-		// permission's level (githubname.LevelRank); the scope's permissions are the profile's
-		// as narrowedServed cuts them.
-		c := choice{name: candidate, readsProject: readsProject}
+		writes, all := 0, 0
 		for _, level := range served.Profile.GitHub.Permissions {
 			if githubname.LevelRank(level) > githubname.LevelRank("read") {
-				c.writes++
+				writes++
 			}
-			c.all += githubname.LevelRank(level)
+			all += githubname.LevelRank(level)
 		}
-		choices = append(choices, c)
-	}
-	// Highest score first. The sort is stable and the stored secret's own name is read first, so
-	// it wins a tie before every profile of it and each profile before the ones after it in the
-	// file.
-	slices.SortStableFunc(choices, func(a, b choice) int {
-		return cmp.Or(cmp.Compare(b.writes, a.writes), cmp.Compare(b.all, a.all))
-	})
-	var repositories *projectRepositories
-	for _, c := range choices {
-		if !c.readsProject {
-			return c.name, nil, nil
-		}
-		if repositories == nil {
-			if repositories, err = m.readProjectRepositories(ctx, enr, set, []string{c.name}); err != nil {
-				return "", nil, err
-			}
-		}
-		_, err := gitHubScope(c.name, narrowedServed(set.Secrets[c.name], narrowing), narrowing.target(), repositories)
-		if err == nil {
-			return c.name, repositories, nil
-		}
-		if !errors.Is(err, ErrTargetRefused) {
-			return "", nil, err
+		if writes > bestWrites || writes == bestWrites && all > bestAll {
+			best, bestWrites, bestAll = candidate, writes, all
 		}
 	}
-	return "", nil, gitHubAppFieldRefused("no profile of " + name + " is granted to this requester at once for the account and repositories the field names")
+	if best == "" {
+		return "", gitHubAppFieldRefused("no profile of " + name + " is granted to this requester at once for the account and repositories the field names")
+	}
+	return best, nil
 }
 
 // narrowedServed is served as a release narrowed to narrowing hands it over: its GitHub profile

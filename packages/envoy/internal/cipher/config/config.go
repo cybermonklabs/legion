@@ -605,15 +605,9 @@ type Config struct {
 	// BROKER_PROJECT_REPOSITORIES_URL: the base URL of the Dispatch the broker asks which
 	// repositories a project's issues resolve to (GET /api/v2/access/projects/{key}/repositories,
 	// internal/cipher/projectrepos), an absolute http(s) URL, read without the slashes it ends in.
-	// It is a setting of its own, apart from BROKER_PROJECT_ACCESS_URL, because Dispatch admits that
-	// route to the broker's own machine identity alone. Two readers ask it: an edge listener's GET
-	// /v1/project-repositories, which relays its answer, and the request machine, which holds each
-	// request and release of a GitHub profile whose repositories are the project form
-	// (policy.RepositoriesProject) to the repositories it answers for the projects the requesting
-	// credential names. Set with BROKER_PROJECT_REPOSITORIES_TOKEN_FILE or not at all: with
-	// neither, every edge listener's read of a project's repositories is 503 REPOSITORIES_UNKNOWN,
-	// and every request and release of a project-form profile is refused 503
-	// PROJECT_ACCESS_UNAVAILABLE, since nothing can say which repositories it may name.
+	// It is separate from BROKER_PROJECT_ACCESS_URL. An edge listener's GET
+	// /v1/project-repositories relays its answer. Set it with BROKER_PROJECT_REPOSITORIES_TOKEN_FILE
+	// or not at all; without both, the edge listener receives 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositoriesURL string
 	// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE: the file holding the broker's own projected
 	// ServiceAccount token for Dispatch's audience, which the broker presents on every read at
