@@ -18,7 +18,7 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { type QueryClient, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
@@ -33,6 +33,7 @@ import type {
   MyReplyThreadRow,
   OpenAskOwner,
 } from "../../api/types";
+import { afterComponents } from "../../components/after-components";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -131,7 +132,7 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
   );
 }
 
-function ThreadTurnView({
+const ThreadTurnView = memo(function ThreadTurnView({
   first,
   threadOn,
   turn,
@@ -179,6 +180,41 @@ function ThreadTurnView({
       {turn.note}
     </div>
   );
+});
+
+/** A long fold need not mount every Markdown body in the click's task. The button changes
+ *  immediately, and each frame lets the reader see and use the thread while the fold fills. */
+const EARLIER_REPLIES_PER_FRAME = 16;
+
+function ThreadEarlierReplies({
+  folded,
+  turnView,
+}: {
+  folded: readonly ThreadTurn[];
+  turnView: (turn: ThreadTurn) => ReactNode;
+}): ReactNode {
+  const [drawn, setDrawn] = useState<number | null>(null);
+  const total = folded.length;
+  useEffect(() => {
+    if (drawn === null || drawn >= total) return;
+    return afterComponents(() => {
+      setDrawn((current) =>
+        current === drawn ? Math.min(drawn + EARLIER_REPLIES_PER_FRAME, total) : current
+      );
+    });
+  }, [drawn, total]);
+  return (
+    <EarlierReplies
+      count={total}
+      onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
+      open={drawn !== null}
+      replies={(id) => (
+        <div aria-busy={(drawn ?? 0) < total} className="space-y-2" id={id}>
+          {folded.slice(0, drawn ?? 0).map(turnView)}
+        </div>
+      )}
+    />
+  );
 }
 
 /**
@@ -214,7 +250,6 @@ function ThreadTurns({
   unread: ReadonlySet<string>;
 }): ReactNode {
   const [order] = useThreadOrder();
-  const [showEarlier, setShowEarlier] = useState(false);
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
@@ -256,18 +291,7 @@ function ThreadTurns({
   );
   // The fold and what it holds are one block, drawn furthest from the newest message: under the
   // root in Oldest first, at the foot of the thread in Newest first (`thread-layout.ts`).
-  const fold = (
-    <EarlierReplies
-      count={folded.length}
-      onToggle={() => setShowEarlier(!showEarlier)}
-      open={showEarlier}
-      replies={(id) => (
-        <div className="space-y-2" id={id}>
-          {folded.map(turnView)}
-        </div>
-      )}
-    />
-  );
+  const fold = <ThreadEarlierReplies folded={folded} turnView={turnView} />;
   return (
     <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
       {root === undefined ? null : turnView(root)}

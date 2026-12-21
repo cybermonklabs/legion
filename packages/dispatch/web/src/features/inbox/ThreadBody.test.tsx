@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { holdFrames } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
@@ -991,6 +992,42 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
     expect(composer.value).toBe("> Both hold: the mirror keeps **one lease per shard**.\n\n")
   );
   expect(document.activeElement).toBe(composer);
+});
+
+test("opening earlier Inbox replies updates the button before drawing the replies", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("listComments", [
+    comment("comment-1", "The question."),
+    comment("comment-2", "Earlier answer.", {
+      created_at: "2026-10-12T00:15:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-middle", "Middle answer.", {
+      created_at: "2026-10-12T00:45:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-3", "Newest answer.", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  renderCard(commentRow());
+  const disclosure = await screen.findByRole("button", { name: "Show 1 earlier reply" });
+  const releaseFrame = holdFrames();
+  try {
+    act(() => {
+      disclosure.focus();
+      disclosure.click();
+    });
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(disclosure).toHaveFocus();
+    expect(screen.queryByText("Earlier answer.")).toBeNull();
+    expect(screen.getByText("Newest answer.")).toBeTruthy();
+  } finally {
+    await releaseFrame();
+  }
+  expect(await screen.findByText("Earlier answer.")).toBeTruthy();
+  expect(disclosure).toHaveFocus();
 });
 
 // The reading pane's thread opens at its first unread reply under Oldest first. An order picked
