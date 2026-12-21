@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # merge-group-entries.sh <number>|--staging: the pull requests a merge group or staging run lands,
 # one line each, oldest first, as `<sha> <number>`: a squash commit of the range and the pull
-# request whose number its subject ends with. It is the one reader of that range:
-# .github/scripts/find-pr-payload.sh resolves their payloads for the title check in
-# `.github/workflows/ci.yaml#pr-title`, and the merge bot's runtime test
-# (packages/envoy/cmd/dispatch/merge_bot_runtime_test.go) reads a staging run's range with
-# --staging.
+# request whose number its subject ends with. The title check (pr-title-check.sh) reads the live
+# title for each number. The merge bot's runtime test
+# (packages/envoy/cmd/dispatch/merge_bot_runtime_test.go) reads a staging run's range with --staging.
 #
 # The range runs from the comparison base to the head. The queue builds each group on the head of
 # the group ahead, so a merge group's range includes every entry ahead that has not merged yet.
@@ -48,8 +46,7 @@
 #
 # Run inside the repository whose HEAD is the group or staging head:
 #   .github/scripts/merge-group-entries.sh <number>|--staging
-# Its tests are in find-pr-payload.test.sh, beside those of that caller, whose fixture origin and
-# checkout they share.
+# Its tests are in merge-group-entries.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

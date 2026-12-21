@@ -35,4 +35,4 @@ jobs:
       - name: Check the pull request's title
         env:
           GH_TOKEN: ${{ github.token }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'

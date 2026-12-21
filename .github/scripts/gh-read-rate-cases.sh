@@ -340,10 +340,8 @@ check "one warning and one report line" \
 rate_case "a refused title read reports its rate headers once and preserves failure"
 printf '%s\n' '{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","pullRequest"],"message":"Could not resolve to a PullRequest with the number of 7."}]}' \
   > "$work/state/body"
-printf '%s\n' '{"pull_request":{"number":7}}' \
-  > "$work/event.json"
-drive_rate GITHUB_ACTIONS=true RESET="$reset" GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=o/r \
-  CHECK="$script_dir/check-pr-text.sh" -- 'answer-rate 900 5000 graphql "$RESET"; "$CHECK"'
+drive_rate GITHUB_ACTIONS=true RESET="$reset" GITHUB_REPOSITORY=o/r CHECK="$script_dir/check-pr-text.sh" \
+  -- 'answer-rate 900 5000 graphql "$RESET"; "$CHECK" 7'
 check "exits 1 with nothing on stdout, after one request" "$(is "$status|$out|$(requests)" '1||1')"
 check "one warning" "$(is "$(rate_warnings)" "$(warning actions-token graphql 900 5000 1000 "$reset" "$(served_at 1)")")"
 check "one report line" "$(is "$(reports)" "$(expected_reports actions-token 20)")"
@@ -351,12 +349,12 @@ check "the error names the pull request without printing the API response" \
   "$(contains "$err" "^::error::GitHub's GraphQL API could not read the title of #7\$")"
 
 echo "case: a title read is retried after GitHub's GraphQL budget resets"
-title_env=(GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=o/r CHECK="$script_dir/check-pr-text.sh")
+title_env=(GITHUB_REPOSITORY=o/r CHECK="$script_dir/check-pr-text.sh")
 github 60
 touch "$work/state/graphql-200"
 printf '%s\n' '{"data":{"repository":{"pullRequest":{"title":"fix: keep the inbox order zebracorn-fixture"}}}}' \
   > "$work/state/body"
-drive_on_clock JOB_TIMEOUT_MINUTES=5 "${title_env[@]}" -- '"$CHECK"'
+drive_on_clock JOB_TIMEOUT_MINUTES=5 "${title_env[@]}" -- '"$CHECK" 7'
 check "the title check passes after the retry" "$(is "$status|$out" '0|')"
 check "it makes two GraphQL calls, the second no sooner than the reset" \
   "$(is "$(calls /graphql)|$(at_least "$(nth_at /graphql 2)" "$(spent_until)")" '2|true')"
@@ -365,7 +363,7 @@ check "it prints no title" "$(is "$(contains "$err" 'zebracorn-fixture')" false)
 echo "case: a title read whose budget resets past the step limit is refused"
 github 600
 touch "$work/state/graphql-200"
-drive_recording_sleep JOB_TIMEOUT_MINUTES=10 STEP_TIMEOUT_MINUTES=1 "${title_env[@]}" -- '"$CHECK"'
+drive_recording_sleep JOB_TIMEOUT_MINUTES=10 STEP_TIMEOUT_MINUTES=1 "${title_env[@]}" -- '"$CHECK" 7'
 check "it fails after one GraphQL call without sleeping" \
   "$(is "$status|$out|$(calls /graphql)|$(slept)" '1||1|')"
 check "the error names the step limit and the pull request" \
@@ -400,17 +398,17 @@ drive_rate GITHUB_ACTIONS=true RESET="$reset" -- '
   printf "%s|" "$first"'
 check "exits 0 with the captured answer alone on stdout" "$(is "$status|$out" '0|{"title":"t"}|')"
 check "one report line, the lowest of the three" "$(is "$(reports)" "$(expected_reports actions-token 20)")"
-cat > "$work/payload-caller.sh" <<'SH'
+cat > "$work/read-caller.sh" <<'SH'
 set -euo pipefail
 source "$GH_READ"
 answer-rate 4500 15000 core "$RESET"
 gh_read gh api repos/o/r/pulls/1 > /dev/null
-echo "$RUNNER_TEMP/pull-request-event-1.json"
+echo "read complete"
 SH
 : > "$work/state/served"
-drive_rate GITHUB_ACTIONS=true RESET="$reset" -- 'payloads=$(bash "$PWD/payload-caller.sh"); printf "%s" "$payloads"'
-check "a script whose stdout its caller takes, as pr-title-check.sh takes find-pr-payload.sh's, keeps it" \
-  "$(is "$status|$out" "0|$work/runner-temp/pull-request-event-1.json")"
+drive_rate GITHUB_ACTIONS=true RESET="$reset" -- 'result=$(bash "$PWD/read-caller.sh"); printf "%s" "$result"'
+check "capturing a script's stdout keeps only the script's own output" \
+  "$(is "$status|$out" "0|read complete")"
 check "and its report reaches the log" "$(is "$(reports)" "$(expected_reports actions-token 20)")"
 : > "$work/state/served"
 drive_rate GITHUB_ACTIONS=true RESET="$reset" -- \
@@ -477,6 +475,6 @@ check "the file that holds gh's words for the caller holds none of them" \
   "$(is "$status|$(contains "$out" '^gh-read\.sh:')" '0|false')"
 check "the warning and the report still reach the log" \
   "$(is "$(lines "$(rate_warnings)")|$(lines "$(reports)")" '1|1')"
-rm -f "$work/words" "$work/summary.md" "$work/event.json" \
-  "$work"/{later-trap,earlier-trap,reset-trap,trap-forms,trap-zero,subshell-traps,double-source,payload-caller}.sh
+rm -f "$work/words" "$work/summary.md" \
+  "$work"/{later-trap,earlier-trap,reset-trap,trap-forms,trap-zero,subshell-traps,double-source,read-caller}.sh
 rm -rf "$work/runner-temp"

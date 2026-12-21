@@ -101,6 +101,100 @@ check_destinations() {
   [[ $refusal != *fixture-user* && $refusal != *fixture-password* ]] || fail 'the refusal printed URL user information'
 }
 
+check_malformed_rules() {
+  local rules=$scratch/malformed.toml
+  printf '%s\n' '[[rules' > "$rules"
+  git commit -qm 'Clean write with malformed rules' --allow-empty
+  PRIVATE_NAMES_GITLEAKS_CONFIG="$rules" \
+    refused origin refs/heads/malformed-rules 'unable to load gitleaks config, err: While parsing config: toml:'
+}
+
+check_many_known_refs() {
+  local many=$scratch/many/github.com/cybermonklabs/legion.git
+  local url=file://$many ref=refs/heads/many-known-refs known i count
+  git init -q --bare "$many"
+  known=$(git rev-parse HEAD)
+  git --git-dir="$many" fetch -q --no-tags "$PWD" HEAD
+  # The hook's batch returns one entry per ref even when all tags point to the same commit.
+  {
+    printf '# pack-refs with: sorted\n'
+    for ((i = 1; i <= 25000; i++)); do
+      printf '%s refs/tags/fixture-%05d\n' "$known" "$i"
+    done
+  } > "$many/packed-refs"
+  count=$(git ls-remote --refs --tags "$url" | wc -l) || fail 'could not read the guarded tag advertisement'
+  [[ $count -eq 25000 ]] || fail "expected 25000 advertised tags, found $count"
+
+  git commit -qm 'Clean write with many known refs' --allow-empty
+  git push "$url" "HEAD:$ref" > "$push_log" 2>&1 || fail "push to $ref failed"
+  landed "$many" "$ref" "$(git rev-parse HEAD)"
+}
+
+check_unavailable_promisor() (
+  local seed=$scratch/merge-source clone=$scratch/partial
+  local ref=refs/heads/partial-merge left right merge blob patch
+  local fetch_error='^[^ ]+ ERR \[git\] .*could not fetch .* from promisor remote'
+  git init -q --bare "$public"
+  git init -q -b main "$seed"
+  cd -- "$seed"
+  git config user.name 'Hook Fixture'
+  git config user.email fixture@example.invalid
+  git config core.hooksPath "$scratch/hooks"
+  git config uploadpack.allowFilter true
+  printf '%s\n' base > shared.txt
+  git add shared.txt
+  git commit -qm 'Merge base'
+  git switch -qc side
+  printf '%s\n' right > shared.txt
+  git commit -qam 'Right parent'
+  right=$(git rev-parse HEAD)
+  git switch -q main
+  printf '%s\n' left > shared.txt
+  git commit -qam 'Left parent'
+  left=$(git rev-parse HEAD)
+
+  # Only the merge itself is new to the destination, so a failed patch read cannot come from a parent commit.
+  git push "$public" main:refs/heads/left side:refs/heads/right > "$push_log" 2>&1 || fail 'could not seed both parent refs'
+  landed "$public" refs/heads/left "$left"
+  landed "$public" refs/heads/right "$right"
+  if git merge --no-commit side > "$push_log" 2>&1; then
+    fail 'the fixture parents merged without a conflict'
+  fi
+  [[ $(git diff --name-only --diff-filter=U) == shared.txt ]] || fail 'the fixture must conflict on shared.txt'
+  printf '%s\n' 'resolved fixture' > shared.txt
+  git add shared.txt
+  git commit -qm 'Resolve the merge'
+  merge=$(git rev-parse HEAD)
+  patch=$(git show --format= --remerge-diff "$merge" -- shared.txt) || fail 'could not read the complete remerge diff'
+  grep -Fxq '+resolved fixture' <<< "$patch" || fail 'the remerge diff did not read the fixture resolution'
+  blob=$(git rev-parse "$left:shared.txt")
+  git cat-file -e "$blob" || fail 'the merge source lacks its left parent blob'
+
+  git clone -q --filter=blob:none --no-checkout "file://$seed" "$clone" > "$push_log" 2>&1 || fail 'blobless clone failed'
+  cd -- "$clone"
+  git config core.hooksPath "$scratch/hooks"
+  git remote set-url origin "file://$scratch/absent-promisor.git"
+  [[ $(GIT_NO_LAZY_FETCH=1 git rev-list --parents -1 HEAD) == "$merge $left $right" ]] ||
+    fail 'the blobless clone does not have the expected merge'
+  [[ $(GIT_NO_LAZY_FETCH=1 git rev-list HEAD --not "$left" "$right") == "$merge" ]] ||
+    fail 'the merge is not the only commit new to the guarded destination'
+  if GIT_NO_LAZY_FETCH=1 git cat-file -e "$blob" > "$push_log" 2>&1; then
+    fail 'the blobless clone already has the left parent blob'
+  fi
+
+  # The scanner can log the Git read failure without a nonzero exit status.
+  LC_ALL=C GIT_NO_LAZY_FETCH=0 gitleaks git --no-banner --no-color --redact --verbose --log-level=warn \
+    --config="$PRIVATE_NAMES_GITLEAKS_CONFIG" --ignore-gitleaks-allow \
+    --log-opts="--no-ext-diff --no-textconv --no-color --text --remerge-diff --no-walk $merge" . \
+    < /dev/null > "$push_log" 2>&1 || fail 'Gitleaks did not return zero after the failed Git read'
+  grep -qE "$fetch_error" "$push_log" || fail 'Gitleaks did not log the failed promisor fetch'
+
+  LC_ALL=C GIT_NO_LAZY_FETCH=0 refused "$public" "$ref" 'private-names:'
+  grep -qE "$fetch_error" "$push_log" || fail 'the push did not reach the failed remerge read in Gitleaks'
+  git -C "$seed" push "$public" HEAD:refs/heads/full-merge > "$push_log" 2>&1 || fail 'the same merge with its blobs did not push'
+  landed "$public" refs/heads/full-merge "$merge"
+)
+
 exercise() {
   local mode=$1 base updated clean_merge
   install_hook "$mode"
@@ -121,6 +215,9 @@ exercise() {
   git add contents.txt
   git commit -qm 'Add a file'
   refused origin refs/heads/content fixture-term
+  git config color.ui always
+  refused origin refs/heads/color-diff fixture-term
+  git config --unset color.ui
   git push unrelated HEAD:refs/heads/content > "$push_log" 2>&1
   landed "$other" refs/heads/content "$(git rev-parse HEAD)"
   git fetch -q unrelated
@@ -145,6 +242,13 @@ exercise() {
   git add zebracorn-fixture.txt
   git commit -qm 'Add a document'
   refused origin refs/heads/path fixture-term
+
+  git reset -q --hard "$base"
+  printf '%s\n' '* -diff' > .gitattributes
+  printf '%s\n' zebracorn-fixture > contents.txt
+  git add .gitattributes contents.txt
+  git commit -qm 'Add a file marked binary'
+  refused origin refs/heads/no-diff-attribute fixture-term
 
   git reset -q --hard "$base"
   refused origin refs/heads/zebracorn-fixture fixture-term
@@ -185,6 +289,10 @@ exercise() {
   fi
   git push origin :refs/heads/merge > "$push_log" 2>&1
   landed "$public" refs/heads/merge ''
+  if [[ $mode == standalone ]]; then
+    check_malformed_rules
+    check_many_known_refs
+  fi
   cd -- "$scratch"
   rm -rf -- "$scratch/work" "$public" "$other"
   rm -f "$updates" "$args"
@@ -192,4 +300,5 @@ exercise() {
 
 exercise composed
 exercise standalone
+check_unavailable_promisor
 printf '%s\n' 'PASS: composed and standalone private-name pre-push hooks'

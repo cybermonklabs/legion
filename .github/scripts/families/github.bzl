@@ -1,5 +1,5 @@
-"""GitHub reads and posts: gh-read.sh, the pull request payloads, the merge queue's cancel
-decisions, the check-run posts and the harness pool's quality report.
+"""GitHub reads and posts: gh-read.sh, merge-group membership and cancellation,
+check-run posts and the harness pool's quality report.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls github_targets()."""
 
@@ -104,18 +104,14 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the pull request payload both pr-title checks read (a stand-in gh), and
-    # merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on
-    # its own; that script runs edited-migrations-base.sh, in a checkout the history step
-    # (fetch-main-history.sh) made whole.
+    # Job test-arm64: reads GitHub merge-group and merge bot staging ranges in a checkout that
+    # fetch-main-history.sh made whole, with controls for missing history and invalid ranges.
     harness_test(
-        name = "find_pr_payload_test",
-        src = "find-pr-payload.test.sh",
+        name = "merge_group_entries_test",
+        src = "merge-group-entries.test.sh",
         data = [
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
-            "find-pr-payload.sh",
-            "gh-read.sh",
             "merge-group-entries.sh",
             "test-lib.sh",
         ],

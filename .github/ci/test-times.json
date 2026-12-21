@@ -344,10 +344,6 @@
       "uncached_seconds": 0.7,
       "uncached_runs": ["50592398535"]
     },
-    "//.github/scripts:find_pr_payload_test": {
-      "uncached_seconds": 20.3,
-      "uncached_runs": ["50592398535"]
-    },
     "//.github/scripts:gh_read_test": {
       "uncached_seconds": 77.9,
       "uncached_runs": ["50592398535"]

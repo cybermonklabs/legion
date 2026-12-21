@@ -15,8 +15,7 @@
 # .github/ci-notes/ci-job-targets.md#the-comparison-base). Each test leg checks in
 # `ci-leg.sh validate` that its own checkout holds that commit as an ancestor of HEAD. The pr-title
 # job runs it for the quality report's base. On a merge group, .github/scripts/merge-group-entries.sh
-# runs it to list the pull requests from the base to the group's head for find-pr-payload.sh,
-# through which the pr-title job checks each one's text. The clone gate
+# gives pr-title-check.sh the pull request numbers from the base to the group's head. The clone gate
 # (//packages/dispatch:check_clones, which runs packages/dispatch/web/scripts/clone-gate.ts) reads
 # the base's clone baseline.
 #

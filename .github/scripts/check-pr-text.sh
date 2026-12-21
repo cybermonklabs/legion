@@ -5,16 +5,16 @@
 set -euo pipefail
 set +x
 
+if [ "$#" -ne 1 ] || ! [[ $1 =~ ^[1-9][0-9]*$ ]]; then
+  echo '::error::usage: check-pr-text.sh <pull request number>' >&2
+  exit 1
+fi
+number=$1
+repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
+
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
-
-event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
-repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
-if ! number=$(jq -er '.pull_request.number | select(type == "number" and . > 0 and floor == .)' "$event" 2> /dev/null); then
-  echo '::error::the event payload carries no pull request number' >&2
-  exit 1
-fi
 
 read_title() {
   # Keep the rate-limit helper's diagnostics, not API error text that may quote returned data.

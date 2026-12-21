@@ -192,7 +192,6 @@ def tree_checks_targets():
             "check-pr-text.sh",
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
-            "find-pr-payload.sh",
             "gh-read.sh",
             "merge-group-entries.sh",
             "pr-title-check.sh",
