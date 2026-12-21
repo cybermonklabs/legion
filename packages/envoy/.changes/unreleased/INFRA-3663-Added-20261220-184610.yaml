@@ -17,9 +17,9 @@ body: |-
   place inside what it serves each mutation target, every other node id the request holds (a
   comment's quoted text among them), the head repository of a branch update
   (`updatePullRequestBranch`, or REST's `PUT /repos/OWNER/REPO/pulls/N/update-branch`, whose `N`
-  must be digits alone, since GitHub reads `2abc` as 2), and the issue a REST sub-issue route's
-  `sub_issue_id` names (a `replace_parent` is refused), since GitHub reads a node id by the object
-  it names, not the repository id written in it; a GraphQL body the broker does not read is
+  must be digits alone, since GitHub reads `2abc` and `2%2Fx` as 2), and the issue a REST sub-issue
+  route's `sub_issue_id` names (a `replace_parent` is refused), since GitHub reads a node id by the
+  object it names, not the repository id written in it; a GraphQL body the broker does not read is
   refused. Each is 403 `GITHUB_REPOSITORY_NOT_SERVED`.
   Only the variables a GraphQL document names name an account. An allow row of `POST` may name
   `"operation": "query"`: a request such rows alone admit goes out only when its body is a GraphQL

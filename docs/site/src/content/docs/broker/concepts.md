@@ -2570,8 +2570,10 @@ only adds refusals. Two REST writes land outside their path's repository and are
 GraphQL forms are: a branch update (`PUT /repos/{owner}/{repo}/pulls/{number}/update-branch`)
 writes the pull request's head repository, and a `{number}` that is not digits alone, which
 GitHub reads by its leading digits (`pulls/2abc` is pull request 2), or one past GraphQL's `Int`
-is refused; the sub-issue routes (`…/issues/{number}/sub_issues`, `…/sub_issue` and
-`…/sub_issues/priority`) write the issue their body's `sub_issue_id` names, which GitHub is asked
+is refused. The path is read as GitHub routes it, segment by segment, so an encoded slash stays in
+its segment (`pulls/2%2Fx` is a `{number}` of `2/x`, refused); the sub-issue routes
+(`…/issues/{number}/sub_issues`, `…/sub_issue` and `…/sub_issues/priority`) write the issue their
+body's `sub_issue_id` names, which GitHub is asked
 about by its legacy node id; a `sub_issue_id` that is no number is refused, and so is a
 `replace_parent`, which moves the sub-issue from a parent the broker does not read. A GraphQL
 mutation must be its document's one operation, and each of its root fields a mutation of one
