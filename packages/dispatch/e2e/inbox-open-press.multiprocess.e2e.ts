@@ -396,10 +396,10 @@ function instrument(measureJson: boolean): void {
 }
 
 /** Arms profile mode's probe of `selector`: it tags every element of the result with
- *  `elementtiming` as it is added, but in the pane's head Approve and what it holds alone, as the
- *  application times there, so Element Timing reports the result's first paint, and notes the
- *  first frame in which the result is visible, the task after the next frame, and what the result
- *  shows at each frame until the driver stops it. */
+ *  `elementtiming` as it is added, but in the pane's head only the parts the application times
+ *  there (`PANE_HEAD_TIMED`) and what they hold, so Element Timing reports the result's first
+ *  paint, and notes the first frame in which the result is visible, the task after the next frame,
+ *  and what the result shows at each frame until the driver stops it. */
 async function armProbe(page: Page, selector: string): Promise<void> {
   const scope = { head: PANE_HEAD, target: selector, timed: PANE_HEAD_TIMED };
   await page.evaluate(({ target, head, timed }) => {
