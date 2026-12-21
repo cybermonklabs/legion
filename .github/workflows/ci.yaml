@@ -277,8 +277,8 @@ jobs:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
-      # The quality report's steps decide nothing and run after a failed text check; the two lint
-      # steps among them decide on a ready pull request. The base is the one base writer's.
+      # The quality report's steps decide nothing and run after a failed text check; the lint step
+      # among them, Biome, decides on a ready pull request. The base is the one base writer's.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
         id: quality-base
@@ -321,19 +321,12 @@ jobs:
         continue-on-error: true
         run: bun install --frozen-lockfile --ignore-scripts
 
-      # Lint that decides on a ready pull request: Biome and ShellCheck, whose Bazel targets are
-      # external, so a pull request's legs leave them out.
+      # Lint that decides on a ready pull request: Biome, whose Bazel target is external, so a pull
+      # request's legs leave it out. ShellCheck's target is sandboxed and cached, so the legs run it.
       # why: .github/ci-notes/ci-job-lint.md#lint-that-decides
       - name: Check the whole tree with Biome
         if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: .github/scripts/check-biome-tree.sh
-
-      - name: Check the changed shell files with ShellCheck
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-        run: |
-          LEGION_BASE_SHA=$(cat "$RUNNER_TEMP/base.txt")
-          export LEGION_BASE_SHA
-          .github/scripts/with-legion-base.sh BASE .github/scripts/shellcheck-changed.sh
 
       # Started only where its base, its Go and its dependencies are in place: with no base the
       # report would choose one of its own. quality-report-post.yaml posts its check.
@@ -842,7 +835,7 @@ jobs:
       # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
-      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's build of the provider.
+      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's host-go build of the SDK.
       - *writable-go-modules-infra
       - *restore-go-envoy-infra
       # go-envoy-darwin-vet, where the part holds //packages/envoy:go_vet_darwin: that vet's own
@@ -928,8 +921,6 @@ jobs:
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
-            packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
-            packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testnats/nats.go LegacyImage

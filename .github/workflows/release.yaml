@@ -165,7 +165,7 @@ env:
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/
-    packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/
+    packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
     packages/envoy/dispatchblocks/
@@ -180,7 +180,7 @@ env:
     packages/envoy/internal/googleidentity/ packages/envoy/internal/id/
     packages/envoy/internal/nettimeout/ packages/envoy/internal/oauthrefusal/ packages/envoy/internal/oidc/ packages/envoy/internal/redact/
     packages/envoy/internal/redirects/ packages/envoy/internal/serverwait/
-    packages/envoy/internal/weborigin/ packages/envoy/listenerwire/
+    packages/envoy/internal/weborigin/ packages/envoy/listenerwire/ packages/envoy/listenerwire/native/
     packages/envoy/listenfd/
     packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/ packages/envoy/poolguard/ packages/envoy/programfile/
     packages/envoy/roleholder/

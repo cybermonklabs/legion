@@ -30,6 +30,7 @@ CONTAINERS = [
     "TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone",
     "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
     "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
+    "TestGithubUseViewsAnchorWindowOnVisibleHours",
     "TestGithubUseViewsCountACopiedMessageOnce",
     "TestGithubUseViewsGiveTheHandCount",
     "TestGithubUseViewsKeepPrivateStopsOutOfIncomplete",

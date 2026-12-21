@@ -159,7 +159,8 @@ func (startup *startupState) configureRuntime() {
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, in prepareServer) pauses on them, so they share this one Latency.
+	// (textversions.Run, in prepareServer) and the search items refresh (api.RunSearchItemsRefresh,
+	// in startStoreLoops) pause on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -237,9 +238,9 @@ func (startup *startupState) configureRuntime() {
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
 	// serving is closed once this process serves (serve, once the registry of live server processes
-	// admits it). The keyword fill, which pauses on answersLatency, takes nothing and writes nothing
-	// before, since a process that does not serve times no answers read, so it is made here, before
-	// prepareServer starts it.
+	// admits it). The keyword fill and the search items refresh, which pause on answersLatency, take
+	// nothing and write nothing before, since a process that does not serve times no answers read,
+	// so it is made here, before startStoreLoops and prepareServer start them.
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.met = met
@@ -264,6 +265,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.Settle = boot.SettleDelay
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
+	built.RoomQueryDeadline = boot.RoomQueryDeadline
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections

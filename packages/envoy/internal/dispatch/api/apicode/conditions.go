@@ -668,7 +668,7 @@ var (
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
 	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
-	// GitHub repository, no positive pull-request number or no 40-character lowercase hex commit.
+	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
 	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
 	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
@@ -783,6 +783,13 @@ var (
 	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
 	QueryKeyUndeclared = Condition{"query key undeclared"}
+	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later than
+	// the database's present time (asOfGate), on the one /api/v2 row that answers as_of, GET
+	// /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md, decision 18).
+	AsOfUnreadable = Condition{"as_of unreadable"}
+	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
+	// route reads one (GET /api/v2/me/inbox's issue and artifact).
+	QueryOwnersConflict = Condition{"query owners conflict"}
 	// LimitOutOfBounds is a limit that is no integer within the route's bound.
 	LimitOutOfBounds = Condition{"limit out of bounds"}
 	// OffsetOutOfBounds is an offset that is no integer within the route's bound.

@@ -100,13 +100,18 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 // caller's snooze, which keeps no history, the fields of askFieldsAtTheCut, and of the row's
 // thread what threadsAtTheCut names. trees is whether the rows carry display trees.
 func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool) error {
+	return s.inboxAtTheCutUnder(ctx, rows, trees, elementsOf(""))
+}
+
+// inboxAtTheCutUnder is inboxAtTheCut for rows whose items stand at at(index) in the answer, as
+// GET /api/v2/me/inbox's ask entries stand at /items/<position>/ask.
+func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
 	}
 	asks := make([]model.Ask, len(rows))
 	threads := make([]*askThread, len(rows))
 	places := make([]string, len(rows))
-	at := elementsOf("")
 	for index := range rows {
 		asks[index] = rows[index].Ask
 		leaveOut(ctx, at(index)+"/snoozed_until")

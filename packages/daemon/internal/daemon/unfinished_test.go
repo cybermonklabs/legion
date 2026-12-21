@@ -303,8 +303,8 @@ func dialHelloUntilAcked(t *testing.T, address string, hello shimwire.Hello2) *s
 
 // ackedHello is dialHelloUntilAcked's dialing, answering the last refusal rather than failing the
 // test, for a caller that can say more of why the daemon refused the boot token than the refusal
-// does: the worker stream closes a refused hello with no frame, which reads here as an EOF. It
-// dials the unix socket a tmux daemon binds, or the TCP address a Kubernetes daemon binds
+// does: a refused hello reads here as an EOF or a shutdown frame. It dials the unix socket a
+// tmux daemon binds, or the TCP address a Kubernetes daemon binds
 // (`tcp://<host>:<port>`, prepareSandbox), which a pod's launcher dials.
 func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, error) {
 	t.Helper()
@@ -352,7 +352,7 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 // Admitted, it moves nothing: its claim, launch_uncertain until the release, ignores its hello and
 // refuses its registration. Its connection holds the claim's stream slot only while its process
 // lives, and the relaunch ends that process before it starts the next generation, so the next
-// generation's hello is admitted and registers, and the old process's token is refused as stale.
+// generation's hello is admitted and registers, and the old process's stale hello is told to stop.
 // The store refuses the release at first, which holds the window open: a successful boot
 // reconciliation, restoration closed, the release retried at each orphan sweep.
 func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext(t *testing.T) {
@@ -399,6 +399,9 @@ func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocks
 
 	stale := dialRaw(t, record.address)
 	stale.send(shimwire.Hello2{BootToken: oldBootToken})
+	if frame := stale.next(); frame.FrameType() != shimwire.TypeShutdown {
+		t.Fatalf("the stale process received %#v, want shutdown before the connection closes", frame)
+	}
 	stale.closed()
 }
 

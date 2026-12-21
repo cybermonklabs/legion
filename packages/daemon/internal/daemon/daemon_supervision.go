@@ -344,7 +344,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.claimCall = p.claimCall
 	sup.worksCurrentRun = p.worksCurrentRun
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
+		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
+			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Alerts: alerts, Modes: p.paneModes,
+		})
 	if err != nil {
 		cancel()
 		endDrain()
@@ -419,6 +421,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Clock:                     p.clock,
 		Log:                       log,
 		ClaimWriteRefused:         p.claimWriteRefused,
+		LockedOut: func(token claim.Token, generation uint64) (bool, time.Duration, bool) {
+			out, locked := listener.LockedOut(token)
+			// The listener runs on the wall clock, so the end's age is read on it too.
+			return lockOutHold(out, locked, generation, time.Now())
+		},
 		// A timer that fires and a prompt's send each apply their decision on a goroutine of
 		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own,
 		// and every claim write of a decision counts in the supervise class.
