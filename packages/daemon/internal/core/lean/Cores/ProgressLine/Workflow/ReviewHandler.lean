@@ -956,6 +956,7 @@ theorem route_rejoins :
     (afterPass.tasks.getD 1 default).«at» = 1 ∧ (afterPass.tasks.getD 1 default).joinAttempt = 2 ∧
     ((step (inputPassesAgain afterReview) (NewSettle 300)).2.any
       (fun f => f.kind == EffectJoin && f.join.task == "m")) = true := by
+  unfold afterPass
   decide +kernel
 
 /-! ## The sheet's state (`WorkNotStanding`, `progress-open-exclusions.md`) -/
@@ -985,6 +986,7 @@ theorem sheet_state_moves :
     ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).wait = WaitJoin ∧
     ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).state = TaskRunning ∧
     ((step workUnstood (NewSettle 300)).2.any (fun f => f.kind == EffectJoin && f.join.task == "w")) = true := by
+  unfold workUnstood unstoodWait
   decide +kernel
 
 /-- info: 'ProgressLine.Workflow.ReviewHandler.route_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/

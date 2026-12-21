@@ -10,7 +10,7 @@ def before : State :=
     issue := "LEG-7"
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h" }
     tasks := [{ (default : Task) with
-      id := "a", «at» := 1, state := TaskRunning
+      id := "a", «at» := 1, state := TaskRunning, pullState := PullRequestMerged, pullHead := "h"
       line := [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
                { (default : LineStep) with phase := Merging, role := Merger }] }]
     rows := [{ (default : Row) with task := "a", place := 1, role := Implementer, commit := "h" }]
@@ -40,7 +40,7 @@ def mergedIntoBase : State :=
     issue := "L-7", generation := 3
     pullRequest := { (default : PullRequest) with state := PullRequestMerged, mergedIntoIssueBase := true }
     tasks := [{ (default : Task) with
-      id := "a", «at» := 1, state := TaskRunning
+      id := "a", «at» := 1, state := TaskRunning, pullState := PullRequestMerged, pullMergedIntoIssueBase := true
       line := [{ (default : LineStep) with phase := Planning, role := Planner, claim := "p" },
                { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }]
     runs := [{ (default : Run) with task := "a", place := 1, role := Planner, claim := "p", entry := 1, given := true }]
@@ -50,7 +50,7 @@ def mergedIntoBase : State :=
 def plannerReport : Event := NewReport 200
   { (default : Report) with
     key := "planner-1", claim := "p", role := Planner, task := "a", generation := 3, serving := 3, entry := 1
-    commit := "h2", body := "{}", write := WriteWritten, record := "rec", version := 1, session := "s" }
+    commit := "h2", body := "{}", record := "rec", version := 1, session := "s" }
 
 theorem merged_into_issue_base_enters_merge :
     mergedIntoBase.pullRequest.state = PullRequestMerged ∧ mergedIntoBase.pullRequest.mergedIntoIssueBase = true ∧

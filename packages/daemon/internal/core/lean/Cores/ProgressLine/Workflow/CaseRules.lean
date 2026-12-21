@@ -398,11 +398,12 @@ theorem stoodAt_rule (t : Task) : stoodAt t = stoodPhase t := by
   rw [stepAt_rule, standing_rule]
   cases stepOf t t.«at» <;> simp
 
-/-- doc.go:413, runsAt(p, role): some running task stands at `p` with `role` on its place. -/
-def RunsAt (tasks : List Task) (p : Phase) (role : String) : Prop :=
-  ∃ u ∈ tasks, u.state = TaskRunning ∧ (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true
+/-- doc.go:413, runsAt(p, role): some running task stands at `p` with `role` on its place and runs that step. -/
+def RunsAt (s : State) (p : Phase) (role : String) : Prop :=
+  ∃ u ∈ s.tasks, u.state = TaskRunning ∧
+    (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role && runsStep s u step) = true
 
-instance (tasks : List Task) (p : Phase) (role : String) : Decidable (RunsAt tasks p role) := by
+instance (s : State) (p : Phase) (role : String) : Decidable (RunsAt s p role) := by
   unfold RunsAt; infer_instance
 
 theorem find?_isSome_any {α : Type} (c : α → Bool) : ∀ l : List α, (l.find? c).isSome = l.any c
@@ -418,23 +419,25 @@ theorem runsCond (o : Option LineStep) (st : TaskState) (p : Phase) (role : Stri
       (st == TaskRunning && o.any fun step => step.phase == p && step.role == role) := by
   cases o <;> simp [Bool.and_assoc]
 
-theorem runsAt_rule (tasks : List Task) (p : Phase) (role : String) :
-    runsAt tasks p role = decide (RunsAt tasks p role) := by
-  unfold runsAt
+theorem runsAt_rule (s : State) (p : Phase) (role : String) :
+    _root_.Workflow.runsAt s p role = decide (RunsAt s p role) := by
+  unfold _root_.Workflow.runsAt
   rw [forIn_congr _ _ (g := fun u _ =>
-      if (u.state == TaskRunning && (stepOf u u.«at»).any fun step => step.phase == p && step.role == role) = true
+      if (u.state == TaskRunning &&
+          (stepOf u u.«at»).any fun step => step.phase == p && step.role == role && runsStep s u step) = true
       then pure (ForInStep.done (some true, ())) else pure (ForInStep.yield (none, ()))) ?_,
     forIn_find _ (fun _ => true)]
-  · have h : decide (RunsAt tasks p role) =
-        tasks.any fun u => u.state == TaskRunning && (stepOf u u.«at»).any fun step => step.phase == p && step.role == role := by
+  · have h : decide (RunsAt s p role) =
+        s.tasks.any fun u => u.state == TaskRunning &&
+          (stepOf u u.«at»).any fun step => step.phase == p && step.role == role && runsStep s u step := by
       unfold RunsAt
       rw [Bool.eq_iff_iff]
       simp [List.any_eq_true]
     rw [h, ← find?_isSome_any]
-    cases tasks.find? _ <;> rfl
+    cases s.tasks.find? _ <;> rfl
   · intro u b
     simp only [stepAt_rule]
-    rw [runsCond]
+    cases stepOf u u.«at» <;> simp [Bool.and_assoc]
 
 /-- doc.go:414-415, rolePlace(T, role): T's place where `role` works it, else the first place of T whose role is
 `role`, else 0. -/
@@ -755,13 +758,14 @@ theorem reportedPhase_rule (s : State) (r : Report) (stands : Phase) :
 
 /-- doc.go:461-462, current: reported is phase(T), and at step, runsAt(step, r.Role). -/
 def IsCurrent (s : State) (t : Task) (r : Report) : Prop :=
-  reportedOf s r (phaseOf t) = phaseOf t ∧ (phaseOf t = StepPhase → RunsAt s.tasks StepPhase r.role)
+  reportedOf s r (phaseOf t) = phaseOf t ∧ (phaseOf t = StepPhase → RunsAt s StepPhase r.role)
 
 instance (s : State) (t : Task) (r : Report) : Decidable (IsCurrent s t r) := by unfold IsCurrent; infer_instance
 
 /-- `report`'s `current` (Step.lean, `report`) is doc.go's. -/
 theorem current_rule (s : State) (t : Task) (r : Report) :
-    (reportedPhase s r (standing t) == standing t && (standing t != StepPhase || runsAt s.tasks StepPhase r.role)) =
+    (reportedPhase s r (standing t) == standing t &&
+      (standing t != StepPhase || _root_.Workflow.runsAt s StepPhase r.role)) =
       decide (IsCurrent s t r) := by
   rw [Bool.eq_iff_iff, decide_eq_true_iff, reportedPhase_rule, standing_rule, runsAt_rule]
   unfold IsCurrent
@@ -1302,7 +1306,7 @@ example : IsStepPlace Demo.x 3 ∧ ¬ IsStepPlace Demo.x 4 := by decide +kernel
 example : phaseOf Demo.x = Testing ∧ phaseOf Demo.y = Held ∧ phaseOf { Demo.x with «at» := 0 } = Admitted := by
   decide +kernel
 example : stoodPhase Demo.y = Retro ∧ stoodPhase Demo.x = Testing := by decide +kernel
-example : RunsAt Demo.s.tasks Testing Tester ∧ ¬ RunsAt Demo.s.tasks Retro Implementer := by decide +kernel
+example : RunsAt Demo.s Testing Tester ∧ ¬ RunsAt Demo.s Retro Implementer := by decide +kernel
 example : rolePlaceOf Demo.x Implementer = 2 ∧ rolePlaceOf Demo.x Tester = 3 ∧ rolePlaceOf Demo.x Merger = 0 := by
   decide +kernel
 example : rolePlaceOf Demo.y Implementer = 2 ∧ stepPlaceOf Demo.y Implementer = 0 ∧

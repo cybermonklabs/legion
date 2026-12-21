@@ -151,7 +151,7 @@ def mReport : Report :=
   { (default : Report) with
     key := "m-pass", claim := "LEG-7/tester", role := Tester, task := "m", generation := 3, serving := 3, entry := 1,
     commit := "m1", verdict := VerdictPass, summary := "tests pass", body := "{\"head\":\"h2\",\"verdict\":\"pass\"}",
-    write := WriteWritten, record := "rec-m", version := 1, session := "s-tester",
+    record := "rec-m", version := 1, session := "s-tester",
     read := { task := "m", position := 2, head := "m1", entry := 1, attempt := 0, inputs := [{ key := "m", head := "m1" }] } }
 
 /-- `m`'s record: the answer of the read of `m1` (`head:m`), and beside it the digest of the inputs it compared. -/
@@ -357,7 +357,7 @@ def tFails : Report :=
   { (default : Report) with
     key := "t-fail", claim := "LEG-7/tester", role := Tester, task := "t", generation := 3, serving := 3, entry := 1,
     commit := "t1", verdict := VerdictFail, summary := "tests fail", body := "{\"head\":\"h2\",\"verdict\":\"fail\"}",
-    write := WriteWritten, record := "rec-t", version := 1, session := "s-tester", failedTasks := ["a", "c"],
+    record := "rec-t", version := 1, session := "s-tester", failedTasks := ["a", "c"],
     read := { task := "t", position := 1, entry := 1, attempt := 1, head := "t1",
               inputs := [{ key := "a", head := "a1" }, { key := "c", head := "c1" }] } }
 

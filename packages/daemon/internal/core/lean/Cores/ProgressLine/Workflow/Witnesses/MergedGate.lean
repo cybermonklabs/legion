@@ -53,7 +53,7 @@ issue's branch where `intoBase`. A read of `h`, where `inputs` holds one, compar
 def mTask (inputs : List Input) (pull : String) (intoBase : Bool) : Task :=
   { (default : Task) with
     id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"], passedHead := "h",
-    joinedHead := "h", joinedInputs := inputs, pullState := pull, pullHead := "h",
+    joinedHead := "h", joinedInputs := inputs, pullState := pull, pullHead := "h", pullRepo := "o/r", pullNumber := 7,
     pullMergedIntoIssueBase := intoBase, line := [implStep, mergeStep], readCompared := carried,
     readComparedKnown := true }
 
@@ -90,6 +90,7 @@ theorem merged_lacking_moves :
     mergedLackingOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] ∧
     (mergedLackingOut.2.getD 1 default).merge.number = 7 ∧ (mergedLackingOut.2.getD 1 default).step.task = "m" ∧
     (mergedLackingOut.2.getD 1 default).step.place = 2 := by
+  unfold mergedLackingOut mergedLacking atGate mTask
   decide +kernel
 
 def mergedHoldingOut : State × List Effect := step mergedHolding (NewSettle 100)
