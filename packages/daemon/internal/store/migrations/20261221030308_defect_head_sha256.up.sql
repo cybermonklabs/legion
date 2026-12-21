@@ -22,7 +22,7 @@
 -- begin;
 -- alter table defects drop constraint defects_check,
 --   add constraint defects_check check (kind <> 'defect' or head ~ '^[0-9a-f]{40}$');
--- delete from schema_version where version = 20261217212751;
+-- delete from schema_version where version = 20261221030308;
 -- commit;
 alter table defects
   drop constraint defects_check,

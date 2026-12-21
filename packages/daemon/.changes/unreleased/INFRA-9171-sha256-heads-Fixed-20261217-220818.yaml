@@ -5,7 +5,7 @@ body: |-
   repository was read as a push to that pull request at a head of zeros. A Dispatch
   `check.state_changed` event at a 64-digit head decodes, and `POST /legion/v1/defects/report`
   takes a 64-digit head from contract entry 20261220172023 (sha256-defect-heads) on, which
-  migration `20261217212751_defect_head_sha256` widens the defects table's check for. Its way back
+  migration `20261221030308_defect_head_sha256` widens the defects table's check for. Its way back
   restores the validated 40-digit check the release before holds and deletes its own version row, so
   a rollback past `20261201223437`, whose way back drops the defects table, applies it again at the
   roll forward. The review
