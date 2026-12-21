@@ -46,6 +46,7 @@ func TestGitHubReadinessRepair(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r.WithGitHubReadiness([]string{"acme/widgets"})
 			fake.pulls = []map[string]any{readinessTestPull(tc.mergeable, tc.parent)}
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)
@@ -69,6 +70,7 @@ func testGitHubReadinessEvents(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r.WithGitHubReadiness([]string{"acme/widgets"})
 			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 			if err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
@@ -170,6 +172,7 @@ func testGitHubReadinessCoverage(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r.WithGitHubReadiness([]string{"acme/widgets"})
 			p := readinessTestPull("MERGEABLE", "base")
 			fake.pulls = []map[string]any{p}
 			if err := r.Pass(ctx); err != nil {
@@ -219,6 +222,7 @@ func testGitHubReadinessCoverage(t *testing.T) {
 func TestGitHubReadinessDoesNotReplaceMergeabilityRepair(t *testing.T) {
 	ctx := t.Context()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.WithGitHubReadiness([]string{"acme/widgets"})
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
@@ -264,4 +268,62 @@ func TestGitHubReadinessDoesNotReplaceMergeabilityRepair(t *testing.T) {
 		t.Fatalf("the readiness refresh did not record the new review and the unknown conflict: %v", got)
 	}
 	requireSameDebt("after readiness refresh answered UNKNOWN")
+}
+
+func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
+	ctx := t.Context()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.WithGitHubReadiness([]string{"acme/widgets"})
+	p := readinessTestPull("MERGEABLE", "base")
+	p["reviewDecision"] = "REVIEW_REQUIRED"
+	fake.pulls = []map[string]any{p}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGitHubReadinessTest(t, r)["review"]; got != "REVIEW_REQUIRED" {
+		t.Fatalf("test must start at REVIEW_REQUIRED; got %v", got)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
+		windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	e := windowBodyEnvelope(t, "approved", "pr.7.review", "pull_request_review",
+		windowReviewBody(7, 701, "bob", "approved", "head-7", "head-7", "2026-09-03T12:03:00Z"))
+	if _, err := in.route(ctx, nil, e); err != nil {
+		t.Fatal(err)
+	}
+	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGitHubReadinessTest(t, r)["review"]; got != "APPROVED" {
+		t.Fatalf("a new approval at the same head did not become readable: %v", got)
+	}
+}
+
+func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
+	ctx := t.Context()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.WithGitHubReadiness([]string{"acme/widgets"})
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	push := windowBodyEnvelope(t, "base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
+	if _, err := in.route(ctx, nil, push); err != nil {
+		t.Fatal(err)
+	}
+	observation := windowFactsOf(t, r, 7).Facts.GitHubReadiness
+	if observation == nil || observation.Review != "APPROVED" || observation.HeadChecks == nil ||
+		observation.Rules == nil || observation.Conflict != "UNKNOWN" || observation.MergeChecks != nil {
+		t.Fatalf("base push hid unchanged head evidence or kept the old merge: %+v", observation)
+	}
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, more, err := r.windowRepairsDue(ctx, repo, false)
+	if err != nil || more || len(due) != 0 {
+		t.Fatalf("one push to main created per-head repairs: %v, %v, %v", due, more, err)
+	}
 }

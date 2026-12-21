@@ -15,6 +15,8 @@ import (
 
 const windowReadinessRepairLease = "merge-window-github-readiness-repair"
 
+type windowReadinessSharesKey struct{}
+
 // Split the wake, not the census. Both loops get a coalesced notification, and the bounded
 // event read does not need the census's lease, even while a census page is still on the wire.
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
@@ -66,7 +68,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 	var cost windowPassCost
 	var errs []error
 	more := false
-	for _, full := range r.repos {
+	for _, full := range r.readiness {
 		repo, err := settingRepo(full)
 		if err != nil {
 			errs = append(errs, err)
@@ -88,17 +90,10 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 		if len(numbers) == 0 {
 			continue
 		}
-		started, err := r.windowClock(ctx)
-		if err != nil {
-			return false, errors.Join(append(errs, err)...)
-		}
 		n := min(len(numbers), windowRepairReads)
 		if err := r.readDirect(cost.requests.Observe(ctx, repo.full), repo, numbers[:n], &cost); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", full, err))
 			continue
-		}
-		if err := r.endWindowRepairs(ctx, full, numbers[:n], started); err != nil {
-			errs = append(errs, err)
 		}
 		more = more || len(numbers) > n
 	}

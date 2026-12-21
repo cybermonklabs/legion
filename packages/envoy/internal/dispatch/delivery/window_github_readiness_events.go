@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -12,11 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
-
-const windowRepairGitHubReadiness = "github_readiness"
 
 type windowReadinessStatus struct {
 	SHA     string    `json:"sha"`
@@ -87,35 +83,6 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness) {
 		}
 	}
 	f.Statuses = remaining
-}
-
-func windowRawReadinessStatus(repos []string, envelope *contracts.Envelope) (windowSource, bool, error) {
-	if !strings.HasSuffix(envelope.Topic, ".repository") || (envelope.GithubEvent != "" && envelope.GithubEvent != "status") {
-		return windowSource{}, false, nil
-	}
-	repo, _, ok := windowSubjectOf(repos, envelope.Topic)
-	if !ok {
-		return windowSource{}, true, nil
-	}
-	var payload struct {
-		Kind    string `json:"kind"`
-		Repo    string `json:"repo"`
-		SHA     string `json:"sha"`
-		Context string `json:"context"`
-		State   string `json:"state"`
-		At      string `json:"created_at"`
-	}
-	if json.Unmarshal([]byte(envelope.Payload), &payload) != nil || payload.Kind != "readiness_status" {
-		return windowSource{}, false, nil
-	}
-	if payload.SHA == "" || payload.Context == "" || payload.State == "" || !strings.EqualFold(payload.Repo, repo) {
-		return windowSource{repo: repo}, true, errWindowMalformed
-	}
-	s := windowReadinessStatus{SHA: payload.SHA, Context: payload.Context, State: payload.State}
-	if at := envelopeTime(payload.At); at != nil {
-		s.At = *at
-	}
-	return windowSource{repo: repo, readinessStatus: &s}, true, nil
 }
 
 func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSource) error {
@@ -225,11 +192,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3,
 			github_readiness_fence = $4, github_readiness_invalidated_at = clock_timestamp()
 			where repo = $1 and number = $2`, source.repo, h.number, h.o, h.f); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `insert into merge_window_repairs (repo, number, reason, owed_at)
-			values ($1, $2, $3, clock_timestamp()) on conflict (repo, number)
-			do update set reason = excluded.reason, owed_at = excluded.owed_at`, source.repo, h.number, windowRepairGitHubReadiness); err != nil {
 			return err
 		}
 	}
