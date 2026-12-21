@@ -23,6 +23,17 @@ Every call a session makes carries a `Proof` header: a JSON Web Signature over t
 and URL, signed with the session's key, used once, and valid only within
 `BROKER_PROOF_SKEW_SECONDS` of the broker's clock. There is no bearer token for a session to leak.
 
+The broker's six internal readers accept per-call proofs, credential-request objects and reread DPoP proofs only as compact JWS.
+One shared parse checks ES256, the caller's protected `typ`, an embedded public P-256 key and a nonempty string `jti`; every reader that can admit a caller then verifies the signature with that key.
+Each caller keeps its audience, time, identity, key-binding and replay checks.
+Request pre-reads spend no replay entry.
+The edge's pre-read of a machine login's `login_hint` uses the compact parse alone: it verifies no signature, so the hint authenticates nobody, and it can only refuse a request.
+The device handler then verifies the request object in full.
+The independent replay stores use the logged Postgres tables `proof_jtis` and `oauth_dpop_proofs`.
+
+The client reads only compact ID tokens as unverified email labels.
+It adds none of the internal-proof requirements to an outside issuer's ID token.
+
 A **launcher** is the program that enrolls sessions: `agent-secrets-helper`, a per-user daemon on
 a machine, for that machine's sessions, the Legion daemon for the pods it runs, or a Kubernetes
 pod for itself. An enrollment has one of two kinds:
@@ -83,6 +94,47 @@ needs no OAuth scope, for every project: each issue, closed and iceboxed ones in
 documents, comments and asks. That includes a project's architecture at
 `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path.
 No setting holds a read entry to some projects.
+
+Dispatch, the Envoy listener and NATS session admission read a token through introspection.
+Every live answer gives `valid_for`, a whole number of seconds from 0 to 8.
+The holder starts that duration when it sends the introspection, on its own monotonic clock.
+The opener, every single-flight waiter and every cached use share one deadline.
+A proof check or replay-storage wait does not restart it.
+An otherwise admissible answer with missing, invalid or exhausted validity admits nobody.
+Missing or invalid validity reports the broker unavailable. Zero is expired, without grace.
+A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
+The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
+NATS still uses those fields to bound its user's protocol expiry.
+The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after its decision began.
+An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+
+The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
+The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
+One call spends the introspection address bucket once.
+One statement reads token state from the primary database, for ordinary and narrowed access tokens.
+The existing hold gate then decides once per distinct person, using the machine operator where scalar introspection does.
+The ordered `results` array contains one `answer` or `error` per input position, duplicates included.
+A token that `BROKER_EXCHANGE_INTROSPECTORS` binds to other callers is `{"active":false}` at its position, as on the scalar route.
+An answer is the full scalar introspection body, including `valid_for`.
+An error contains the scalar refusal's `status`, `code` and safe `message`.
+An uncheckable hold stays `503 HOLD_UNCHECKABLE`, not inactive.
+If the shared database statement fails, the whole call returns `503 DATABASE_UNAVAILABLE` with no partial results.
+The broker never echoes the tokens or tries refresh-token storage.
+This endpoint adds no NATS credential source and changes no consumer renewal path.
+
+The shared verifier retains 44,000 answers, removing expired entries through an expiry index.
+Its distinct-live-token peak counts tokens even when the retained cache is full.
+Dispatch and the listener export that peak and capacity without token labels.
+Capacity must stay at least twice the measured peak.
+
+A revocation that the broker commits stops the shared verifier, a batch renewer and the airlock's next request within 10 seconds of its commit, with no sweep or kick.
+The verifier, which Dispatch and the Envoy listener run, and a batch renewer each count an answer's validity from their own send of its introspection.
+So an answer still on its way when the revocation commits holds no longer than 8 seconds from a send before the commit, and the 1-second clock skew the design assumes fits in the rest.
+An airlock request reads its grant on the primary database, so the first request after a grant's revocation is refused.
+A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the decision that admitted it.
+`TestARevocationStopsEveryHolderWithinTenSeconds` (`packages/envoy/cmd/cipherd`) measures each holder's last admission on the compiled broker, with answers held on their way across the commit.
+`packages/envoy/internal/ciphertoken/revocation.qnt` states the bound as a Quint model, checked by bounded simulation and not by exhaustive verification.
+Its traces are replayed against the actual verifier, and a mutant that counts from the answer's arrival breaks the bound.
 
 ### A daemon acting for a registered session
 
@@ -663,6 +715,20 @@ complete (a 5xx, such as while its database is away) spends neither, and one ans
 `503 ISSUER_UNAVAILABLE`, a token it could not check because the discovery document or the key set
 of the token's issuer could not be read, spends no address request, the one bucket it reached.
 
+### The keys that sign the broker's tokens
+
+Every token and code the broker issues (an access token, a refresh token, a device code and the
+user code a person types) is an opaque HMAC under a key of the broker's issuer key ring, never a
+JSON Web Token, and its stored row names the key that signed it. One key of the ring is active and
+signs everything the broker issues now. Every other key that is not retired only verifies: a key
+staged to sign next, and each key a rotation replaced, which still verifies the credentials it
+signed. So a rotation ends no live credential: a token or a pending code the replaced key signed
+works until it expires, or, for a rotated refresh token, until its grace ends, and a revoke ends it
+as before. Only then does the broker retire the key and delete it. The broker publishes no key set
+and its metadata names no `jwks_uri`: a resource server reads each token back at the introspection
+endpoint, as Dispatch does. [Operate](/legion/broker/operate/#rotating-the-token-signing-key) says
+how to stage and activate a key, and what to roll out first.
+
 ## Owner and tier: who may have which secret
 
 The broker reads who may have a secret from the secret itself
@@ -1133,31 +1199,10 @@ calling GitHub, and gives the command only a placeholder. The private key never 
 proxy's grant cache. This token represents the whole App and accepts neither `github.repositories`
 nor `--target`. An access word never gets this token.
 
-By default, the proxy inserts the App token only on `GET` and `HEAD` to `api.github.com` at `/app` or under `/app/`.
-The kind's and profile's `allow` rules still apply.
-The proxy refuses other uses with `403 APP_TOKEN_REFUSED` before forwarding.
-This includes `POST /app/installations/{id}/access_tokens` and paths or headers that disguise a different path or method.
-
-An App profile can instead set `"operations": "webhook-deliveries"` inside its `github` block.
-This selects only these two operations on the configured GitHub API host:
-
-- `GET /app/hook/deliveries`, with no query keys except `per_page`, `cursor` and `status`.
-- `POST /app/hook/deliveries/<id>/attempts`, with no query or body.
-  The id must be non-empty and contain only ASCII decimal digits.
-
-The kind's and profile's `allow` rules still apply to this pair, so a kind without `POST` can refuse redelivery.
-These paths must match exactly, without trailing slashes, extra segments, ambiguous encodings or method overrides.
-The selector does not add these operations to the default scope.
-It refuses `HEAD`, `/app`, `/app/installations`, single-delivery reads, hook changes, and installation mint or delete calls.
-GitHub lists and redelivers only the signing App's deliveries, not another App's.
-The selector is valid only with `"value": "app"` on a `github-app` source.
-Unknown selectors are refused.
-Omitting `operations`, or setting it to `""`, preserves the default `GET`/`HEAD` scope and refuses redelivery.
-No profile selects these operations automatically.
-Changing the selector changes the profile fingerprint, so stale approval pages and grants cannot reuse the old scope.
-
-For rollback to a broker without selector support, remove every profile entry that sets `github.operations` in the same deployment change.
-Removing only `operations` restores the default `GET`/`HEAD` scope under `/app`.
+The proxy inserts the App token only on `GET` and `HEAD` to `api.github.com` at `/app` or a path
+under `/app/`. The kind's and profile's `allow` rules still apply.
+The proxy refuses other uses with `403 APP_TOKEN_REFUSED` before forwarding. This includes
+`POST /app/installations/{id}/access_tokens` and paths or headers that disguise a different path or method.
 
 The signed token expires nine minutes after signing. Its issuance time is one minute earlier
 than the signing time, for a ten-minute interval between issuance and expiry.
@@ -1614,10 +1659,9 @@ The broker evaluates every name
   person approves holds it and the approval page prints it beside the profile's source,
   permissions, accounts, repositories and proxy hosts, and a Google profile's scopes. For a
   `value: app` profile, whose token has no account, repository, permission or target, the page
-  prints what the profile grants instead.
-  The default is the App's own JSON Web Token for `GET` and `HEAD` under `/app` on the GitHub API host.
-  With `operations: webhook-deliveries`, it prints only the exact list and redelivery routes, their query and body limits, and this App's deliveries.
-  The values answer carries the grant's target back in `locations`, as the request signed it and sorted, and
+  prints in their place what the profile grants: the App's own JSON Web Token, `GET` and `HEAD`
+  under `/app` on the GitHub API host, for every installation of the App. The values
+  answer carries the grant's target back in `locations`, as the request signed it and sorted, and
   leaves the key out for a grant with no target, so a client that signed a target can see that the
   broker applied it. A target
   outside the profile, a target on a name with no `github` block or with `value: app`, and no
@@ -1665,12 +1709,13 @@ The broker evaluates every name
   one token for each scope, and each broker pod keeps it: the exact stored value the release reads
   (so the App and its key, or its Cloud KMS key version), for a `github-app-kms` value the secret
   that holds it too, since its value holds no secret and `BROKER_KMS_APP_SECRETS` binds the key
-  version to that one secret, the account, the repositories and the permissions. Every release of such a scope, a
-  session's or the proxy's, for any grant, still runs every check of its own grant and writes its
-  own `grant.used` row, and is then served the scope's token while at least five minutes of it are
-  left; the release that finds less mints the next one. So the proxy's calls of every grant of one
-  scope carry one token, and GitHub answers a conditional read of one grant `304` on another's
-  validator. A new value is a new scope, and a reread of the secret drops its tokens. The broker
+  version to that one secret, the account, the repositories and the permissions. Every release of
+  such a scope that takes its token, the proxy's and a session's whose check must mint, for any
+  grant, still runs every check of its own grant and writes its own `grant.used` row, and is then
+  served the scope's token while at least five minutes of it are left; the release that finds less
+  mints the next one. So the proxy's calls of every grant of one scope carry one token, while each
+  grant revalidates only the answers stored for its own calls (the airlock's conditional cache is
+  keyed by grant). A new value is a new scope, and a reread of the secret drops its tokens. The broker
   revokes no token other grants are served, only a mint a reread dropped while it ran that no
   other release took, and its proxy refuses any call with one to `/installation/token`,
   GitHub's revoke (`403 TOKEN_REVOKE_REFUSED`), since other grants spend it. When GitHub answers
@@ -2379,11 +2424,8 @@ brokers; `envoy-broker profiles check <file> [--against <old file> [--config <ne
 [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]` says whether a broker
 would serve a file, and what that file adds and removes against the one in force: the kinds,
 hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles, and
-the file's `namespaces`.
-It prints each profile's `github` block, including `github.operations`, and its `google` block on separate lines.
-The profile block output is separate from the kind's `allow` rows.
-The `--against` report includes selector changes.
-It refuses, as the load does, a block on a profile
+the file's `namespaces`. It prints each profile's `github` and `google` block on lines of their
+own, apart from the `allow` of the kind, and it refuses, as the load does, a block on a profile
 whose kind's `ways` hold no `mint`, and, for a source whose type it knows (from `--secrets-json`),
 a `github` block on a source that serves no GitHub token, a `github` block whose `value` is `app`
 on a source that is no `github-app` secret, and a `google` block on a source that is no
@@ -2437,9 +2479,8 @@ A command that works as `agent-secrets NAME -- command` works unchanged while it
 `NAME` is behind the airlock, except in these named cases: Bun's `node:https`; the AWS uploads and
 URLs the `aws` kind refuses (a chunk-signed upload and a presigned URL); a private address literal
 from Node, wget or Python's urllib; other names under a suffix a bound host is under; the App token
-request `POST /app/installations/{id}/access_tokens` and calls outside the App profile's selected scope
-(default `GET`/`HEAD` under `/app`, or only the webhook-delivery list and bodyless redelivery pair);
-a call to `/repos/{owner}/{repo}/installation`,
+request `POST /app/installations/{id}/access_tokens` and every other call to `/app` or under `/app/`
+that is not a `GET` or `HEAD`; a call to `/repos/{owner}/{repo}/installation`,
 `/orgs/{org}/installation` or `/users/{username}/installation`, which GitHub answers only for the
 App's JSON Web Token and which the proxy sends with an installation token; a client that signs an
 App's JSON Web Token itself; a request that needs the values of two secrets at once; and a GraphQL
@@ -2506,14 +2547,18 @@ forms it cannot carry out (exit 2).
 
 The client points `HTTPS_PROXY` at the broker's proxy port with that grant's proxy password.
 It appends `GIT_CONFIG_*` pairs after inherited pairs, giving git the run's proxy for bound hosts
-and, for a GitHub grant, a credential helper, without writing git config. The helper's own text
-holds no placeholder: it prints the one in `CIPHER_GIT_PLACEHOLDER`, a variable the run writes
+with `proxyAuthMethod` `basic`, so git sends the proxy password on its first `CONNECT` rather than
+probing without it, and, for a GitHub grant, a credential helper, without writing git config. The
+helper's own text holds no placeholder: it prints the one in `CIPHER_GIT_PLACEHOLDER`, a variable the run writes
 itself and no release or `NAME=VARIABLE` may name, so the placeholder is in none of git's helper
 settings, the helper's command line or git's traces. A nested run with no GitHub name keeps that
 variable, and one with a GitHub name of its own writes its own placeholder there. Three
 configuration entries still win over the run's proxy pair: `http.https://HOST/PATH/.proxy` for a
 URL under `PATH`, `http.https://USER@HOST/.proxy` for a URL that carries `USER`, and
-`remote.<name>.proxy` for that remote, whose empty value means no proxy. Under a GitHub grant, in
+`remote.<name>.proxy` for that remote, whose empty value means no proxy. The run's
+`proxyAuthMethod` `basic` still applies to the proxy each of those entries names, unless that
+entry's own URL or `remote.<name>.proxyAuthMethod` sets a method, since git matches each
+`http.<url>` variable on its own. Under a GitHub grant, in
 each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
 (`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
@@ -2687,7 +2732,45 @@ value they are all served from, so the proxy reads each of their grants' values 
 source's new value reaches every profile's requests. A stored value has no version the broker
 tracks, so each reread of it counts as a new value; a type secret's reread does only when it
 finds a new version of the value, so a reread that finds the same one leaves the proxy spending
-the tokens it minted from it.
+the tokens it minted from it. A pod holds a grant's values only while the grant lasts and
+something uses them: they leave the pod at the grant's end, one hour after a request last used
+them, and as soon as a read of the grant's connection finds it revoked, expired or of an ended
+enrollment ([The airlock's value cache](/legion/broker/operate/#the-airlocks-value-cache)).
+
+A session's release of a name behind the airlock mints nothing. It takes the slots of the value,
+and the placeholders it hands over, from the name's type and from what the broker reads without a
+credential: a `github-app` or `github-app-kms` profile's installations from the App's installations
+listing (`GET /app/installations`, every page), which each broker process holds for 10 minutes and
+lists again at once when a release needs an account the held listing does not show; a
+`github-installations` secret's installations from its stored tokens; an `azure-login` secret's
+tenant and client ids from its stored value, with no read of the projected token file; a stored
+object's slots from its own fields; and one slot for each other type. The release makes each
+refusal the type's minter makes before it asks for a credential, so a release that a mint would
+refuse is refused, with no placeholder. The proxy mints a grant's values at the grant's first
+call on its pod, and again only for the grant's next value generation there, when the values it
+holds stop being usable; calls that arrive together share that one mint. One provider check needs
+a mint: GitHub says whether an installation reaches a repository only in its answer to a token
+request. So a release of a GitHub profile that names repositories mints that token, unless the
+release's pod already holds a value generation of the grant, and the proxy of that pod takes the
+token as the grant's first value generation there and swaps it into the first calls. A grant
+therefore costs one mint for each pod and value generation, and nothing revokes a token that a
+call spends. The token stays in the memory of that one pod: another pod mints its own at its first
+call. A token that no call spends goes back to GitHub when the grant's values leave the pod. The
+check that `Create` makes of a GitHub profile before it asks a person to approve the request still
+mints the token and revokes it at once, since no grant exists yet to hand it to.
+
+The proxy's conditional cache of GitHub API answers keeps each grant's entries apart, also for two
+grants that hold the same installation token: an entry's key holds the grant, the token after the
+swap, the escaped path and the raw query. So a grant's first `GET` of a URL sends no validator that
+an answer to another grant stored, and a `304` replays a stored body only to the grant and the
+token that stored it. No GraphQL answer is stored
+([GitHub conditional cache](/legion/broker/operate/#github-conditional-cache)). Each pod counts
+the calls it forwards to the GitHub API host in `broker_airlock_github_calls_total`, by the
+installation whose token the call carried, as the value generation the proxy selected names it,
+by the configured profile, and by whether the call is a repeat: a `GITHUB_READ` `GET` that GitHub
+answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour
+([GitHub calls and repeats](/legion/broker/operate/#github-calls-and-repeats)). A label holds no
+credential, placeholder, grant id or URL.
 
 What the airlock does not stop is as much of the design as what it does:
 
@@ -2699,11 +2782,21 @@ What the airlock does not stop is as much of the design as what it does:
 - The placeholder works as the proxy password for its grant's bound hosts until the grant ends,
   from wherever the proxy port is reachable.
 
-- Once the grant ends, every call through the proxy gets `407`, to any host. A call still running
-  at that moment, such as a WebSocket the proxy joined to a bound host, a gRPC call whose answers
-  stream or a long poll, is ended with the grant within 15 seconds rather than running to the
-  idle limit. A call whose service has not answered yet gets the `407` itself. A tunnel to a host
-  no kind of the grant binds carries no value, so the idle limit is the whole of what bounds one.
+- Once the grant ends, every call through the proxy gets `407`, to any host: each request reads
+  its grant for itself, so the next request of a revoked grant is refused at once. A call still
+  running at that moment, such as a WebSocket the proxy joined to a bound host, a gRPC call whose
+  answers stream or a long poll, is ended with the grant within 15 seconds rather than running to
+  the idle limit. A call whose service has not answered yet gets the `407` itself. On each pod the
+  calls of one grant share one read of the grant every 13 seconds, whatever their number, and each
+  call is checked against that read for its own name and slot. The 15 seconds hold while the read
+  after the revocation, and the end of the call, finish within 2 seconds of that read's start: a
+  slower read ends the call when it finishes, and a read that fails ends no call, so a database
+  failover cuts no call the proxy carries. A call handled for another grant of its session is
+  held to both grants ([The watch of carried calls](/legion/broker/operate/#the-watch-of-carried-calls)).
+  A tunnel to a host no kind of the grant binds carries no value, so the idle limit is the whole
+  of what bounds one. The first `407` of a request whose read took the grant's values out of a
+  pod's memory says so: it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the
+  same grant carries none.
 
 - A `407` is the grant's own answer. A read of the grant that failed — the broker's store did
   not answer — is `503` with a fixed sentence that names nothing of that failure, and the call
@@ -3127,6 +3220,7 @@ group's address), the enrollment's type, runtime id and operator, the lifetime (
 that lasts until its session ends), the policy version, the expiry, and, for a machine login, its
 confirmation code. The
 record's id is the SHA-256 of that text, so a record cannot change without changing its id.
+
 Decisions are events on the record (`approved`, `denied`, `expired`, `cancelled`, `revoked`), each
 naming who made it: a person by their login, and the model judge by its actor alone
 ([The model judge](#the-model-judge)).
