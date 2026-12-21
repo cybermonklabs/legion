@@ -1373,8 +1373,10 @@ That leaves no steady 30.9 GB of free room:
 - A push to `main` saves its new entries before the old ones go: the Go jobs save about 8.9 GB and the Bazel legs about 0.46 GB, and `refill-superseded` and `bazel-superseded` delete the entries they replace only after every job of their fill has ended.
   When the two refills overlap, the total peaks at about 28.4 GB.
 
-- The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `buildkit-blob` (`worker-image.yaml` writes its `cache-to` on main), `codeql-trap`, `index-worker-image` and `go-agent-secrets` (release-envoy-listener.yaml's release_build, about 0.45 GB for each change of the module files, about two a day; [its family](release-envoy-listener.md#go-agent-secrets-release_builds-own-go-cache)).
-  `buildkit-blob` grows about 5.5 GB a day, so `main`'s caches reach the limit within about 5.6 days, and stay there.
+- BuildKit's `buildkit-blob` entries, `codeql-trap`, and `go-agent-secrets` can grow until GitHub
+  evicts them. BuildKit previously added about 5.5 GB a day with final image layers alone.
+  The [worker image's cache](ci-job-worker-image.md#why-only-main-writes-the-layer-cache) now
+  keeps intermediate layers too; the earlier rate does not measure this configuration.
 
 - At the limit, GitHub evicts the entries read least recently first.
   The entries that runs read every day are read most recently, so they go last, and the per-build blobs that no run reads again go first: a refill past the limit evicts those blobs, not the entries the next runs restore.
