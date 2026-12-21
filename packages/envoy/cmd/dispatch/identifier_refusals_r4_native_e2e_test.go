@@ -1423,12 +1423,24 @@ func r4NativeObservedSend(t *testing.T, s *identifierRoleStack, req identifierBu
 	return ans, observed, logs
 }
 
-// r4NativeSetupSend sends req, a step a case takes before what it compares, as r4NativeObservedSend
-// does, and fails t, naming the step, where the answer's status is not want: the case goes on only
-// from the state it set up. The case compares the answer whole beside its others.
+// r4NativeObserveWindowAnswer is r4ObserveWindow of delta on obs as window:<name>, with observed,
+// the answer of the request that window holds, as that window's answer: the answer compares whole
+// beside the rows its request changed, under the window's own name.
+func r4NativeObserveWindowAnswer(obs *r4Observation, name string, observed identifierObservedAnswer, delta *identifierRequestEffectDelta) {
+	if obs.Answers == nil {
+		obs.Answers = map[string]identifierObservedAnswer{}
+	}
+	obs.Answers["window:"+name] = observed
+	r4ObserveWindow(obs, "window:"+name, delta)
+}
+
+// r4NativeSetupSend sends req, a step a case takes before what it compares, inside an R4 window of
+// its own (r4NativeSendObserved), and fails t, naming the step, where the answer's status is not
+// want: the case goes on only from the state it set up. The case compares the answer whole beside
+// its others, and its window binds the ids the step drew.
 func r4NativeSetupSend(t *testing.T, s *identifierRoleStack, name string, want int, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer) {
 	t.Helper()
-	ans, observed, _ := r4NativeObservedSend(t, s, req)
+	ans, observed, _ := r4NativeSendObserved(t, s, req)
 	if err := r4NativeSetupStatus(s.Role, name, ans.status, want); err != nil {
 		t.Fatal(err)
 	}
