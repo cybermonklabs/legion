@@ -884,7 +884,7 @@ What each part is for:
   Its sole variant supplies the shipped text to new issues without enrolling them in either randomized phase.
   In Oh My Pi, give the holdback the same finite `endsAt` and set its `current` arm to the shipped rewrite.
   Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
-  Deploy a daemon that accepts hash mode before applying the configuration.
+  Before applying the configuration, deploy a daemon that accepts both hash mode and a dated `mode: on` with one variant.
   Remove the hash declarations and the dated shipment declaration before rolling back to an older daemon.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
@@ -897,8 +897,7 @@ What each part is for:
   judge the work, such as the reviewer, the tester and the architect who signs a merge off, out of
   its arms, and read their verdicts as its outcome; with every role in the arm, a merge rate or a
   count of review rounds is partly the treated roles' own verdict.
-  `variants` are the arms it compares, and a mode other than `off` needs at least two of them,
-  since a draw among one arm measures nothing.
+  List at least two variants unless the declaration is `off` or is a dated `mode: on` rollout.
   Each arm takes a `name` (the same characters, named once in its experiment), a `weight` (a whole
   number above zero, `1` where the arm names none), `config_files`, the Oh My Pi settings overlays
   a role of a unit drawn into it names where the experiment reaches that role,
