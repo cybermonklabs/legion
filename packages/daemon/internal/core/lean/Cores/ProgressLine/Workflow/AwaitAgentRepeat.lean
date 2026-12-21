@@ -34,8 +34,7 @@ def held (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep
         o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id)
     (s.tasks.getD ti default) step start since
 
-/-- The free branch's first write (LEGION's rule of 2026-12-18 08:34Z, #10082, applied to the whole branch): the task
-at index `ti` waits for nothing. -/
+/-- `endWait` clears the wait of the task at index `ti`. -/
 def endWait (s : State) (ti : Nat) : State :=
   { s with tasks := putTask s.tasks ti { s.tasks.getD ti default with wait := "" } }
 
