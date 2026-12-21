@@ -676,13 +676,10 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      # The sizing program comes from Bazel (`bazel run`), so the step waits on the remote cache, or
-      # on a build where the cache misses: 140 s from nothing in a build-cluster pod. The limit only
-      # stops a hung step.
       - &postgres-ceiling
         name: Check the service allows the tests' Dispatch processes
         if: steps.restores.outputs.empty != 'true'
-        timeout-minutes: 10
+        timeout-minutes: 2
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - &validate
         name: Validate this leg's selection

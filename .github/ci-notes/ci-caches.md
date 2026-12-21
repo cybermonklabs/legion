@@ -651,7 +651,7 @@ seven to ten minutes a leg.
 ## The entries that are no Go family
 
 The entries ci-caches.yaml fills outside the Go families include the elan home the test-arm64 legs
-restore, keyed on the model's Lean toolchain pin, and the earlier Dispatch builds that the
+restore, keyed on the elan row's digest and the model's Lean toolchain pin, and the earlier Dispatch builds that the
 release-comparison targets use, each keyed on a release commit and the build script's hash.
 The prepush strace recorder (`prepush-strace`) is described in [The prepush strace recorder](#the-prepush-strace-recorder).
 The Bazel repository cache is described in [The Bazel caches](#the-bazel-caches).

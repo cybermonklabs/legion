@@ -41,12 +41,13 @@
 #             script's steps, while an empty part whose entry says docker (targets.py gives the
 #             test Docker's canary, a ci-step test in no part, to its class's one empty leg where
 #             the class selects nothing else) sets up, runs the canary's step, and is then passed
-#             by validate, ordinary and verdict as a validated empty part; host-go=true and
-#             buildx=true where the part holds a label and the leg's ordinary run executes more
+#             by validate, ordinary and verdict as a validated empty part; host-go, elan, images
+#             and buildx true where the part holds a label and the leg's ordinary run executes more
 #             than its fast tests (every route but pull_request), else false, so a pull request's
-#             leg restores none of the host Go caches (go-daemon, go-envoy-test, go-envoy-race),
-#             whose every reader is external, and sets up no buildx builder, whose every user builds
-#             an image the route leaves out; go-envoy-infra=true where host-go is true and the part
+#             leg restores none of the host Go caches (go-daemon, go-envoy-test, go-envoy-race) and
+#             no elan home, whose every reader is external, pulls no test image (cmd_restores says
+#             why), and sets up no buildx builder, whose every user builds an image the route
+#             leaves out; go-envoy-infra=true where host-go is true and the part
 #             holds one of that entry's two host-go readers,
 #             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
 #             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
