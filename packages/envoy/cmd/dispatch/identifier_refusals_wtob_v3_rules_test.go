@@ -932,6 +932,86 @@ func wtobV3TestWB18(t *testing.T) {
 		wtobV3ExpectNamed(t, "W's document at another slug", "has no document of the same issue and slug in W's rows after the window",
 			wtobFxEffects(compareWToB, with(func(c *commit) { c.wSlug = "other-md" }), wtobWB18Answer))
 	})
+	t.Run("artifact_version_counts/refused-write", func(t *testing.T) {
+		// The accept of r01-put-api-v2-comments-id-state-actor-id-state-accepted's suggestion as run
+		// 20261221T075957Z-eeb922d96daf-21a1 at B afce0e52 recorded it in every form: W refuses 403
+		// OAUTH_SCOPE_REQUIRED and writes nothing, and B's accept adds version 2 of the document in
+		// its transaction 800, whose insert trigger moves the document's count from 1 to 2.
+		const docTopic = "notifications.dispatch.document.P.plan.suggestion.accepted"
+		type change struct {
+			before, after    int64
+			xmin             string
+			bVersion, wAlike bool
+			stored           int
+			wTable           bool
+		}
+		recorded := change{before: 1, after: 2, xmin: "800", bVersion: true, stored: 2}
+		build := func(ch change) identifierWToBCase {
+			version := wtobFxRow("artifact_id=doc-1,number=2", "added", nil,
+				map[string]any{"artifact_id": "doc-1", "number": wtobFxNum(2), "renderer_version": wtobFxNum(wtobWB19RendererB), "markdown": "# Plan\n\nomega\n"})
+			count := func(n int64) map[string]any {
+				return map[string]any{"artifact_id": "doc-1", "version_count": wtobFxNum(n)}
+			}
+			f := wtobFxRefused{
+				method: http.MethodPost, pattern: "/api/v1/comments/{id}/accept", path: "/api/v1/comments/c1/accept", credential: credSharedAgent,
+				body:    `{"actor":{"kind":"session","id":"sess-a"}}`,
+				wAnswer: wtobFxScopeRefusal(),
+				bAnswer: wtobFxAnswer(http.MethodPost, http.StatusOK, `{"id":"c1","resolved":true}`+"\n", http.Header{"Content-Type": {"application/json"}}, nil, nil),
+				bTables: map[string][]r4TableRow{
+					"events": {wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "artifact_id": "doc-1", "issue_key": nil, "project_key": "P",
+						"seq": wtobFxNum(5), "type": "suggestion.accepted", "actor": map[string]any{"kind": "session", "id": "sess-a"}, "published_destinations": []any{docTopic}})},
+					"artifacts": {wtobFxRow("id=doc-1", "changed", map[string]any{"id": "doc-1", "issue_key": "K-1", "last_seq": wtobFxNum(4)},
+						map[string]any{"id": "doc-1", "issue_key": "K-1", "last_seq": wtobFxNum(5)})},
+					"comments":                {wtobFxRow("id=c1", "changed", map[string]any{"id": "c1", "artifact_id": "doc-1", "resolved": false}, map[string]any{"id": "c1", "artifact_id": "doc-1", "resolved": true})},
+					"artifact_version_counts": {wtobFxRow("artifact_id=doc-1", "changed", count(ch.before), count(ch.after))},
+				},
+				xmins: map[string]map[string]map[string]string{
+					"events": {"id=7": {"after": "900"}}, "artifacts": {"id=doc-1": {"after": "800"}}, "comments": {"id=c1": {"after": "800"}},
+					"artifact_versions": {"artifact_id=doc-1,number=2": {"after": "800"}}, "artifact_version_counts": {"artifact_id=doc-1": {"after": ch.xmin}},
+				},
+				bCalls: map[string][]map[string]any{
+					"nats":     {wtobFxOutboxNote(1, 7, docTopic, docTopic, `{"id":7,"type":"suggestion.accepted"}`)},
+					"listener": {wtobFxInterestCall(docTopic)},
+				},
+				bProbes: map[string]int64{"nats_stream_head": 1, "listener_requests": 1},
+			}
+			if ch.bVersion {
+				f.bTables["artifact_versions"] = []r4TableRow{version}
+			}
+			versions := make([]map[string]any, ch.stored)
+			for i := range versions {
+				versions[i] = map[string]any{"artifact_id": "doc-1", "number": i + 1}
+			}
+			f.after = wtobTestSnapshot(t, map[string][]map[string]any{"artifacts": {{"id": "doc-1", "issue_key": "K-1", "is_primary": false}}, "artifact_versions": versions})
+			c := f.build()
+			if !ch.wTable {
+				delete(c.W.RequestEffects.Tables, "artifact_version_counts")
+			}
+			if ch.wAlike {
+				c.W.RequestEffects.Tables["artifact_versions"] = []r4TableRow{version}
+			}
+			return c
+		}
+		with := func(edit func(*change)) identifierWToBCase {
+			ch := recorded
+			edit(&ch)
+			return build(ch)
+		}
+		wtobFxExpect(t, "the count the accepted version moved", true, wtobFxEffects(compareWToB, build(recorded), wtobWB11bAnswer, wtobWB18Answer))
+		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, build(recorded), wtobWB11bAnswer, wtobWB18Answer))
+		wtobFxExpect(t, "WB-11b alone", false, wtobFxEffects(compareWToB, build(recorded), wtobWB11bAnswer))
+		wtobV3ExpectNamed(t, "a count off by one", "a count moved from 1 to 3, where the write added 1 versions to its document",
+			wtobFxEffects(compareWToB, with(func(ch *change) { ch.after = 3 }), wtobWB11bAnswer, wtobWB18Answer))
+		wtobV3ExpectNamed(t, "a change with no version added", "a count changed in a window whose write added no version to its document",
+			wtobFxEffects(compareWToB, with(func(ch *change) { ch.bVersion = false }), wtobWB11bAnswer, wtobWB18Answer))
+		wtobV3ExpectNamed(t, "the same change on W", "W's window added 1 versions, where a write W refused adds none",
+			wtobFxEffects(compareWToB, with(func(ch *change) { ch.wAlike = true }), wtobWB11bAnswer, wtobWB18Answer))
+		wtobV3ExpectNamed(t, "a change in another transaction", "a count's change is not in the transaction of the write W refused and B accepted",
+			wtobFxEffects(compareWToB, with(func(ch *change) { ch.xmin = "850" }), wtobWB11bAnswer, wtobWB18Answer))
+		wtobV3ExpectNamed(t, "a before row off by one with the delta right", "a count of 3 is not the 2 versions of its document in B's rows after the window",
+			wtobFxEffects(compareWToB, with(func(ch *change) { ch.before, ch.after = 2, 3 }), wtobWB11bAnswer, wtobWB18Answer))
+		wtobFxExpect(t, "a count W's window carries too", false, wtobFxEffects(compareWToB, with(func(ch *change) { ch.wTable = true }), wtobWB11bAnswer, wtobWB18Answer))
+	})
 }
 
 func wtobV3TestWB29(t *testing.T) {
