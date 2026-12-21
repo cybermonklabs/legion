@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The `envoy_subscribe` topic guide names `pr.<n>.merge_state`: a session subscribed to a pull
+  request's topics gets one copy on its own inbox for each head that conflicts with its base,
+  with payload kind `merge_state`.
+time: 2026-12-14T06:10:00Z
+custom:
+    Issue: merge-state-topic
