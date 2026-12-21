@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -97,9 +96,9 @@ func TestOpenHandsATestOnlyItsOwnClone(t *testing.T) {
 		_ = conn.Close(ctx)
 		t.Fatalf("a connection to the template %s was let in; want it refused", template)
 	}
-	var pgError *pgconn.PgError
-	if !errors.As(err, &pgError) || pgError.Code != "55000" {
-		t.Fatalf("a connection to the template %s failed on %v; want Postgres's refusal of a database that allows no connections (SQLSTATE 55000)", template, err)
+	state := store.ReadSQLState(err)
+	if !state.Is(pgerrcode.ObjectNotInPrerequisiteState) {
+		t.Fatalf("a connection to the template %s failed on %v; want Postgres's refusal of a database that allows no connections (SQLSTATE %s)", template, err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
-	t.Logf("Open's store is on %s, and a connection to the template %s was refused: %s", current, template, pgError.Message)
+	t.Logf("Open's store is on %s, and a connection to the template %s was refused: %s", current, template, state.PgError().Message)
 }

@@ -31,7 +31,9 @@ func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child, head = "LEGION-208", "LEGION-209", "head-42"
-	until := fixedNow.Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended: the linger's expiry writes it
+	// (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Minute)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()

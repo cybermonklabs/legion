@@ -394,7 +394,7 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 							t.Fatalf("apply the silence: %v, unspent %t; want unspent %t", err, result.Unspent, tc.background && !tc.covered)
 						}
 						background := intake.WorkerBackgroundStalled{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token, Generation: 1,
-							ReportedAt: reported, Kinds: []string{"async-job"}, Bound: backgroundBound}
+							Since: reported, Kinds: []string{"async-job"}, Bound: backgroundBound}
 						if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "mixed-phase-background", background, twoStepsEngine()); err != nil {
 							t.Fatal(err)
 						}
