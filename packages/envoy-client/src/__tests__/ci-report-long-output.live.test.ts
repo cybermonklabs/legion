@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { SPEC_CHECK_OBSERVED_CUT_NOTE } from "@legion/contracts";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { commitSpec, DISPATCH_CLI, outcomes, runStep } from "../../test/ci-report-step";
 import {
@@ -45,6 +46,8 @@ describe.skipIf(!dispatchStackEnabled)("a long output of a test, as Dispatch kee
   const cliState = join(work, "cli-state");
 
   beforeAll(async () => {
+    // The deadline of the stack's waits to come up: this hook's own timeout, below.
+    useRowGuard(600_000);
     mkdirSync(cliState, { recursive: true });
     const bin = await checkoutBinaries({
       bin: join(work, "bin"),

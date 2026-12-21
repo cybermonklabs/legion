@@ -3,16 +3,18 @@ import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
 import { type DispatchIdentity, dispatchServerEnvironment } from "./dispatch-child-environment";
 import {
-  awaitReady,
   buildGoBinaries,
   checkoutBinaries,
   type PortChosen,
-  type ReadyBudget,
+  reportStartFailure,
+  type StartFailureReporter,
   startOnHeldPort,
   stopProcess,
+  untilServing,
   untilStopped,
 } from "./envoy-stack";
 
@@ -117,12 +119,10 @@ export interface DispatchStackOptions {
   readonly env?: Readonly<Record<string, string>> | undefined;
   /** Called with the port the stack chooses for the server, before the server starts. */
   readonly portChosen?: PortChosen;
+  /** Writes the start's failure before its teardown ({@link reportStartFailure}); left out, the
+   *  failure goes to stderr whole, with a part's log tail. */
+  readonly reportStartFailure?: StartFailureReporter;
 }
-
-// The server migrates a database of its own as it boots, and a cold `go build` of ./cmd/dispatch
-// comes first, so it is given twice the Envoy stack's budget; 20 lines of its log say why a boot
-// that never answered stopped.
-const DISPATCH_READY: ReadyBudget = { timeoutMs: 120_000, tailLines: 20 };
 
 /** The test server's DSN, or the error that says the run has none: the CI results stack makes its
  *  secrets broker's database on the server the Dispatch stack makes its own on. */
@@ -204,6 +204,9 @@ function prebuiltServer(server: string): string {
  * with that identity choice, and `options.env`. It serves on a socket the stack holds from
  * the choice of its port (`DISPATCH_LISTEN_FD`, {@link startOnHeldPort}),
  * so no other program can take the port before it serves.
+ * Its wait for the server to answer ends at the guard in force, the row's under `bun test` and
+ * `LEGION_PROOF_DEADLINE_MS` outside it (`until` of `@legion/test-fixtures/wait`), and a start
+ * outside `bun test` with neither refuses before it makes its database.
  *
  * The stack works in `options.work`; `stop` leaves that directory for the caller to remove.
  * Tests use {@link useDispatchStackDirectory}'s fixture for that removal, and scripts remove
@@ -220,6 +223,8 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     );
   }
   const prebuilt = options.server === undefined ? undefined : prebuiltServer(options.server);
+  // Read first: a start with no deadline for its wait refuses before it makes anything to stop.
+  timeLeft();
   // The server applies its migrations into this database at boot.
   options.signal?.throwIfAborted();
   const acquiring = ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
@@ -295,14 +300,13 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     );
     child = started.child;
     const url = `http://127.0.0.1:${started.port}`;
+    // The wait begins only once startOnHeldPort has returned, after `portChosen` and the spawn: a
+    // caller's portChosen may set the deadline it ends at, as actions-result-proof's fallback sets
+    // one from the spawn.
     await untilStopped(options.signal, () =>
-      awaitReady("Dispatch", started.child, log, DISPATCH_READY, async (spent) => {
+      untilServing("Dispatch", started.child, log, options.signal, async (signal) => {
         const response = await fetch(`${url}/api/v1`, {
-          signal: AbortSignal.any([
-            spent,
-            AbortSignal.timeout(2_000),
-            ...(options.signal === undefined ? [] : [options.signal]),
-          ]),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
         });
         return response.ok;
       })
@@ -321,6 +325,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       stop,
     };
   } catch (error) {
+    reportStartFailure("Dispatch stack", error, options.reportStartFailure);
     await stop();
     throw error;
   }

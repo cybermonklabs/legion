@@ -448,7 +448,7 @@ func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
 	response, err := server.Client().Do(request)
 	close(hungUp)
 	if err == nil {
-		response.Body.Close()
+		_ = response.Body.Close()
 		t.Fatalf("the replay answered %d to a caller that hung up during its first record", response.StatusCode)
 	}
 	testwait.Eventually(t, "every record the replay took closed as applied", func() bool {
