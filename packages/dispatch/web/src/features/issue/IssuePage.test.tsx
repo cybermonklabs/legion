@@ -550,44 +550,47 @@ function watchWindowScrollTo(selector: string, top = 300) {
   };
 }
 
-test.each([300, 70])("IssuePage scrolls to Code only if it is out of view (top %d)", async (top) => {
-  const user = userEvent.setup();
-  const restore = stubIssuePage({
-    ...issue,
-    external_links: [
-      { url: "https://github.com/acme/widgets/pull/7" },
-      { url: "https://github.com/acme/widgets/pull/8" },
-    ],
-  });
-  answerRequests(
-    http.get("/api/github/rest/repos/acme/widgets/pulls/7", () =>
-      Response.json({ state: "open", title: "First change" })
-    ),
-    http.get("/api/github/rest/repos/acme/widgets/pulls/8", () =>
-      Response.json({ state: "open", title: "Second change" })
-    )
-  );
-  const view = renderIssuePage();
-  try {
-    const more = await screen.findByRole("link", { name: "+1 more" });
-    const fold = issueSidebarFold();
-    const code = document.getElementById("issue-sidebar-code");
-    if (code === null) throw new Error("the Code group was not mounted");
-    expect(fold).toHaveAttribute("aria-expanded", "false");
-    expect(code).not.toBeVisible();
-    const { scroll, restore: restoreScroll } = watchWindowScrollTo("#issue-sidebar-code", top);
+test.each([300, 70])(
+  "IssuePage scrolls to Code only if it is out of view (top %d)",
+  async (top) => {
+    const user = userEvent.setup();
+    const restore = stubIssuePage({
+      ...issue,
+      external_links: [
+        { url: "https://github.com/acme/widgets/pull/7" },
+        { url: "https://github.com/acme/widgets/pull/8" },
+      ],
+    });
+    answerRequests(
+      http.get("/api/github/rest/repos/acme/widgets/pulls/7", () =>
+        Response.json({ state: "open", title: "First change" })
+      ),
+      http.get("/api/github/rest/repos/acme/widgets/pulls/8", () =>
+        Response.json({ state: "open", title: "Second change" })
+      )
+    );
+    const view = renderIssuePage();
     try {
-      await user.click(more);
-      await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
-      expect(scroll.mock.calls).toEqual(top === 300 ? [[0, 140]] : []);
+      const more = await screen.findByRole("link", { name: "+1 more" });
+      const fold = issueSidebarFold();
+      const code = document.getElementById("issue-sidebar-code");
+      if (code === null) throw new Error("the Code group was not mounted");
+      expect(fold).toHaveAttribute("aria-expanded", "false");
+      expect(code).not.toBeVisible();
+      const { scroll, restore: restoreScroll } = watchWindowScrollTo("#issue-sidebar-code", top);
+      try {
+        await user.click(more);
+        await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
+        expect(scroll.mock.calls).toEqual(top === 300 ? [[0, 140]] : []);
+      } finally {
+        restoreScroll();
+      }
     } finally {
-      restoreScroll();
+      view.unmount();
+      restore();
     }
-  } finally {
-    view.unmount();
-    restore();
   }
-});
+);
 
 test("IssuePage opens the folded sidebar on a refused assignee write", async () => {
   const user = userEvent.setup();

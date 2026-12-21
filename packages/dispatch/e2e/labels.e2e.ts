@@ -126,7 +126,9 @@ test("the label controls keep touch-sized targets and the filtered list fits the
         expect.stringContaining("presses on its 44 px square miss it"),
       ]);
     } finally {
-      await noPressSquare.evaluate((style) => style.remove());
+      await noPressSquare.evaluate((style) => {
+        style.parentNode?.removeChild(style);
+      });
     }
     expect(await readPressTarget()).toEqual([]);
     await editLabels.click();
