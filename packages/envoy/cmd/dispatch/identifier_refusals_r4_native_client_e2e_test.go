@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -326,6 +327,8 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 		retryCountMal200 int
 		err503           string
 		errMal200        string
+		// setups is each seed message's answer, compared with the first status's answers.
+		setups map[string]identifierObservedAnswer
 	}
 
 	runOutages := func(t *testing.T, role string, input identifierRoleInput) outageRunObs {
@@ -352,15 +355,14 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 
 		cleanSid := "r4-d04-seed-clean"
 		r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}})
+		setups := map[string]identifierObservedAnswer{}
 		seedMsg := func(tag string) string {
 			mb, _ := json.Marshal(map[string]any{"body": "D04 " + tag, "target": "session:" + cleanSid, "delivery": "aside"})
-			ma, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+			ma, observed := r4NativeSetupSend(t, eph.Stack, "seed "+tag+" message", http.StatusCreated, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(mb),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d04-seed-" + tag + "-" + role),
 			})
-			if ma.status != http.StatusCreated {
-				t.Fatalf("%s seed %s message status=%d", role, tag, ma.status)
-			}
+			setups["setup:"+tag] = observed
 			var out struct {
 				ID string `json:"id"`
 			}
@@ -380,6 +382,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			outboundByStatus: map[string][]string{},
 			logsByStatus:     map[string][]string{},
 			intReqByStatus:   map[string]identifierBuiltRequest{},
+			setups:           setups,
 		}
 
 		for _, tc := range outageStatuses {
@@ -406,6 +409,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			side.id("issues.key", issueKey)
 			side.id("issues.key", claimIssue)
 			side.id("messages.id", succMsgID)
+			side.id("messages.id", sendMsgID)
 
 			intReq := identifierBuiltRequest{
 				Method:     http.MethodDelete,
@@ -462,7 +466,6 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				roleObs = rObs
 				roleLogs = rLogs
 				side.logs["send_retry"] = rLog
-				side.id("messages.id", sendMsgID)
 				sendCalls := int(eph.Stack.Probes.ListenerProxy.sendRequests.Load() - sendsBefore)
 				var dbErr *string
 				_ = eph.Stack.Pool.QueryRow(context.Background(),
@@ -575,9 +578,9 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			"registry":   {R4Permissions: []identifierR4Permission{r4NativePathEscapedSlotPerm("D04", "$.error", badID, r4NativeLoneCRWords)}},
 			"successors": {R4Permissions: []identifierR4Permission{r4NativePathEscapedSlotPerm("D04", "$.error", badID, r4NativeLoneCRWords)}},
 		}
-		// send_retry's message_id/created_at are per-stack generated values; its stored error is
-		// compared exactly below, and its access line beside the others. The rows its window
-		// changed are compared under the effect bindings, which pair those generated values.
+		// send_retry's message_id and created_at are per-stack generated values, which its own
+		// window binds (r4NativeBindAnswerValues), and so are the seed messages' the first status
+		// compares beside its answers.
 		pick := func(role string, run outageRunObs) r4Observation {
 			all := run.obsByStatus[tc.name]
 			obs := r4Observation{
@@ -590,7 +593,10 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				Window: all.Window,
 			}
 			if retry, ok := all.Answers["send_retry"]; ok {
-				r4ObserveWindow(&obs, "send_retry", retry.RequestEffects)
+				obs.Answers["send_retry"] = retry
+			}
+			if tc.name == outageStatuses[0].name {
+				maps.Copy(obs.Answers, run.setups)
 			}
 			return r4OutputsWithLogs(obs, run.sidesByStatus[tc.name])
 		}
@@ -615,8 +621,13 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				r4OutputsRequireRequestLog(t, "H r4/client-target/outage-"+tc.name+"/"+name, log)
 			}
 		}
+		hCmp := pick("H", hRes)
 		r4OutputsSideConfig(t, &bh, left.sidesByStatus[tc.name], hRes.sidesByStatus[tc.name], true)
-		r4NativeFormTriple(t, raw, form, "r4/client-target/outage-"+tc.name, wCmp, bCmp, pick("H", hRes), r4WToBLoneCR(wb, hRes.intReqByStatus[tc.name]), bh)
+		if wCmp != nil && bCmp != nil {
+			r4NativeBindAnswerValues(&wb, *wCmp, *bCmp)
+		}
+		r4NativeBindAnswerValues(&bh, *cmp.Or(bCmp, wCmp), hCmp)
+		r4NativeFormTriple(t, raw, form, "r4/client-target/outage-"+tc.name, wCmp, bCmp, hCmp, r4WToBLoneCR(wb, hRes.intReqByStatus[tc.name]), bh)
 		r4OutputsLogControls(t, "r4/client-target/outage-"+tc.name+"/"+form.name, left.sidesByStatus[tc.name].logs, hRes.sidesByStatus[tc.name].logs, bh.IDBinder)
 	}
 	var wNative, bNative *r4NativeLogs
