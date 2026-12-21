@@ -24,7 +24,7 @@ func TestFiftyConcurrentDecisionsOfOneRequestCommitOne(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "one decision of it", "SHARED_KEY"), "")
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "one decision of it", "SHARED_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want a pending request with a record", req, err)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -171,7 +172,7 @@ func holdsNothingOf(t *testing.T, release Release, secret string) {
 // policy granted it at once.
 func grantOf(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKey, reason string, names ...string) (requestID, grantID string) {
 	t.Helper()
-	request, err := m.Create(t.Context(), enrollmentID, signRequest(t, m, key, reason, names...), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signRequest(t, m, key, reason, names...), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%v) = %+v, %v; want a grant at once", names, request, err)
 	}
@@ -251,35 +252,33 @@ func TestASecondReleaseHandsBackTheSamePlaceholders(t *testing.T) {
 }
 
 // TestTheReleasedShapeOfEachKind: each kind keeps the shape it releases today, with a placeholder
-// wherever its secret was and every other field as it was read or minted, and no answer carries a
-// real value anywhere.
+// wherever its secret was and every other field as it was read or as its minter would write it,
+// and no answer carries a real value anywhere. A minted type's release behind the airlock reads
+// its type's metadata and calls no minter (airlockSlots): its installations document names each
+// installation the metadata selected, and the grant's end as the expiry of the placeholder in it.
 func TestTheReleasedShapeOfEachKind(t *testing.T) {
 	t.Parallel()
-	const (
-		awsStored   = `{"acc` + `ess_key_id":"AKI` + `AREALKEYID","sec` + `ret_acc` + `ess_key":"real-secret-access-key","session_token":"real-session-token","region":"us-west-2"}`
-		githubMint  = `{"installations":{"Acme":{"installation_id":42,"token":"ghs_realinstallationtoken","expires_at":"2100-01-01T00:00:00Z"}}}`
-		googleToken = "ya2" + "9.real-google-access-token"
-	)
+	const awsStored = `{"acc` + `ess_key_id":"AKI` + `AREALKEYID","sec` + `ret_acc` + `ess_key":"real-secret-access-key","session_token":"real-session-token","region":"us-west-2"}`
 	for _, c := range []struct {
 		name string
 		// kind is the kind of policytest.Kinds the secret is behind, example where it names
-		// none; secret the secret the fixture serves, and minted what its minter answers ("" for
-		// a stored secret, which has none).
-		kind   string
-		secret memory.Secret
-		minted string
+		// none; secret the secret the fixture serves, and metadata the reader of its type where
+		// the fixture's own does not answer it (fixtureMinters).
+		kind     string
+		secret   memory.Secret
+		metadata MetadataReader
 		// real is the value that must appear nowhere in the answer, and want the slots the
 		// release must mint, each checked against where its placeholder landed.
 		real  string
 		want  []string
-		check func(t *testing.T, held AirlockName)
+		check func(t *testing.T, held AirlockName, release Release)
 	}{
 		{
 			name:   "a stored secret",
 			secret: policytest.Secret("SHAPE_KEY", fixtureOperator, policy.TierAgent, "stored-real-value"),
 			real:   "stored-real-value",
 			want:   []string{SlotValue},
-			check: func(t *testing.T, held AirlockName) {
+			check: func(t *testing.T, held AirlockName, _ Release) {
 				if held.Value != held.Slots[SlotValue] {
 					t.Errorf("value = %q; want the value slot's placeholder %q", held.Value, held.Slots[SlotValue])
 				}
@@ -288,10 +287,8 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 		{
 			name:   "a google login",
 			secret: policytest.TypeSecret("SHAPE_KEY", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
-			minted: googleToken,
-			real:   googleToken,
 			want:   []string{SlotValue},
-			check: func(t *testing.T, held AirlockName) {
+			check: func(t *testing.T, held AirlockName, _ Release) {
 				if held.Value != held.Slots[SlotValue] {
 					t.Errorf("value = %q; want the value slot's placeholder %q", held.Value, held.Slots[SlotValue])
 				}
@@ -303,7 +300,7 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 			secret: policytest.Secret("SHAPE_KEY", fixtureOperator, policy.TierAgent, awsStored),
 			real:   "real-secret-access-key",
 			want:   []string{SlotAWSAccessKeyID, SlotAWSSecretAccessKey, SlotAWSSessionToken},
-			check: func(t *testing.T, held AirlockName) {
+			check: func(t *testing.T, held AirlockName, _ Release) {
 				var got map[string]string
 				if err := json.Unmarshal([]byte(held.Value), &got); err != nil {
 					t.Fatalf("the released key pair is not a JSON object: %v", err)
@@ -325,12 +322,11 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 			},
 		},
 		{
-			name:   "a GitHub App",
-			secret: policytest.TypeSecret("SHAPE_KEY", fixtureOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
-			minted: githubMint,
-			real:   "ghs_realinstallationtoken",
-			want:   []string{SlotGitHubPrefix + "acme"},
-			check: func(t *testing.T, held AirlockName) {
+			name:     "a GitHub App",
+			secret:   policytest.TypeSecret("SHAPE_KEY", fixtureOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
+			metadata: installationsMetadata(secrets.Installation{Account: "Acme", ID: 42}),
+			want:     []string{SlotGitHubPrefix + "acme"},
+			check: func(t *testing.T, held AirlockName, release Release) {
 				var got struct {
 					Installations map[string]struct {
 						ID        int64  `json:"installation_id"`
@@ -343,13 +339,16 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 				}
 				acme, named := got.Installations["Acme"]
 				if !named || len(got.Installations) != 1 {
-					t.Fatalf("released installations = %+v; want the minted Acme alone, under the key GitHub answered with", got.Installations)
+					t.Fatalf("released installations = %+v; want Acme alone, under the account GitHub names", got.Installations)
 				}
 				if acme.Token != held.Slots[SlotGitHubPrefix+"acme"] {
 					t.Errorf("released Acme token = %q; want its owner's placeholder %q", acme.Token, held.Slots[SlotGitHubPrefix+"acme"])
 				}
-				if acme.ID != 42 || acme.ExpiresAt != "2100-01-01T00:00:00Z" {
-					t.Errorf("released Acme = %+v; want every other field as minted", acme)
+				if release.Expires == nil {
+					t.Fatal("the grant has no end; the row's grant is the agent tier's, which has one")
+				}
+				if want := release.Expires.UTC().Truncate(time.Second).Format(time.RFC3339); acme.ID != 42 || acme.ExpiresAt != want {
+					t.Errorf("released Acme = %+v; want installation 42, the one the metadata selected, expiring at the grant's end %s", acme, want)
 				}
 			},
 		},
@@ -357,15 +356,25 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m, enr, key, _ := newPlaceholderFixture(t, bound(rule("SHAPE_KEY", cmp.Or(c.kind, "example"))), appNames(c.secret)...)
 			retag(t, m, c.secret)
-			if c.minted != "" {
-				m.Minters = map[string]Minter{c.secret.Tags[policy.TagType]: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
-					return secrets.Minted{Value: c.minted}, nil
-				}}
+			if c.metadata != nil {
+				m.Minters[c.secret.Tags[policy.TagType]] = TypeMinter{Metadata: c.metadata}
+			}
+			minted := 0
+			if secretType := c.secret.Tags[policy.TagType]; secretType != "" {
+				registration := m.Minters[secretType]
+				registration.Mint = func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+					minted++
+					return secrets.Minted{}, errors.New("a release behind the airlock called its minter")
+				}
+				m.Minters[secretType] = registration
 			}
 			_, grantID := grantOf(t, m, enr, key, "read the secret", "SHAPE_KEY")
 			release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
 			if err != nil {
 				t.Fatalf("Values: %v", err)
+			}
+			if minted != 0 {
+				t.Fatalf("the release called its minter %d times; want none: its slots are its type's metadata", minted)
 			}
 			if release.Values["SHAPE_KEY"] != "" {
 				t.Fatalf("values hold SHAPE_KEY = %q; want the name left out", release.Values["SHAPE_KEY"])
@@ -377,21 +386,30 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 			for slot, placeholder := range held.Slots {
 				wellFormed(t, "the placeholder of "+slot, placeholder)
 			}
-			c.check(t, held)
-			holdsNothingOf(t, release, c.real)
+			c.check(t, held, release)
+			if c.real != "" {
+				holdsNothingOf(t, release, c.real)
+			}
 		})
 	}
 }
 
+// TestTheReleasedShapeOfAnAzureLogin is the azure-login row of the shape table, whose secret here
+// is human-tier and so needs a person's approval before its release is made, so it cannot share
+// that table's automatic grant. The release reads the stored identity's ids and no projected
+// token, calls no minter, and names the grant's end as the placeholder's expiry.
 func TestTheReleasedShapeOfAnAzureLogin(t *testing.T) {
 	t.Parallel()
-	const azureMint = `{"tenant_id":"tenant","client_id":"client","federated_token":"real-federated-token","expires_at":"2100-01-01T00:00:00Z"}`
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AZURE_LOGIN", "example")))
 	retag(t, m, policytest.TypeSecret("AZURE_LOGIN", fixtureOperator, policy.TierHuman, policy.TypeAzureLogin, `{"tenant_id":"tenant","client_id":"client"}`))
-	m.Minters = map[string]Minter{policy.TypeAzureLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
-		return secrets.Minted{Value: azureMint}, nil
-	}}
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "sign in to Azure", "AZURE_LOGIN"), "")
+	minted := 0
+	registration := m.Minters[policy.TypeAzureLogin]
+	registration.Mint = func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		minted++
+		return secrets.Minted{}, errors.New("a release behind the airlock called its minter")
+	}
+	m.Minters[policy.TypeAzureLogin] = registration
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "sign in to Azure", "AZURE_LOGIN"), "")
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want a pending request", request, err)
 	}
@@ -404,6 +422,9 @@ func TestTheReleasedShapeOfAnAzureLogin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Values: %v", err)
 	}
+	if minted != 0 {
+		t.Fatalf("the release called the Azure login's minter %d times; want none", minted)
+	}
 	held := release.Airlock.Names["AZURE_LOGIN"]
 	if got := slices.Sorted(maps.Keys(held.Slots)); !slices.Equal(got, []string{SlotAzureFederated}) {
 		t.Fatalf("slots = %v, want the federated token's alone", got)
@@ -413,18 +434,22 @@ func TestTheReleasedShapeOfAnAzureLogin(t *testing.T) {
 	if err := json.Unmarshal([]byte(held.Value), &got); err != nil {
 		t.Fatalf("the released login is not a JSON object: %v", err)
 	}
-	want := map[string]string{"tenant_id": "tenant", "client_id": "client", "federated_token": held.Slots[SlotAzureFederated], "expires_at": "2100-01-01T00:00:00Z"}
-	if !maps.Equal(got, want) {
-		t.Errorf("released login = %v, want %v: the federated token replaced and every other field as minted", got, want)
+	if release.Expires == nil {
+		t.Fatal("the grant has no end; a human-tier grant has one")
 	}
-	holdsNothingOf(t, release, "real-federated-token")
+	want := map[string]string{"tenant_id": "tenant", "client_id": "client", "federated_token": held.Slots[SlotAzureFederated],
+		"expires_at": release.Expires.UTC().Truncate(time.Second).Format(time.RFC3339)}
+	if !maps.Equal(got, want) {
+		t.Errorf("released login = %v, want %v: the minted document's fields, the placeholder as its federated token", got, want)
+	}
 }
 
 // TestAirlockValuesAnswersEachSlotsRealValue: a placeholder stands for one slot, not for a
 // name's whole released value, so what the proxy is given is the real value behind each slot -
 // one per field of an AWS pair, one per installation of a github-app - and the slots are the
-// ones the release mints placeholders for. The expiry a minter reported comes with them, which
-// is what the proxy mints again before.
+// ones the release mints placeholders for, from the name's metadata where the session's release
+// learned them that way. The expiry a minter reported comes with them, which is what the proxy
+// mints again before, and so does the installation each github-app slot's token is of.
 func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 	t.Parallel()
 	const (
@@ -440,13 +465,19 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 		kind   string
 		secret memory.Secret
 		mint   string
-
+		// metadata is what the session's release reads of a type the fixture's readers do not
+		// answer (fixtureMinters).
+		metadata MetadataReader
+		// approve is for a secret whose grant needs a person's approval (the human-tier
+		// azure-login).
 		approve  bool
 		want     map[string]string
 		wantType string
 		// wantAzure is the application and tenant the proxy holds an azure-login's every
-		// exchange to, and none for every other type.
-		wantAzure secrets.AzureLoginValue
+		// exchange to, and none for every other type; wantInstallations the installation of
+		// each slot of a github-app, and none for every other type.
+		wantAzure         secrets.AzureLoginValue
+		wantInstallations map[string]secrets.Installation
 	}{
 		{
 			name:   "a stored secret",
@@ -467,8 +498,13 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 			name:     "a GitHub App of two installations",
 			secret:   policytest.TypeSecret("SHAPE_KEY", fixtureOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
 			mint:     githubMint,
+			metadata: installationsMetadata(secrets.Installation{Account: "Acme", ID: 42}, secrets.Installation{Account: "Zed", ID: 43}),
 			want:     map[string]string{SlotGitHubPrefix + "acme": "ghs_acme_token", SlotGitHubPrefix + "zed": "ghs_zed_token"},
 			wantType: policy.TypeGitHubApp,
+			wantInstallations: map[string]secrets.Installation{
+				SlotGitHubPrefix + "acme": {Account: "Acme", ID: 42},
+				SlotGitHubPrefix + "zed":  {Account: "Zed", ID: 43},
+			},
 		},
 		{
 			name:      "an Azure login",
@@ -484,16 +520,22 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m, enr, key, _ := newPlaceholderFixture(t, bound(rule("SHAPE_KEY", cmp.Or(c.kind, "example"))), appNames(c.secret)...)
 			retag(t, m, c.secret)
+			if c.metadata != nil {
+				m.Minters[c.secret.Tags[policy.TagType]] = TypeMinter{Metadata: c.metadata}
+			}
 			wantExpires := time.Time{}
 			if c.mint != "" {
 				wantExpires = minted
-				m.Minters = map[string]Minter{c.secret.Tags[policy.TagType]: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				secretType := c.secret.Tags[policy.TagType]
+				registration := m.Minters[secretType]
+				registration.Mint = func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 					return secrets.Minted{Value: c.mint, Expires: minted}, nil
-				}}
+				}
+				m.Minters[secretType] = registration
 			}
 			var grantID string
 			if c.approve {
-				request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "sign in", "SHAPE_KEY"), "")
+				request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "sign in", "SHAPE_KEY"), "")
 				if err != nil || request.RecordID == nil {
 					t.Fatalf("Create = %+v, %v; want a pending request", request, err)
 				}
@@ -522,6 +564,9 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 			}
 			if held.Azure != c.wantAzure {
 				t.Errorf("azure = %+v, want %+v: the document's own application and tenant, and none for another kind", held.Azure, c.wantAzure)
+			}
+			if !maps.Equal(held.Installations, c.wantInstallations) {
+				t.Errorf("installations = %+v, want %+v: each slot's own installation_id, and none for another kind", held.Installations, c.wantInstallations)
 			}
 			if !held.Expires.Equal(wantExpires) {
 				t.Errorf("expiry = %v, want %v: the minter's own, and none for a stored value", held.Expires, wantExpires)

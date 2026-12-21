@@ -167,10 +167,12 @@ func releasing(old *Machine, grantID, enr string) func(ctx context.Context) erro
 	}
 }
 
-// asking is drive for old's Create of compact on the session enr, whose reuse finds the grant.
-func asking(old *Machine, enr, compact string) func(ctx context.Context) error {
+// asking is drive for old's Create of compact on the session enr, whose reuse finds the grant,
+// with enr's principal read before the drive, as its authentication reads it before Create.
+func asking(t testing.TB, old *Machine, enr, compact string) func(ctx context.Context) error {
+	principal := fixturePrincipal(t, old, enr)
 	return func(ctx context.Context) error {
-		_, err := old.Create(ctx, enr, compact, "")
+		_, err := old.Create(ctx, principal, compact, "")
 		return err
 	}
 }
@@ -300,7 +302,7 @@ func staleEndRows() []staleEndRow {
 			young := twoGenerations(t, m, plain, false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			asRestricted(t, m)
-			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
+			return m, grantID, asking(t, m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
 		{"reuse_old_requesters_list", "machine_read.go:reuseUnder", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
@@ -310,7 +312,7 @@ func staleEndRows() []staleEndRow {
 				local.Put(retagged(t, local, "AUTO_TOKEN", policy.TagRequesters, fixtureOperator))
 			})
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
-			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
+			return m, grantID, asking(t, m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
 		{"reuse_lower_max_grant", "machine_read.go:reuseUnder", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			// The operator approved DEEL_API_KEY for nine hours under the new process's policy,
@@ -321,13 +323,13 @@ func staleEndRows() []staleEndRow {
 			retag(t, m, retagged(t, local, "DEEL_API_KEY", policy.TagMaxGrant, "1h"))
 			young := twoGenerations(t, m, plain, false, func() { local.Put(withoutTag(t, local, "DEEL_API_KEY", policy.TagMaxGrant)) })
 			s := personGrant(t, young, enr, key, approver, new(nineHours), nil, "DEEL_API_KEY")
-			return m, s.grant, asking(m, enr, signAsk(t, m, key, nil, nil, "DEEL_API_KEY"))
+			return m, s.grant, asking(t, m, enr, signAsk(t, m, key, nil, nil, "DEEL_API_KEY"))
 		}},
 		{"reuse_profile_changed", "machine_read.go:reuseUnder", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newAirlockFixture(t, proxied("example", "AUTO_TOKEN"))
 			young := twoGenerations(t, m, proxied("slack", "AUTO_TOKEN"), false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
-			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
+			return m, grantID, asking(t, m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
 		{"connection_restricted_member", "airlock.go:airlockConnection", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, file := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -485,7 +487,7 @@ func TestAStaleReplicaCannotEndANewPolicyGrant(t *testing.T) {
 		m, enr, key, _ := newFixture(t)
 		requestID, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
 		before := committedOf(t, m)
-		got, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"), "")
+		got, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it again", "AUTO_TOKEN"), "")
 		if err != nil || got.ID != requestID || got.GrantID == nil || *got.GrantID != grantID {
 			t.Fatalf("the ask = %+v, %v; want request %s's live grant %s back", got, err, requestID, grantID)
 		}

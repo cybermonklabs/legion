@@ -3096,6 +3096,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/cipher/githubname/githubnametest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/groups/groupstest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/identity/identitytest$
+            - pkg: github.com/sjawhar/envoy/internal/cipher/jws/jwstest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/policy/policytest$

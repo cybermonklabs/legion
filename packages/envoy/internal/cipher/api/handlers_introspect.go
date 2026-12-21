@@ -32,7 +32,7 @@ type introspectionResponse = oauthwire.Introspection
 // with active false (RFC 7662 Section 2.2), so the answer discloses nothing to a caller holding a
 // string at random; the broker's own failure to read its storage is a refusal, 503, since
 // answering that as "not live" would deny a sound token and hide the outage. A row whose stored
-// project claim this broker could not have written is 500 STORED_CLAIM_MALFORMED, naming the
+// claim this broker could not have written is 500 STORED_CLAIM_MALFORMED, naming the
 // session and launcher credential whose token it is, so an operator looks at that row and not at
 // the database. A live token whose person Dispatch holds is answered active and held; one whose
 // person's hold the gate cannot tell is 503 HOLD_UNCHECKABLE, naming the person and why in fixed
@@ -44,14 +44,16 @@ type introspectionResponse = oauthwire.Introspection
 //
 // A token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is answered live only to the accounts
 // its entry names: to reader, the listed account the caller's token proved, when it is not one of
-// them, it is active false, as a token the broker does not know is, before any other claim or the
-// hold is read (oauth.Provider.IntrospectAs, which logs that answer naming both).
+// them, it is active false, as a token the broker does not know is, before the hold is read
+// (oauth.Provider.IntrospectAs, which logs that answer naming both). So is a token whose binding
+// claim does not read, rather than 500 STORED_CLAIM_MALFORMED, whose message would name its row to
+// a caller it may not be bound to.
 //
-// It spends no bucket of its own: authenticate has already spent its source address's bucket
-// (DefaultAccountLimit), the one every accountAuth route shares, before the caller's token was
-// verified, so a listed caller is held to one limit across the class rather than to a second one
-// here. The listed caller its own token named is logged only beside a bound token it may not read:
-// reading a token back acts on nobody's behalf.
+// authenticate spends the source address's DefaultIntrospectionLimit bucket once before
+// verifying the caller's token. The handler spends nothing more, and an introspection flood
+// spends none of the account bucket that protects approval and sign-in traffic. The listed caller
+// its own token named is logged only beside a bound token it may not read: reading a token back
+// acts on nobody's behalf.
 func (s *server) introspect(w http.ResponseWriter, r *http.Request, reader identity.Account) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthFormBytes)
 	if err := r.ParseForm(); err != nil {

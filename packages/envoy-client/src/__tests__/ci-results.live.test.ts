@@ -80,6 +80,10 @@ const gates = temporaryDirectory("ci-results-gates");
  * the CPUs the test runs on, a 3 s grant failed all 40 first writes at the CONNECT, the slowest
  * refused write ending 4.9 s after the test started the step; with 56 loops, a whole first write
  * took at most 2.3 s from the exchange. Fifteen seconds is about three times the slowest of these.
+ *
+ * The broker reads token expiry in whole seconds and reserves a second in introspection's
+ * validity. Dispatch requires at least a whole second of that validity for admission, so the
+ * first write has two to three seconds less than the grant's full length.
  */
 const SHORT_GRANT_SECONDS = 15;
 

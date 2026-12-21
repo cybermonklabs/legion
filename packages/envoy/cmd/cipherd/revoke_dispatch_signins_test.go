@@ -62,7 +62,7 @@ func TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens(t *testing.T)
 		t.Fatalf("seed three Dispatch sign-ins, a machine login and their tokens: %v", err)
 	}
 
-	out := runRevokeDispatchSignIns(t, binary, databaseURL, 0)
+	out := runWithDatabase(t, binary, databaseURL, 0, revokeDispatchSignInsCommand)
 	t.Logf("broker %s printed: %s", revokeDispatchSignInsCommand, strings.TrimSpace(out))
 	if want := revokeDispatchSignInsCommand + ": revoked 3 Dispatch sign-ins\n"; out != want {
 		t.Fatalf("broker %s printed %q, want %q", revokeDispatchSignInsCommand, out, want)
@@ -98,7 +98,7 @@ func TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens(t *testing.T)
 		t.Errorf("%d launcher_credential.revoked audit rows name %s (%v), want 3, one per sign-in, the broker's own revoke", audited, enroll.DispatchSignInsActor, err)
 	}
 
-	again := runRevokeDispatchSignIns(t, binary, databaseURL, 0)
+	again := runWithDatabase(t, binary, databaseURL, 0, revokeDispatchSignInsCommand)
 	if want := revokeDispatchSignInsCommand + ": revoked 0 Dispatch sign-ins\n"; again != want {
 		t.Fatalf("a second run printed %q, want %q: the first revoked them all", again, want)
 	}
@@ -118,16 +118,17 @@ func TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens(t *testing.T)
 	}
 }
 
-// runRevokeDispatchSignIns runs the broker binary's revoke-dispatch-signins with
-// BROKER_DATABASE_URL and PATH as its whole environment — no sign-in, secret store or public URL
-// setting — requires the exit code wantExit, and answers everything it printed.
-func runRevokeDispatchSignIns(t *testing.T, binary, databaseURL string, wantExit int) string {
+// runWithDatabase runs the broker binary with args, with BROKER_DATABASE_URL and PATH as its whole
+// environment — no sign-in, secret store or public URL setting — requires the exit code wantExit,
+// and answers everything it printed: how revoke-dispatch-signins and issuer-keys run, neither of
+// which reads any setting but BROKER_DATABASE_URL.
+func runWithDatabase(t *testing.T, binary, databaseURL string, wantExit int, args ...string) string {
 	t.Helper()
-	ran := runAtStart(t, "broker "+revokeDispatchSignInsCommand, binary,
-		[]string{"BROKER_DATABASE_URL=" + databaseURL, "PATH=" + os.Getenv("PATH")}, revokeDispatchSignInsCommand)
+	ran := runAtStart(t, "broker "+strings.Join(args, " "), binary,
+		[]string{"BROKER_DATABASE_URL=" + databaseURL, "PATH=" + os.Getenv("PATH")}, args...)
 	out := ran.output()
 	if ran.exit != wantExit {
-		t.Fatalf("broker %s exited %d, want %d:\n%s", revokeDispatchSignInsCommand, ran.exit, wantExit, out)
+		t.Fatalf("broker %q exited %d, want %d:\n%s", args, ran.exit, wantExit, out)
 	}
 	return out
 }
