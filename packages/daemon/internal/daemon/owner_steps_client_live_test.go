@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The live proof of the owner's plan through the plugin's own daemon client: the calls the `legion`
-// tool makes for register_plan, stop_task and handoff_complete, made by createLegionDaemonClient
+// tool makes for register_plan and handoff_complete, made by createLegionDaemonClient
 // (packages/pi-shared/src/daemon-client.ts) under bun, with grants minted by mintClaimGrant and the
 // completion sent by the phase op itself (executePhaseOp, legion-phase-ops.ts), against the whole
 // daemon booted as the owner's steps driver boots it (newOwnerStepsRig over a Dispatch this
@@ -45,7 +45,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -85,40 +84,31 @@ func (o clientOutcome) String() string {
 	return fmt.Sprintf("threw %s %d %s: %s", o.Error, o.Status, o.Code, o.Message)
 }
 
-// heldOlder is nil when outcome, the state read of the release before's client of an issue held
-// task-stopped, is what that release can read: its own schema parsed the body (the read answered)
-// and the issue is in it held from testing. A release below api.OwnerPlanContract must also be
-// served neither a holdReason nor a row of admission.held naming a reason that arrived at that
-// contract, which it does not know: the daemon serves such a caller the issue with no holdReason
-// and the row as unclassified (api's withoutUnadmittedHoldReason and withoutUnadmittedHeldWords).
-func heldOlder(outcome clientOutcome, contract int) error {
+// olderRead checks that the release before can still parse a live issue on an owner's plan.
+func olderRead(outcome clientOutcome) error {
 	if !outcome.OK {
 		return fmt.Errorf("it %s; the release before's own schema must parse what this daemon serves it", outcome)
 	}
 	var read struct {
 		Issue *struct {
+			Key        string `json:"key"`
+			Phase      string `json:"phase"`
 			HoldReason string `json:"holdReason"`
 			HeldFrom   string `json:"heldFrom"`
 		} `json:"issue"`
 		Held []struct {
-			Reason string `json:"reason"`
+			Issue string `json:"issue"`
 		} `json:"held"`
 	}
 	if err := json.Unmarshal(outcome.Answer, &read); err != nil {
 		return fmt.Errorf("decode its answer %s: %w", outcome.Answer, err)
 	}
-	if read.Issue == nil || read.Issue.HeldFrom != string(phase.Testing) {
-		return fmt.Errorf("it answered %s, want the issue held from testing", outcome.Answer)
-	}
-	if contract >= api.OwnerPlanContract {
-		return nil
-	}
-	if reason := read.Issue.HoldReason; reason == string(record.HoldTaskStopped) || reason == string(record.HoldForChildren) {
-		return fmt.Errorf("it answered %s: holdReason %q arrived at contract %d, which contract %d does not know", outcome.Answer, reason, api.OwnerPlanContract, contract)
+	if read.Issue == nil || read.Issue.Phase != string(phase.Testing) || read.Issue.HeldFrom != "" || read.Issue.HoldReason != "" {
+		return fmt.Errorf("it answered %s, want the issue in testing with no hold", outcome.Answer)
 	}
 	for _, row := range read.Held {
-		if row.Reason == string(record.HeldTaskStopped) || row.Reason == string(record.HeldChildrenBeforeRetro) {
-			return fmt.Errorf("it answered %s: the held word %q arrived at contract %d, which contract %d does not know", outcome.Answer, row.Reason, api.OwnerPlanContract, contract)
+		if row.Issue == read.Issue.Key {
+			return fmt.Errorf("the runnable issue appears in the held line: %s", outcome.Answer)
 		}
 	}
 	return nil
@@ -136,10 +126,10 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// loader's default always gives a deployment; the package's test config leaves the field 0, so
 	// the run names the default the loader would.
 	proof.cfg.ReviewRoundCap = config.DefaultReviewRoundCap
-	l := newOwnerStepsClientLive(t, proof, 4, config.Project{DefaultSteps: steps})
-	planned, returnRefused, stopped, older := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
-	l.note("Dispatch %s, project %s, issues %s, %s, %s and %s; daemon at %s (contract %d); client of %s",
-		l.dispatch.base, l.cfg.Project, planned, returnRefused, stopped, older, l.d.base, api.DaemonAPIVersion(), l.root)
+	l := newOwnerStepsClientLive(t, proof, 3, config.Project{DefaultSteps: steps})
+	planned, returnRefused, older := l.issues[0].key, l.issues[1].key, l.issues[2].key
+	l.note("Dispatch %s, project %s, issues %s, %s and %s; daemon at %s (contract %d); client of %s",
+		l.dispatch.base, l.cfg.Project, planned, returnRefused, older, l.d.base, api.DaemonAPIVersion(), l.root)
 	l.check("older-client-tree", l.olderClient)
 
 	// register_plan with the architect's grant, and its control: the same call naming a version
@@ -165,19 +155,16 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.note("planRegister with the architect's grant (mintClaimGrant), version 1: %s", architectRegistered)
 	})
 
-	// A phase worker's grant is refused ARCHITECT_REQUIRED on both routes; the control is the
-	// architect's grant on the same call, which the same check must not pass.
+	// A phase worker's grant is refused ARCHITECT_REQUIRED; the control is the architect's grant
+	// on the same call, which the same check must not pass.
 	l.check("client-phase-worker-refused", func() {
 		l.openGate(phase.Implementing)
 		implementer := l.worker(claim.RoleImplementer)
 		register := l.client(l.root, implementer, "register_plan", map[string]any{"issue": planned, "artifactId": plan, "version": 1}, nil)
-		stop := l.client(l.root, implementer, "stop_task", map[string]any{"issue": planned, "task": "a"}, nil)
-		for what, outcome := range map[string]clientOutcome{"register_plan": register, "stop_task": stop} {
-			if err := refused(outcome, http.StatusForbidden, "ARCHITECT_REQUIRED"); err != nil {
-				t.Fatalf("%s with the implementer's grant: %v", what, err)
-			}
-			l.note("%s with the implementer's grant: %s", what, outcome)
+		if err := refused(register, http.StatusForbidden, "ARCHITECT_REQUIRED"); err != nil {
+			t.Fatalf("register_plan with the implementer's grant: %v", err)
 		}
+		l.note("register_plan with the implementer's grant: %s", register)
 		if err := refused(architectRegistered, http.StatusForbidden, "ARCHITECT_REQUIRED"); err == nil {
 			t.Fatalf("control: the check of ARCHITECT_REQUIRED passed on the architect's own register_plan, %s", architectRegistered)
 		} else {
@@ -204,9 +191,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	})
 
 	// The control of returnTo: a place that is not earlier in the task is refused, so the field
-	// reaches the daemon; and the tester's pass after it is taken, the answer TASK_STOPPED's check
-	// must refuse.
-	var taken clientOutcome
+	// reaches the daemon; and the tester's pass after it is taken.
 	l.check("control-client-return-to-refused", func() {
 		l.on(returnRefused)
 		l.givePlan(clientPlan...)
@@ -222,7 +207,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("%s stands in %s after the refused return, want testing", returnRefused, got)
 		}
 		l.note("control: handoff_complete {verdict fail, return_to 2} %s; %s still stands in testing, so the check of client-return-to fails on it", outcome, returnRefused)
-		taken = l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
+		taken := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
 		if !taken.OK {
 			t.Fatalf("the tester's pass after the refused return %s, want it taken", taken)
 		}
@@ -239,11 +224,11 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// claim's recorded contract is set to the release before's while no daemon runs, as that release
 	// left it, and within that one turn its client, of that release's tree, reads this daemon's
 	// answers. The daemon serves each client the shape of the contract its request states
-	// (api's shapeAnswer and valueStrips), so its read of the issue held task-stopped must parse in
-	// its own schema (heldOlder). What else the case holds that release to follows from its contract
-	// alone: planRegister and taskStop arrived at api.OwnerPlanContract, so its client has them
-	// exactly when it speaks that contract or a later one, and a release below it reads an issue's
-	// holdReason with the one value `escalated` and must carry no hold reason that contract added.
+	// (api's shapeAnswer and valueStrips), so its read of the issue must parse in its own schema
+	// (olderRead). What else the case holds that release to follows from its contract alone:
+	// planRegister arrived at api.OwnerPlanContract, so its client has it exactly when it speaks
+	// that contract or a later one, and a release below it reads an issue's holdReason with the one
+	// value `escalated`.
 	l.check("older-client-reads", func() {
 		l.on(older)
 		l.givePlan(clientPlan...)
@@ -279,34 +264,15 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			l.note("contract %d client state() with no credential: %s", l.oldContract, bare)
 		}
 		state := l.client(l.oldTree, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
-		if !state.OK {
-			t.Fatalf("the older client's state read of %s, which stands on plan rows in testing, %s", older, state)
+		if err := olderRead(state); err != nil {
+			t.Fatalf("the contract %d client's state read of %s, which stands on plan rows in testing: %v", l.oldContract, older, err)
 		}
 		l.note("contract %d client's methods: %v", l.oldContract, state.Methods)
 		planRoutes := l.oldContract >= api.OwnerPlanContract
-		for _, route := range []string{"planRegister", "taskStop"} {
-			if has := slices.Contains(state.Methods, route); has != planRoutes {
-				t.Fatalf("the contract %d client has %s: %t, want %t, since the route arrived at contract %d", l.oldContract, route, has, planRoutes, api.OwnerPlanContract)
-			}
+		if has := slices.Contains(state.Methods, "planRegister"); has != planRoutes {
+			t.Fatalf("the contract %d client has planRegister: %t, want %t, since the route arrived at contract %d", l.oldContract, has, planRoutes, api.OwnerPlanContract)
 		}
-		l.note("contract %d client state(): %s", l.oldContract, state)
-		stop := l.client(l.root, l.worker(claim.RoleArchitect), "stop_task", map[string]any{"issue": older, "task": "a"}, nil)
-		if err := stopTaken(stop); err != nil {
-			t.Fatal(err)
-		}
-		l.waitHeld(older, "task-stopped")
-		late := l.client(l.oldTree, tester, "complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
-		if err := refused(late, http.StatusConflict, "TASK_STOPPED"); err != nil {
-			t.Fatalf("the older tester's report of its stopped task: %v", err)
-		}
-		l.note("contract %d client handoffComplete after the owner's stop: %s", l.oldContract, late)
-		head := l.client(l.root, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
-		l.note("this contract's client state() of the held issue: %s", head)
-		heldState := l.client(l.oldTree, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
-		if err := heldOlder(heldState, l.oldContract); err != nil {
-			t.Fatalf("the contract %d client's state read of %s, held task-stopped: %v", l.oldContract, older, err)
-		}
-		l.note("contract %d client state() of the held issue, shaped by the daemon to the contract the client states: %s", l.oldContract, heldState)
+		l.note("contract %d client state(), shaped by the daemon to the contract the client states: %s", l.oldContract, state)
 		// The pane's own boot token and session, as it registered before the restart (a new session
 		// on that boot token is refused for that before its contract is read); the daemon that runs
 		// now launched nothing for it (each boot gets a fresh fake runtime).
@@ -317,41 +283,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the contract %d client's own registration %s, want LegionDaemonApiError 409 saying it %s", l.oldContract, registered, want)
 		}
 		l.note("contract %d client register() at its own contract: %s", l.oldContract, registered)
-	})
-
-	// stop_task with the architect's grant, its control (a task the plan does not hold), and the
-	// stopped task's report refused TASK_STOPPED, whose control is the pass just taken.
-	l.check("client-stop-task", func() {
-		l.on(stopped)
-		l.givePlan(clientPlan...)
-		l.openGate(phase.Implementing)
-		l.implement()
-		l.worker(claim.RoleTester).take()
-		absent := l.client(l.root, l.worker(claim.RoleArchitect), "stop_task", map[string]any{"issue": stopped, "task": "zz"}, nil)
-		if err := stopTaken(absent); err == nil {
-			t.Fatalf("control: the check of stop_task passed on the task zz, %s", absent)
-		} else {
-			l.note("control: stop_task of task zz %s; the check fails: %v", absent, err)
-		}
-		outcome := l.client(l.root, l.worker(claim.RoleArchitect), "stop_task", map[string]any{"issue": stopped, "task": "a"}, nil)
-		if err := stopTaken(outcome); err != nil {
-			t.Fatal(err)
-		}
-		l.waitHeld(stopped, "task-stopped")
-		l.note("taskStop of task a with the architect's grant: %s; %s stands held, holdReason task-stopped", outcome, stopped)
-	})
-	l.check("client-stopped-report-refused", func() {
-		tester := l.worker(claim.RoleTester)
-		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
-		if err := refused(outcome, http.StatusConflict, "TASK_STOPPED"); err != nil {
-			t.Fatalf("the stopped task's report: %v", err)
-		}
-		l.note("executePhaseOp handoff_complete of the stopped task's tester: %s", outcome)
-		if err := refused(taken, http.StatusConflict, "TASK_STOPPED"); err == nil {
-			t.Fatalf("control: the check of TASK_STOPPED passed on a report of a task nobody stopped, %s", taken)
-		} else {
-			l.note("control: the same check on %s's taken pass fails: %v", returnRefused, err)
-		}
 	})
 }
 
@@ -576,14 +507,6 @@ func planTaken(outcome clientOutcome, steps []string) error {
 	}
 	if answer.Plan.Version != 1 || len(answer.Plan.Tasks) != 1 || answer.Plan.Tasks[0].ID != "a" || !slices.Equal(answer.Plan.Tasks[0].Steps, steps) {
 		return fmt.Errorf("register_plan answered %s, want version 1 with one task a naming %v", outcome.Answer, steps)
-	}
-	return nil
-}
-
-// stopTaken says whether outcome is stop_task's 200 `{}`.
-func stopTaken(outcome clientOutcome) error {
-	if !outcome.OK || strings.TrimSpace(string(outcome.Answer)) != "{}" {
-		return fmt.Errorf("stop_task %s, want 200 {}", outcome)
 	}
 	return nil
 }

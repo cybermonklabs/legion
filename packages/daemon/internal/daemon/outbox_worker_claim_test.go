@@ -21,7 +21,7 @@ import (
 // A keyed agent works the tester's step in the claim it started on the implementer's step, and the
 // tester's phases row names that claim. Each supervise row the workflow writes for that agent names
 // its claim (record.SuperviseRequest.Claim), and reaches it: the start delivers to its claim rather
-// than starting a second session of the key, and the step's stop suspends it. An update round's ask
+// than starting a second session of the key, and its suspend suspends it. An update round's ask
 // of that agent names its claim (record.UpdateAsk.Claim) and reaches it. An ask that names no
 // claim, as the sweep writes the tester's own claim's and as the release before wrote every row,
 // reaches the tester's own token (record.ClaimOrOwn): a fresh tester an earlier version of the plan
@@ -137,12 +137,12 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("the update ask of the tester's own claim was published as %+v, want it on %s", published, ownTopic)
 	}
 
-	// The step's stop names key a's agent, the claim the record gives the tester's step.
-	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: claim.RoleTester, Claim: keyed,
+	// The suspend names key a's agent, the claim the record gives the tester's step.
+	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RoleTester, Claim: keyed,
 		Generation: 1}, time.Now())
 	stop.ID = 58
 	if err := runner.execute(ctx, stop); err != nil {
-		t.Fatalf("the tester's step stop: %v", err)
+		t.Fatalf("the tester's suspend: %v", err)
 	}
 	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("key a's claim after the tester's step stop = %s, want queued, its session ended", got)

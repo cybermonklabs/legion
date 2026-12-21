@@ -220,9 +220,6 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 				return
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), "replace the role's type before its next launch"); err != nil {
-					return err
-				}
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
 					ArtifactID: "plan-artifact", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now()}
 				if err := records.PutPlan(ctx, tx, version, nil, nil); err != nil {

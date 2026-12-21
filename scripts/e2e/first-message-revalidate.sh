@@ -9,5 +9,5 @@ if [ "$#" -ne 0 ]; then
   echo 'usage: first-message-revalidate.sh' >&2
   exit 2
 fi
-live_rig_proof 'first message revalidation' first-message-revalidate '^TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause$' \
+live_rig_proof 'first message revalidation' first-message-revalidate '^TestATaskThatLeftCannotTakeAFirstMessageQueuedDuringPause$' \
   "${FIRST_MESSAGE_REVALIDATE_EVIDENCE_DIR:-}" pass standin

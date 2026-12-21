@@ -95,8 +95,8 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		wake := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Microsecond)
 		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "the deploy has not run", "verdict": "pending",
 			"wake_at": wake.Format(time.RFC3339Nano), "check_opened_at": opened.Format(time.RFC3339Nano), "look_id": lookID}, nil)
-		if err := stopTaken(outcome); err != nil {
-			t.Fatalf("named look's report: %v", err)
+		if !outcome.OK {
+			t.Fatalf("named look's report: %s", outcome)
 		}
 		got := state()
 		if got.Phase != phase.Verifying || got.Check == nil || got.Check.Looks != 1 || got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) || !got.Check.NextWakeAt.Equal(wake) {

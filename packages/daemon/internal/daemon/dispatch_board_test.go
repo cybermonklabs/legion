@@ -45,8 +45,8 @@ const liveRepo = "acme/widgets"
 // the record's issue (putExperiment) and the plan of each run (putPlan) from the daemon's own
 // session alone, as Dispatch's routes take them, and refuses a write whose id names another issue's
 // record or plan 409 STEP_OTHER_ISSUE or PLAN_OTHER_ISSUE, as Dispatch's store
-// does, keeping nothing of it. It keeps the content of each close-wait.md the daemon uploads,
-// by issue, for a test to read back (takeCloseWait, closeWaitsOf); its token read answers a missing
+// does, keeping nothing of it. It answers each close-wait.md the daemon uploads with the version
+// that upload makes (takeCloseWait); its token read answers a missing
 // document's 404. The results read, with or without ?at=, answers the checks a test gives an issue
 // (verify, showResults), or no Verification document and no check when none are given
 // (serveResults). A Verification document given by verify has those checks as its version's
@@ -59,8 +59,7 @@ const liveRepo = "acme/widgets"
 // Its global log (readLog) includes project events and ends at the test's safe horizon. It serves
 // the event log of an issue a test feeds (logAfter), answers its parked listing (parkedListing),
 // can hold document reads, status writes and delivery-rank reads (holdDocument, holdWrites,
-// holdRankReads), and can refuse an issue's next unmarked status write once 409 ISSUE_CHANGED,
-// moving and recording nothing of it (refuseNextStatusWrite, statusWriteRefused). Anything else
+// holdRankReads). Anything else
 // is a call a live proof does not expect, and fails the test as workflowConfig's stand-in does.
 type liveDispatch struct {
 	t       *testing.T
@@ -142,14 +141,10 @@ type liveDispatch struct {
 	texts     map[string]string
 	documents string
 	// verifications is the Verification document of each issue a test gives checks (verify), by
-	// the issue's key, and closeWaits the content of each close-wait.md the daemon uploaded, by
-	// its issue, oldest first (takeCloseWait, closeWaitsOf).
+	// the issue's key, and closeWaits the count of close-wait.md uploads the daemon made, by its
+	// issue (takeCloseWait).
 	verifications map[string]liveVerification
-	closeWaits    map[string][]string
-	// refusing is each issue whose next unmarked status write the board refuses once,
-	// 409 ISSUE_CHANGED (refuseNextStatusWrite), and refused each issue whose armed refusal the
-	// board made (statusWriteRefused).
-	refusing, refused map[string]bool
+	closeWaits    map[string]int
 	// retained is the event log a test retained of an issue (retainIssueUpdate), by its key,
 	// oldest first, which serveEvents pages for an issue the board does not feed.
 	retained map[string][]liveDispatchEvent
@@ -162,26 +157,6 @@ type liveDispatch struct {
 	results map[string]dispatch.IssueResults
 	// replyHolds pauses one actual status response after the board has retained its write.
 	replyHolds map[string]*liveStatusReplyHold
-}
-
-// refuseNextStatusWrite arms the board to refuse the next status write of key (PATCH
-// /api/v1/issues/{key}) once, 409 with Dispatch's body of ISSUE_CHANGED, as Dispatch refuses a
-// write fenced on a sequence that an event changing no status has moved past since the writer's
-// read: the board neither moves key nor records the write. Every later write is taken as before.
-func (b *liveDispatch) refuseNextStatusWrite(key string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.refusing == nil {
-		b.refusing, b.refused = map[string]bool{}, map[string]bool{}
-	}
-	b.refusing[key] = true
-}
-
-// statusWriteRefused says whether the board made the refusal armed for key (refuseNextStatusWrite).
-func (b *liveDispatch) statusWriteRefused(key string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.refused[key]
 }
 
 // liveVerification is the Verification document of an issue a test gives checks (verify): the
@@ -598,18 +573,6 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/status-writes":
 		b.takeStatusWrite(key, true, req, w)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
-		b.mu.Lock()
-		// Make an armed refusal before takeStatusWrite moves the board or retains an event.
-		refusing := b.refusing[key]
-		if refusing {
-			delete(b.refusing, key)
-			b.refused[key] = true
-		}
-		b.mu.Unlock()
-		if refusing {
-			answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "issue "+key+" changed since the sequence the write names")
-			return
-		}
 		b.takeStatusWrite(key, false, req, w)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/handoffs/"):
 		b.showHandoff(strings.TrimPrefix(path, "/api/v1/handoffs/"), req, w)
@@ -786,13 +749,11 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 
 // takeCloseWait answers the upload of key's close-wait.md (dispatch.Client's
 // UploadArtifactOver) as Dispatch answers a document upload: 201 with the artifact, its slug and
-// the version the upload made. The board keeps the content of each upload, by key, oldest first
-// (closeWaitsOf), and an upload of any other document fails the test, as a call a live proof does
-// not expect.
+// the version the upload made, one after the key's last upload. An upload of any other document
+// fails the test, as a call a live proof does not expect.
 func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.ResponseWriter) {
 	var upload struct {
-		Name    string `json:"name"`
-		Content string `json:"content"`
+		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&upload); err != nil || upload.Name != record.CloseWaitDocumentName {
 		b.t.Errorf("Dispatch upload of %s = %q (%v), want %s", key, upload.Name, err, record.CloseWaitDocumentName)
@@ -801,10 +762,10 @@ func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.Respo
 	}
 	b.mu.Lock()
 	if b.closeWaits == nil {
-		b.closeWaits = map[string][]string{}
+		b.closeWaits = map[string]int{}
 	}
-	b.closeWaits[key] = append(b.closeWaits[key], upload.Content)
-	version := len(b.closeWaits[key])
+	b.closeWaits[key]++
+	version := b.closeWaits[key]
 	b.mu.Unlock()
 	w.WriteHeader(http.StatusCreated)
 	if err := json.NewEncoder(w).Encode(map[string]any{
@@ -813,13 +774,6 @@ func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.Respo
 	}); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch upload of %s: %v", key, err)
 	}
-}
-
-// closeWaitsOf is the content of each close-wait.md the daemon uploaded on key, oldest first.
-func (b *liveDispatch) closeWaitsOf(key string) []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return slices.Clone(b.closeWaits[key])
 }
 
 // verify gives key the Verification document document, at version 1, holding checks. The results
@@ -1301,8 +1255,7 @@ func (b *liveDispatch) wrote(issue, status string) bool {
 	return false
 }
 
-// statusWritesOf is each status the daemon set on key that the board took, oldest first: a write
-// the board refused (refuseNextStatusWrite) is none of them.
+// statusWritesOf is each status the daemon set on key that the board took, oldest first.
 func (b *liveDispatch) statusWritesOf(key string) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -20,17 +21,19 @@ import (
 const numberedIssue = "LEGION-2610"
 
 // A step whose role an earlier agent of the issue holds the name of runs as a second agent of that
-// role, on a claim and in a session of its own. The reachable case: the plan ran once
-// as `implementer:a tester:a reviewer`, so key a's agent took the name implementer and did the
-// implementer's step on the claim `…-implementer`, leaving that claim on the implementer's phases
-// row; a later version `implementer tester:a reviewer` drops the key from step 1, so the agent of
-// that step is named implementer-2 (record.NameAgents), and key a moves to the tester's step. When
-// the stopped task restarts at step 1, the implementer's entry runs that step: enter names the step
-// a second agent works on the claim of that agent (record.StepRunClaim), implementer-2's own, from the
-// entry on, so the start the entry queues reaches implementer-2 (record.Run.Claim), the launch
-// spawns implementer-2 in a session of its own, and a completion from key a's claim for that step
-// is refused as another claim's (intake.StepWorkerFence). Key a's own claim, which no longer works
-// the implementer's step, keeps its session: nothing stops it, and no launch resumes it.
+// role, on a claim and in a session of its own. The reachable case: the issue's first generation
+// ran its plan as `implementer:a tester:a reviewer`, so key a's agent took the name implementer and
+// did the implementer's step on the claim `…-implementer`, leaving that claim on the implementer's
+// phases row. The issue is re-admitted, and its owner gives `implementer tester:a reviewer` before
+// the new generation's work: it drops the key from step 1, so the agent of that step is named
+// implementer-2 (record.NameAgents), and key a moves to the tester's step. The start of the
+// generation's first step (workflow.Engine.StartFirstPhase) enters the implementer's step: enter
+// names the step a second agent works on the claim of that agent (record.StepRunClaim),
+// implementer-2's own, from the entry on, so the start the entry queues reaches implementer-2
+// (record.Run.Claim), the launch spawns implementer-2 in a session of its own, and a completion
+// from key a's claim for that step is refused as another claim's (intake.StepWorkerFence). Key a's
+// own claim, which no longer works the implementer's step, keeps its session: nothing stops it, and
+// no launch resumes it.
 //
 // The fault this catches: enter left the implementer's row naming key a's claim, so
 // the start read that carried claim as the worker and the launch landed
@@ -45,41 +48,41 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	architect := r.token(numberedIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
 
-	// The stopped root, held from implementing for its stopped task, its gate approved.
+	// The re-admitted root at generation 2, standing at admitted before its first step, its gate
+	// approved.
 	issue := record.Issue{Key: numberedIssue, Tree: numberedIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "numbered", Generation: 1, Rank: "N",
-		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1,
-		Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &now}}
+		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "numbered", Generation: 2, Rank: "N",
+		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Admitted}
 
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
 	testType := record.BuiltinDeployment.Roles[string(claim.RoleTester)].Type
 	reviewType := record.BuiltinDeployment.Roles[string(claim.RoleReviewer)].Type
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: numberedIssue, Generation: 1, Version: 2, ArtifactID: "plan", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: numberedIssue, Generation: 2, Version: 2, ArtifactID: "plan", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: now}
-		tasks := []record.PlanTask{{Issue: numberedIssue, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build it.",
-			State: record.TaskStopped, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, StoppedReason: "the owner stopped it"}}
+		tasks := []record.PlanTask{{Issue: numberedIssue, Generation: 2, Task: "a", PlanVersion: 2, BlockText: "Build it.",
+			State: record.TaskWaiting}}
 		steps := []record.PlanStep{
-			{Issue: numberedIssue, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: implType, Agent: "implementer-2"},
-			{Issue: numberedIssue, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleTester), Type: testType, AgentKey: "a", Agent: "implementer"},
-			{Issue: numberedIssue, Generation: 1, Task: "a", Position: 3, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
+			{Issue: numberedIssue, Generation: 2, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: implType, Agent: "implementer-2"},
+			{Issue: numberedIssue, Generation: 2, Task: "a", Position: 2, Role: string(claim.RoleTester), Type: testType, AgentKey: "a", Agent: "implementer"},
+			{Issue: numberedIssue, Generation: 2, Task: "a", Position: 3, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
 		}
-		// Version 1 ran key a's implementer before the stop and the new version. Its run owns
-		// entry 1 and keeps that worker after version 2 names another.
+		// Generation 1 ran key a's implementer. Its run owns entry 1 and keeps that worker after
+		// generation 2's plan names another.
 		priorSteps := []record.PlanStep{steps[0], steps[1], steps[2]}
 		priorSteps[0].AgentKey, priorSteps[0].Agent = "a", "implementer"
-		return seedStoppedAfterEarlierRun(t, ctx, tx, r.records, v, tasks[0], steps, priorSteps, keyA)
+		return seedAfterEarlierGeneration(t, ctx, tx, r.records, v, tasks[0], steps, priorSteps, keyA)
 	}); err != nil {
 		t.Fatalf("seed the plan: %v", err)
 	}
 	// Seed the issue over the owner's plan written above, so its seed writes no default plan beside it.
-	r.put(issue)
+	r.putAdmitted(issue)
 	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: numberedIssue, Step: record.DesignStepSpec,
 		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
 	putOutboxTold(r.t, r.pool, r.records, numberedIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// The implementer's phases row as key a's handoff of the earlier version left it: it names
-		// key a's claim on the step, which enter must override with implementer-2's at the restart.
+		// The implementer's phases row as key a's handoff of generation 1 left it: it names key a's
+		// claim on the step, which enter must override with implementer-2's at the first step.
 		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: numberedIssue, Role: claim.RoleImplementer, Claim: keyA,
 			StepTask: "a", StepPlace: 1,
 			HandoffRecord: "impl-1", HandoffCommit: "c1", CompletedAt: now}); err != nil {
@@ -99,14 +102,14 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	r.admitClaims(keyAClaim)
 	r.restoreClaims()
 
-	// The person's todo restarts the stopped task at its first step, which enters the implementer.
-	r.apply("todo", intake.DispatchIssue{Key: numberedIssue, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "numbered", Rank: "N"})
+	// The start of generation 2's first step enters the implementer.
+	r.enterFirstStep(numberedIssue)
 
 	if !outboxReaches(r.t, r.pool, numberedIssue, "start", numbered) {
-		t.Fatalf("the restart's start does not reach implementer-2's claim %s: enter must name the step's agent on the row, not key a's carried claim", numbered)
+		t.Fatalf("the first step's start does not reach implementer-2's claim %s: enter must name the step's agent on the row, not key a's carried claim", numbered)
 	}
 	if outboxReaches(r.t, r.pool, numberedIssue, "start", keyA) {
-		t.Fatalf("the restart's start reaches key a's claim %s, want implementer-2's: enter names the step's agent on the row, not key a's carried claim", keyA)
+		t.Fatalf("the first step's start reaches key a's claim %s, want implementer-2's: enter names the step's agent on the row, not key a's carried claim", keyA)
 	}
 
 	r.run()
@@ -118,18 +121,18 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 		t.Fatalf("key a's claim %s had %d launches, want none: it works the implementer's step no more and its session is kept", keyA, n)
 	}
 	if got := r.claimOf(numberedIssue, claim.RoleImplementer); got.Token != keyA || got.Session != "ses-a" || got.State != supervise.StateReady {
-		t.Fatalf("key a's claim after the restart is %s session %q state %s, want %s on ses-a, not stopped", got.Token, got.Session, got.State, keyA)
+		t.Fatalf("key a's claim after the first step's start is %s session %q state %s, want %s on ses-a, not stopped", got.Token, got.Session, got.State, keyA)
 	}
 
 	// A completion from key a's claim for the implementer's step is refused as another claim's; one
 	// from implementer-2's claim is taken as the step's worker (it is not that refusal).
 	keyARefusal := r.completion(intake.HandoffComplete{Issue: numberedIssue, Role: claim.RoleImplementer, Claim: keyA,
-		Generation: 1, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"})
+		Generation: 2, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"})
 	if keyARefusal == nil || keyARefusal.Code != "HANDOFF_NOT_THE_STEPS_WORKER" {
 		t.Fatalf("key a's completion of the implementer's step = %+v, want HANDOFF_NOT_THE_STEPS_WORKER", keyARefusal)
 	}
 	numberedRefusal := r.completion(intake.HandoffComplete{Issue: numberedIssue, Role: claim.RoleImplementer, Claim: numbered,
-		Generation: 1, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"})
+		Generation: 2, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"})
 	if numberedRefusal != nil && numberedRefusal.Code == "HANDOFF_NOT_THE_STEPS_WORKER" {
 		t.Fatalf("implementer-2's completion of its own step = %+v, want it taken as the step's worker, not refused as another claim's", numberedRefusal)
 	}
@@ -237,13 +240,14 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 
 const carriedIssue = "LEGION-2612"
 
-// An entered step names exactly the claim that works it, so a claim an earlier step or version left
-// on the role's row never stays on a row whose step the role's own claim works. The implementer's
-// row carries `…-implementer-2` from an earlier version that ran a second agent of the role; a
-// later version's step 1 is the role's own implementer. When the stopped task restarts at step 1,
-// the entry names the row's claim none (the role's own), so the start reaches `…-implementer`, not
-// the `…-implementer-2` the row carried. The control, the `if named != ""` guard back: the row
-// keeps `…-implementer-2` and the start reaches it, a claim no step of this version works.
+// An entered step names exactly the claim that works it, so a claim an earlier step or generation
+// left on the role's row never stays on a row whose step the role's own claim works. The
+// implementer's row carries `…-implementer-2` from the issue's first generation, which ran a second
+// agent of the role; the plan its owner gives before the re-admitted generation's work has the
+// role's own implementer at step 1. When that generation's first step starts, the entry names the
+// row's claim none (the role's own), so the start reaches `…-implementer`, not the
+// `…-implementer-2` the row carried. The control, the `if named != ""` guard back: the row keeps
+// `…-implementer-2` and the start reaches it, a claim no step of this version works.
 func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 	t.Parallel()
 	r := newAdoptionRig(t)
@@ -252,33 +256,32 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 	architect := r.token(carriedIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
 	issue := record.Issue{Key: carriedIssue, Tree: carriedIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "carried", Generation: 1, Rank: "C",
-		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1,
-		Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &now}}
+		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "carried", Generation: 2, Rank: "C",
+		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Admitted}
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
 	reviewType := record.BuiltinDeployment.Roles[string(claim.RoleReviewer)].Type
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: carriedIssue, Generation: 1, Version: 2, ArtifactID: "plan", Source: record.PlanSourceOwner,
+		v := record.PlanVersion{Issue: carriedIssue, Generation: 2, Version: 2, ArtifactID: "plan", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: now}
-		tasks := []record.PlanTask{{Issue: carriedIssue, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build it.",
-			State: record.TaskStopped, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, StoppedReason: "the owner stopped it"}}
+		tasks := []record.PlanTask{{Issue: carriedIssue, Generation: 2, Task: "a", PlanVersion: 2, BlockText: "Build it.",
+			State: record.TaskWaiting}}
 		steps := []record.PlanStep{
-			{Issue: carriedIssue, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: implType, Agent: "implementer"},
-			{Issue: carriedIssue, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
+			{Issue: carriedIssue, Generation: 2, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: implType, Agent: "implementer"},
+			{Issue: carriedIssue, Generation: 2, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
 		}
-		// Keep the earlier version's numbered worker and entry on the run it started.
+		// Keep generation 1's numbered worker and entry on the run it started.
 		priorSteps := []record.PlanStep{steps[0], steps[1]}
 		priorSteps[0].Agent = "implementer-2"
-		return seedStoppedAfterEarlierRun(t, ctx, tx, r.records, v, tasks[0], steps, priorSteps, numbered)
+		return seedAfterEarlierGeneration(t, ctx, tx, r.records, v, tasks[0], steps, priorSteps, numbered)
 	}); err != nil {
 		t.Fatalf("seed the plan: %v", err)
 	}
-	r.put(issue)
+	r.putAdmitted(issue)
 	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: carriedIssue, Step: record.DesignStepSpec,
 		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
 	putOutboxTold(r.t, r.pool, r.records, carriedIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// The implementer's row carries a second agent's claim from the version before.
+		// The implementer's row carries a second agent's claim from generation 1.
 		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: carriedIssue, Role: claim.RoleImplementer, Claim: numbered,
 			StepTask: "a", StepPlace: 1,
 			HandoffRecord: "impl-1", HandoffCommit: "c1", CompletedAt: now})
@@ -291,13 +294,13 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 		SessionFile: "/sessions/own.jsonl", PluginContract: r.sup.deps.PluginContract, Locator: workingPane(own)})
 	r.restoreClaims()
 
-	r.apply("todo", intake.DispatchIssue{Key: carriedIssue, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "carried", Rank: "C"})
+	r.enterFirstStep(carriedIssue)
 
 	if !outboxReaches(r.t, r.pool, carriedIssue, "start", own) {
-		t.Fatalf("the restart's start does not reach the implementer's own claim %s: an entered step of the role's own agent names the row none, over any claim it carried", own)
+		t.Fatalf("the first step's start does not reach the implementer's own claim %s: an entered step of the role's own agent names the row none, over any claim it carried", own)
 	}
 	if outboxReaches(r.t, r.pool, carriedIssue, "start", numbered) {
-		t.Fatalf("the restart's start reaches the carried claim %s, want the role's own: a claim an earlier step left must not stay on the row", numbered)
+		t.Fatalf("the first step's start reaches the carried claim %s, want the role's own: a claim an earlier step left must not stay on the row", numbered)
 	}
 }
 
@@ -372,29 +375,67 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 	}
 }
 
-// seedStoppedAfterEarlierRun records version 1's run, its end and stop, then the replacement plan.
-func seedStoppedAfterEarlierRun(t *testing.T, ctx context.Context, tx pgx.Tx, records record.Store, version record.PlanVersion, task record.PlanTask,
+// putAdmitted seeds issue at admitted over the plan written before it, its one task waiting at no
+// act (seedIssueAt).
+func (r *adoptionRig) putAdmitted(issue record.Issue) {
+	r.t.Helper()
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := seedIssueAt(ctx, tx, r.records, issue, phase.Admitted)
+		return err
+	}); err != nil {
+		r.t.Fatalf("seed %s at admitted: %v", issue.Key, err)
+	}
+}
+
+// enterFirstStep starts the first step of the issue keyed key in a fact of its own
+// (workflow.Engine.StartFirstPhase), as the waiting line starts an admitted issue whose gate is
+// open.
+func (r *adoptionRig) enterFirstStep(key string) {
+	r.t.Helper()
+	if err := store.Transact(r.engine.OpenFact(r.ctx), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
+		}
+		if err := r.engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
+			return err
+		}
+		return r.engine.SettleFact(ctx, tx)
+	}); err != nil {
+		r.t.Fatalf("start the first step of %s: %v", key, err)
+	}
+}
+
+// seedAfterEarlierGeneration records the issue's first generation before its re-admission: the
+// plan of priorSteps at version 1, its task at step 1, and that step's run under token, ended. Then
+// it records the plan of version at the generation the re-admission opened, as the owner gives it
+// before that generation's work.
+func seedAfterEarlierGeneration(t *testing.T, ctx context.Context, tx pgx.Tx, records record.Store, version record.PlanVersion, task record.PlanTask,
 	steps, priorSteps []record.PlanStep, token claim.Token) error {
 	t.Helper()
 	previous, prior := version, task
-	previous.Version, prior.PlanVersion, prior.State, prior.StoppedReason = 1, 1, record.TaskRunning, ""
-	if err := records.PutPlan(ctx, tx, previous, []record.PlanTask{prior}, priorSteps); err != nil {
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	previous.Generation, previous.Version = 1, 1
+	prior.Generation, prior.PlanVersion, prior.State, prior.Place = 1, 1, record.TaskRunning, place
+	earlier := make([]record.PlanStep, 0, len(priorSteps))
+	for _, step := range priorSteps {
+		step.Generation = 1
+		earlier = append(earlier, step)
+	}
+	if err := records.PutPlan(ctx, tx, previous, []record.PlanTask{prior}, earlier); err != nil {
 		return err
 	}
-	id := storedTaskID(t, tx, records, version.Issue, version.Generation, task.Task)
+	id := storedTaskID(t, tx, records, version.Issue, 1, task.Task)
 	at := version.GivenAt
-	run, err := records.StartRun(ctx, tx, id, prior.Place, record.RunStart{Claim: token, StartedAt: at,
+	run, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: token, StartedAt: at,
 		Entry: record.RunEntry{Entry: 1, Task: "implement"}, Record: func(ref record.StepRef) record.StepRecord {
-			return record.StepRecord{ID: workflow.StepID(version.Issue, version.Generation, ref.Place(), ref.Starts()), Task: task.Task, Kind: record.PlaceStep,
-				Step: 1, Role: string(claim.RoleImplementer), Agent: string(token), Generation: version.Generation, StartedAt: &at}
+			return record.StepRecord{ID: workflow.StepID(version.Issue, 1, ref.Place(), ref.Starts()), Task: task.Task, Kind: record.PlaceStep,
+				Step: 1, Role: string(claim.RoleImplementer), Agent: string(token), Generation: 1, StartedAt: &at}
 		}})
 	if err != nil {
 		return err
 	}
 	if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
-		return err
-	}
-	if err := records.StopTask(ctx, tx, id, "the owner stopped it"); err != nil {
 		return err
 	}
 	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)

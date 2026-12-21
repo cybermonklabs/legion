@@ -44,7 +44,7 @@ import (
 //     branch (removeTaskCopy, daemon/outbox_task_copy_remove.go), and a pause's catch-up of each
 //     live claim its transaction did not name (projectPause.Paused, daemon/pause.go).
 //   - internal/workflow: Engine.suspend, the admission pass's retire_task and the re-admission its
-//     hold keeps (StopForChildren, queuedReadmission), step_stop (stopTask), the production check's
+//     hold keeps (StopForChildren, queuedReadmission), the production check's
 //     look start, look retirement and close (lookStart, retireLook, closeCheck), the retro's end
 //     after the issue's close (stopIssueAfterRetro), the old tree's suspend of a left issue
 //     (StopLeftTree), a leaving issue's close (leave), a lingering tree's member suspend

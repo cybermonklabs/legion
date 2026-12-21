@@ -2236,9 +2236,9 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 		if got := rootProject.issue(root); got.Status != "backlog" || slices.Contains(got.Labels, "legion") {
 			t.Fatalf("label removal left %s at %+v, want backlog without legion", root, got)
 		}
-		return
+	} else {
+		pause(func() { rootProject.setStatus(root, "backlog") })
 	}
-	pause(func() { rootProject.setStatus(root, "backlog") })
 	planToken := rootProject.documentToken(root, "plan.md")
 	if updated := rootProject.writeDocument(root, "plan.md", deploymentPlanOf("implementer", "tester")); updated != plan ||
 		rootProject.documentToken(root, "plan.md") == planToken {
@@ -2279,6 +2279,9 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 		})
 	}
 	returned(2, tree[2])
+	if removeLabel && slices.Contains(rootProject.issue(root).Labels, "legion") {
+		t.Fatal("returning to todo unexpectedly restored the removed legion label")
+	}
 	for i, m := range tree[:2] {
 		if slotHeld(t, m.rig.pool, m.key) || len(launchesSince(m.rig.rt, m.rig.architectToken(m.key), called[i])) != 0 {
 			t.Fatalf("parent's return bypassed %s's own backlog move", child)

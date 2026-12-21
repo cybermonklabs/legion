@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -24,36 +23,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A stop before a re-admitted issue's first step judges the task against the plan that step would
-// take. A next change takes only its own plan or the default steps, never the plan of the run that
-// merged; it opens through the close judge's transition or through a person's todo on the merged
-// work. A person's todo on work they confirmed never merged is an ordinary re-admission, which takes
-// its owner's last plan from its start. An obsolete task is refused without settling anything. A
-// valid task stops at no act, held from admitted, and no worker starts even once an admission slot
-// frees under an open gate. Earlier runs reach verifying through their merges, or stand at their
-// merge where none came. Generation 3 also keeps an earlier implementer's ready claim and session.
-// The booted daemon's own apply callback exposes the underlying error that api.factTaken logs but
-// keeps out of its answer.
-func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
+// Backlog received before the first step preserves whichever plan the new generation already
+// holds, or its lack of a plan. Freeing a slot must not start its first worker while it is parked.
+func TestBacklogBeforeAReadmittedIssuesFirstStepKeepsItsPlace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		generation  uint64
 		task        string
 		stopTask    string
-		refusedTask string
 		currentPlan bool
 		readyClaim  bool
 		todo        bool
 		neverMerged bool
 	}{
-		{name: "a next change refuses the last run's task and stops default", generation: 2, task: "document", stopTask: planmodel.DefaultTask, refusedTask: "document"},
-		{name: "a next change stops the task its own plan gives", generation: 2, task: "document", stopTask: "document", refusedTask: "", currentPlan: true},
-		{name: "a person's todo on merged work opens a next change that refuses the last run's task and stops default", generation: 2, task: "document", stopTask: planmodel.DefaultTask, refusedTask: "document", todo: true},
-		{name: "a person's todo on work confirmed never merged takes the owner's last plan from its start", generation: 2, task: "document", stopTask: "document", refusedTask: planmodel.DefaultTask, todo: true, neverMerged: true},
-		{name: "generation 3 with a ready implementer refuses obsolete a and stops default", generation: 3, task: "a", stopTask: planmodel.DefaultTask, refusedTask: "a", readyClaim: true},
-		{name: "generation 3 with a ready implementer stops its own registered a", generation: 3, task: "a", stopTask: "a", refusedTask: planmodel.DefaultTask, currentPlan: true, readyClaim: true},
-		{name: "generation 3 with a ready implementer takes a person's todo on merged work and stops default", generation: 3, task: "a", stopTask: planmodel.DefaultTask, refusedTask: "a", readyClaim: true, todo: true},
+		{name: "a next change without a current plan", generation: 2, task: "document", stopTask: planmodel.DefaultTask},
+		{name: "a next change with its own plan", generation: 2, task: "document", stopTask: "document", currentPlan: true},
+		{name: "a person's todo opens a next change without a current plan", generation: 2, task: "document", stopTask: planmodel.DefaultTask, todo: true},
+		{name: "a person's todo on work confirmed never merged", generation: 2, task: "document", stopTask: "document", todo: true, neverMerged: true},
+		{name: "generation 3 with an earlier worker and no plan", generation: 3, task: "a", stopTask: planmodel.DefaultTask, readyClaim: true},
+		{name: "generation 3 with an earlier worker and a current plan", generation: 3, task: "a", stopTask: "a", currentPlan: true, readyClaim: true},
+		{name: "generation 3 from a person's todo on merged work", generation: 3, task: "a", stopTask: planmodel.DefaultTask, readyClaim: true, todo: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -239,7 +229,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				supervising = s
 				applies <- apply
 			}
-			d := startDaemon(t, cfg, o)
+			startDaemon(t, cfg, o)
 			apply := testwait.Receive(t, "the booted daemon's fact apply callback", applies)
 			passed(t, pool, "before the unstarted task stops")
 			before := readIssue(t, pool, key)
@@ -296,84 +286,31 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			}
 			t.Logf("premise: generation %d admitted, no hold or slot, next change %t; current plan %+v; newest owner plan %+v; expected stop task %s; retained claim %s",
 				before.Generation, record.OnNextChange(*before), beforePlan, newest, tc.stopTask, kept.Token)
-			stop := intake.TaskStopped{Issue: key, Task: tc.stopTask, By: owner, Generation: tc.generation}
-			if tc.refusedTask != "" {
-				missing := stop
-				missing.Task = tc.refusedTask
-				result, err := apply(ctx, "api", "stop-absent-task:"+key, missing)
-				if err != nil {
-					t.Fatalf("stop absent task %s before generation %d's first step: underlying apply error: %v (refusal %+v)",
-						missing.Task, tc.generation, err, result.Refusal)
-				}
-				if want := intake.TaskNotFound(key, missing.Task, []string{tc.stopTask}); !reflect.DeepEqual(result.Refusal, want) {
-					t.Fatalf("the stop of absent task %s = %+v, want %+v", missing.Task, result.Refusal, want)
-				}
-				after := readIssue(t, pool, key)
-				if after.Generation != tc.generation || after.Phase != phase.Admitted || after.Hold != nil || after.NextChange != before.NextChange || after.Status != before.Status {
-					t.Fatalf("the refused stop changed the issue:\n before %+v\n after  %+v", before, after)
-				}
-				if afterPlan := readPlan(tc.generation); !reflect.DeepEqual(afterPlan, beforePlan) {
-					t.Fatalf("the refused stop changed generation %d's plan:\n before %+v\n after  %+v", tc.generation, beforePlan, afterPlan)
-				}
-				if held := slotHolders(t, pool); !reflect.DeepEqual(held, []string{other}) {
-					t.Fatalf("the refused stop changed the slot holders to %v, want only %s", held, other)
-				}
-				assertEarlierPlans("the refused stop")
-				assertKept("after the refused stop")
+			move := intake.DispatchIssue{Key: key, ResolvedRepo: startedAgainRepo, Seq: before.LastDispatchSeq + 1,
+				Type: "issue.updated", Status: "backlog", Title: before.Title, Rank: before.Rank, HandedOver: true,
+				PersonActor: "operator", StatusChanged: true}
+			if result, err := apply(ctx, "dispatch", "backlog-before-step:"+key, move); err != nil || result.Refusal != nil {
+				t.Fatalf("Dispatch backlog before generation %d's first step: %v, refusal %+v", tc.generation, err, result.Refusal)
 			}
-			result, err := apply(ctx, "api", "stop-current-task:"+key, stop)
-			if err != nil || result.Refusal != nil {
-				t.Fatalf("stop task %s of generation %d = %+v, underlying apply error: %v; want it taken", stop.Task, tc.generation, result.Refusal, err)
-			}
-			// Free the admission slot so later daemon passes have capacity (and, on a next change,
-			// an open design gate) yet still start no worker for the stopped task.
+			testwait.Eventually(t, "the backlog writer stop to finish", func() bool {
+				got := readIssue(t, pool, key)
+				return got.DispatchStatus == "backlog" && got.BacklogStopped
+			})
 			finish(t, pool, records, other)
 			passed(t, pool, "after freeing the admission slot")
-			issue := d.state().Issues[key]
-			if issue.Generation != tc.generation || issue.Phase != phase.Held || issue.HeldFrom != string(phase.Admitted) || issue.HoldReason != string(record.HoldTaskStopped) {
-				t.Fatalf("the stopped issue = %+v, want generation %d held from admitted for its stopped task", issue, tc.generation)
+			if got := readIssue(t, pool, key); got.Generation != tc.generation || got.Phase != phase.Admitted ||
+				got.DispatchStatus != "backlog" || got.Hold != nil || got.NextChange != before.NextChange {
+				t.Fatalf("the backlogged issue = %+v, want its generation and admitted place preserved", got)
 			}
-			wantWorkers := 0
+			if current := readPlan(tc.generation); !reflect.DeepEqual(current, beforePlan) {
+				t.Fatalf("parking changed generation %d's plan:\n before %+v\n after %+v", tc.generation, beforePlan, current)
+			}
+			assertEarlierPlans("the backlog move")
 			if tc.readyClaim {
-				wantWorkers = 1
-				if held := issue.Workers[claim.RoleImplementer].Claim; held.State != string(api.ClaimWordOf(supervise.StateReady)) || held.InTurn == nil || *held.InTurn ||
-					held.Session != kept.Session || held.ServingGeneration != kept.ServingGeneration {
-					t.Fatalf("the stopped issue shows implementer %+v, want the earlier ready claim serving generation %d in %s", held, kept.ServingGeneration, kept.Session)
+				held := storedClaim(t, cfg, kept.Token)
+				if held.State != supervise.StateQueued || held.Session != kept.Session || held.SessionFile != kept.SessionFile || held.Generation != kept.Generation {
+					t.Fatalf("the old worker after backlog = %+v, want its process ended without forgetting its session", held)
 				}
-			}
-			if len(issue.Workers) != wantWorkers {
-				t.Fatalf("the stopped issue has workers %+v, want %d retained workers and no new worker", issue.Workers, wantWorkers)
-			}
-			current := readPlan(tc.generation)
-			if current == nil || current.Version.Issue != key || current.Version.Generation != tc.generation || len(current.Tasks) != 1 {
-				t.Fatalf("the stopped run's plan = %+v, want one task on %s at generation %d", current, key, tc.generation)
-			}
-			task := current.Tasks[0]
-			if task.Issue != key || task.Generation != tc.generation || task.Task != stop.Task || task.State != record.TaskStopped || task.Place != (record.TaskPlace{}) || task.StoppedReason == "" {
-				t.Fatalf("the stopped task = %+v, want %s stopped at no act at generation %d with its reason", task, stop.Task, tc.generation)
-			}
-			if stop.Task == planmodel.DefaultTask {
-				if v := current.Version; v.Source != record.PlanSourceDefault || v.ArtifactID != "" || v.Version != 0 {
-					t.Fatalf("the settled plan = %+v, want the default steps, not the earlier owner's plan", v)
-				}
-			} else {
-				if v := current.Version; v.Source != record.PlanSourceOwner || v.ArtifactID != given.Plan.ArtifactID || v.Version != given.Plan.Version || v.GivenBy != owner {
-					t.Fatalf("the settled plan = %+v, want the owner's version %+v", v, given.Plan)
-				}
-				if task.BlockText != given.Plan.Tasks[0].Text || !reflect.DeepEqual(current.Steps[tc.task], []record.PlanStep{
-					{Issue: key, Generation: tc.generation, Task: tc.task, Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
-					{Issue: key, Generation: tc.generation, Task: tc.task, Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
-				}) {
-					t.Fatalf("the stopped task's text and steps = %q, %+v; want its owner's %s task", task.BlockText, current.Steps[tc.task], tc.task)
-				}
-			}
-			assertEarlierPlans("the successful stop")
-			assertKept("after the successful stop")
-			var starts int
-			if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
-				and payload->>'op' in ('start', 'step_stop') and payload->>'role' <> 'architect'
-				and (payload->>'generation')::bigint = $2`, key, int64(tc.generation)).Scan(&starts); err != nil || starts != 0 {
-				t.Fatalf("generation %d owes %d worker starts or step stops, %v; want none before its first step", tc.generation, starts, err)
 			}
 			for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
 				token, err := claim.NewToken(project, key, role)
@@ -381,7 +318,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 					t.Fatal(err)
 				}
 				if launches := launchesOf(rt, token); len(launches) != 0 {
-					t.Fatalf("the runtime launched %s %d times, want no worker before the stopped task's first step", token, len(launches))
+					t.Fatalf("the runtime launched %s %d times, want no worker while the issue is in backlog", token, len(launches))
 				}
 			}
 		})

@@ -1752,9 +1752,8 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 // stays open. Before that read a result of the after_merge check at a commit before the merge asked
 // for the failure's bound assessment, and the tester's look passed it, so the failure's own
 // assessment answers it and only the look's check without a pass keeps the repair open. The
-// admitted case awaits gate registration; the held case stops its planner's task through the
-// owner's route. Both keep the production failure and unfinished task at the read, then ordinary
-// gate registration or the owner's replan starts the repair on its own new PR.
+// admitted case awaits gate registration; the other parks its planning work in Dispatch. Both
+// keep the production failure and task at the read, then admission lets the repair continue.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1762,7 +1761,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 		held bool
 	}{
 		{name: "admitted"},
-		{name: "held", held: true},
+		{name: "backlog", held: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
@@ -1811,14 +1810,15 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				registerGate()
 				planner := r.worker(claim.RolePlanner)
 				r.taskOf(planner)
-				stopTheTask(r.stepRecordsRig)
-				planner.endTurn()
-				r.awaitIssue(r.key, "the owner's stop of the repair", inPhase(phase.Held))
+				r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "backlog"}, http.StatusOK, nil)
 				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner's session to end, its claim queued with the session kept", func() bool {
 					c := r.d.claim(planner.token)
 					return claimHeldIn(c, supervise.StateQueued, nil) && c.Session != ""
 				})
-				owner.holds(r.key, record.HoldTaskStopped)
+				testwait.Eventually(t, "the backup stop to release its slot", func() bool {
+					row := r.issueRow(r.key)
+					return row.DispatchStatus == "backlog" && row.Phase == phase.Planning && row.BacklogStopped
+				})
 			} else {
 				r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
 			}
@@ -1866,7 +1866,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			}
 			wantState := record.TaskWaiting
 			if scenario.held {
-				wantState = record.TaskStopped
+				wantState = record.TaskRunning
 			}
 			if before.Generation != 2 || before.NextChange != 2 || taskBefore.State != wantState ||
 				!reflect.DeepEqual(readFailure(), failure) {
@@ -1923,13 +1923,12 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			}
 
 			if scenario.held {
-				// Replacing the stopped task is the supported release; no store edit or
-				// forced execution stands in for the owner's decision.
-				owner.givePlan("implementer", "tester")
+				r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "todo"}, http.StatusOK, nil)
+				r.awaitIssue(r.key, "the same planning work after readmission", inPhase(phase.Planning))
 			} else {
 				registerGate()
-				r.walkPlanning()
 			}
+			r.walkPlanning()
 			r.awaitIssue(r.key, "the repair's ordinary start of implementation", inPhase(phase.Implementing))
 			if row := r.issueRow(r.key); row.Generation != 2 || row.NextChange != 2 || row.Hold != nil {
 				t.Fatalf("the repair's implementation = %+v, want the same change 2, with no hold", row)
