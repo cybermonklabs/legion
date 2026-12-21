@@ -221,9 +221,6 @@ func readXidSoftirqs() xidSoftirqReading {
 	if held == nil || held.softirqs == nil {
 		return xidSoftirqReading{}
 	}
-	if xidHeldClockFound != nil {
-		xidHeldClockFound()
-	}
 	held.mu.Lock()
 	defer held.mu.Unlock()
 	if held.dropped {

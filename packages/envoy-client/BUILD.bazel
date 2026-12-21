@@ -349,6 +349,25 @@ bun_build(
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
+# This tree's `dispatch` command bundle, dispatch_cli_bundle/dispatch.js: build-dispatch-cli.sh on
+# the pinned Bun, from the command's entry, the sources it imports and the workspace's install. The
+# cacheable two-build targets of //packages/envoy/cmd/dispatch run it as this tree's CLI, and hold it
+# in this tree's own build (dispatch_current_build).
+bun_build(
+    name = "dispatch_cli_bundle",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+    ],
+    command = [
+        "bash",
+        "scripts/build-dispatch-cli.sh",
+        "bundle",
+    ],
+    out_dir = "bundle",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
 # this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
