@@ -1,4 +1,4 @@
--- 20261221014949_meaning_vectors_stale_copies.up.sql: the progress of the background sweep that
+-- 20261221080942_meaning_vectors_stale_copies.up.sql: the progress of the background sweep that
 -- deletes the copies an earlier release left unreadable (store.SweepStaleMeaningVectorCopies, which
 -- the maintenance pass runs): every copy whose owner is not, as it is now, of the copy's
 -- partition's project.

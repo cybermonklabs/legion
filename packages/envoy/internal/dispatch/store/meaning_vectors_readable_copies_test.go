@@ -19,7 +19,7 @@ const readableCopiesVector = `('[' || array_to_string(array_fill(0.01::real, arr
 
 // TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction holds every write that hides an owner
 // from the readers of its project's partition of meaning_vectors, each soft and hard delete and a
-// document's deleted mark (migration 20261221014941), to deleting the owner's copies in its own
+// document's deleted mark (migration 20261221080934), to deleting the owner's copies in its own
 // transaction, at its commit, and queueing no repair for them:
 //   - inside the write's transaction, after its statement, the copies still stand (the delete is
 //     deferred to the commit, after the write's own delete of the post's windows);
@@ -405,9 +405,9 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 }
 
 // TestEachHidingTriggerMigrationLocksItsOwnerTableAlone holds each hiding trigger migration
-// (20261221014942 to 20261221014947), applied to a database at the version before it in a
+// (20261221080935 to 20261221080940), applied to a database at the version before it in a
 // transaction left open, to SHARE ROW EXCLUSIVE on its one owner table, which every write to it
-// waits for, and on no other owner table. The control applies 20261221014941, the functions' and the
+// waits for, and on no other owner table. The control applies 20261221080934, the functions' and the
 // repair queue's migration, the same way: it holds SHARE ROW EXCLUSIVE on no owner table, so the
 // read can tell a migration that locks one from one that locks none.
 func TestEachHidingTriggerMigrationLocksItsOwnerTableAlone(t *testing.T) {
@@ -447,25 +447,25 @@ func TestEachHidingTriggerMigrationLocksItsOwnerTableAlone(t *testing.T) {
 		}
 		return held
 	}
-	t.Run("control: 20261221014941", func(t *testing.T) {
+	t.Run("control: 20261221080934", func(t *testing.T) {
 		t.Parallel()
-		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == 20261221014941 })
+		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == 20261221080934 })
 		if at <= 0 {
-			t.Fatal("no migration 20261221014941 after another")
+			t.Fatal("no migration 20261221080934 after another")
 		}
 		held := locks(t, at)
 		if len(held) == 0 {
-			t.Fatal("20261221014941 held no lock on any table, so this reads nothing")
+			t.Fatal("20261221080934 held no lock on any table, so this reads nothing")
 		}
 		for _, owner := range owners {
 			if slices.Contains(held[owner], "ShareRowExclusiveLock") {
-				t.Errorf("control: 20261221014941 holds SHARE ROW EXCLUSIVE on %s", owner)
+				t.Errorf("control: 20261221080934 holds SHARE ROW EXCLUSIVE on %s", owner)
 			}
 		}
 	})
 	for version, table := range map[int]string{
-		20261221014942: "issues", 20261221014943: "artifacts", 20261221014944: "comments",
-		20261221014945: "messages", 20261221014946: "asks", 20261221014947: "artifact_deletions",
+		20261221080935: "issues", 20261221080936: "artifacts", 20261221080937: "comments",
+		20261221080938: "messages", 20261221080939: "asks", 20261221080940: "artifact_deletions",
 	} {
 		t.Run(fmt.Sprintf("%d", version), func(t *testing.T) {
 			t.Parallel()

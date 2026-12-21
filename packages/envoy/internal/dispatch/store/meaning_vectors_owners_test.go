@@ -120,7 +120,7 @@ func TestMeaningVectorOwnerDeleteRemovesWindows(t *testing.T) {
 				t.Fatal(err)
 			}
 			if control {
-				// The delete's own trigger takes the copies at its commit (migration 20261221014944).
+				// The delete's own trigger takes the copies at its commit (migration 20261221080937).
 				exec(`alter table comments disable trigger meaning_vectors_comment_hidden_delete`)
 			}
 			exec(`delete from comments where id = $1::uuid`, id)

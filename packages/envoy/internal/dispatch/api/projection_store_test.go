@@ -309,7 +309,7 @@ func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectio
 // the counter row where the write happens and holds it to commit, which serialises every
 // comment write of one issue behind the longest transaction touching it. The comment's hiding
 // triggers, meaning_vectors_comment_hidden and meaning_vectors_comment_hidden_delete (migrations
-// 20261221014941 and 20261221014944), delete a hidden comment's copies from meaning_vectors and
+// 20261221080934 and 20261221080937), delete a hidden comment's copies from meaning_vectors and
 // refuse no row of comments. They are deferred so the delete is the transaction's last write to
 // the copies, after the soft delete's windows took their locks, the order the embed worker takes
 // them in; run inside the UPDATE, the delete could deadlock with a worker writing one of the

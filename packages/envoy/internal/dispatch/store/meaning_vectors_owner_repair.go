@@ -127,7 +127,7 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 		return false, 0, fmt.Errorf("claim meaning vector owner repair: %w", err)
 	}
 	// A call copies at most meaningVectorOwnerRepairWindows of the owner's windows
-	// (meaning_vectors_repair_owner_batch, migration 20261221014941); the row stays queued until the
+	// (meaning_vectors_repair_owner_batch, migration 20261221080934); the row stays queued until the
 	// owner's partition holds them all (meaning_vectors_owner_copied), so a large owner's repair goes
 	// on in later transactions, each within the statement bound. The call also deletes every copy of
 	// the owner that no longer belongs where it stands. A call that leaves windows to copy moves the

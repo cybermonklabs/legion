@@ -8,7 +8,7 @@ import (
 )
 
 // TestALargeOwnersRepairFinishesInBatches holds an owner repair to copying at most 100 windows a
-// call (meaning_vectors_repair_owner_batch, migration 20261221014941): a comment of 3,100 windows,
+// call (meaning_vectors_repair_owner_batch, migration 20261221080934): a comment of 3,100 windows,
 // moved with its issue from LABL into MVTO, whose partition has a graph, is repaired in steps of
 // RepairMeaningVectorOwners, each copying at most 100 windows under the repair's statement bound (a
 // step past it fails with PostgreSQL's statement timeout). The repair's first call deletes LABL's

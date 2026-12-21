@@ -1,7 +1,7 @@
--- 20261221014950_meaning_vectors_removal_count.up.sql: the count of copies removed from each
+-- 20261221080943_meaning_vectors_removal_count.up.sql: the count of copies removed from each
 -- meaning_vectors partition, the rebuild want it raises, and the observation of surviving owners'
 -- shrinks. It follows the index upkeep's tables (20261217050530), which it reads at every call:
--- created with the hiding triggers (20261221014941 to 20261221014947), a hide committed between
+-- created with the hiding triggers (20261221080934 to 20261221080940), a hide committed between
 -- those migrations and the index upkeep's would have failed on a table not yet there. It creates
 -- two tables and replaces functions; it locks no existing table.
 -- meaning_vectors_hidden_copies holds, for each partition the index upkeep holds, the copies of one

@@ -42,7 +42,7 @@ func (f rebuildWantFixture) copiesOf(t *testing.T, owner string) int {
 }
 
 // TestASurvivingOwnersShrinkIsObservedAndCountsNothing holds the statement-level delete's
-// observation of an owner still of its partition (migration 20261221014950): one statement that
+// observation of an owner still of its partition (migration 20261221080943): one statement that
 // writes a document's windows as refs.windowsStatement does - deleting the windows the new set lacks
 // and upserting the rest in one data-modifying statement - writes one meaning_vectors_shrink_seen row
 // where the document's net shrink is MeaningVectorShrinkObservedCopies or more, and nothing else: no
@@ -116,7 +116,7 @@ func TestASurvivingOwnersShrinkIsObservedAndCountsNothing(t *testing.T) {
 }
 
 // TestTheShrinkObservationIsOneNumber holds MeaningVectorShrinkObservedCopies to the SQL that applies
-// it (migration 20261221014950's meaning_vectors_embedding_delete_stmt), which compares it twice:
+// it (migration 20261221080943's meaning_vectors_embedding_delete_stmt), which compares it twice:
 // first with the copies the statement deleted, so a smaller removal computes no net shrink, then
 // with the net shrink. A change to the constant without both lines, or to one line alone, fails
 // here.
@@ -124,19 +124,19 @@ func TestTheShrinkObservationIsOneNumber(t *testing.T) {
 	t.Parallel()
 	var text string
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version == 20261221014950 {
+		if migration.Version == 20261221080943 {
 			text = migration.SQL
 		}
 	}
 	if text == "" {
-		t.Fatal("no migration 20261221014950")
+		t.Fatal("no migration 20261221080943")
 	}
 	for _, observed := range []string{
 		fmt.Sprintf("elsif r.copies >= %d then", MeaningVectorShrinkObservedCopies),
 		fmt.Sprintf("if v_net >= %d then", MeaningVectorShrinkObservedCopies),
 	} {
 		if got := strings.Count(text, observed); got != 1 {
-			t.Errorf("migration 20261221014950 holds %q %d times, want once", observed, got)
+			t.Errorf("migration 20261221080943 holds %q %d times, want once", observed, got)
 		}
 	}
 }

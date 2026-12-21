@@ -14,7 +14,7 @@ import (
 const indexedAsksPredicate = `(k.artifact_id = v_artifact or (k.artifact_id is null and k.block_artifact_id = v_artifact))`
 
 // A move of an artifact to another project reads, of asks, only the rows of the asks that name it.
-// A removal reads none since migration 20261221014948: meaning_vectors_owner_changed returns at once
+// A removal reads none since migration 20261221080941: meaning_vectors_owner_changed returns at once
 // on a delete, whose own trigger deletes the owner's copies (meaning_vectors_owner_hidden). 200 asks
 // name another owner; the moved document is named by none. With sequential scans priced out, as
 // they are on a table the size of production's, and merge joins too, whose ordered read of asks

@@ -144,7 +144,7 @@ func TestAHideOfTCopiesAsksTheUpkeepForARebuild(t *testing.T) {
 }
 
 // TestTheRebuildThresholdIsOneNumber holds MeaningVectorRebuildCopies and
-// MeaningVectorRemovalMinimumCopies to the SQL that applies them (migration 20261221014950): the sum
+// MeaningVectorRemovalMinimumCopies to the SQL that applies them (migration 20261221080943): the sum
 // meaning_vectors_hidden_since_rebuild reads counts rows of at least the minimum, and
 // meaning_vectors_count_removal compares it with the rebuild count, each once, so a change to a
 // constant without its SQL fails here.
@@ -152,20 +152,20 @@ func TestTheRebuildThresholdIsOneNumber(t *testing.T) {
 	t.Parallel()
 	var text string
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version == 20261221014950 {
+		if migration.Version == 20261221080943 {
 			text = migration.SQL
 		}
 	}
 	if text == "" {
-		t.Fatal("no migration 20261221014950")
+		t.Fatal("no migration 20261221080943")
 	}
 	rebuild := fmt.Sprintf("if public.meaning_vectors_hidden_since_rebuild(v_table) < %d then", MeaningVectorRebuildCopies)
 	minimum := fmt.Sprintf("where table_name = p_table and copies >= %d;", MeaningVectorRemovalMinimumCopies)
 	if got := strings.Count(text, rebuild); got != 1 {
-		t.Errorf("migration 20261221014950 holds %q %d times, want once (meaning_vectors_count_removal)", rebuild, got)
+		t.Errorf("migration 20261221080943 holds %q %d times, want once (meaning_vectors_count_removal)", rebuild, got)
 	}
 	if got := strings.Count(text, minimum); got != 1 {
-		t.Errorf("migration 20261221014950 holds %q %d times, want once (meaning_vectors_hidden_since_rebuild)", minimum, got)
+		t.Errorf("migration 20261221080943 holds %q %d times, want once (meaning_vectors_hidden_since_rebuild)", minimum, got)
 	}
 }
 

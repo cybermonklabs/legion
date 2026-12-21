@@ -11,7 +11,7 @@ import (
 // meaningVectorWriteTriggers is each trigger that writes meaning_vectors or queues an owner repair
 // from a write to embeddings or an owner table (migrations 20261212052520, 20261212052521,
 // 20261215213326): the sync of a vector written, cleared, relabelled or deleted, and the repair
-// queue's owner triggers. The hiding triggers (20261221014942 to 20261221014947) are not among
+// queue's owner triggers. The hiding triggers (20261221080935 to 20261221080940) are not among
 // them: a test that stops the sync keeps a hide's delete of its owner's copies.
 var meaningVectorWriteTriggers = []struct{ table, trigger string }{
 	{"embeddings", "meaning_vectors_insert"},
