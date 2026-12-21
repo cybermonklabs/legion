@@ -187,6 +187,15 @@ func (g *GitHubStand) PlaceHead(object, repository int64) {
 	g.heads[object] = repository
 }
 
+// SpendGraphQL answers every GraphQL request from here on as GitHub answers one under a token
+// whose GraphQL budget is spent: 200 with no data and a RATE_LIMITED error, which says nothing of
+// what the request asked.
+func (g *GitHubStand) SpendGraphQL() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.graphQLSpent = true
+}
+
 // legacyIssue is the issue a legacy node id names, the base64 of "05:Issue<id>": the form a REST
 // sub_issue_id is asked of GitHub in.
 func legacyIssue(id string) (int64, bool) {
@@ -395,9 +404,10 @@ func (g *GitHubStand) pullData(scope githubScope, vars map[string]any) any {
 // node it does not show that token, 200 with no data and a NOT_FOUND error naming the id. The
 // request is read once, first, and the call records the field it asks for (GitHubCall.GraphQL)
 // whether or not it is answered. A credential GitHub does not know (readerScope) is answered 401,
-// a body that is no GraphQL request 400, and a document calling none of the six fields 200 with an
-// error naming them. Permissions are not read: the route is about which installation a request
-// reaches, which the scope's account decides.
+// a body that is no GraphQL request 400, every request from SpendGraphQL on 200 with no data and a
+// RATE_LIMITED error, and a document calling none of the six fields 200 with an error naming
+// them. Permissions are not read: the route is about which installation a request reaches, which
+// the scope's account decides.
 func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request, call *GitHubCall) {
 	document, variables, read := readGraphQL(seen.Body)
 	field := graphQLField(document)
@@ -413,6 +423,13 @@ func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request, call *G
 	if !read {
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Problems parsing JSON"})
+		return
+	}
+	g.mu.Lock()
+	spent := g.graphQLSpent
+	g.mu.Unlock()
+	if spent {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]string{{"type": "RATE_LIMITED", "message": "API rate limit exceeded for installation."}}})
 		return
 	}
 	if field == "" {

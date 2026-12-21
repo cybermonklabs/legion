@@ -256,6 +256,9 @@ type GitHubStand struct {
 	objects map[string]int64
 	// heads is the repository of each pull request's head a row placed (PlaceHead), by its number.
 	heads map[int64]int64
+	// graphQLSpent answers every GraphQL request from SpendGraphQL on as GitHub answers one whose
+	// installation spent its GraphQL budget: 200, no data, a RATE_LIMITED error.
+	graphQLSpent bool
 }
 
 // NewGitHubStand makes a stand-in for the given App and installations.

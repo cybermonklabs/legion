@@ -420,12 +420,13 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 //     refused naming upstream where it serves upstream/u alone, with a body and with none, and
 //     by a path naming forks or generate in any letter case, which the broker folds.
 //
-// Nothing of a refused write reaches GitHub but the lookups. The named reverts:
+// Nothing of a refused write reaches GitHub but the lookups. A read GitHub answers 200 with no
+// data (its GraphQL budget spent) is refused 502, a read not answered. The named reverts:
 // proxy-token-secret-update-branch-head-unchecked, proxy-token-secret-rest-update-branch-unchecked,
 // proxy-token-secret-rest-update-branch-number-unread, proxy-token-secret-input-ids-unread,
 // proxy-token-secret-legacy-ids-strict, proxy-token-secret-sub-issue-unchecked,
-// proxy-token-secret-replace-parent-unread, proxy-token-secret-own-account-unchecked and
-// proxy-token-secret-own-account-case.
+// proxy-token-secret-replace-parent-unread, proxy-token-secret-own-account-unchecked,
+// proxy-token-secret-own-account-case and proxy-owner-nodes-no-data-read.
 func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 	options := routedStand()
 	options.PublicRepositories = append(options.PublicRepositories, "beta/b")
@@ -495,4 +496,12 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 		answer, body := row.rig.call(row.method, row.path, row.body, row.rig.holder(routedPublic, ""))
 		checkTokenRefused(t, row.rig, row.what, calls, seen, answer, body, row.says)
 	}
+	// A read GitHub answers 200 with no data, as it answers a token whose GraphQL budget is spent,
+	// says nothing of where the write lands: a REST branch update, whose read asks about no node
+	// id, is refused 502 as a read not answered, not 403 as a pull request GitHub does not show.
+	whole.stand.SpendGraphQL()
+	calls, seen := len(whole.logs.calls()), len(whole.standCalls(0))
+	answer, body := whole.call(http.MethodPut, "/repos/upstream/u/pulls/1/update-branch", `{}`, whole.holder(routedPublic, ""))
+	checkRefused(t, whole.rig, "a REST branch update whose read GitHub answered with no data", answer, body, http.StatusBadGateway, codeUpstream, "could not be read")
+	checkNothingSent(t, whole, "a REST branch update whose read GitHub answered with no data", calls, seen)
 }
