@@ -1655,16 +1655,14 @@ type Store interface {
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
 	// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
-	// issue's pod was built without the slot its claim runs in or the role of its step, or, for a
-	// start on a task's own branch, by a daemon whose shim cannot adopt that branch
-	// (pods.StartWaitsForPodSQL), one for each role, claim and task branch ("" for none) and in the
-	// order of its oldest row, each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its
-	// row names, else the role's own), the slot that claim runs in (claim.Token.Slot), its branch, and
-	// when its wait began: the oldest awaits_pod_since of its rows that wait, the moment by the
-	// daemon's clock that the first try of the wait ended (RetryOutbox). It is the daemon's one read
-	// of the starts that wait: the served state names each by its claim, and the walk and a launch
-	// ask the pod for its slot and whether it can adopt the branch. A role, an issue or a named claim
-	// no token spells fails the read, a fault of the record.
+	// issue's pod was built without the slot its claim runs in or the role of its step
+	// (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its oldest row,
+	// each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its row names, else the
+	// role's own), the slot that claim runs in (claim.Token.Slot), and when its wait began: the
+	// oldest awaits_pod_since of its rows that wait, the moment by the daemon's clock that the first
+	// try of the wait ended (RetryOutbox). It is the daemon's one read of the starts that wait: the
+	// served state names each by its claim, and the walk and a launch ask the pod for its slot. A
+	// role, an issue or a named claim no token spells fails the read, a fault of the record.
 	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
