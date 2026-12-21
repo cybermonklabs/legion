@@ -995,7 +995,9 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 // beside every deployment's API, renews its publisher hold there on a timer of its own while the
 // test runs (dispatch://INFRA-7343), and that renewal is no request's write. No route of this
 // server takes a duty hold - every lease is a background loop's (store.LeasePoolSize) - so the
-// table carries nothing a request could have written.
+// table carries nothing a request could have written. event_recipients_catch_up is left out for
+// the same reason: it is the cursor of the recipients' catch-up pass, which a process's boot and
+// its tick move (store.CatchUpRecipients), and no request writes it.
 //
 // Every other table is hashed, and three of them by the columns a write states rather than every
 // column, since the relay and the outbox beside such a server keep bookkeeping in them on their
@@ -1014,7 +1016,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename <> 'duty_holds'
+		  and tablename not in ('duty_holds', 'event_recipients_catch_up')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)

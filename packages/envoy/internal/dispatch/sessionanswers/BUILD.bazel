@@ -29,6 +29,7 @@ go_test(
     name = "sessionanswers_test",
     srcs = [
         "answers_by_destination_test.go",
+        "answers_catch_up_hook_test.go",
         "answers_fixture_test.go",
         "answers_from_recipients_test.go",
         "latency_test.go",

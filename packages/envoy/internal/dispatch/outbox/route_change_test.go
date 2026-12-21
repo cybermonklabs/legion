@@ -33,6 +33,10 @@ import (
 // recorded the earlier event as of the comment: nothing then moves T-1's last_seq or tells the
 // record the earlier event's route changed before its next batch, and the row's copy reaches s1
 // first - which is what shows this test can see a copy pass the earlier event.
+//
+// The earlier event and the comment are an older build's, with no mark (unmark), whose lookups
+// read the route and the claim as they stand at each batch: a marked event's route and claimant
+// are those its write read at its commit, and a move after the commit changes none of its copies.
 func TestARouteChangeKeepsAMentionCopyBehindAnEarlierEvent(t *testing.T) {
 	t.Parallel()
 	const (
@@ -67,6 +71,7 @@ func TestARouteChangeKeepsAMentionCopyBehindAnEarlierEvent(t *testing.T) {
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
 				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0303", IssueKey: new("T-1"), Body: "earlier"},
 			})
+			unmark(t, database, earlier.ID)
 			s1, s2 := contracts.LegacyAgentSubject("s1"), contracts.LegacyAgentSubject("s2")
 			publisher := &recordingPublisher{failTopic: s2}
 			deps := Deps{Store: database, Publisher: publisher, Broker: broker}
@@ -108,6 +113,7 @@ func TestARouteChangeKeepsAMentionCopyBehindAnEarlierEvent(t *testing.T) {
 					Mentions: []model.Mention{{Target: "session:s1", Delivery: "steer"}},
 				}},
 			})
+			unmark(t, database, comment.ID)
 			seedDelivery(t, database, commentID, "session:s1", "s1", "failed")
 			if _, err := database.Pool.Exec(ctx, `
 				insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values ($1, $2, $3, 's1')

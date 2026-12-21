@@ -531,6 +531,9 @@ func TestWriteRecipientsIncludeProjectOnlySubscribers(t *testing.T) {
 	f.comparePublication(t, answer)
 }
 
+// The write's event is an older build's, its mark and rows taken away (unmark), so the outbox's
+// lookups answer it: the replay of its keyed answer reads the stored event and the routing as it
+// stands now, the route moved since the first answer.
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
@@ -539,6 +542,9 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	body := map[string]any{"body": "One idempotent write."}
 	firstResponse := f.request(t, http.MethodPost, path, body, false, key, false)
 	first := audienceOf(t, firstResponse)
+	for _, id := range first.EventIDs {
+		unmark(t, f.db, id)
+	}
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
 	}
@@ -566,10 +572,16 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	}
 }
 
+// The write's event is an older build's, its mark and rows taken away (unmark) before the outbox
+// publishes it, so its publication reads the route as it stands then, not as the write's answer
+// named it.
 func TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
 	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/messages", map[string]any{"body": "Route can move."}, false, uuid.NewString(), false))
+	for _, id := range answer.EventIDs {
+		unmark(t, f.db, id)
+	}
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
 	}
@@ -803,5 +815,20 @@ func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
 				t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
 			}
 		})
+	}
+}
+
+// unmark deletes the mark and the event_recipients rows of eventID, which leaves the event as a
+// build before the static recipients wrote it: the outbox routes it by its lookups, against the
+// routing as it stands when it reads it.
+func unmark(t *testing.T, database *store.Store, eventID int64) {
+	t.Helper()
+	for _, statement := range []string{
+		`delete from event_recipients_written where event_id = $1`,
+		`delete from event_recipients where event_id = $1`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement, eventID); err != nil {
+			t.Fatalf("unmark event %d: %s: %v", eventID, statement, err)
+		}
 	}
 }

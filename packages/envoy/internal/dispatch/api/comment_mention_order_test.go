@@ -155,3 +155,18 @@ func unpublishedEvents(t *testing.T, database *store.Store, issueKey string) int
 	}
 	return count
 }
+
+// unmark deletes the mark and the event_recipients rows of event id, which leaves the event as a
+// build before the static recipients wrote it: the outbox routes it by its lookups, against the
+// routing as it stands when it reads it.
+func unmark(t *testing.T, database *store.Store, id int64) {
+	t.Helper()
+	for _, statement := range []string{
+		`delete from event_recipients_written where event_id = $1`,
+		`delete from event_recipients where event_id = $1`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement, id); err != nil {
+			t.Fatalf("unmark event %d: %s: %v", id, statement, err)
+		}
+	}
+}

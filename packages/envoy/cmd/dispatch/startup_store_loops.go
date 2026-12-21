@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
@@ -252,6 +253,13 @@ func (startup *startupState) startStoreLoops() {
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	// Timer that stays.
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+	// The recipients' catch-up tick, for the whole life of the process, on the shared pool: every
+	// outbox.RecipientsCatchUpInterval it writes the event_recipients rows of what a process of
+	// the build before this one published since the boot's pass read (outbox.RunRecipientsCatchUp).
+	// Its batches open the pool's transactions, so it marks its context for the pool's
+	// nested-acquire guard (poolguard.WithTransactionTracking).
+	// Timer that stays.
+	go outbox.RunRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database, outbox.RecipientsCatchUpInterval)
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:

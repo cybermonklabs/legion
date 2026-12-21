@@ -183,3 +183,25 @@ The pointer pass skips a link whose block's node the store does not hold or hold
 So a run interrupted anywhere carries on from where it stopped, and a run over tables whose every row names its node writes no node, no tuple and no node column (`TestASecondBackfillWritesNothingOverMarkedRows`).
 It migrates the database first, as the other backfills do, and exits 1 when it skipped a row or left one naming no node.
 
+### The recipients' catch-up pass
+
+An agent's answers read lists its items from `event_recipients` (migration `20261220225447_event_recipients`), whose rows each write of this release records at its event's commit; a build before this one records none.
+The catch-up pass (`store.CatchUpRecipients`) writes the rows of what such a build published: for each person's event of the five types of `model.PersonWordsEventTypesSQL`, one `published` row for each session its `published_destinations` name, in either form of the session's own subject (`contracts.TopicForms`), not written at the commit, of a person's words, at the event's `created_at`.
+An owner, role or `intent:` subject and a null element give no row, and neither does an event whose `created_at` is not finite, which the pass logs with its id and passes.
+A row that stands keeps its reason, so a session the write's rows already name keeps the row of its route.
+
+What it reads: the published events, in `(published_at, id)` order through `events_person_words_published` (migration `20261220225450_events_person_words_published`), in batches of 500, each a transaction under the advisory lock `dispatch-recipients-catch-up`, so the batches of two processes take turns and write each row once.
+After its batches one statement reads every unpublished such event whose `published_destinations` already hold a session subject, as an older outbox records the destinations of an event it backs off, and writes their rows the same way.
+
+Its horizon: a publish records its transaction's start as `published_at`, so each pass first computes a bound as the keyword table's reach is computed (`store.ComputeTextVersionsReach`): the database's time, then the oldest start of another transaction that can update `events`.
+The bound is 1 µs before the earlier of that start and the database's time less a margin of 1 s, and no bound is computed while such a transaction's start is hidden from Dispatch's role.
+Each pass reads every event published up to the database's time less the margin, and a publish still open while it reads gets its rows from a later pass, which reads from the cursor.
+
+Its cursor is the one row of `event_recipients_catch_up`: the `published_at` and the id of the last event a batch read below the bound.
+A pass reads above the cursor, and moves it only below its bound, so it passes no event that a batch could not see.
+While no cursor exists, a pass that computed a bound reads every published event once and inserts the cursor, and a pass that computed none reads only above the end of its process's previous read: 1 µs before the earlier of the oldest transaction start it could read and its time less the margin.
+
+Where it runs: at each boot of this release, after the migrations and before the process listens (`cmd/dispatch/startup_database.go`), the first boot over every published event and a later one from the cursor.
+The boot logs each batch's events, rows, statements' times and whether the cursor waits on a hidden start, then the pass's total (`dispatch: caught up the recipients of the events an older build published`); a hidden start leaves the cursor where it is and the boot serves, and a failure ends the boot, so the build before keeps serving.
+Then every 5 seconds in each process for its whole life (`outbox.RunRecipientsCatchUp`, started with the store's loops), which logs a line only for a pass that wrote rows, waited on a hidden start or failed, so an item that a process of the build before publishes during a roll, after a rollback and a roll forward, or from a process the live list no longer shows, is listed by the first tick after every transaction open at its publish has ended.
+

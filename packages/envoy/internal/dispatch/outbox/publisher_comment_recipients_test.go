@@ -449,7 +449,9 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 // does. The shape guard of artifact_versions.authors refuses that value, so it is dropped first,
 // in this test's own database alone. An append through the broker reads the credits too, in the
 // statement that records its event's static recipients, so a test breaks them after the appends
-// whose recipients read them.
+// whose recipients read them. A marked event's recipients are its rows, which no broken credit list
+// reaches, so a test that holds the lookup path's refusal unmarks its events first (unmark): they
+// are an older build's, whose recipient reads the batch runs.
 func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -559,6 +561,8 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 			seedIssue(t, database, "T-1", tc.route)
 			comment, document := tc.arrange(t, database, broker)
 			message := appendIssueMessage(t, database, broker)
+			unmark(t, database, comment.ID)
+			unmark(t, database, message.ID)
 			breakDocumentCredits(t, database, document)
 
 			deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})
@@ -710,6 +714,8 @@ func TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBe
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", nil)
 			failed, later, document := tc.arrange(t, database, broker)
+			unmark(t, database, failed.ID)
+			unmark(t, database, later.ID)
 			breakDocumentCredits(t, database, document)
 
 			publisher := &recordingPublisher{}
@@ -796,6 +802,9 @@ func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopie
 	otherReplied := appendIssueCommentEvent(t, database, broker, "T-2", "comment.created", sami, model.Comment{ID: otherReply, ReplyTo: &otherRoot})
 	otherResolved := appendIssueCommentEvent(t, database, broker, "T-2", "comment.resolved", sami, model.Comment{ID: otherRoot})
 	anchored := appendIssueCommentEvent(t, database, broker, "T-2", "comment.created", sami, model.Comment{ID: healthyComment, Anchor: &model.Anchor{ArtifactID: healthy}})
+	for _, event := range []model.Event{commented, resolved, otherReplied, otherResolved, anchored} {
+		unmark(t, database, event.ID)
+	}
 	breakDocumentCredits(t, database, notes)
 
 	publisher := &recordingPublisher{}
@@ -858,6 +867,7 @@ func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testi
 	root := seedThreadComment(t, database, "T-1", spec, writer, nil)
 	reply := seedThreadComment(t, database, "T-1", "", sami, &root)
 	broken := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
+	unmark(t, database, broken.ID)
 	breakDocumentCredits(t, database, spec)
 
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}}
@@ -873,9 +883,11 @@ func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testi
 		t.Fatalf("move the broken reply's back-off out: %v", err)
 	}
 	message := appendIssueMessage(t, database, broker)
+	unmark(t, database, message.ID)
 	otherRoot := seedThreadComment(t, database, "T-2", "", other, nil)
 	otherReply := seedThreadComment(t, database, "T-2", "", sami, &otherRoot)
 	otherReplied := appendIssueCommentEvent(t, database, broker, "T-2", "comment.created", sami, model.Comment{ID: otherReply, ReplyTo: &otherRoot})
+	unmark(t, database, otherReplied.ID)
 
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {
 		t.Fatalf("scan the batch beside the broken reply: %v", err)
@@ -928,7 +940,9 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 			seedThreadComment(t, database, "T-1", "", member, &root)
 		}
 		comment := seedThreadComment(t, database, "T-1", "", sami, &root)
-		return appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment, ReplyTo: &root})
+		replied := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment, ReplyTo: &root})
+		unmark(t, database, replied.ID)
+		return replied
 	}
 	for _, tc := range []struct {
 		name  string
@@ -1035,6 +1049,8 @@ func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *test
 	// roleHolder, which holds the role now (withHeldRoles).
 	waitOut(t, database, earlier, "notifications.dispatch.issue.T-1.comment.created", "notifications.dispatch.issue.TT.T-1.comment.created", roleTopic)
 	later := appendIssueMessage(t, database, broker)
+	unmark(t, database, earlier.ID)
+	unmark(t, database, later.ID)
 	breakDocumentCredits(t, database, spec)
 	before := readEventRow(t, database, earlier.ID)
 
@@ -1095,6 +1111,9 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		replied := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
 		commented := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment})
 		message := appendIssueMessage(t, database, broker)
+		for _, event := range []model.Event{replied, commented, message} {
+			unmark(t, database, event.ID)
+		}
 
 		deps := Deps{Store: database, Publisher: &recordingPublisher{}}
 		holder := holding(t, deps).instance
@@ -1121,6 +1140,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		root := seedThreadComment(t, database, "T-1", "", writer, nil)
 		reply := seedThreadComment(t, database, "T-1", "", sami, &root)
 		replied := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
+		unmark(t, database, replied.ID)
 		if _, err := database.Pool.Exec(context.Background(),
 			`update events set published_destinations = array['notifications.dispatch.issue.T-1.comment.created', 'notifications.dispatch.issue.TT.T-1.comment.created'] where id = $1`, replied.ID); err != nil {
 			t.Fatalf("record both of the reply's owner subjects reached: %v", err)
@@ -1148,6 +1168,8 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		comment := seedThreadComment(t, database, "T-1", "", sami, nil)
 		commented := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment})
 		message := appendIssueMessage(t, database, broker)
+		unmark(t, database, commented.ID)
+		unmark(t, database, message.ID)
 		breakDocumentCredits(t, database, spec)
 
 		publisher := &heldPublisher{}

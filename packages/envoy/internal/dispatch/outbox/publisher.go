@@ -441,6 +441,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
+			event.outcome.recipients = lookupPathRecipients(event)
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
 			switch event.outcome.state {
@@ -727,6 +728,42 @@ type outcome struct {
 	owed      []string
 	owedKnown bool
 	owedSeq   int
+	// recipients are the rows of a settled event with no mark, which the record writes to
+	// event_recipients (lookupPathRecipients); none for a marked event, whose write recorded them.
+	recipients []lookupRecipient
+}
+
+// lookupRecipient is one event_recipients row of an event the lookups routed: a session or a role,
+// the reason its route gave it, and its place in the event's list.
+type lookupRecipient struct {
+	kind, addressee, reason string
+	place                   int
+}
+
+// lookupPathRecipients is the rows of event when it has no mark, an older build's that the
+// lookups routed: one for each session or role destination of a route in its list, whoever the
+// batch reached, with that destination's reason and its place in the list, counted from 1. An
+// owner subject and a relay intent get none, and a marked event none at all.
+func lookupPathRecipients(event *batchEvent) []lookupRecipient {
+	if event.marked {
+		return nil
+	}
+	var rows []lookupRecipient
+	for index, dest := range event.destinationsOf {
+		if dest.intent != nil || dest.reason == "" {
+			continue
+		}
+		row := lookupRecipient{kind: model.RecipientKindRole, addressee: dest.role, reason: dest.reason, place: index + 1}
+		if dest.role == "" {
+			session, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix)
+			if !ok {
+				continue
+			}
+			row.kind, row.addressee = model.RecipientKindSession, session
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // owedKeys is what event still owes once its batch has settled it, as events.owed_keys records it
@@ -1047,6 +1084,12 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // - and each is repeat-safe under the store's two partial repeat keys, which is what a record
 // that is retried needs.
 //
+// An event with no mark, an older build's, also gets its rows (outcome.recipients,
+// lookupPathRecipients), written whoever holds the hold, as its reached destinations are, by one
+// more arm, which inserts them in (event_id, addressee_kind, addressee) order, the order of the
+// catch-up pass's inserts, so two writers of one event's rows cannot deadlock
+// (store.CatchUpRecipients), and keeps a row that stands.
+//
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
@@ -1070,6 +1113,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var owed []string
 	var refusedIDs []int64
 	var refusedSubjects, refusedErrors []string
+	var recipientIDs, recipientPlaces []int64
+	var recipientKinds, recipientAddressees, recipientReasons []string
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		states = append(states, string(result.state))
@@ -1101,13 +1146,21 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			refusedSubjects = append(refusedSubjects, destination.subject)
 			refusedErrors = append(refusedErrors, destination.err)
 		}
+		for _, row := range result.recipients {
+			recipientIDs = append(recipientIDs, result.id)
+			recipientKinds = append(recipientKinds, row.kind)
+			recipientAddressees = append(recipientAddressees, row.addressee)
+			recipientReasons = append(recipientReasons, row.reason)
+			recipientPlaces = append(recipientPlaces, int64(row.place))
+		}
 	}
 	// The store's arms are numbered after this statement's own parameters and bound after
 	// them, so the first arm's number is read off the list rather than written out: a column
 	// added to or dropped from the record statement would otherwise misnumber every $n the
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
-		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors}
+		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors,
+		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1174,6 +1227,14 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
+		), recipients as (
+			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+			select e.id, r.kind, r.addressee, r.reason, r.place,
+			       e.actor->>'kind' = 'user' and e.type in `+model.PersonWordsEventTypesSQL+`, false, e.created_at
+			from unnest($18::bigint[], $19::text[], $20::text[], $21::text[], $22::bigint[]) as r(id, kind, addressee, reason, place)
+			join events e on e.id = r.id
+			order by r.id, r.kind, r.addressee
+			on conflict (event_id, addressee_kind, addressee) do nothing
 		)`+arms+`
 		select mine from hold
 	`, args...).Scan(&holds)
@@ -1481,6 +1542,9 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 
 // selectEventDestinations reads routing and attempt state without settling attempts or keeping
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
+// A marked event's list after its owner subjects and its relay intents is its rows
+// (addRecipients), so it reads no route, no claim and no recipient lookup; only an event with no
+// mark, an older build's, is routed by the lookups.
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
@@ -1512,7 +1576,6 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			d.add(subject, "publish owner topic", subject)
 		}
 	}
-	routing := item.routing
 	// Add one destination per pending attempt-1 delivery intent of this event that is not
 	// waiting under D2's newest rule, BEFORE any other copy of the event so that on any shared
 	// session chain the intent goes first and other copies follow behind it (D4).
@@ -1528,6 +1591,11 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			intent:  &intentCopy,
 		})
 	}
+	if item.marked {
+		d.addRecipients(event, item.recipients)
+		return d, nil
+	}
+	routing := item.routing
 	if event.Notify && !targeted {
 		if d.hasIntents || !suppressesCurrentRoute(event.Payload, routing.route, d) {
 			if err := addRoute(d, routing.route); err != nil {
@@ -1592,6 +1660,45 @@ func (d *destinations) addRole(role, label, id, route, reason string) {
 	d.addDestination(dest)
 }
 
+// addRecipients adds a marked event's rows, in place order, as the lookups add the same
+// addressees, under the same labels and ids: the session of the route or of the claim as one the
+// owner's own work names (addWorkingSession), every other session through addSession, and a role,
+// an issue's role route or an answer's role party, as its role topic, whose holder the batch
+// resolves when it delivers (resolveRoleHolders). The route row is its route's string, and a
+// comment whose mentions have no intents of #10316, whose attempts mentionDeliveries reads, has it
+// suppressed as an event with no mark has its route (suppressesCurrentRoute). Each carries its
+// row's reason and no route arm, which the row does not record.
+func (d *destinations) addRecipients(event model.Event, rows []model.EventRecipient) {
+	for _, row := range rows {
+		label, id := recipientLabels[row.Reason], row.Addressee
+		if row.Kind == model.RecipientKindRole || row.Reason == model.RecipientReasonRoute {
+			id = row.Kind + ":" + row.Addressee
+		}
+		if row.Reason == model.RecipientReasonRoute && !d.hasIntents && suppressesCurrentRoute(event.Payload, &id, d) {
+			continue
+		}
+		switch {
+		case row.Kind == model.RecipientKindRole:
+			d.addRole(row.Addressee, label, id, "", row.Reason)
+		case row.Reason == model.RecipientReasonRoute || row.Reason == model.RecipientReasonClaimant:
+			d.addWorkingSession(row.Addressee, label, id, "", row.Reason)
+		default:
+			d.addSession(row.Addressee, label, id, "", row.Reason)
+		}
+	}
+}
+
+// recipientLabels are the labels the lookups give each reason's copy, which a failure names it by.
+var recipientLabels = map[string]string{
+	model.RecipientReasonRoute:            "publish route",
+	model.RecipientReasonClaimant:         "publish claimant route to",
+	model.RecipientReasonCredit:           "publish author route to",
+	model.RecipientReasonAuthor:           "publish author route to",
+	model.RecipientReasonFollower:         "publish follower route to",
+	model.RecipientReasonAnswerParty:      "publish answer party route to",
+	model.RecipientReasonPreviousClaimant: "publish claim change to",
+}
+
 // addClaimantRoute delivers a person's answer, comment or untargeted message on an issue - and
 // the edit or the delete of a post of either kind - to
 // claimant, the session that holds the issue's claim, on its own topic. Otherwise it reaches the
@@ -1601,12 +1708,13 @@ func (d *destinations) addRole(role, label, id, route, reason string) {
 // an agent's events reach nobody new through here, even the ones that notify. A new comment the
 // claimant's own mention of it delivers is left to that mention (destinations.addWorkingSession,
 // the mention rule); a claimant whose mention failed gets this copy instead, and the comment's
-// edit, delete, resolution and reopening are never left to it. The claim is the one the batch
-// read when the event is published (readBatch, routing), not when it was written, so a retry after
-// the claim moved reaches the new claimant. A claimant that is also the route, a follower or an
-// author gets one copy: destinations adds a subject once per event. The claimant's subject is an
-// ordinary agent subject, so its sends share the chain of every other route to that session
-// (destinationKey).
+// edit, delete, resolution and reopening are never left to it. For an event with no mark the
+// claim is the one the batch read when the event is published (readBatch, routing), not when it
+// was written, so a retry after the claim moved reaches the new claimant; a marked event's
+// claimant is the one its write read at its commit (addRecipients). A claimant that is also the
+// route, a follower or an author gets one copy: destinations adds a subject once per event. The
+// claimant's subject is an ordinary agent subject, so its sends share the chain of every other
+// route to that session (destinationKey).
 // Whether the route applies at all - a person's event, on an issue a session claims, of a type a
 // claimant is told about - is takesClaimantRoute, the one predicate addAuthorRoutes reads too.
 func addClaimantRoute(event model.Event, claimant string, d *destinations) {

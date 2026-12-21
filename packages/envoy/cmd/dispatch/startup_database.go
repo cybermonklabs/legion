@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -198,6 +199,23 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	} else if filled > 0 {
 		slog.Info("dispatch: filled issue_sessions", "rows", filled)
+	}
+
+	// event_recipients (migration 20261220225447) holds each event's static recipients, which this
+	// build's writes record at their commit and an agent's answers read lists from. This pass writes
+	// the rows of what a build before this one published, from published_destinations
+	// (store.CatchUpRecipients): the first boot over every published event, a later one from the
+	// pass's cursor, so a read at the present or at any cut lists the same items before and after
+	// the switch. It waits on no transaction: one whose start it cannot read leaves the cursor
+	// where it is, and outbox.RunRecipientsCatchUp's tick, started with the store's loops, reads
+	// again from there. On failure exit, so the build before keeps serving.
+	// Boot pass.
+	if pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL); err != nil {
+		slog.Error("dispatch: catch up the recipients of the events an older build published", "error", err)
+		os.Exit(1)
+	} else {
+		slog.Info("dispatch: caught up the recipients of the events an older build published",
+			"events", pass.Read, "rows", pass.Written, "bound", pass.Bound, "cursor_waits", pass.Hidden)
 	}
 
 	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
