@@ -246,7 +246,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 		t.Fatalf("the row is not arranged: the renewed hold had %s left on the database's clock before the standby's timer, %s before the lapse; the steps since the holder's latest renewal took longer than its intakeHoldTTL (%s) allows",
 			leftPre, renewalLead, intakeHoldTTL)
 	}
-	atRead.setNext(holder.intake.holder, leftPre-renewalLead)
+	atRead.setNext(uuid.New(), leftPre-renewalLead) // CONTROL ONLY: a holder the row does not name
 	standbyTries.clock.Set(lapse)
 	took := standbyTries.ended(t, "the standby's lapse timer's try")
 	if set, ran := atRead.noted(); ran && (set.err != nil || set.rows != 1) {
