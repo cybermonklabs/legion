@@ -222,19 +222,25 @@ const repliesTo = (replies: ReadonlyArray<readonly [string, Published]>, reply: 
 
 test("first handling is claimed on the publication subject, not the frame acknowledgement", () => {
   const { delivery, replies, state } = setup();
-  const reply = `_INBOX.relay.${SESSION}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
-  const proof = `_INBOX.relay.${SESSION}.first.BCDEFGHIJKLMNOPQRSTUVWXYZA`;
+  const prefix = `_INBOX.relay.${SESSION}`;
+  const proofToken = "BCDEFGHIJKLMNOPQRSTUVWXYZA";
+  const reply = `${prefix}.${proofToken}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const proof = `${prefix}.first.${proofToken}`;
+  let token: string | undefined;
+  let key: string | undefined;
   state.deliver = (frame) => {
-    const claim = frame.claimFirstHandling?.();
-    expect(claim?.token).toBe("BCDEFGHIJKLMNOPQRSTUVWXYZA");
-    expect(replies).toEqual([
-      [proof, `first:v1:${claim?.key}`],
-      [reply, "received"],
-    ]);
+    ({ token, key } = frame.claimFirstHandling?.() ?? {});
+    frame.done();
   };
   delivery.receive(
     relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id, firstHandlingReply: proof })
   );
+  expect(token).toBe(proofToken);
+  expect(replies).toEqual([
+    [proof, `first:v1:${key}`],
+    [reply, "received"],
+    [reply, "done"],
+  ]);
 });
 
 test("the reserved frame claims first handling before any plain receipt", () => {
