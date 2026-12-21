@@ -51,6 +51,7 @@ if [[ -n "${DISPATCH_E2E_PG_STALL_DIR:-}" ]]; then
   mkdir -p "$stall_root/1" "$stall_root/2"
 fi
 pids=()
+phases=()
 stop_runs() {
   for pid in "${pids[@]}"; do
     kill -TERM "$pid" 2>/dev/null || true
@@ -87,14 +88,17 @@ run_phase() {
 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_WEB_DIST_B="$previous/web" \
   run_phase two-builds two-builds two-builds.multiprocess &
 pids+=("$!")
+phases+=(two-builds)
 for shard in 1 2; do
   DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_PG_STALL_DIR="${stall_root:+$stall_root/$shard}" \
     run_phase "two-processes-$shard" "dashboard-shard-$shard" --shard="$shard/2" &
   pids+=("$!")
+  phases+=("two-processes-$shard")
 done
 # Keep the sign-in JSON at Bazel's canonical report path for existing readers.
 DISPATCH_E2E_SIGNIN=oidc run_phase sign-in "" e2e/signin.multiprocess.e2e.ts &
 pids+=("$!")
+phases+=(sign-in)
 
 trap 'stop_runs; exit 130' INT
 trap 'stop_runs; exit 143' TERM
@@ -105,7 +109,11 @@ fi
 
 status=0
 for index in "${!pids[@]}"; do
-  wait "${pids[$index]}" || status=1
+  wait "${pids[$index]}" || {
+    phase_status=$?
+    printf 'e2e/multiprocess-run.sh: %s failed (status %d)\n' "${phases[$index]}" "$phase_status" >&2
+    status=1
+  }
   unset 'pids[index]'
 done
 exit "$status"

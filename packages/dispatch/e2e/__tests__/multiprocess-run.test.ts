@@ -49,9 +49,15 @@ test.each([
   rowLimit("short")
 );
 
-test.each(["", "two-builds", "two-processes-1", "two-processes-2", "sign-in"])(
-  "all four runs overlap and a failure from %j fails the target",
-  async (fail) => {
+test.each([
+  { fail: "", code: 0 },
+  { fail: "two-builds", code: 72 },
+  { fail: "two-processes-1", code: 73 },
+  { fail: "two-processes-2", code: 74 },
+  { fail: "sign-in", code: 75 },
+])(
+  "all four runs overlap and the target reports any failure from $fail",
+  async ({ fail, code }) => {
     const root = makeDirectory();
     const dispatch = join(root, "packages/dispatch");
     const e2e = join(dispatch, "e2e");
@@ -87,7 +93,7 @@ for ((n=0; n<400; n++)); do
   ready=("$RECORD"/*/ready)
   if ((\${#ready[@]} == 4)); then
     touch "$RECORD/$phase/finished"
-    [[ "$FAIL_PHASE" != "$phase" ]] || exit 72
+    [[ "$FAIL_PHASE" != "$phase" ]] || exit "$FAIL_STATUS"
     exit 0
   fi
   sleep 0.025
@@ -111,11 +117,18 @@ exit 71
         DATABASE_URL: "postgres://fixture/shared",
         DISPATCH_E2E_REUSE_SERVERS: "1",
         FAIL_PHASE: fail,
+        FAIL_STATUS: String(code),
         RECORD: root,
       },
     });
     expect(result.stderr).not.toContain("did not overlap");
     expect(result.code).toBe(fail === "" ? 0 : 1);
+    const failures = result.stderr
+      .split("\n")
+      .filter((line) => line.startsWith("e2e/multiprocess-run.sh:"));
+    expect(failures).toEqual(
+      fail === "" ? [] : [`e2e/multiprocess-run.sh: ${fail} failed (status ${code})`]
+    );
     const read = (phase: string, file: string) =>
       readFileSync(join(root, phase, file), "utf8").trim();
     const phases = ["two-builds", "two-processes-1", "two-processes-2", "sign-in"];

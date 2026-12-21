@@ -159,7 +159,8 @@ After preparation, the two-builds run, both dashboard shards and the sign-in run
 Each runs one Playwright worker, since two-process mode refuses more than one, and starts its own two-server stack and Postgres.
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
 The verified GitHub and two-process witness targets install and inherit nothing of the kind: each launches the declared Chromium and starts its stacks' Postgres from the declared PostgreSQL 18 tree (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`), so their jobs carry no install or pull step.
-The multiprocess step's bound remains 10 minutes, and the embedder job's remains 3 minutes.
+The multiprocess step keeps the 10-minute bound set for the serial schedule until a comparable GitHub run measures the overlapped schedule.
+The embedder step keeps its 3-minute bound.
 The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
 The verified GitHub job's budgets are estimates, which [its section](#verified-github-budget) derives and reads against the job's green runs.
 The two-process witness job's browser step runs the two-process witness file's rows in one target (//packages/dispatch:e2e_multiprocess_witness); its longest, 1,079 s, is a pod figure, and its bound is that longest plus 15 per cent, 21 minutes, which its ceiling leaves ([its section](#two-process-witness-job) derives both and counts its sum).
