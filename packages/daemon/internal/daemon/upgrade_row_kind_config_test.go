@@ -1,3 +1,5 @@
+//go:build e2e
+
 package daemon
 
 import (
@@ -15,10 +17,8 @@ import (
 )
 
 // The pod-replacement upgrade driver (scripts/e2e/upgrade-row-kind.sh, whose driver is
-// upgrade_row_kind_live_test.go, built with -tags e2e) boots the whole daemon twice on the
-// legion.yaml written here: once on the worker image the deployment runs and once on the branch
-// head's. The writer is untagged so `go test` holds each file the driver writes to the loader's
-// current contract on every run.
+// upgrade_row_kind_live_test.go) boots the whole daemon twice on the legion.yaml written here: once
+// on the worker image the deployment runs and once on the branch head's.
 
 // rowKDeployedImage is the worker image every deployment on record runs: the one
 // .github/workflows/worker-image.yaml published for f050e034025bbf29e0a20e24251e38f65dc922c7
