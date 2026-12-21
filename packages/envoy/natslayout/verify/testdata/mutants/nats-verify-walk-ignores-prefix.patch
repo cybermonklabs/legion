@@ -6,7 +6,7 @@
 @@ -266,12 +266,6 @@
  // function other than wildcard, a terminal > on one side alone) is refused here, before any
  // subject is judged by it.
- func effectiveImportSubject(i natslayout.StreamImport) (string, error) {
+ func EffectiveImportSubject(i natslayout.StreamImport) (string, error) {
 -	if prefix := i.Local.Prefix(); prefix != "" {
 -		if strings.ContainsAny(prefix, "*> \t") {
 -			return "", fmt.Errorf("the prefix %q is no literal subject", prefix)

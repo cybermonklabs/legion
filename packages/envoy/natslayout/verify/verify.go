@@ -274,7 +274,7 @@ func (j *judge) incoming() []arrival {
 		}
 		for si := range a.StreamImports {
 			i := &a.StreamImports[si]
-			local, err := effectiveImportSubject(*i)
+			local, err := EffectiveImportSubject(*i)
 			if err != nil {
 				j.refuse(RuleImportMapping, a.Name, i.LocalSubject(), "the stream import of %s from %s: %v", i.Subject, i.From, err)
 				continue
@@ -289,7 +289,7 @@ func (j *judge) incoming() []arrival {
 // {{wildcard(N)}}, which addMappedStreamImportWithClaim reads as a placeholder like $N.
 var wildcardFunction = regexp.MustCompile(`^{{\s*[wW]ildcard\s*\((.*)\)\s*}}$`)
 
-// effectiveImportSubject is the pattern on which i's messages arrive in the importing account, as
+// EffectiveImportSubject is the pattern on which i's messages arrive in the importing account, as
 // nats-server v2.15.4 forms it (accounts.go, addStreamImportWithClaim and
 // addMappedStreamImportWithClaim): the subject itself for a same-name import; a prefix, which must
 // be literal, a dot and the subject for a prefixed one; and for a mapping, the destination with its
@@ -299,7 +299,7 @@ var wildcardFunction = regexp.MustCompile(`^{{\s*[wW]ildcard\s*\((.*)\)\s*}}$`)
 // placeholder past the source's wildcards, a source wildcard the destination leaves out, a mapping
 // function other than wildcard, a terminal > on one side alone) is refused here, before any
 // subject is judged by it.
-func effectiveImportSubject(i natslayout.StreamImport) (string, error) {
+func EffectiveImportSubject(i natslayout.StreamImport) (string, error) {
 	if prefix := i.Local.Prefix(); prefix != "" {
 		if strings.ContainsAny(prefix, "*> \t") {
 			return "", fmt.Errorf("the prefix %q is no literal subject", prefix)

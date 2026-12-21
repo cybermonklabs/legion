@@ -439,15 +439,22 @@ func verifierRows() []verifierRow {
 			place(&in.Layout, roleStorage, natslayout.RoleAccount)
 			place(&in.Layout, roleNonWriter, natslayout.RoleAccount)
 			in.Grants[roleStorage] = reviewed.WriterGrants()[reviewed.IdentityRoleStorage]
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, "notifications.envoy.kept.session.>", "")
 		}, RuleClassification, "notifications.envoy.kept.session.>", false},
 		{"never-joins-from-other-account", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "notifications.envoy.authority.>", "")
 		}, RuleClassification, "notifications.envoy.authority.>", false},
-		{"visibility-off-route-exclusion", firstHold, func(t *testing.T, in *Input) {
-			in.rows.routeExclusions = slices.DeleteFunc(in.rows.routeExclusions, func(s string) bool { return s == "notifications.envoy.catchup.visibility" })
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.catchup.visibility", "")
-		}, RuleClassification, "notifications.envoy.catchup.visibility", false},
+		{"visibility-from-clients-into-fanout", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "notifications.envoy.catchup.visibility", "")
+		}, RuleRouteExclusion, "notifications.envoy.catchup.visibility", false},
+		{"legacy-relay-from-clients-into-fanout", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "$KV.envoy_retirements.legacy-relay", "")
+		}, RuleRouteExclusion, "$KV.envoy_retirements.legacy-relay", false},
+		{"hold-barrier-from-clients-into-fanout", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "notifications.envoy.hold.barrier", "")
+		}, RuleRouteExclusion, "notifications.envoy.hold.barrier", false},
+		{"mailbox-barrier-from-clients-into-fanout", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.FanoutAccount, "notifications.envoy.mailbox.hold.barrier", "")
+		}, RuleRouteExclusion, "notifications.envoy.mailbox.hold.barrier", false},
 		{"barrier-from-clients", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, bus.NotificationsHoldBarrier, "")
 		}, RuleRouteExclusion, bus.NotificationsHoldBarrier, false},
@@ -554,6 +561,15 @@ func verifierRows() []verifierRow {
 		{"reader-import-mapped", containment, func(t *testing.T, in *Input) {
 			serviceImport(t, &in.Layout, natslayout.ReaderAccount(natslayout.JetStreamAccount), "$JS.API.STREAM.INFO.*").Alias = "notifications.envoy.kept.role.x"
 		}, RuleReaderAccount, "$JS.API.STREAM.INFO.*", false},
+		{"reader-import-outside-patterns", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.JetStreamAccount), natslayout.JetStreamAccount, "$JS.API.STREAM.MSG.GET.*", "")
+		}, RuleReaderAccount, "$JS.API.STREAM.MSG.GET.*", false},
+		{"reader-purge-import", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ReaderAccount(natslayout.LegacyAccount), natslayout.LegacyAccount, "$JS.API.STREAM.PURGE.*", "")
+		}, RuleReaderAccount, "$JS.API.STREAM.PURGE.*", false},
+		{"reader-stream-import", containment, func(t *testing.T, in *Input) {
+			importStream(t, &in.Layout, natslayout.ReaderAccount(natslayout.LegacyAccount), natslayout.LegacyAccount, "notifications.team.deliver", natslayout.SameName())
+		}, RuleReaderAccount, "notifications.team.deliver", false},
 		{"mailboxes-delete-into-serving", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, mailboxesDelete, "")
 		}, RuleDeleteImport, mailboxesDelete, false},
@@ -746,6 +762,15 @@ func verifierRows() []verifierRow {
 		{"alias-reserved-token", containment, func(t *testing.T, in *Input) {
 			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "$JS.ACK.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
 		}, RuleJSAPIAlias, contextInfo.Subject, false},
+		{"alias-reserved-token-fc", containment, func(t *testing.T, in *Input) {
+			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "$JS.FC.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
+		}, RuleJSAPIAlias, contextInfo.Subject, false},
+		{"alias-reserved-token-snapshot", containment, func(t *testing.T, in *Input) {
+			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "$JS.SNAPSHOT.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
+		}, RuleJSAPIAlias, contextInfo.Subject, false},
+		{"alias-reserved-token-event", containment, func(t *testing.T, in *Input) {
+			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "$JS.EVENT.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
+		}, RuleJSAPIAlias, contextInfo.Subject, false},
 		{"alias-not-js-prefix", containment, func(t *testing.T, in *Input) {
 			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "envoyctx.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
 		}, RuleJSAPIAlias, contextInfo.Subject, false},
@@ -879,7 +904,7 @@ func TestEffectiveImportSubjectMatchesTheServersTransform(t *testing.T) {
 		{"ordinary.*.>", natslayout.MapTo("notifications.envoy.$1.session"), "", true},
 		{"ordinary.x", natslayout.MapTo("notifications.envoy.$1"), "", true},
 	} {
-		got, err := effectiveImportSubject(natslayout.StreamImport{Subject: c.subject, From: natslayout.ClientsAccount, Local: c.local})
+		got, err := EffectiveImportSubject(natslayout.StreamImport{Subject: c.subject, From: natslayout.ClientsAccount, Local: c.local})
 		if c.refused {
 			require.Error(t, err, "%s onto %+v", c.subject, c.local)
 			continue

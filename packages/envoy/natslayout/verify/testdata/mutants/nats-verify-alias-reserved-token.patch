@@ -1,6 +1,9 @@
 # nats-verify-alias-reserved-token: jsapi-alias takes any alias token, a reserved JetStream token among them.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/alias-reserved-token
+# must fail: TestTheVerifierRefuses/alias-reserved-token-fc
+# must fail: TestTheVerifierRefuses/alias-reserved-token-snapshot
+# must fail: TestTheVerifierRefuses/alias-reserved-token-event
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -869,6 +869,7 @@
