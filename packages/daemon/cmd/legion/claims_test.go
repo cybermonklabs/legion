@@ -1043,6 +1043,38 @@ func TestStateSummariesNameEveryClaimOfARole(t *testing.T) {
 	}
 }
 
+func TestStateSummariesUseLegacyClaimsOnlyWithoutTokenEntries(t *testing.T) {
+	t.Parallel()
+	var issues map[string]api.Issue
+	err := json.Unmarshal([]byte(`{
+		"LEGION-208": {
+			"claims": {},
+			"workers": {"tester":{"claim":{"state":"working","updateRound":"pod:legacy","step":{"tool":"bash","callId":"legacy","startedAt":"2026-12-01T00:00:00Z"}}}}
+		},
+		"LEGION-209": {
+			"claims": {"legion-legion-legion-209-implementer":{"role":"implementer","claim":{"state":"working","updateRound":"pod:current","step":{"tool":"bash","callId":"current","startedAt":"2026-12-01T00:00:00Z"}}}},
+			"workers": {"implementer":{"claim":{"state":"working","updateRound":"pod:current","step":{"tool":"bash","callId":"current","startedAt":"2026-12-01T00:00:00Z"}}}}
+		}
+	}`), &issues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issues["LEGION-208"].Claims == nil {
+		t.Fatal("the fixture must decode an empty, non-nil claim map")
+	}
+	if worker := issues["LEGION-209"].Workers[legionclaim.RoleImplementer].Claim; worker.UpdateRound == "" || worker.Step == nil {
+		t.Fatal("the fixture must decode the duplicate legacy claim's round and call")
+	}
+	wantRounds := "open update rounds: 2 — LEGION-208 on pod:legacy: tester; LEGION-209 on pod:current: implementer legion-legion-legion-209-implementer"
+	if got := roundsSummary(issues); got != wantRounds {
+		t.Errorf("round summary = %q, want %q", got, wantRounds)
+	}
+	wantCalls := `agents in a tool call: 2 — LEGION-208 tester "bash legacy since 2026-12-01T00:00:00Z"; LEGION-209 implementer legion-legion-legion-209-implementer "bash current since 2026-12-01T00:00:00Z"`
+	if got := openCallsSummary(issues); got != wantCalls {
+		t.Errorf("call summary = %q, want %q", got, wantCalls)
+	}
+}
+
 // A daemon that supervises no claim prints the pod-update line and nothing else: what the sweep
 // decided is a fact of the project rather than of any claim, and an operator served no line at all
 // could not tell a daemon that holds no issue back from a binary too old to know the limits.
