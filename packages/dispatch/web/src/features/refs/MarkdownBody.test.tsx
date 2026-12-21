@@ -3229,6 +3229,32 @@ describe("A long body parsed in the worker", () => {
       screen.restore();
     }
   });
+
+  test("with no body on the reader's screen, bodies are parsed oldest first", async () => {
+    const worker = installFakeParseWorker();
+    const screen = installIntersectionObserver();
+    const bodies = ["first", "second", "third"].map((lead) =>
+      longBody(`The ${lead} list the worker is parsing`)
+    );
+    const view = render(
+      <>
+        {bodies.map((markdown) => (
+          <MarkdownBody key={markdown} markdown={markdown} taskComments={WHOLE_TEXT} />
+        ))}
+      </>
+    );
+
+    try {
+      for (const [index, markdown] of bodies.entries()) {
+        await act(() => worker.waitForRequests(index + 1));
+        expect(worker.requests[index].markdown).toBe(markdown);
+        await act(() => worker.answer(index));
+      }
+    } finally {
+      view.unmount();
+      screen.restore();
+    }
+  });
 });
 
 /**

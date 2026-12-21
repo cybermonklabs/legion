@@ -1,32 +1,25 @@
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
-import { keyedListeners } from "../../lib/keyed-listeners";
-import { ReferenceReadsHeld } from "../refs/reference-reads-held";
+import { keyedListeners } from "./keyed-listeners";
 
 /**
  * Which cards of a long list have come near the screen, so a card far from it holds work it
  * would otherwise do as it is drawn. The Conversation's list holds the reads of the references a
- * card draws (`ReferenceReadsHeld`): the largest issue's list draws a thousand cards in a few
- * seconds, and without the hold every reference of every card would read its target, though the
- * reader has scrolled to none of them. The agent live view holds the parse of each turn's
- * reasoning (`AgentThread.tsx`): it opens every part a replay holds, a hundred and more.
+ * card draws (`HeldUntilNear`, `features/conversation/held-until-near.tsx`): the largest issue's
+ * list draws a thousand cards in a few seconds, and without the hold every reference of every
+ * card would read its target, though the reader has scrolled to none of them. The agent live view
+ * holds the parse of each turn's reasoning (`ReasoningBody`, `features/agent-view/`): it opens
+ * every part a replay holds, a hundred and more.
  *
  * One `IntersectionObserver` watches each top-level card of the list as it is drawn, which the
  * list's own change of children says (a `MutationObserver` of the list, as
- * `use-follow-latest.ts` watches its newest card), with a margin of two screens above and below
- * the screen (`NEAR_MARGIN`): the page's, or that of the scroller the list is drawn in, since an
- * observer of the page's screen sees nothing of a card its own scroller clips. A card that comes
- * inside it is near for good: it is watched no more, and its work runs before a scroll brings it
- * on screen. A screenful of cards where the reader starts (`FIRST_CARDS`) is never held, so a
- * short list holds nothing, and neither does a page whose browser reports no intersections
- * (`IntersectionObserver` not defined).
+ * `features/conversation/use-follow-latest.ts` watches its newest card), with a margin of two
+ * screens above and below the screen (`NEAR_MARGIN`): the page's, or that of the scroller the
+ * list is drawn in, since an observer of the page's screen sees nothing of a card its own
+ * scroller clips. A card that comes inside it is near for good: it is watched no more, and its
+ * work runs before a scroll brings it on screen. A screenful of cards where the reader starts
+ * (`FIRST_CARDS`) is never held, so a short list holds nothing, and neither does a page whose
+ * browser reports no intersections (`IntersectionObserver` not defined).
  */
 
 /** How many cards where the reader starts hold nothing: a screenful of cards at any width,
@@ -149,28 +142,4 @@ export function useCardNear(cards: NearCards, id: string, kept: boolean): boolea
     if (kept) cards.keep(id);
   }, [cards, id, kept]);
   return near || !cards.watches;
-}
-
-/**
- * One card of the Conversation's list, whose references hold their reads (`ReferenceReadsHeld`)
- * until it has come near the screen, and then never again. `children` is the element the list
- * drew, which React keeps as it is: a card that comes near draws this again and the components
- * that read the hold, and neither the list nor the card.
- */
-export function HeldUntilNear({
-  cards,
-  children,
-  first,
-  id,
-}: {
-  cards: NearCards;
-  /** The card, as the list drew it. */
-  children: ReactNode;
-  /** Whether the card is one of the list's first (`FIRST_CARDS`), which never holds. */
-  first: boolean;
-  /** The card's `data-turn`. */
-  id: string;
-}): ReactNode {
-  const near = useCardNear(cards, id, first);
-  return <ReferenceReadsHeld.Provider value={!near}>{children}</ReferenceReadsHeld.Provider>;
 }

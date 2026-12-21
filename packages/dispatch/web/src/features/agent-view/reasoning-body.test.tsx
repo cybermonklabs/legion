@@ -10,7 +10,7 @@ import { act, cleanup, waitFor } from "@testing-library/react";
 import { createContext, type ReactNode, useContext } from "react";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import type { NearCards } from "../conversation/near-cards";
+import type { NearCards } from "../../lib/near-cards";
 import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";

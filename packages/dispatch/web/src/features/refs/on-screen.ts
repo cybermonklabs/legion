@@ -5,12 +5,18 @@
  * the browser reports no intersections, nothing reads as on screen.
  */
 
+/** How long what the screen last said of an element holds after its last watch ends. A body that
+ *  streams asks again with each frame, and its new watch would otherwise know nothing of the
+ *  screen until the observer's next report. */
+const KEEP_MS = 1_000;
+
 const watched = new Map<Element, number>();
-const seen = new Set<Element>();
+const seen = new WeakSet<Element>();
+/** When each element's last watch ended. */
+const left = new WeakMap<Element, number>();
 let observer: IntersectionObserver | undefined;
 
-/** Watches `element` until the function it answers is called; each call answers its own. The
- *  observer goes with the last element it watched, so the next watch starts one afresh. */
+/** Watches `element` until the function it answers is called; each call answers its own. */
 export function watchOnScreen(element: Element): () => void {
   if (typeof IntersectionObserver !== "function") return () => undefined;
   observer ??= new IntersectionObserver((entries) => {
@@ -20,6 +26,9 @@ export function watchOnScreen(element: Element): () => void {
       else seen.delete(entry.target);
     }
   });
+  const since = left.get(element);
+  left.delete(element);
+  if (since !== undefined && Date.now() - since > KEEP_MS) seen.delete(element);
   const count = watched.get(element) ?? 0;
   watched.set(element, count + 1);
   if (count === 0) observer.observe(element);
@@ -27,22 +36,28 @@ export function watchOnScreen(element: Element): () => void {
   return () => {
     if (!watching) return;
     watching = false;
-    const left = (watched.get(element) ?? 1) - 1;
-    if (left > 0) {
-      watched.set(element, left);
+    const still = (watched.get(element) ?? 1) - 1;
+    if (still > 0) {
+      watched.set(element, still);
       return;
     }
     watched.delete(element);
-    seen.delete(element);
+    left.set(element, Date.now());
     observer?.unobserve(element);
     if (watched.size === 0) {
+      // A page with no body waiting holds no observer.
       observer?.disconnect();
       observer = undefined;
     }
   };
 }
 
-/** Whether the browser last reported `element`, while watched, on screen. */
+/** Whether `element` is watched, the browser last reported it on screen, and it is drawn: a view
+ *  laid over the page but hidden intersects the screen all the same. */
 export function isOnScreen(element: Element): boolean {
-  return seen.has(element);
+  if (!watched.has(element) || !seen.has(element)) return false;
+  return (
+    typeof element.checkVisibility !== "function" ||
+    element.checkVisibility({ visibilityProperty: true })
+  );
 }

@@ -41,6 +41,7 @@ import { ROW_MARKER } from "../../components/row-marker";
 import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
+import { useNearCards } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
@@ -75,7 +76,6 @@ import {
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
-import { useNearCards } from "../conversation/near-cards";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import {
   refusesTyping,

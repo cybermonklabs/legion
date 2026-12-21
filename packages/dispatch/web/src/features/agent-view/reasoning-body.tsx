@@ -8,9 +8,8 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { FIRST_CARDS, type NearCards, useCardNear } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
-import { FIRST_CARDS, type NearCards, useCardNear } from "../conversation/near-cards";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { markdownClassName } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -96,17 +95,21 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
   if (!near) return <HeldReasoning elementTiming={elementTiming} markdown={markdown} />;
   return (
-    <MarkdownBody
-      taskComments={WHOLE_TEXT}
-      elementTiming={elementTiming}
-      keepsPlace={!lineHeld}
-      markdown={markdown}
-      onRendered={letGo}
-      preservePaintedNodes
-      resolveReferences={!running}
-      softBreaks="line"
-      surface="agent-turn-reasoning"
-      wholeText
-    />
+    // A body the worker still parses shows its own text, which keeps its line breaks as the held
+    // block did, so the part reflows once, when the parse lands.
+    <div className="[&>[data-markdown-pending]]:whitespace-pre-wrap">
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        elementTiming={elementTiming}
+        keepsPlace={!lineHeld}
+        markdown={markdown}
+        onRendered={letGo}
+        preservePaintedNodes
+        resolveReferences={!running}
+        softBreaks="line"
+        surface="agent-turn-reasoning"
+        wholeText
+      />
+    </div>
   );
 }

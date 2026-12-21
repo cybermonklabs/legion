@@ -620,7 +620,6 @@ test("a reader inside a long pending Send keeps their line when a row above it c
   }
 });
 
-/** The turn the harness draws under `id`. */
 function drawnTurn(live: LiveFollowHarness, id: string): Element {
   const turn = live.viewport().querySelector(`[data-message-id="${id}"]`);
   if (turn === null) throw new Error(`the harness draws no turn ${id}`);
@@ -690,16 +689,33 @@ test("the line is held while any hold is out, and taken where the reader leaves 
   }
 });
 
-test("a part the reader is inside grows below the line", async () => {
+test("a part the reader is inside grows below the line, its turn's top kept as the part is replaced", async () => {
   const live = startHarness([...SIX]);
 
   try {
-    live.scroll({ scrollTop: 120 });
+    // `c` draws 60 px of held reasoning over a 40 px answer. At `scrollTop` 90 the middle of the
+    // viewport is in the held reasoning, and `c`'s top is 110 px under the top edge.
+    const turn = drawnTurn(live, "c");
+    const held = document.createElement("div");
+    held.setAttribute("data-height", "60");
+    const answer = document.createElement("div");
+    answer.setAttribute("data-height", "40");
+    turn.append(held, answer);
+    await settle();
+    live.scroll({ scrollTop: 90 });
+
+    // In one commit `b` above grows 30 px and the reasoning under the middle is replaced by its
+    // body, 50 px taller: what held the line is gone, and `c`, around it, keeps its place.
     live.holdLine();
-    await formatIn(live, { c: 60 }, "c");
+    const formatted = document.createElement("div");
+    formatted.setAttribute("data-height", "110");
+    held.replaceWith(formatted);
+    await formatIn(live, { b: 30 }, "b");
     expect(live.position()).toBe(120);
-    expect(offsetOf(live, "c")).toBe(80);
-    expect(offsetOf(live, "d")).toBe(240);
+    expect(offsetOf(live, "c")).toBe(110);
+    expect(answer.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top).toBe(
+      220
+    );
   } finally {
     live.stop();
   }
@@ -766,6 +782,23 @@ test("a press while parts format takes the line at what the reader pressed, so i
     await formatIn(live, { c: 40 }, "c");
     expect(live.position()).toBe(160);
     expect(offsetOf(live, "d")).toBe(180);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a press on no turn, or a key whose focus is off the screen, leaves the line where it was", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 120 });
+    live.holdLine();
+    live.viewport().dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    // `f` is 380 px under the top edge, below the 300 px viewport.
+    drawnTurn(live, "f").dispatchEvent(new Event("keydown", { bubbles: true }));
+    await formatIn(live, { d: 30 }, "d");
+    expect(live.position()).toBe(120);
+    expect(offsetOf(live, "c")).toBe(80);
   } finally {
     live.stop();
   }

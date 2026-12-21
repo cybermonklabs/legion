@@ -166,13 +166,21 @@ type HeldLine = readonly { readonly element: Element; readonly top: number }[];
 function lineThrough(element: HTMLElement, under: Element): HeldLine | null {
   const turn = under.closest(TURN_SELECTOR);
   if (turn === null || !element.contains(turn)) return null;
-  const edge = element.getBoundingClientRect().top;
-  const line: { element: Element; top: number }[] = [];
+  const line: Element[] = [];
   for (let at: Element | null = under; at !== null; at = at.parentElement) {
-    line.push({ element: at, top: at.getBoundingClientRect().top - edge });
+    line.push(at);
     if (at === turn) break;
   }
-  return line;
+  return measuredLine(element, line);
+}
+
+/** Each of `line`'s elements still on the page, with its offset from the viewport's top edge as
+ *  it stands now. */
+function measuredLine(element: HTMLElement, line: readonly Element[]): HeldLine {
+  const edge = element.getBoundingClientRect().top;
+  return line
+    .filter((on) => on.isConnected && element.contains(on))
+    .map((on) => ({ element: on, top: on.getBoundingClientRect().top - edge }));
 }
 
 /** The reader's line: what the viewport shows under its middle. A point between two turns walks
@@ -597,13 +605,20 @@ export function useLiveFollow({
       ) {
         return;
       }
-      const kept = line.current?.find(({ element: on }) => on.isConnected && element.contains(on));
-      if (kept !== undefined) {
+      const held = line.current;
+      const kept = held?.find(({ element: on }) => on.isConnected && element.contains(on));
+      if (held != null && kept !== undefined) {
         moveTheBox(
           element,
           kept.element.getBoundingClientRect().top - element.getBoundingClientRect().top - kept.top
         );
         heldAt.current = element.scrollTop;
+        // What grew inside an ancestor above the kept element stays where it now stands, should
+        // the kept element go and that ancestor be held in its place.
+        line.current = measuredLine(
+          element,
+          held.map(({ element: on }) => on)
+        );
         // The reader's turn can move with the box, or with a row above the line: the place kept
         // for a rebuild and for the view's next waking is where it stands now.
         const now = rememberTurn(element);
@@ -791,11 +806,14 @@ export function useLiveFollow({
     rows.observe(element, { characterData: true, childList: true, subtree: true });
     // A press is the reader acting on the rows, as a fold they press, which must move the rows
     // under the control they pressed and never the control: the line is taken there, until their
-    // next scroll takes it afresh (`takeLine`).
+    // next scroll takes it afresh (`takeLine`). A press on no turn, or a key whose focus has been
+    // scrolled off the screen, is no place of the reader's, and the line stays where it was.
     const pressed = (event: Event) => {
-      if (lineHolds.current > 0 && event.target instanceof Element) {
-        line.current = lineThrough(element, event.target);
-      }
+      if (lineHolds.current === 0 || !(event.target instanceof Element)) return;
+      const box = element.getBoundingClientRect();
+      const target = event.target.getBoundingClientRect();
+      if (target.bottom <= box.top || target.top >= box.bottom) return;
+      line.current = lineThrough(element, event.target) ?? line.current;
     };
     element.addEventListener("pointerdown", pressed, { capture: true, passive: true });
     element.addEventListener("keydown", pressed, { capture: true, passive: true });

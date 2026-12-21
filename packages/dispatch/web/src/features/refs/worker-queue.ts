@@ -172,14 +172,16 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
     if (entry === undefined && this.inFlight?.job.key === key) {
       entry = this.inFlight;
     }
+    // A job the worker takes at once, or one it holds already, has no order left to keep.
+    const postedAtOnce =
+      entry === undefined
+        ? this.queued.length === 0 && this.inFlight === undefined && this.ready
+        : entry === this.inFlight;
     const place: Waiter<Answer> = {
       answer: waiter,
       element,
       kept: false,
-      unwatch:
-        element === undefined || (entry !== undefined && entry === this.inFlight)
-          ? () => undefined
-          : watchOnScreen(element),
+      unwatch: element === undefined || postedAtOnce ? () => undefined : watchOnScreen(element),
     };
     if (entry === undefined) {
       this.lastId += 1;
@@ -264,9 +266,7 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
       return;
     }
     const seen = this.queued.findIndex((entry) =>
-      entry.waiters.some(
-        (waiter) => !waiter.kept && waiter.element !== undefined && isOnScreen(waiter.element)
-      )
+      entry.waiters.some((waiter) => waiter.element !== undefined && isOnScreen(waiter.element))
     );
     const [next] = this.queued.splice(Math.max(seen, 0), 1);
     for (const waiter of next.waiters) waiter.unwatch();

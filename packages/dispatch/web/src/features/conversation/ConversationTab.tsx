@@ -23,6 +23,7 @@ import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
+import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   textMutedOnCanvas,
@@ -81,7 +82,6 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
-import { useNearCards } from "./near-cards";
 import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
@@ -449,7 +449,7 @@ export const ConversationTab = memo(function ConversationTab({
     [turnList]
   );
   // Which cards have come near the screen: a card far from it holds the reads of the references
-  // it draws until it does (`near-cards.tsx`).
+  // it draws until it does (`lib/near-cards.ts`).
   const nearCards = useNearCards(turnList);
   const follow = useFollowLatest({
     enabled: visible,
@@ -785,7 +785,7 @@ export const ConversationTab = memo(function ConversationTab({
           ))}
           <ol
             // The hooks watch this list's newest card for the pill (`use-follow-latest.ts`) and each
-            // card's nearness to the screen (`near-cards.tsx`).
+            // card's nearness to the screen (`lib/near-cards.ts`).
             ref={setTurnList}
             aria-hidden={phoneThread === undefined ? undefined : true}
             aria-label="Conversation turns"

@@ -3,8 +3,9 @@ import { act, render, screen } from "@testing-library/react";
 import { memo, type ReactNode, useContext, useState } from "react";
 
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { FIRST_CARDS, HeldUntilNear, useNearCards } from "./near-cards";
+import { HeldUntilNear } from "./held-until-near";
 
 /** How many times each card of a list below drew itself. */
 const cardDraws = new Map<string, number>();
