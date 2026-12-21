@@ -60,8 +60,8 @@ var approvalBool = leanlink.NewTheorems("../../lean", "Cores.Workflow.ApprovalBo
 	"Workflow.ApprovalBool.step_merge_of_main_keeps",
 	"Workflow.ApprovalBool.step_base_change_keeps",
 	"Workflow.ApprovalBool.step_frame",
-	"Workflow.ApprovalBool.reviewOn_frame",
-	"Workflow.ApprovalBool.reviewOn_reset",
+	"Workflow.ApprovalBool.roundEvent_review",
+	"Workflow.ApprovalBool.pullRequestStep_review",
 	"Workflow.ApprovalBool.changeOn_frame",
 	"Workflow.ApprovalBool.gatePull_approval",
 	"Workflow.ApprovalBool.resetBy_change_isSome")
@@ -87,11 +87,11 @@ func TestLean_ApprovalBool_step_base_change_keeps(t *testing.T) {
 func TestLean_ApprovalBool_step_frame(t *testing.T) {
 	approvalBool.Check(t, "Workflow.ApprovalBool.step_frame")
 }
-func TestLean_ApprovalBool_reviewOn_frame(t *testing.T) {
-	approvalBool.Check(t, "Workflow.ApprovalBool.reviewOn_frame")
+func TestLean_ApprovalBool_roundEvent_review(t *testing.T) {
+	approvalBool.Check(t, "Workflow.ApprovalBool.roundEvent_review")
 }
-func TestLean_ApprovalBool_reviewOn_reset(t *testing.T) {
-	approvalBool.Check(t, "Workflow.ApprovalBool.reviewOn_reset")
+func TestLean_ApprovalBool_pullRequestStep_review(t *testing.T) {
+	approvalBool.Check(t, "Workflow.ApprovalBool.pullRequestStep_review")
 }
 func TestLean_ApprovalBool_changeOn_frame(t *testing.T) {
 	approvalBool.Check(t, "Workflow.ApprovalBool.changeOn_frame")

@@ -4212,48 +4212,35 @@ theorem Ok.roundAfter {st : Stepping} {ti : Nat} {by_ : String} (h : Ok s e A st
        · exact hr.settlesAt h.settings.1
        · exact hr.settlesAt h.settings.1)
 
-/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
-(`roundOnly`), the gate's own at implementing, else the review event or the change, then the round, which a passed task
-on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- A GitHub review is inert. Other pull request facts use the implementing gate or update the task's round. -/
 theorem good_roundEvent {t : Core.Time} (he : e.kind = EventPullRequest) (hc : e.pullRequest.cause ≠ "") :
     Good s e (roundEvent s t e.pullRequest).2 := by
   unfold roundEvent
   dsimp only [Id.run, pure, bind]
   split
   · exact good_nil
-  · rename_i hfound
-    have hf : (taskIndex s.tasks e.pullRequest.task).2 = true := by simpa using hfound
+  · rename_i raw
+    have hcReview : e.pullRequest.cause ≠ CauseReview := fun h => raw (beq_iff_eq.mpr h)
     split
     · exact good_nil
-    split
-    · rename_i himp
-      refine good_pullRequestEvent he ?_
-      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at himp
-      exact himp.2
-    · have hr0 : RoundIds s e { s, effects := [], «at» := t } (taskIndex s.tasks e.pullRequest.task).1 :=
-        fun _ => ⟨⟨he, hc, Prod.ext rfl hf⟩, rfl⟩
-      have hpr : e.pullRequest.cause = CauseReview → Ok s e s.applied { s, effects := [], «at» := t } := fun h1 =>
-        ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
-          by simp [PullAs, EventPull, h1], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
-      have hguard : ∀ {X : Stepping} {c : Prop} [Decidable c] {by_ : String}, Ok s e s.applied X →
-          RoundIds s e X (taskIndex s.tasks e.pullRequest.task).1 →
-          Ok s e s.applied (if c then X else roundAfter X (taskIndex s.tasks e.pullRequest.task).1 by_) :=
-        fun hX hR => by
-          split
-          · exact hX
-          · exact Ok.roundAfter hX hR he
-      refine (hguard ?_ ?_).good
-      · split
-        · rename_i hcr
-          exact Ok.reviewOn (hpr (by simpa using hcr)) he hr0 (Or.inr (Or.inl he))
-        · rename_i hcr
-          exact ok_changeOn he (by simpa using hcr)
-      · intro hd
-        refine ⟨(hr0 hd).1, ?_⟩
-        have hti := (C5Frames.taskIndex_found hf).1
-        split
-        · exact reviewOn_ids _ _ _ hd hti
-        · exact changeOn_ids _ _ _
+    · rename_i hfound
+      have hf : (taskIndex s.tasks e.pullRequest.task).2 = true := by simpa using hfound
+      split
+      · exact good_nil
+      split
+      · exact good_pullRequestEvent he hcReview
+      · have hr0 : RoundIds s e { s, effects := [], «at» := t } (taskIndex s.tasks e.pullRequest.task).1 :=
+          fun _ => ⟨⟨he, hc, Prod.ext rfl hf⟩, rfl⟩
+        have hguard : ∀ {X : Stepping} {c : Prop} [Decidable c] {by_ : String}, Ok s e s.applied X →
+            RoundIds s e X (taskIndex s.tasks e.pullRequest.task).1 →
+            Ok s e s.applied (if c then X else roundAfter X (taskIndex s.tasks e.pullRequest.task).1 by_) :=
+          fun hX hR => by
+            split
+            · exact hX
+            · exact Ok.roundAfter hX hR he
+        refine (hguard (ok_changeOn he hcReview) ?_).good
+        intro hd
+        exact ⟨(hr0 hd).1, changeOn_ids _ _ _⟩
 
 /-! ## The held starts' events -/
 

@@ -1120,6 +1120,12 @@ theorem roundAfter_keeps (hPass : PassKeeps) (hBs : SiteBSettle) {P : List (Stri
 
 /-! ## The widened event -/
 
+/-- No raw GitHub review writes a task, an obligation, or a start. -/
+theorem rawReview_keeps {P : List (String × Int64)} (s : State) (t : Core.Time) (p : PullRequestEvent)
+    (hc : p.cause = CauseReview) (h : ProgressEntry.Keeps P { s, effects := [], «at» := t }) :
+    ProgressEntry.Keeps P { s := (roundEvent s t p).1, effects := (roundEvent s t p).2, «at» := t } := by
+  simpa only [roundEvent, hc, beq_self_eq_true, ↓reduceIte, Id.run_pure] using h
+
 /-- The move on of a task that stands implementing keeps the invariant (`ProgressEntry.moveOn_keeps`): it runs at a
 step, or it passed at its line's end (`Ledger`). -/
 theorem moveOn_implementing_keeps : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (c : Handoff)

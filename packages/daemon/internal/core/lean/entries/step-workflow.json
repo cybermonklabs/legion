@@ -7781,14 +7781,14 @@
       "test": "TestLean_ApprovalBool_step_frame"
     },
     {
-      "name": "Workflow.ApprovalBool.reviewOn_frame",
+      "name": "Workflow.ApprovalBool.roundEvent_review",
       "module": "Cores.Workflow.ApprovalBool",
-      "test": "TestLean_ApprovalBool_reviewOn_frame"
+      "test": "TestLean_ApprovalBool_roundEvent_review"
     },
     {
-      "name": "Workflow.ApprovalBool.reviewOn_reset",
+      "name": "Workflow.ApprovalBool.pullRequestStep_review",
       "module": "Cores.Workflow.ApprovalBool",
-      "test": "TestLean_ApprovalBool_reviewOn_reset"
+      "test": "TestLean_ApprovalBool_pullRequestStep_review"
     },
     {
       "name": "Workflow.ApprovalBool.changeOn_frame",
@@ -10406,9 +10406,9 @@
       "test": "TestLean_ProgressRoundEvent_changeOn_keeps"
     },
     {
-      "name": "Workflow.ProgressRoundEvent.reviewOn_keeps",
+      "name": "Workflow.ProgressRoundEvent.rawReview_keeps",
       "module": "Cores.Workflow.ProgressRoundEvent",
-      "test": "TestLean_ProgressRoundEvent_reviewOn_keeps"
+      "test": "TestLean_ProgressRoundEvent_rawReview_keeps"
     },
     {
       "name": "Workflow.ProgressRoundEvent.roundAfter_keeps",

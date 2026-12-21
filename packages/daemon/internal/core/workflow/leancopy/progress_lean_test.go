@@ -1347,7 +1347,7 @@ var progressModProgressRoundEvent = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressRoundEvent.rerunAgain_keeps_of",
 	"Workflow.ProgressRoundEvent.resetOn_keeps",
 	"Workflow.ProgressRoundEvent.changeOn_keeps",
-	"Workflow.ProgressRoundEvent.reviewOn_keeps",
+	"Workflow.ProgressRoundEvent.rawReview_keeps",
 	"Workflow.ProgressRoundEvent.roundAfter_keeps",
 	"Workflow.ProgressRoundEvent.roundEvent_keeps")
 
@@ -1367,8 +1367,8 @@ func TestLean_ProgressRoundEvent_changeOn_keeps(t *testing.T) {
 	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.changeOn_keeps")
 }
 
-func TestLean_ProgressRoundEvent_reviewOn_keeps(t *testing.T) {
-	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.reviewOn_keeps")
+func TestLean_ProgressRoundEvent_rawReview_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.rawReview_keeps")
 }
 
 func TestLean_ProgressRoundEvent_roundAfter_keeps(t *testing.T) {
