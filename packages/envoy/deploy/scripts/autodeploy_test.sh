@@ -128,8 +128,9 @@ EOF
 cat >"$bin/jj" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-  *" git fetch"*) ;;
-  *'ancestors(remote_bookmarks(exact:"main", exact:"origin"), 30)'*) printf 'new-image\n' ;;
+  *" git fetch"*) [[ "${AUTODEPLOY_TEST_ORIGIN:-}" != fetch-failed ]] ;;
+  *" bookmark list "*) printf '%s' "${AUTODEPLOY_TEST_ORIGIN_TIP-1111111111111111111111111111111111111111}" ;;
+  *'ancestors(commit_id("1111111111111111111111111111111111111111"), 30)'*) printf 'new-image\n' ;;
   *"description.first_line()"*) printf 'test deployment\n' ;;
 esac
 EOF
@@ -149,6 +150,9 @@ held_migration_commits() {
 }
 case "$1" in
   manifest)
+    if [[ -n "${AUTODEPLOY_TEST_MANIFEST_MARKER:-}" ]]; then
+      printf '%s\n' "$*" >>"$AUTODEPLOY_TEST_MANIFEST_MARKER"
+    fi
     exit 0
     ;;
   run)
@@ -644,6 +648,19 @@ done
 # This file's groups: each is a function whose body is its cases as they stood at the top level,
 # unindented.
 group_rollback_1() {
+for fault in fetch-failed no-unconflicted-bookmark; do
+  fresh_env
+  marker="$root/manifest-$fault"
+  tip=1111111111111111111111111111111111111111
+  [[ "$fault" != no-unconflicted-bookmark ]] || tip=
+  output=$(AUTODEPLOY_TEST_ORIGIN="$fault" AUTODEPLOY_TEST_ORIGIN_TIP="$tip" \
+    AUTODEPLOY_TEST_MANIFEST_MARKER="$marker" deploy_once) || true
+  if [[ -e "$marker" || -s "$log" ]]; then
+    fail "deployer looked for or started an image with origin state $fault"
+  fi
+  printf 'PASS: %s stops before any image inspection\n' "$fault"
+done
+
 # A deploy that fails its origin check with the schema where it was stops the candidate, confirms
 # it stopped, reads the schema, and rolls back. Every database client gets the URL without its
 # password and the password as PGPASSWORD.

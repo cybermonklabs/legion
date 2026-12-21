@@ -10,10 +10,17 @@ namespace Workflow
 
 def roleTopicPrefix : String := "notifications.role."
 
+-- Use structural recursion over characters so `decide +kernel` can evaluate the notice.
+private def revsetChar (c : Char) : String :=
+  if c == '"' || c == '\\' then "\\" ++ c.toString else c.toString
+
+private def shellChar (c : Char) : String :=
+  if c == '\'' then "'\\''" else c.toString
+
 def pullRequestAtAnotherHeadWords (issue commit : String) (pr : PullRequest) (implementer : String) : String :=
-  let branch := (pr.branch.replace "\\" "\\\\").replace "\"" "\\\""
+  let branch := String.join (pr.branch.toList.map revsetChar)
   let revset := s!"remote_bookmarks(exact:\"{branch}\", exact:\"origin\")"
-  let revision := "'" ++ revset.replace "'" "'\\''" ++ "'"
+  let revision := "'" ++ String.join (revset.toList.map shellChar) ++ "'"
   s!"{issue}'s implementer completed at {commit}, and its pull request #{pr.number} on {pr.repo} {pr.branch} is open at {pr.head} as the daemon records it, so {issue} stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. " ++
   s!"Tell its implementer (envoy_publish to `{roleTopicPrefix}{implementer}`): if {pr.head} holds {commit}, to stand on it (`jj -R {pr.workingCopy} git fetch`, then `jj -R {pr.workingCopy} new {revision}`), and complete again with a report whose `head` is {pr.head}; " ++
   s!"if {commit} is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R {pr.workingCopy} new --no-edit --insert-after @- -m '{issue}: carry the pull request to the pushed commit'`), push it, and complete there with a report whose `head` is that new `@-`. " ++

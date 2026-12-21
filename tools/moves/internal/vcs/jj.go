@@ -39,11 +39,14 @@ func (j *jjCheckout) one(ctx context.Context, revset, template string) (string, 
 	if err != nil {
 		return "", err
 	}
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if len(lines) != 1 || lines[0] == "" {
-		return "", fmt.Errorf("jj revset %s names %d commits, not one", revset, len(lines))
+	out = strings.TrimRight(out, "\n")
+	if out == "" {
+		return "", fmt.Errorf("jj revset %s names 0 commits, not one", revset)
 	}
-	return lines[0], nil
+	if n := strings.Count(out, "\n") + 1; n != 1 {
+		return "", fmt.Errorf("jj revset %s names %d commits, not one", revset, n)
+	}
+	return out, nil
 }
 
 func (j *jjCheckout) quotedRoot() string { return ShellQuoted(j.root) }
@@ -127,7 +130,7 @@ func (j *jjCheckout) Heads(ctx context.Context, target string) (string, string, 
 	upstream, err := j.one(ctx, target, "commit_id")
 	if err != nil {
 		next := "name a bookmark, tag or commit jj knows, and " + refuse.Retry(ctx)
-		if strings.Contains(target, "@") {
+		if strings.Contains(target, "@") || strings.HasPrefix(strings.TrimSpace(target), "remote_bookmarks(") {
 			next = fmt.Sprintf("`jj -R %s git fetch`, then %s", j.quotedRoot(), refuse.Retry(ctx))
 		}
 		return "", "", &refuse.Refusal{Kind: "unknown-target", Subject: target, Reason: "it names no one commit jj knows: " + err.Error(), Next: next}

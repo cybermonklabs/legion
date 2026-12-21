@@ -457,14 +457,18 @@ schema_label() {
 }
 
 newest_published_main() {
-  local sha
-  jj -R "$REPO" git fetch >/dev/null 2>&1
+  local tip sha
+  jj -R "$REPO" git fetch >/dev/null 2>&1 || return 1
+  # A bookmark in conflict with a deletion can report just one added commit.
+  tip=$(jj --ignore-working-copy -R "$REPO" bookmark list --all-remotes 'exact:main' \
+    -T 'if(remote == "origin" && present && !conflict, added_targets.map(|c| c.commit_id()).join("\n") ++ "\n")') || return 1
+  [[ "$tip" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
   while IFS= read -r sha; do
     if timeout 60 docker manifest inspect "$IMAGE:$sha" >/dev/null 2>&1; then
       printf '%s\n' "$sha"
       return 0
     fi
-  done < <(jj -R "$REPO" log -r 'ancestors(remote_bookmarks(exact:"main", exact:"origin"), 30)' --no-graph -T 'commit_id ++ "\n"')
+  done < <(jj --ignore-working-copy -R "$REPO" log -r "ancestors(commit_id(\"$tip\"), 30)" --no-graph -T 'commit_id ++ "\n"')
   return 1
 }
 

@@ -90,8 +90,9 @@ The negative control is the tool of the commit the branch starts from, whose `re
 It runs as the same script, with `REGISTER_GATE_BASIS_TOOL_ROOT` at a copy of that commit holding this checkout's driver file:
 
 ```sh
+base_commit=$(jj log --no-graph -r 'fork_point(@ | exactly(remote_bookmarks(exact:"main", exact:"origin"), 1))' -T commit_id) || exit
 base=$(mktemp -d "$TMPDIR/k8-base.XXXXXX")
-git archive "$(jj log --no-graph -r 'fork_point(@ | remote_bookmarks(exact:"main", exact:"origin"))' -T commit_id)" | tar -x -C "$base"
+git archive "$base_commit" | tar -x -C "$base"
 cp packages/pi-legion/test/register-gate-basis-driver.ts "$base/packages/pi-legion/test/"
 (cd "$base" && bun install)
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
