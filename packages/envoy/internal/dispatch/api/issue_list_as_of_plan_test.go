@@ -463,8 +463,8 @@ func strayHistoryListing(statement string) string {
 //     an index for each btree level that index gained (btreeLevels), since a probe that
 //     descends one level more reads one block more, and the noise makes the typed histories'
 //     state indexes, whose rows are wider than main's state index's, a level deeper; and 5% and
-//     100 blocks of room for the rest of what the noise adds (366 blocks, 3.4% of the reading
-//     before it, when this test was written);
+//     100 blocks of room for the rest of what the noise adds (at most 353 blocks, 3.3% of the
+//     reading before it, in five runs of this test);
 //   - it reads no more than main's generic plan before and after (atMostMains).
 //
 // Each reading these bounds judge is settled (settledListingGenericPlan): one whose index-only
