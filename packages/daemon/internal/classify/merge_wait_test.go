@@ -236,13 +236,11 @@ func TestAReaderReadsAgainOnlyForAnAnswerTheRoundCannotDecideOn(t *testing.T) {
 // is never on its way (CodeOnItsWay), whether the record holds the pull request open or merged, and
 // the path does not run through it to a push that makes the branch again. A release before the
 // deletion guard stored the deletion as it stored any push. With nothing else on its way, an
-// approval of the head stands (ApprovalStands), and an approval of another head is set aside
-// (ApprovalSetAside), since nothing more is coming. A real push from the head is on its way in
-// either state, beside a deletion or not. A merged record holds one only where its merge did not
-// name the head, and that push can be the code that merged. While a push is on its way no approval
-// stands, and none is set aside, since the push's new head decides the round.
+// approval of the head stands (ApprovalStands). A real push from the head is on its way in either
+// state, beside a deletion or not. A merged record holds one only where its merge did not name the
+// head, and that push can be the code that merged. While a push is on its way no approval stands.
 func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
-	const head, other = "h2", "h1"
+	const head = "h2"
 	deletion := record.ClassifiedPush{SHA: record.NoCommit, Before: head, Sender: "author"}
 	madeAgain := record.ClassifiedPush{SHA: "h4", Before: record.NoCommit, Sender: "author"}
 	push := record.ClassifiedPush{SHA: "h3", Before: head, Sender: "author"}
@@ -269,12 +267,6 @@ func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
 			}
 			if got := ApprovalStands(pr, head); got != !tc.onItsWay {
 				t.Fatalf("ApprovalStands of the head = %v, want %v", got, !tc.onItsWay)
-			}
-			if got := ApprovalSetAside(pr, head); got {
-				t.Fatal("ApprovalSetAside of the head = true, want false: the approval stands or waits on the push")
-			}
-			if got := ApprovalSetAside(pr, other); got != !tc.onItsWay {
-				t.Fatalf("ApprovalSetAside of another head = %v, want %v", got, !tc.onItsWay)
 			}
 		})
 	}

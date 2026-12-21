@@ -941,11 +941,6 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	// Production plans refuse joins. The core has no joined-round state, so legacy joined
-	// records can only tell the reviewer that a failure is on main.
-	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
-		return intake.Result{}, e.joinedRejectionOnMain(ctx, tx, s, *pr, fact, joined)
-	}
 	// The core records the review (Q5), so the handler writes no field of pr. A row kept under the
 	// other name of a configured rename is written once through putPullRequest, as every other fact's
 	// write of the row is: it moves the row to the name the issue's record keeps and names it on the
