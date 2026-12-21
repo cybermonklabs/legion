@@ -33,7 +33,7 @@ func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, m
 
 func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, end any) { writeJSON(w, status) }
 
-func writeSessionRefusal(w http.ResponseWriter, status int, code, msg string, refusal any, title string) { writeJSON(w, status) }
+func writeSessionRefusal(w http.ResponseWriter, status int, code, msg string, refusal any) { writeJSON(w, status) }
 
 func writeJSON(w http.ResponseWriter, status int) { w.WriteHeader(status) }
 

@@ -1861,8 +1861,8 @@ The broker evaluates every name
   that signs as one person's sign-in shares that person's one enrollment. A request for the same
   names, target and lifetime joins the pending request rather than asking twice. A request that
   overlaps on any name but differs in its names, target or lifetime is refused `REQUEST_PENDING`.
-  The refusal names the pending request, the session that made it (including its Envoy title
-  when available), its reason, and whether it is the asking session's own (`this_session`).
+  The refusal names the pending request, its session id and its reason. `this_session` is true
+  only when the broker knows the session ids match.
   The diagnostic does not change who may cancel the request. Before asking, the use form
   (`agent-secrets NAME -- <command>`) checks this machine's notes for pending requests under
   the same sign-in. If the broker instead refuses the ask with `REQUEST_PENDING`, the use form

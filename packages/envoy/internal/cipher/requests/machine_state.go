@@ -229,7 +229,6 @@ func (e *LifetimeBoundError) Error() string { return e.err.Error() }
 func (e *LifetimeBoundError) Unwrap() error { return e.err }
 
 // SessionRefusal names a pending request of the asking enrollment, its session and its reason.
-// Error names the session by id; Words also uses the title the broker's API asks Envoy for.
 type SessionRefusal struct {
 	// RequestID is the pending request. SessionID is its enrollment's session id, or the id
 	// the request body sent if the enrollment names none.
@@ -241,19 +240,13 @@ type SessionRefusal struct {
 	callerSessionKnown bool
 }
 
-func (e *SessionRefusal) Error() string { return e.Words("") }
-
 func (e *SessionRefusal) Unwrap() error { return ErrRequestPending }
 
-// Words is the refusal's sentence, naming the session by title beside its id where title is not
-// "". It says the request is this session's only when it is.
-func (e *SessionRefusal) Words(title string) string {
+// Error names the session by id. It says whether the session ids match only when both are known.
+func (e *SessionRefusal) Error() string {
 	who := "a session that named no session id"
 	if e.SessionID != "" {
 		who = "session " + e.SessionID
-		if title != "" {
-			who += fmt.Sprintf(" (%q)", title)
-		}
 	}
 	words := fmt.Sprintf("%s: request %s is still pending", ErrRequestPending, e.RequestID)
 	if e.ThisSession {

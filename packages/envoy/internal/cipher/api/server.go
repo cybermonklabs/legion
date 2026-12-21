@@ -212,11 +212,6 @@ type Deps struct {
 	// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE). Nil is a broker that reads no project's
 	// repositories, where that route answers every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
-	// SessionTitle answers the title Envoy holds for an agent session id, "" where Envoy holds
-	// none or could not be asked (wake.Envoy.Title, which cmd/cipherd wires where BROKER_ENVOY_URL
-	// is set). REQUEST_PENDING adds that title beside the session id, waiting at most
-	// sessionTitleWait (server.sessionTitle). If nil, the refusal names the session by id alone.
-	SessionTitle func(ctx context.Context, sessionID string) string
 	// AppOperations makes the GitHub App operations POST /v1/github/app-operations asks for, each
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
 	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
