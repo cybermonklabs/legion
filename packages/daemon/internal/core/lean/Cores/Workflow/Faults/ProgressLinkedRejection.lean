@@ -26,7 +26,7 @@ none of the planted functions, so the plant's `report` and `step` call the copy'
 On b66fed97 the plant's run from (b1) looped and did not stall: the stale-evidence rerun (a SHARED fix, LEGION
 2026-12-18 07:39Z) rejoined `c` after each fresh fail, so every state of the loop had a next move and that module
 witnessed the loop (`round1`, `round2`, `each_round_has_a_move`). #10082's settle has no stale-evidence rerun
-(`Step.lean:469-509` rejoins a waiting attester only where its row failed or its join is stale), so the report's
+(`Step.lean:505-555` rejoins a waiting attester only where its row failed or its join is stale), so the report's
 settle leaves `c` waiting at its merge's gate with its read due, never in the loop's rejoined state (`Rejoined 1`):
 those theorems are dropped, and the run stalls, as on the copy before the rerun. The facts are row8-check.md's from
 case (b1) (`b1`, its fixture with the running steps known and `c`'s reviewer's run open): the reviewer's report
@@ -150,7 +150,7 @@ def rejectedAttestationS2 (st : Stepping) (t : Task) (row : Row) : Bool × Stepp
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
 
-/-- `settleRound` (`Step.lean:446-467`) over the rejection's judge `rejected` and what a rejection that returns nothing
+/-- `settleRound` (`Step.lean:456-477`) over the rejection's judge `rejected` and what a rejection that returns nothing
 tells, `tell`: the copy's are `rejectedAttestation` and `tellRejection` (`settleRoundWith_copy`); s2's (324e7d84) are
 `rejectedAttestationS2` and nothing (its `return st`). Every exit that moves no task opens the round (`openRound`,
 LEGION 2026-12-17 23:07Z, case (ii)), a later rule than row 8's, which the plant keeps. -/

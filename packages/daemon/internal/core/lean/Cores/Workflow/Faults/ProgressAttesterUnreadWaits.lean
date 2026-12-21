@@ -25,7 +25,7 @@ leaves no start to the fact; then its close.
   covers its input: without it `t`'s own evidence for `a` is missing, and the planted result is also a configuration of
   the SHARED stall `StaleOwnEvidence` (`ProgressClose.lean`; #10082 has no stale-evidence rerun), which `tPass` keeps
   this plant's stall apart from.
-- `control`: the copy's `step` on the same fact rejoins `t` (`rejoinsUnread`, `Step.lean:974-977`): running at its
+- `control`: the copy's `step` on the same fact rejoins `t` (`rejoinsUnread`, `Step.lean:1140-1143`): running at its
   attesting place, waiting for its join (M5).
 -/
 
