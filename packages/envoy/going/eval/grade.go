@@ -33,11 +33,12 @@ type Querier interface {
 // change, every comment, message, document and ask. A try's grade reads it before the try and
 // after it.
 type Store struct {
-	Issues    map[string]StoredIssue
-	Comments  map[string]StoredComment
-	Messages  map[string]StoredMessage
-	Documents map[string]StoredDocument
-	Asks      map[string]StoredAsk
+	Issues        map[string]StoredIssue
+	Comments      map[string]StoredComment
+	Messages      map[string]StoredMessage
+	Documents     map[string]StoredDocument
+	Asks          map[string]StoredAsk
+	hasPlanTables bool
 }
 
 // StoredIssue is one issue's values. Route and Claim are the session the route names and the
@@ -124,6 +125,11 @@ func ReadStore(ctx context.Context, q Querier) (*Store, error) {
 	store := &Store{
 		Issues: map[string]StoredIssue{}, Comments: map[string]StoredComment{}, Messages: map[string]StoredMessage{},
 		Documents: map[string]StoredDocument{}, Asks: map[string]StoredAsk{},
+	}
+	if err := q.QueryRow(ctx, `
+		select to_regclass('going_landings') is not null and to_regclass('going_plan_rows') is not null
+	`).Scan(&store.hasPlanTables); err != nil {
+		return nil, fmt.Errorf("eval: check whether the store has plan tables: %w", err)
 	}
 	if err := store.readDocuments(ctx, q); err != nil {
 		return nil, err

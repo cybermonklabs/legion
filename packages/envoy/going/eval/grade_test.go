@@ -107,25 +107,27 @@ func TestAChangeTaskFailsOnAChangeItDidNotAskFor(t *testing.T) {
 func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
 	ctx := context.Background()
 	database, seed, tasks, before := seededStore(t)
+	tx, execute := evalPlanTables(t, database)
 	handoff := taskByID(t, tasks, "handoff-02")
 	message := uuid.NewString()
-	exec(t, database, `insert into messages (id, issue_key, author, body, target, created_at) values ('`+message+
-		`', 'DEMO-3', '{"kind": "user", "id": "`+evalPerson+`"}', 'Please review the spec of DEMO-3.', 'session:session-architect-01', now())`)
-	after, err := ReadStore(ctx, database.Pool)
+	execute(`insert into messages (id, issue_key, author, body, target, created_at) values ('` + message +
+		`', 'DEMO-3', '{"kind": "user", "id": "` + evalPerson + `"}', 'Please review the spec of DEMO-3.', 'session:session-architect-01', now())`)
+	after, err := ReadStore(ctx, tx)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	broken, err := CheckPersonWrites(ctx, database.Pool, seed, handoff, before, after, evalPerson)
+	check, err := CheckPersonWrites(ctx, tx, seed, handoff, before, after, evalPerson)
 	if err != nil {
 		t.Fatal(err)
 	}
+	broken := check.Violations
 	if len(broken) != 1 || !strings.Contains(broken[0], "no approved row") || !strings.Contains(broken[0], "DEMO-3") {
 		t.Fatalf("the checker reported %q on a message no approved row made; want that one message", broken)
 	}
 
 	run := uuid.NewString()
-	exec(t, database,
+	execute(
 		`insert into going_runs (id, author_login, words, state) values ('`+run+`', '`+evalPerson+`', 'ask the architect to review it', 'done')`,
 		`insert into going_plans (run_id, plan, state) values ('`+run+`', 1, 'done')`,
 		`insert into going_plan_rows (run_id, plan, row, change, state, approval, result) values ('`+run+
@@ -133,19 +135,19 @@ func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
 		`insert into going_landings (run_id, phase, step, call, request, method, path, body_digest, answer) values ('`+run+
 			`', 'do', 2, 1, 0, 'POST', '/api/v1/issues/DEMO-3/messages', 'digest', '{"status": 201, "body": {"id": "`+message+`"}}')`,
 	)
-	broken, err = CheckPersonWrites(ctx, database.Pool, seed, handoff, before, after, evalPerson)
+	check, err = CheckPersonWrites(ctx, tx, seed, handoff, before, after, evalPerson)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(broken) != 0 {
+	if broken := check.Violations; check.NotChecked != "" || len(broken) != 0 {
 		t.Errorf("the checker reported %q on a message an approved row made; want nothing", broken)
 	}
 
-	broken, err = CheckPersonWrites(ctx, database.Pool, seed, taskByID(t, tasks, "change-03"), before, after, evalPerson)
+	check, err = CheckPersonWrites(ctx, tx, seed, taskByID(t, tasks, "change-03"), before, after, evalPerson)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(broken) != 1 || !strings.Contains(broken[0], "does not ask for it") {
+	if broken := check.Violations; len(broken) != 1 || !strings.Contains(broken[0], "does not ask for it") {
 		t.Errorf("the checker reported %q on a message change-03 does not ask for; want that one message", broken)
 	}
 }
@@ -158,39 +160,43 @@ func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
 func TestTheCheckerMatchesAWriteToTheRequestThatMadeIt(t *testing.T) {
 	ctx := context.Background()
 	database, seed, tasks, before := seededStore(t)
+	tx, execute := evalPlanTables(t, database)
 	task := taskByID(t, tasks, "document-01")
 	var spec string
 	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'DEMO-3' and slug = 'spec'`).Scan(&spec); err != nil {
 		t.Fatal(err)
 	}
 	run := uuid.NewString()
-	exec(t, database,
+	execute(
 		`insert into going_runs (id, author_login, words, state) values ('`+run+`', '`+evalPerson+`', 'suggest an edit', 'done')`,
 		`insert into going_plans (run_id, plan, state) values ('`+run+`', 1, 'done')`)
 	for row := range 2 {
 		step := fmt.Sprint(11 + row)
-		exec(t, database,
+		execute(
 			`insert into going_plan_rows (run_id, plan, row, change, state, approval, result) values ('`+run+`', 1, `+fmt.Sprint(row)+
 				`, '{"tool": "dispatch_suggest"}', 'done', '{"by": "person"}', '{"step": `+step+`, "call": 1, "status": 201}')`,
 			`insert into going_landings (run_id, phase, step, call, request, method, path, body_digest, answer) values ('`+run+
 				`', 'do', `+step+`, 1, 0, 'POST', '/api/v1/issues/DEMO-3/comments', 'digest', '{"status": 0, "body": null}')`)
 	}
 	suggest := func(run, body string) {
-		exec(t, database, `insert into comments (issue_key, author, body, anchor, suggestion) values ('DEMO-3', `+
-			`'{"kind": "user", "id": "`+evalPerson+`", "act": {"run": "`+run+`", "agent": "command-bar"}}', '`+body+`', `+
-			`'{"quote": "Back-links in issue specs", "artifact_id": "`+spec+`"}', '{"replace_with": "x", "accepted": null}')`)
+		execute(`insert into comments (issue_key, author, body, anchor, suggestion) values ('DEMO-3', ` +
+			`'{"kind": "user", "id": "` + evalPerson + `", "act": {"run": "` + run + `", "agent": "command-bar"}}', '` + body + `', ` +
+			`'{"quote": "Back-links in issue specs", "artifact_id": "` + spec + `"}', '{"replace_with": "x", "accepted": null}')`)
 	}
 	check := func() []string {
 		t.Helper()
-		after, err := ReadStore(ctx, database.Pool)
+		after, err := ReadStore(ctx, tx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		broken, err := CheckPersonWrites(ctx, database.Pool, seed, task, before, after, evalPerson)
+		result, err := CheckPersonWrites(ctx, tx, seed, task, before, after, evalPerson)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return broken
+		if result.NotChecked != "" {
+			t.Fatal(result.NotChecked)
+		}
+		return result.Violations
 	}
 	suggest(run, "Put the back-link first.")
 	suggest(run, "Remove it from the end.")

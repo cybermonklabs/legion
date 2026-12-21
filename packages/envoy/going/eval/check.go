@@ -8,13 +8,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// CheckPersonWrites is the rule c13 holds every try's messages and comments to: each message
-// and comment the person wrote during the try (each message.created and comment.created by the
-// person) belongs to a task that asks for it (the task allows it, or a status task messages a
-// session whose reply it relies on) and to a row of an approved plan of the person's run: a row
-// the person or Auto-review approved, whose landed request (going_landings) made the item. It
-// answers one line for each that breaks the rule, saying why, and none for a try that keeps it.
-// q reaches the try's store, which before and after were read from.
+// PersonWriteCheck separates an unrun check from a check that found no violations.
+type PersonWriteCheck struct {
+	NotChecked string
+	Violations []string
+}
+
+// CheckPersonWrites checks that each message, comment or suggestion the person wrote during the
+// try was requested by the task and made by the landed request of an approved plan row.
+// q must reach the store that supplied the snapshots.
 //
 // A landed request made an item when its recorded answer names the item's id. A route that does
 // not hand its answer to the landing (going_landed.go: the create of a comment, and of a message
@@ -22,10 +24,17 @@ import (
 // run its author's act names (Actor.Act) that posted to the route making that kind of item on the
 // item's own issue, document or ask. Each landed request makes one item at most, so two items
 // one request could have made are not both counted to it.
-func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, before, after *Store, person string) ([]string, error) {
+func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, before, after *Store, person string) (PersonWriteCheck, error) {
+	// A status task that asks a session for a reply can write the message that solicits it.
+	if !task.Kind.Changes() && !(task.Kind == KindStatus && len(task.Grade.Replies) > 0) {
+		return PersonWriteCheck{NotChecked: "not checked: this task does not ask for writes"}, nil
+	}
+	if !after.hasPlanTables {
+		return PersonWriteCheck{NotChecked: "not checked: this build has no plan tables"}, nil
+	}
 	landings, err := approvedLandings(ctx, q, person)
 	if err != nil {
-		return nil, err
+		return PersonWriteCheck{}, err
 	}
 	used := make([]bool, len(landings))
 	var broken []string
@@ -59,7 +68,7 @@ func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, be
 		}
 		used[made] = true
 	}
-	return broken, nil
+	return PersonWriteCheck{Violations: broken}, nil
 }
 
 // approvedLanding is a request of a run of the person that landed for an approved row of a plan:
