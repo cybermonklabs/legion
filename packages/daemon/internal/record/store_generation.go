@@ -284,12 +284,8 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	// start tells.
 	statements := append(runStatements(where, where), "delete from design_news_told where "+where)
 	if clearWorkStart {
-		receipts := "update issues set work_start = null where " + string(by) + " = $1 and work_start is not null"
-		if by == clearedTree {
-			// A member still on its next change works from the same design after the tree returns.
-			receipts += " and (key = $1 or next_change is distinct from generation)"
-		}
-		statements = append(statements, receipts)
+		// A tree readmission advances the root's generation, not its members'.
+		statements = append(statements, "update issues set work_start = null where key = $1 and work_start is not null")
 	}
 	if err := runClearStatements(ctx, tx, statements, key, describe); err != nil {
 		return nil, err

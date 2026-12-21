@@ -947,6 +947,7 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 		}},
 	}
 	store.issues[0].WorkStart = &record.WorkStartMark{At: opened}
+	store.issues[1].WorkStart = &record.WorkStartMark{At: opened}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)

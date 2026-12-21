@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -197,4 +199,67 @@ func TestADesignCompletionRetryKeepsItsKeyAcrossArchitectSessions(t *testing.T) 
 	if got := count(); got != 1 {
 		t.Fatalf("receipt events after the retries = %d, want the original event only", got)
 	}
+}
+
+func TestAnArchitectCanReportDesignWhileItsApprovalAskIsOpen(t *testing.T) {
+	t.Parallel()
+	const key, document, ask = "LEGION-401", "04d1fab2-4602-47df-b107-e3d4589742c1", "ask-design"
+	const report = `{"summary":"Use the approved design."}`
+	h, handlers, _ := statusHarness(t)
+	pool := h.store.Pool()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	apply := func(source, id string, fact intake.Fact) {
+		t.Helper()
+		result, err := intake.ApplyFact(ctx, pool, source, id, fact, handlers...)
+		if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
+			t.Fatalf("apply %s = %+v (%v), want it taken", id, result, err)
+		}
+		settleOwedPasses(t, pool, handlers...)
+		testrank.Drain(t, pool, handlers...)
+	}
+	wantWorkerStarts := func(want int) {
+		t.Helper()
+		var got int
+		if err := pool.QueryRow(ctx, `select count(*) from step_starts where issue = $1 and kind = 'step'`, key).Scan(&got); err != nil || got != want {
+			t.Fatalf("worker starts for %s = %d (%v), want %d", key, got, err, want)
+		}
+	}
+
+	h.recordIssue(record.Issue{Key: key, Tree: key, Project: testDispatchProject, Title: key, Rank: "C",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Admitted,
+		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, HandedOver: true})
+	h.openTree(t, testDispatchProject, key)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: key, Index: 1, AdmittedAt: now})
+	}); err != nil {
+		t.Fatalf("seed the admitted root's slot: %v", err)
+	}
+	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+	apply("api", "open-approval-ask", intake.GateRegistered{Issue: key, ArtifactID: document, Version: 1, DispatchVersion: 1,
+		RequestAsk: ask, By: owner.token, Generation: 1, Since: record.EventMark{Seq: 2, At: now}})
+	if got := readIssue(t, h, key); got == nil || !got.AwaitingPerson() || got.Answered() || got.Awaiting.Artifact != document ||
+		got.Awaiting.GateVersion != 1 || got.WorkStart != nil {
+		t.Fatalf("root before design completion = %+v, want it awaiting approval of version 1 with no receipt", got)
+	}
+
+	response := h.complete(HandoffCompleteRequest{GrantID: owner.grant(t), DesignComplete: new(true), Summary: "Design complete.", Report: report})
+	if response.Code != http.StatusOK {
+		t.Fatalf("design completion with an open approval ask = HTTP %d %s, want HTTP 200", response.Code, response.Body)
+	}
+	if got := readIssue(t, h, key); got == nil || !got.AwaitingPerson() || got.Answered() || got.WorkStart == nil || got.WorkStart.Claim != owner.token {
+		t.Fatalf("root after design completion = %+v, want the architect's receipt and the same open wait", got)
+	}
+	wantWorkerStarts(0)
+
+	reviewer := dispatch.Actor{Kind: "user", ID: "alice"}
+	apply("dispatch", "approval-ask-answered", intake.DispatchAskClosed{Key: key, Ask: ask, Kind: "approval", State: "answered",
+		Actor: reviewer, Mark: record.EventMark{Seq: 3, At: now}})
+	wantWorkerStarts(0)
+	apply("dispatch", "design-approved", intake.DispatchArtifact{Key: key, ArtifactID: document, Kind: intake.DispatchArtifactApproved,
+		Version: 1, Actor: reviewer, Mark: record.EventMark{Seq: 4, At: now}})
+	if got := readIssue(t, h, key); got == nil || got.Phase != phase.Planning || got.Awaiting != nil || got.WorkStart == nil || got.WorkStart.Claim != owner.token {
+		t.Fatalf("root after approval = %+v, want planning with the original receipt and no wait", got)
+	}
+	wantWorkerStarts(1)
 }

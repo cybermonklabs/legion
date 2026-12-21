@@ -46,6 +46,9 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	client := newMNWCountedDispatch(d.server.base, d.server.token)
 	r := newMNWRig(t, client, d.github.url)
 	r.liveTree(d.root.LastSeq, d.patch(mnwChild, map[string]any{"status": "done"}))
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.RecordWorkStart(ctx, tx, mnwChild, 1, record.WorkStart{At: r.clock(), Generation: 1})
+	})
 	gates := r.gates(mnwChild)
 
 	r.apply("dispatch", mnwMove(mnwChild, mnwRoot, "todo", d.patch(mnwChild, map[string]any{"status": "todo"}), "person"))

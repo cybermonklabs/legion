@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -297,8 +298,7 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 // the rows they write through the real outbox runner, and the architect's launch through its
 // claim's machine: the start creates and spawns the child's architect claim, on the child and in
 // the root's tree, and the first notice published to that architect is its catch-up, naming the
-// child and every issue under it. A child that waits for the issue it is held by gets no architect
-// while it waits: the architect starts with the child's first phase and not with its entry.
+// child and every issue under it. A blocked child cannot start its design until its blocker clears.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
@@ -331,40 +331,83 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig.apply("held-child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 			Title: doorChild, Parent: doorRoot, Rank: "V", Blockers: []string{doorBlocker}})
 		if starts := rig.architectStarts(doorChild); starts != 0 {
-			t.Fatalf("the held child's entry queued %d architect starts, want none until its first phase starts", starts)
+			t.Fatalf("the held child's entry queued %d architect starts, want none until its blocker clears", starts)
 		}
 		rig.drain()
 		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted {
 			t.Fatalf("the held child stands at %s while %s works, want admitted", got.Phase, doorBlocker)
 		}
 		if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
-			t.Fatal("the held child has an architect claim while it waits, want none until its first phase starts")
+			t.Fatal("the held child has an architect claim while it waits, want none until its blocker clears")
 		}
 		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
 			Title: doorBlocker, Rank: "Z"})
-		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
-			t.Fatalf("the child stands at %s once %s is done, want planning", got.Phase, doorBlocker)
+		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.WorkStart != nil {
+			t.Fatalf("the child after %s closes stands at %s with receipt %+v, want admitted and waiting for its design report",
+				doorBlocker, got.Phase, got.WorkStart)
 		}
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
+		reportDesign(t, rig.pool, doorChild, rig.handlers...)
+		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
+			t.Fatalf("the child stands at %s after its architect reports, want planning", got.Phase)
+		}
 	})
 }
 
-// A child's first phase start tells the architect above the child of the start once, with the
-// child-status of workflow.ChildStartedNotice. The child's move out of admitted tells nobody
-// (workflow's noticeFor), so the child's own architect, which that move starts, is told nothing of
-// its own start: its first notice is its catch-up, and no later notice is of the start.
-//
-// Here the child's parent is a child of the root, in implementing. The release of an open child
-// under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the
-// architect above the child first, with the awaiting-children notice of the parent; the child's
-// start is the one other notice it gets. The parent's architect works, or the idle release took
-// its pod, or it failed. A released claim holds its role (record.HoldsRole), so the first attempt
-// of each notice wakes the pod and waits on its backoff, as on INFRA's daemon (INFRA-4640,
-// INFRA-4318), and the child's start waits behind the parent's earlier notice to the same
-// architect. The child's architect starts while the notices wait, and the attempt after the
-// backoff walks the owner again and finds that architect launching: the notices still go to the
-// parent's architect. A failed claim holds no role, so the notices go on up to the root's
-// architect.
+func TestAChildsQueuedDesignStartEndsWhenItsDesignNoLongerStands(t *testing.T) {
+	t.Parallel()
+	for _, reported := range []bool{true, false} {
+		name := "child left admitted"
+		if reported {
+			name = "child reported its design"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newChildArchitectRig(t)
+			token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+			rig.written("release", childAt("todo", 2))
+			if got := rig.architectStarts(doorChild); got != 1 {
+				t.Fatalf("release queued %d architect starts, want one design start", got)
+			}
+
+			child := readIssue(t, rig.pool, doorChild)
+			if reported {
+				seedDesignReport(t, rig.pool, doorChild, child.Generation)
+			} else {
+				child.Phase, child.Status = phase.Planning, "in_progress"
+				rig.put(*child)
+			}
+			rig.drain()
+			if got := rig.architectStarts(doorChild); got != 0 {
+				t.Fatalf("the outbox kept %d obsolete architect starts, want none", got)
+			}
+			if _, found := rig.sup.Machine(token); found {
+				t.Fatal("the obsolete design start created the child's architect claim")
+			}
+		})
+	}
+}
+
+func TestAChildsPendingDesignKeepsItsIntentAfterTheOutboxStartFinishes(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+	rig.written("release", childAt("todo", 2))
+
+	rig.drain()
+	if got := rig.architectStarts(doorChild); got != 0 {
+		t.Fatalf("the outbox kept %d architect starts, want the design handed to the claim", got)
+	}
+	var id string
+	if err := rig.pool.QueryRow(rig.ctx, `select delivery_id from pending_task_deliveries where claim_token = $1`, string(token)).Scan(&id); err != nil {
+		t.Fatalf("read the child's pending design delivery: %v", err)
+	}
+	if !strings.HasPrefix(id, "child-design:") {
+		t.Fatalf("the pending delivery %q does not identify a child design", id)
+	}
+}
+
+// A released parent architect still owns its role, so a child's start notice must wait for that
+// architect rather than go to the root's. A failed parent architect no longer owns the role.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
@@ -399,12 +442,19 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {
 				t.Fatalf("the released architect of %s was published %+v before its pod came back, want nothing", parent, told)
 			}
+			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
+			for _, notice := range rig.noticesTo(tc.above) {
+				if notice.Kind == "child-status" {
+					t.Fatalf("the architect of %s got a child-status before the child reported its design: %+v", tc.above, notice)
+				}
+			}
+			reportDesign(t, rig.pool, doorChild, rig.handlers...)
 			// The backoff of each notice that woke the parent's pod runs out: the parent's own
 			// awaiting-children notice, and the child's start behind it.
 			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
 				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
 			}
-			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
+			rig.drain()
 
 			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
 			var started, waiting []record.Notice

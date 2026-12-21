@@ -126,6 +126,7 @@ func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *tes
 	}
 	r.wantUntold("after the old run's turn ended", pathChild)
 
+	reportDesign(t, r.pool, pathChild, r.engine, r.admission)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 6)
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
 		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
@@ -158,6 +159,7 @@ func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.
 	}
 	r.wantUntold("after the old run's turn ended", pathChild)
 
+	reportDesign(t, r.pool, pathChild, r.engine, r.admission)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 6)
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
 		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
@@ -208,6 +210,7 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 	r.wantTold("after the reviewer's turn confirmed the task", pathChild, record.AudienceHolder, 4, false)
 
 	r.reenter(pathChild)
+	reportDesign(t, r.pool, pathChild, r.engine, r.admission)
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
 		t.Fatalf("%s still stands at admitted after its re-entry under an open gate, want its first phase started: the case's own premise", pathChild)
 	}

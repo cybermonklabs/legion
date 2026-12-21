@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A design task still needs the outbox's child architect first-start fence.
-const DesignReportInstructionLabel = "Design report:"
-
 func (e *Engine) designCompleted(ctx context.Context, tx pgx.Tx, fact intake.DesignCompleted) (intake.Result, error) {
 	refuse := func(status int, code, message string) (intake.Result, error) {
 		return intake.Result{Unspent: true, Refusal: &intake.Refusal{Status: status, Code: code, Message: message}}, nil
@@ -34,7 +31,7 @@ func (e *Engine) designCompleted(ctx context.Context, tx pgx.Tx, fact intake.Des
 	if fact.Start.Claim != owner {
 		return refuse(403, "DESIGN_OWNER_REQUIRED", "only this issue's architect can complete its design")
 	}
-	if issue.WorkStart != nil {
+	if issue.WorkStart.ReportedByArchitect() {
 		previous, err := e.store.WorkStartOf(ctx, tx, issue.Key)
 		if err != nil {
 			return intake.Result{}, err
@@ -45,8 +42,8 @@ func (e *Engine) designCompleted(ctx context.Context, tx pgx.Tx, fact intake.Des
 		}
 		return refuse(409, "HANDOFF_RETRY_CHANGED", "this issue's work already started with a different design report")
 	}
-	if issue.Phase != phase.Admitted || record.OutOfWorkflow(issue.Status) {
-		return refuse(409, "DESIGN_COMPLETION_NOT_ADMITTED", "complete the design of an admitted issue before its work starts")
+	if (issue.Phase != phase.Admitted && !issue.AwaitingPerson()) || record.OutOfWorkflow(issue.Status) {
+		return refuse(409, "DESIGN_COMPLETION_NOT_ADMITTED", "complete the design before the first worker starts, while the issue is in the workflow")
 	}
 	lingers := issue.Lingers()
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -84,7 +81,15 @@ func (e *Engine) prepareChildDesign(ctx context.Context, tx pgx.Tx, issue record
 	if childArchitectLive(issue, run.Claim) {
 		return ownerElsewhere, nil
 	}
-	if err := e.queueIssueBranchAndArchitect(ctx, tx, issue, true); err != nil {
+	start, err := e.childArchitectStart(ctx, tx, issue)
+	if err != nil {
+		return ownerLeft, err
+	}
+	start.ChildDesign, start.Task = true, ""
+	if held := run.Claim; held == nil || held.Tree != issue.Tree || !held.Pending.ChildDesignOf(start.Generation) {
+		start.Task = fmt.Sprintf("Design report: Own the design of %s. Report the completed design with handoff_complete and design_complete: true.", issue.Key)
+	}
+	if err := e.queueIssueBranchAndArchitect(ctx, tx, issue, start); err != nil {
 		return ownerLeft, err
 	}
 	return ownerRestarted, nil
@@ -94,24 +99,17 @@ func childArchitectLive(issue record.Issue, c *record.RoleClaim) bool {
 	if c == nil || c.Tree != issue.Tree {
 		return false
 	}
-	switch c.State {
-	case "", supervise.StateFailed, supervise.StateSuspended, supervise.StateRetired:
+	suspension := supervise.Claim{State: c.State, SuspendedBy: c.SuspendedBy}
+	if !supervise.HoldsRole(c.State, c.SuspendedBy) && !suspension.ExitSuspended() {
 		return false
 	}
 	generation := issue.ArchitectGeneration()
 	return c.ServingGeneration == generation || (supervise.HoldsWork(c.Pending) && c.Pending.Generation == generation)
 }
 
-func (e *Engine) queueIssueBranchAndArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, prepareDesign bool) error {
+func (e *Engine) queueIssueBranchAndArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, start record.SuperviseRequest) error {
 	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
 		return err
-	}
-	start, err := e.childArchitectStart(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	if prepareDesign {
-		start.Task = fmt.Sprintf("%s Own the design of %s. Report the completed design with handoff_complete and design_complete: true.", DesignReportInstructionLabel, issue.Key)
 	}
 	return e.enqueue(ctx, tx, issue.Key, start)
 }

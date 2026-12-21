@@ -1204,6 +1204,7 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 		}
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: "CAPTURE-100", ArtifactID: "artifact-root", LatestVersion: 3})
 	})
+	reportDesign(t, pool, "CAPTURE-100", w.handlers...)
 	if err := bootCatchUp(t, w); err != nil {
 		t.Fatalf("catch up the awaiting root: %v", err)
 	}

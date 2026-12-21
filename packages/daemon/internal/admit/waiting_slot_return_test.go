@@ -92,6 +92,36 @@ func TestAChildWaitingForItsDesignReportDoesNotFillAFreeSlot(t *testing.T) {
 	}
 }
 
+func TestAChildWaitingForItsDesignReportIsNotWaitingForASlot(t *testing.T) {
+	t.Parallel()
+	waiting := lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "A")
+	ready := lineIssue("LEGION-12", "LEGION-10", "todo", phase.Admitted, "B")
+	ready.WorkStart = &record.WorkStartMark{At: fixedNow}
+	returning := lineIssue("LEGION-13", "LEGION-10", "in_progress", phase.Implementing, "C")
+	issues := []record.Issue{waiting, ready, returning}
+	line := []record.LineEntry{
+		{Issue: returning, Kind: record.LineReturning, Part: record.PartReturned, Since: fixedNow},
+		{Issue: waiting, Kind: record.LineFirstPhase, Part: record.PartStarting},
+		{Issue: ready, Kind: record.LineFirstPhase, Part: record.PartStarting},
+	}
+	want := []string{"LEGION-12", "LEGION-13"}
+	if got := blockers.SlotWaiters(line, nil); !slices.Equal(got, want) {
+		t.Errorf("slot waiters = %v, want %v: a child without a design report cannot take a slot", got, want)
+	}
+	reading, _ := blockers.SlotsReading(blockers.SlotsInputs{Cap: 1, Issues: issues, Line: line})
+	if reading.WaitOnlyForSlot.Count != 1 || reading.StartedWithoutSlot.Count != 1 ||
+		reading.WaitOnlyForSlot.Oldest == nil || !reading.WaitOnlyForSlot.Oldest.Equal(fixedNow) {
+		t.Errorf("slot reading = %+v, want only the returned issue counted in both slotless groups", reading)
+	}
+	ask := rankAskOf(testProject, &passJudgement{passRead: passRead{issues: issues}, line: line})
+	if !slices.Equal(ask.Waiting, want) {
+		t.Errorf("Dispatch rank ask's waiting = %v, want %v", ask.Waiting, want)
+	}
+	if want := []string{"LEGION-11", "LEGION-12"}; !slices.Equal(ask.Starting, want) {
+		t.Errorf("Dispatch rank ask's starting = %v, want %v: the child still needs its place in the line", ask.Starting, want)
+	}
+}
+
 // assertWaitsOnce reads that key stands in the project's waiting line exactly once: an issue
 // released for a wait stands at admitted as often as not, where the line's first-phase branch
 // would otherwise reach it a second time (record.Waiting).

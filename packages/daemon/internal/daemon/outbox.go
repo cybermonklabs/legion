@@ -4716,6 +4716,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
+		if payload.ChildDesign && (issue.WorkStart != nil || issue.Phase != phase.Admitted) {
+			r.log.Info("outbox child design start no longer stands; finished without acting", "row", row.ID, "issue", issue.Key,
+				"phase", issue.Phase, "reported", issue.WorkStart != nil)
+			return r.owedRowDropped(ctx, issue.Key, payload)
+		}
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
 		// moved phase took over while the row waited — the pause holds a wake's row for as long as
 		// it stands — is that path's to start again, not the wake's: the row finishes here, above
@@ -5069,6 +5074,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			generation, id := payload.Generation, fmt.Sprintf("%s%d", outboxDeliveryPrefix, row.ID)
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
+			} else if payload.ChildDesign {
+				id = supervise.ChildDesignTaskID(id)
 			}
 			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
@@ -5697,20 +5704,14 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 	return store.ClaimAgentFromSteps(ctx, r.pool, issue, token)
 }
 
-// childArchitectFirstStart identifies the queued start that can create a child's architect
-// before its first worker. Match instruction labels rather than the whole text: an outbox row
-// can survive a release that changes the text. An empty task also identifies a start that has
-// no instruction to send. News alone may reach an existing claim but must never create one.
-//
-// Keep this start queued through a linger or a re-admission: the re-admission resumes architects
-// with claims, but this start has not created one yet. Wait for the child's branch row too, since
-// re-admission can queue it behind the waiting start. The generation and status fences still
-// finish the row if the child was moved or left the workflow.
+// Re-admission resumes only architects that already have a claim. Keep a child's first start
+// queued through a linger or a re-admission, and wait for its branch row even if re-admission
+// queued that row later. Queued next-change starts can carry only the request text.
 func childArchitectFirstStart(issue record.Issue, payload record.SuperviseRequest) bool {
 	if payload.Role != claim.RoleArchitect || claim.IsTreeRoot(issue.Key, issue.Tree) || payload.Phase != "" || payload.News {
 		return false
 	}
-	return payload.Task == "" || strings.Contains(payload.Task, workflow.DesignReportInstructionLabel) ||
+	return payload.Task == "" || payload.ChildDesign ||
 		record.OnNextChange(issue) && strings.Contains(payload.Task, workflow.RequestInstructionLabel)
 }
 

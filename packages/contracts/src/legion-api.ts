@@ -1647,7 +1647,7 @@ const legionBlockedIssue = z.object({
  * served each such row as `children_first`. `close_waits` came with entry 20261203053525
  * (defect-calls); a caller below it is served each such row as `at_work`, the word a merged issue
  * whose close waits read before that entry gave the wait a held word of its own. `design_report`
- * is served as `design_gate` below the work-start entry (`heldReasonStandIn`).
+ * is served as `design_gate` below entry 20261221082901 (work-start; `heldReasonStandIn`).
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.
  */
@@ -3439,8 +3439,9 @@ export function legionHandoffReportRules(
     });
 }
 
-/** `api.HandoffCompleteRequest`. An architect sends `designComplete: true` with its summary and
- * JSON-object report before the first step; there is no worker commit or plan rating.
+/** `api.HandoffCompleteRequest` — the request of `POST /legion/v1/handoff/complete`.
+ * An architect sends `designComplete: true` with its summary and JSON-object report before
+ * the first step; there is no worker commit or plan rating.
  * `checkOpenedAt` selects the production check's look
  * report; without it, the claim's retro takes its own route, but for a call with no
  * `planRating` and no `planReason` once that retro's report is recorded, which is no report of

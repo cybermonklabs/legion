@@ -44,12 +44,13 @@ func (s *Postgres) WorkStartOf(ctx context.Context, tx pgx.Tx, key string) (*Wor
 }
 
 func (s *Postgres) RecordWorkStart(ctx context.Context, tx pgx.Tx, key string, generation uint64, start WorkStart) error {
-	result, err := tx.Exec(ctx, `update issues set work_start = $3::jsonb where key = $1 and generation = $2 and work_start is null`, key, generation, start)
+	result, err := tx.Exec(ctx, `update issues set work_start = $3::jsonb where key = $1 and generation = $2
+		and nullif(work_start->>'claim', '') is null`, key, generation, start)
 	if err != nil {
 		return fmt.Errorf("record work start of %s: %w", key, err)
 	}
 	if result.RowsAffected() != 1 {
-		return fmt.Errorf("record work start of %s: no unstarted issue at generation %d", key, generation)
+		return fmt.Errorf("record work start of %s: no issue at generation %d without an architect's report", key, generation)
 	}
 	noteIssueWrite(ctx, key)
 	return nil

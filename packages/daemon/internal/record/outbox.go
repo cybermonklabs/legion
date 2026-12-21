@@ -698,7 +698,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
-	"design-approved", "design-changes-requested", "carried-gate-opened",
+	"design-approved", "design-changes-requested", "carried-gate-opened", DesignReportNeededNotice,
 	"basis-ended", "basis-changes-requested", "resting-root",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
@@ -716,6 +716,8 @@ var validNoticeKinds = []NoticeKind{
 	CoreObligationOwnerNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
+
+const DesignReportNeededNotice NoticeKind = "design-report-needed"
 
 // basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the
 // Dispatch reference of the document they are about and the person who acted on it (Notice.Ref,

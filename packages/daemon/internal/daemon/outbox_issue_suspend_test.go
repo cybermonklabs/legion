@@ -998,12 +998,12 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		}
 		readmission := record.Readmission{Issue: child.Key, Seq: 3}
 		row := queued[0]
-		if !strings.Contains(row.Task, workflow.DesignReportInstructionLabel) {
+		if row.Task == "" {
 			t.Fatalf("the re-entry's first start carries task %q, want a request for a design report", row.Task)
 		}
 		row.Task = ""
 		if !reflect.DeepEqual(row, record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation,
-			Readmission: &readmission}) {
+			ChildDesign: true, Readmission: &readmission}) {
 			t.Fatalf("the re-entry's first start = %+v (re-admission %v), want the child's architect at generation %d naming the re-admission %+v",
 				queued[0], row.Readmission, back.Generation, readmission)
 		}

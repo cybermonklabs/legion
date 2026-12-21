@@ -3511,6 +3511,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
 		return 0, released, err
 	}
+	if err := a.tellDesignReportNeeded(ctx, tx, issues, facts.Gates); err != nil {
+		return 0, released, err
+	}
 	// Every tree of this project that has stopped is told to the controller here, after the
 	// releases and the line's judgement: the rule reads the facts this pass already holds —
 	// what a blocker holds, what waits for its children, and the slot rows the line was judged
@@ -4181,6 +4184,31 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 		children := len(facts.ChildWaits[key].Open)
 		a.logOnCommit(ctx, "admission: an issue waits for the Dispatch children under it", "issue", key,
 			"tree", parent.Tree, "generation", parent.Generation, "children", children)
+	}
+	return nil
+}
+
+func (a *Admission) tellDesignReportNeeded(ctx context.Context, tx pgx.Tx, issues []record.Issue, gates map[string]record.TreeGate) error {
+	for i := range issues {
+		root := &issues[i]
+		if root.Phase != phase.Admitted || root.WorkStart != nil || !claim.IsTreeRoot(root.Key, root.Tree) ||
+			root.AwaitingPerson() || root.Lingers() || !record.InWorkflow(*root) {
+			continue
+		}
+		gate := gates[root.Key]
+		if !gate.EverOpened() {
+			continue
+		}
+		// The mark and the row commit together. Delivery removes the row, not the mark.
+		fresh, err := a.store.MarkProcessed(ctx, tx, string(record.DesignReportNeededNotice), fmt.Sprintf("%s:%d", root.Key, root.Generation))
+		if err != nil {
+			return fmt.Errorf("mark %s's architect asked for its design report: %w", root.Key, err)
+		}
+		if fresh {
+			if err := a.enqueue(ctx, tx, root.Key, workflow.DesignReportNeeded(root.Key), a.now()); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

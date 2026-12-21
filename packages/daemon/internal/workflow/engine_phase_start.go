@@ -348,7 +348,11 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 			return err
 		}
 	case !reportedCurrentDesign:
-		if err := e.queueIssueBranchAndArchitect(ctx, tx, issue, false); err != nil {
+		start, err := e.childArchitectStart(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if err := e.queueIssueBranchAndArchitect(ctx, tx, issue, start); err != nil {
 			return err
 		}
 	}
