@@ -10,18 +10,21 @@
 # which this script builds with `-tags e2e`): it builds and starts the real Dispatch server from
 # the checkout, with its events on the run's own nats-server and the person `smoke` approving
 # through Dispatch's own review route, boots the whole daemon with dispatch_url at it, and speaks
-# each role's worker stream and HTTP routes as `legion worker-shim` and the plugin do. Every claim
+# each role's worker stream and HTTP routes as `legion worker-shim` and the plugin do, taking each
+# task the daemon publishes to the role's Envoy topic by writing its card on the worker stream, as
+# Oh My Pi does. Every claim
 # it tells is started by the daemon's own start path, at the entry production gives it, and the
 # boot fails the run as `FAIL setup: …` where a claim stands anywhere else, or where a told record
 # row the driver writes by hand differs from the row that path writes. Its steps run in this
-# order, A2's first, because a daemon from before the change refuses A1's criteria registration
-# and the negative control must fail at a delivery rather than there. Each prints
+# order, A2's first, so the negative control's planted fault fails A2 before any other step reads
+# the news. Each prints
 # `== <step>`, what it drove and read, one `   assert <step>: …` line for each check that held,
 # and `ok <step>`; the first check that does not hold prints `FAIL <step>: …` and ends the run:
 #   - a2-the-reviewer-is-told-the-changed-sections: a tree registering its spec alone; the task of
-#     an approved version that changed `## Design` waits behind the reviewer's open turn, then
-#     names `Design` and both versions; the issue stays in reviewing until the reviewer's
-#     request_backward_move; a tree whose gate did not move is sent nothing in that window;
+#     an approved version that changed `## Design` reaches the reviewer in its open turn, whose
+#     card it takes there while the turn goes on, names `Design` and both versions, and settles at
+#     the turn's end; the issue stays in reviewing until the reviewer's request_backward_move; a
+#     tree whose gate did not move is sent nothing in that window;
 #   - a1-one-request-opens-both-rows: one request names both documents, register_gate takes
 #     criteria then spec under root-issues, one approval opens both rows of GET /legion/v1/state's
 #     gatedSteps, and a new Verification version closes the criteria row;
@@ -122,8 +125,8 @@
 # both for off), or three runs; an arm the pick names is the one arm of every step it keeps, a
 # retired base arm among them. The driver's plan says which runs a pick makes: the plan check
 # refuses with exit 2, in the driver's own words, a value the driver refuses because it names none
-# of these, and the arguments check refuses with exit 2 any of the three beside --part one,
-# --control or --base-commit, which run no part two. The script then counts each arm against the
+# of these, and the arguments check refuses with exit 2 any of the three beside --part one or
+# --control, which run no part two. The script then counts each arm against the
 # pick's count of runs, prints no line for a step the pick leaves out, and prints a step whose base
 # arm the pick leaves out as no control. A run with any of the three set is a measurement, a
 # partial run, and never c-live's pass: its last line reads MEASURED in place of PASS, and names
@@ -146,7 +149,7 @@
 #     [APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE=<gateway audience>] \
 #     [APPROVED_VERSION_NEWS_STEP=a4|off|answers] [APPROVED_VERSION_NEWS_ARM=head|base] \
 #     [APPROVED_VERSION_NEWS_RUNS=<n>] \
-#     bash scripts/e2e/approved-version-news.sh [--part one|both] [--control | --base-commit <rev>]
+#     bash scripts/e2e/approved-version-news.sh [--part one|both] [--control]
 # LEGION_TEST_PG_DSN is required and names a loopback PostgreSQL with the pgvector extension: the
 # drivers create their daemon runs' databases and Dispatch's on it and drop them on exit, and the
 # arguments check refuses a DSN that is unset or whose host is not loopback with exit 2, before
@@ -167,34 +170,29 @@
 #
 # The base is e3152081a4c3, the commit before the change this proof measures: the first parent of
 # news_change, #3995's squash commit on main, which brought the approved-version news (news_base).
-# A commit hash names one tree for good, so no later edit of the prompts or of either driver moves
-# the base, and a change to main cannot move the control input. The driver compiles there, and its
-# registeredStep refuses nothing A2 needs, since A2 registers its spec alone. Each tree's root
-# names its repository as its own. The base's Dispatch accepts it too, so the driver sets no
-# project default. The base is a fixed commit rather than the merge base with origin/main: the
-# merge base of a branch merged forward past news_change holds that change, and part one's control
-# passes there, so the merge base is no control.
-# Part two launches the base arm with the role prompt files archived from the base. The base alone
-# proves no negative control: the observed base outcomes determine whether it bites. Part two and
-# the control need the checkout's history down to the base, which a shallow clone lacks: the
-# arguments check refuses with exit 2 a clone that holds no news_change, a HEAD whose history does
-# not hold it, and a news_change whose parent the clone lacks, without selecting another revision.
+# Part two launches its base arm with the role prompt files archived from the base. A commit hash
+# names one tree for good, so no later edit of the prompts moves the base, and a change to main
+# cannot move the control input. The base is a fixed commit rather than the merge base with
+# origin/main: the merge base of a branch merged forward past news_change holds that change, so
+# its prompts are the head's. The base alone proves no negative control: the observed base
+# outcomes determine whether it bites. Part two needs the checkout's history down to the base,
+# which a shallow clone lacks: the arguments check refuses with exit 2 a run of both parts from a
+# clone that holds no news_change, a HEAD whose history does not hold it, and a news_change whose
+# parent the clone lacks, without selecting another revision.
 #
-# --control runs part one's negative control against the base, and --base-commit <rev> against
-# <rev> in its place, with no base read from news_change (news_base): `git archive <rev> | tar -x` into a
-# scratch tree under TMPDIR, this checkout's part-one driver copied into it, with a file of the
-# control's own for each seam the driver calls that the base lacks (control_compat), and part
-# one built and run there, daemon and Dispatch both of that commit; nothing of this checkout is
-# written. Either runs part one alone, since the control is part one's. The control reaches A2
-# only at a base that holds 541c56f0b2e1, as the default base e3152081a4c3 does: at a base
-# without it, the base's Dispatch refuses an issue on a repository its project does not list, so
-# a run there stops at setup and the script reports no control. At a base that holds it, the run
-# must fail at a2-the-reviewer-is-told-the-changed-sections, past that step's setup checks, on the
-# one-approval check after them, in that check's own words (control_failure below): the script
-# reports the control as biting then. It reports no control for a pass, a failure in an earlier
-# check or step, a build failure, a killed driver, a failure line that names no step, and a
-# failure at that step in other words, such as the line the driver prints when its harness fails
-# because the base daemon died.
+# --control runs part one's negative control: this checkout's files as they stand, every tracked
+# file still there and every untracked file git does not ignore, copied into a scratch tree under
+# TMPDIR (copy_checkout), with one fault planted in the daemon there by `git apply` of
+# control_patch, which takes the changed sections out of the news a holder is sent; part one is
+# built and run there, daemon, driver and Dispatch, and nothing of this checkout is written. It
+# runs part one alone, since the control is part one's. The run must fail at
+# a2-the-reviewer-is-told-the-changed-sections, past that step's checks that the fault leaves
+# standing, on the check that the news names the changed section, in that check's own words
+# (control_failure below): the script reports the control as biting then. It reports no control
+# for a pass, a failure in an earlier check or step, a build failure, a killed driver, a failure
+# line that names no step, and a failure at that step in other words, such as the line the driver
+# prints when its harness fails because the daemon died. A patch that no longer applies to this
+# checkout fails the run before anything is built.
 #
 # Exit 0 is a pass, a control that bites, or a measurement that reached its end; exit 2 is an
 # input of the caller's the run refuses, here, in the plan check or in the lib's prerequisites;
@@ -207,12 +205,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-driver_file=packages/daemon/internal/daemon/approved_version_news_live_test.go
-# Part one's driver is three files: the test and its harness, its steps, and its seed, setup
-# checks and requests to Dispatch, which the control copies into the base tree together, since
-# the test runs the steps and both call the seed's file.
-steps_file=packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go
-seed_file=packages/daemon/internal/daemon/approved_version_news_seed_live_test.go
+# The negative control's planted fault (--control), a patch of this checkout's daemon.
+control_patch=scripts/e2e/controls/approved-version-news/no-changed-sections.patch
 # The change this proof measures, #3995's squash commit on main: its first parent is the base
 # (news_base). The prompts part two's base arm takes from the base are prompts_dir.
 news_change=b537812fb53d1e42b5cfe629404aeeb38a708218
@@ -233,18 +227,18 @@ part_one_checks=(
   r6-only-the-root-is-told-of-its-checks:4
   off-the-daemon-sends-nothing:5
 )
-# The step the negative control must fail at, and how many of its checks come before its first
-# one-approval check: the two trees' setup approvals, the new version that closes the gate, the
-# reviewer's open turn and the approval that opens the gate again, each of which holds on a daemon
-# from before the change too. A control that fails earlier failed for another reason.
+# The step the negative control must fail at, and how many of its checks come before the check
+# its planted fault breaks: the two trees' setup approvals, the new version that closes the gate,
+# the reviewer's open turn, the approval that opens the gate again and the news reaching the
+# reviewer in that turn, each of which the fault leaves standing. A control that fails earlier
+# failed for another reason.
 control_step=a2-the-reviewer-is-told-the-changed-sections
-control_setup_checks=5
-# The words that check fails with on a daemon from before the change, as an extended regular
-# expression: the driver's wait for a task queued for the reviewer behind its open turn runs out
-# (awaitQueued in its file). The control bites on these words alone. A failure at that check in
-# other words is something else stopping the run, such as the driver's harness when the base
-# daemon dies, and says nothing about the change.
-control_failure='waited [^ ]+ for a task queued for the reviewer of [^ ]+ behind its open turn; last seen: '
+control_setup_checks=6
+# The words that check fails with under the planted fault, as an extended regular expression: the
+# news the reviewer was handed names no changed section. The control bites on these words alone. A
+# failure at that check in other words is something else stopping the run, such as the driver's
+# harness when the daemon dies, and says nothing about the fault.
+control_failure='the reviewer of [^ ]+'\''s task names .*, want the changed section "Design", not the unchanged "Summary", and versions 2 and 1: '
 
 # Part two's steps, the arms each runs in and how many runs each arm makes are the driver's step
 # table's alone (sessionsSteps and pickSessions in
@@ -301,7 +295,7 @@ gateway_mint_seconds=30
 
 # The run's own state, which finish reads from the EXIT trap.
 version_news_evidence=${APPROVED_VERSION_NEWS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-evidence.XXXXXXXX")}
-base_tree=''
+control_tree=''
 prompts_tree=''
 plan_tree=''
 full_plan=''
@@ -338,7 +332,7 @@ finish() {
     kill "$gateway_refresher" 2>/dev/null || :
     wait "$gateway_refresher" 2>/dev/null || :
   fi
-  for tree in "$base_tree" "$prompts_tree" "$plan_tree" "$gateway_tree"; do
+  for tree in "$control_tree" "$prompts_tree" "$plan_tree" "$gateway_tree"; do
     [ -z "$tree" ] || rm -rf "$tree"
   done
   said="assertions: $counted/$expected"
@@ -354,31 +348,32 @@ finish() {
     "approved version news e2e: FAIL at $check after $((SECONDS - version_news_started))s ($said, evidence: $version_news_evidence)"
 }
 
-# control_verdict PROOF STATUS is part one's negative control, read from the base run's driver
-# output PROOF and that run's status STATUS. It sets counted to the checks of $control_step that
-# held, and control_said to what the control saw. It answers 0 when the control bites, which is
-# one ending alone: the run failed, its first FAIL line is $control_step's, the step's
-# $control_setup_checks setup checks held before it, and the line holds the one-approval check's
-# own words (control_failure). Every other ending is no control, and control_said says which: a
-# pass, no driver output, no FAIL line (a killed or timed-out driver), a failure in another step or
-# in the step's setup, or a failure at that check in other words.
+# control_verdict PROOF STATUS is part one's negative control, read from the driver output PROOF of
+# the run with the planted fault and that run's status STATUS. It sets counted to the checks of
+# $control_step that held, and control_said to what the control saw. It answers 0 when the control
+# bites, which is one ending alone: the run failed, its first FAIL line is $control_step's, the
+# step's $control_setup_checks checks the fault leaves standing held before it, and the line holds
+# the broken check's own words (control_failure). Every other ending is no control, and
+# control_said says which: a pass, no driver output, no FAIL line (a killed or timed-out driver), a
+# failure in another step or at another check of the step, or a failure at that check in other
+# words.
 control_verdict() {
   local proof=$1 status=$2 failure own="^FAIL $control_step: $control_failure"
   counted=$(grep -c "^   assert $control_step: " "$proof" 2>/dev/null || true)
   counted=${counted:-0}
   failure=$(grep -m1 '^FAIL ' "$proof" 2>/dev/null || true)
   if [ "$status" -eq 0 ]; then
-    control_said="no control: part one passed against the base"
+    control_said="no control: part one passed with the planted fault"
   elif [ ! -s "$proof" ]; then
-    control_said="no control: the base run failed (status $status) before its driver ran"
+    control_said="no control: the run with the planted fault failed (status $status) before its driver ran"
   elif [ -z "$failure" ]; then
-    control_said="no control: the base run's driver ended (status $status) with no FAIL line naming a step, a killed or timed-out run"
+    control_said="no control: the driver of the run with the planted fault ended (status $status) with no FAIL line naming a step, a killed or timed-out run"
   elif [[ "$failure" != "FAIL $control_step: "* ]]; then
-    control_said="no control: the base run failed somewhere other than $control_step: $failure"
+    control_said="no control: the run with the planted fault failed somewhere other than $control_step: $failure"
   elif [ "$counted" -ne "$control_setup_checks" ]; then
-    control_said="no control: the base run failed at $control_step after $counted of its checks, not at its first one-approval check after the $control_setup_checks setup checks: $failure"
+    control_said="no control: the run with the planted fault failed at $control_step after $counted of its checks, not at the check the fault breaks after the $control_setup_checks checks it leaves standing: $failure"
   elif ! [[ "$failure" =~ $own ]]; then
-    control_said="no control: the base run stopped at $control_step's first one-approval check, but not on that check's own failure (a wait for a task queued for the reviewer behind its open turn that ran out), so its harness or another fault stopped it: $failure"
+    control_said="no control: the run with the planted fault stopped at $control_step's check that the news names the changed section, but not on that check's own failure, so its harness or another fault stopped it: $failure"
   else
     control_said=$failure
     return 0
@@ -386,142 +381,40 @@ control_verdict() {
   return 1
 }
 
-# news_base sets base_sha to the base where no --base-commit names one: the first parent of
-# news_change, the change this proof measures, which HEAD's history must hold. A clone that holds
-# no commit news_change, as a shallow clone does not, a HEAD whose history does not hold it, and a
+# news_base sets base_sha to the base of part two's base arm: the first parent of news_change, the
+# change this proof measures, which HEAD's history must hold. A clone that holds no commit
+# news_change, as a shallow clone does not, a HEAD whose history does not hold it, and a
 # news_change whose parent the clone lacks, as at the edge of a shallow clone, are each refused
 # with exit 2, naming the remedies.
 news_base() {
   local remedy status=0
-  remedy="a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>"
+  remedy="a shallow clone lacks that history: fetch it (git fetch --unshallow), or run part one alone (--part one)"
   git -C "$root" cat-file -e "$news_change^{commit}" 2>/dev/null ||
-    refuse "this clone holds no commit $news_change, the change this proof measures, so this run finds no base for part one's control or part two's base arm: $remedy"
+    refuse "this clone holds no commit $news_change, the change this proof measures, so this run finds no base for part two's base arm: $remedy"
   git -C "$root" merge-base --is-ancestor "$news_change" HEAD || status=$?
   case $status in
     0) ;;
-    1) refuse "HEAD's history does not hold $news_change, the change this proof measures, so its parent is no base of this checkout: run from a checkout whose HEAD descends from it, or, for part one's control alone, name its base with --base-commit <rev>" ;;
+    1) refuse "HEAD's history does not hold $news_change, the change this proof measures, so its parent is no base of this checkout: run from a checkout whose HEAD descends from it, or run part one alone (--part one)" ;;
     *) fail "git merge-base could not read whether HEAD's history holds $news_change (status $status)" ;;
   esac
   base_sha=$(git -C "$root" rev-parse --verify --quiet "$news_change^1^{commit}") ||
-    refuse "$news_change, the change this proof measures, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: $remedy"
+    refuse "$news_change, the change this proof measures, has no parent in this clone, so this run finds no base for part two's base arm: $remedy"
   note "the base: $base_sha, the parent of $news_change, the change this proof measures"
 }
 
-# control_compat TREE writes into TREE, the scratch copy of the base that part one's control
-# builds, the base's version of each of the five seams this checkout's part-one driver calls
-# that an older base lacks, each a test file of package daemon of the control's own under
-# //go:build e2e, so the base's own packages and any daemon built from them carry none. The
-# head defines all five beside the tests that use them (basis_stays_scratch_dispatch_test.go and
-# seed_at_test.go), files the control does not copy. Each seam's Go is a file under scripts/e2e/lib
-# whose name ends .go.txt, which no Go tool reads there, and the control copies it where TREE's
-# package daemon defines no function of that name. seedTransact, the seed's transaction
-# (approved-version-news-control-transact.go.txt), opens a commit scope
-# (intake.WithCommitHooks), runs the write in one transaction on the base's Pool and runs the hooks
-# once it committed, as the seed did before #4533 moved it onto store.Transact, which the base
-# lacks. recordTaskAt, which keeps a member's plan task where its recorded phase stands
-# (approved-version-news-control-task.go.txt), does nothing, since the base records no task place,
-# so a record the seed writes in a phase needs no move there. versionNewsPluginContract, the
-# contract the driver's claims register with (approved-version-news-control-contract.go.txt),
-# returns the base's constant api.DaemonAPIVersion, which #5399 made a function of the registry.
-# seedIssueAt, which writes a member's record standing in a phase
-# (approved-version-news-control-seed.go.txt), writes the record in that phase, since the base's
-# record holds the phase it is given where the head computes it from the plan rows and runs.
-# seedLineRole, the role a member's promotion starts in the phase the member stands in
-# (approved-version-news-control-line-role.go.txt), asks the base's phase.RoleFor, since the base
-# reads a phase's role from the phase where the head reads it from the line of the task default
-# (recordtest.LineRole), a package the base lacks.
-# The transcript names each file written and each seam TREE already defines.
-#
-# The other seams the copied files call belong to another package (phase, workflow, api) or to a
-# type of the base's own tests (the shim), which no file of package daemon can add to, so where
-# TREE lacks one, control_adapt writes a function of the control's own for it and points the
-# copied files' calls at that function. Each is read from TREE's own source:
-#   - phase.Verifying: approved-version-news-control-verifying.go.txt names the phase
-#     versionNewsVerifying, which no issue of the base's daemon ever stands in;
-#   - workflow.Engine's PromotedScope and its six-argument StartPromotedWorker:
-#     approved-version-news-control-promoted.go.txt takes the issue as its own scope and starts
-#     the worker through the base's StartPromotedWorker of the issue and the role;
-#   - workflow.Engine's OpenFact and SettleFact: approved-version-news-control-fact.go.txt
-#     opens no fact and settles nothing, since the base applies each start as it runs;
-#   - workflow.Engine's StartArchitect: approved-version-news-control-architect.go.txt
-#     starts a root's architect as the base's admission does, with the decisions parked for its
-#     tree as its task, but, as the head does, tells a fresh root's architect its first act and
-#     raises its entry on it, since the seed waits for each start's task at an entry of 1 or more;
-#   - the shim's serve and serving: approved-version-news-control-serve.go.txt runs and
-#     counts a claim's reader as the head's serve does;
-#   - api.HandoffCompleteRequest's PlanRating and PlanReason: no file; the retro's
-#     completion carries no rating, as every completion did before the plan was rated.
-control_compat() {
-  local tree=$1 daemon_dir seam fn source file use
-  daemon_dir=$tree/packages/daemon/internal/daemon
-  for seam in \
-    "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
-    "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
-    "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through" \
-    "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through" \
-    "seedLineRole approved-version-news-control-line-role.go.txt approved_version_news_control_line_role_live_test.go reads the role a member's promotion starts through"; do
-    read -r fn source file use <<<"$seam"
-    if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
-      note "the base's package daemon defines $fn, so the control writes no file for it"
-    else
-      cp "$root/scripts/e2e/lib/$source" "$daemon_dir/$file" || fail "could not write $daemon_dir/$file"
-      note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
-    fi
-  done
-  local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
-  local api_dir=$tree/packages/daemon/internal/api
-  grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
-    control_adapt "$tree" verifying "the base lacks phase.Verifying" 'phase\.Verifying\b' 'versionNewsVerifying'
-  grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null ||
-    control_adapt "$tree" promoted "the base lacks workflow.Engine's PromotedScope and its six-argument StartPromotedWorker" \
-      'engine\.PromotedScope\(' 'versionNewsPromotedScope(engine, ' \
-      'engine\.StartPromotedWorker\(' 'versionNewsStartPromotedWorker(engine, '
-  grep -q -E '^func \(e \*Engine\) OpenFact\(' "$workflow_dir"/*.go 2>/dev/null ||
-    control_adapt "$tree" fact "the base lacks workflow.Engine's OpenFact and SettleFact" \
-      'engine\.OpenFact\(' 'versionNewsOpenFact(engine, ' \
-      'engine\.SettleFact\(' 'versionNewsSettleFact(engine, '
-  grep -q -E '^func \(e \*Engine\) StartArchitect\(' "$workflow_dir"/*.go 2>/dev/null ||
-    control_adapt "$tree" architect "the base lacks workflow.Engine's StartArchitect" 'engine\.StartArchitect\(' 'versionNewsStartArchitect(engine, '
-  grep -q -E '^func \(s \*shim\) serve\(' "$daemon_dir"/*.go 2>/dev/null ||
-    control_adapt "$tree" serve "the base lacks the test shim's serve and serving" \
-      'c\.sh\.serve\(' 'versionNewsServe(c.sh, ' \
-      'c\.sh\.serving\.' 'versionNewsServing(c.sh).'
-  grep -q -E '^[[:space:]]+PlanRating[[:space:]]+\*int' "$api_dir"/*.go 2>/dev/null ||
-    control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
-      'PlanRating: &rating, PlanReason: &reason\}' '}' \
-      '^([[:space:]]*)rating, reason := ' '\1_, _ = '
-}
-
-# control_adapt TREE SEAM WHY FROM TO [FROM TO ...] adapts the part-one files the control copied
-# into TREE to a base on which they would not build or run, for WHY, a clause that names the
-# seam of another package the base lacks (control_compat). Where SEAM is not -, the seam file
-# scripts/e2e/lib/approved-version-news-control-SEAM.go.txt is written into TREE's package daemon
-# as approved_version_news_control_SEAM_live_test.go. Each FROM, an extended regular expression,
-# is then replaced by its TO wherever it stands in the copied driver, steps and seed files. A FROM
-# that none of them holds fails the run, naming it: the head then calls the seam in a way the
-# control does not adapt, and the driver would not build or run over the base.
-control_adapt() {
-  local tree=$1 seam=$2 why=$3 from to file found
-  shift 3
-  if [ "$seam" != - ]; then
-    file=$tree/packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go
-    cp "$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt" "$file" || fail "could not write $file"
-    note "wrote $file, since $why"
-  fi
-  while [ $# -ge 2 ]; do
-    from=$1 to=$2
-    shift 2
-    found=no
-    for file in "$driver_file" "$steps_file" "$seed_file"; do
-      if grep -q -E "$from" "$tree/$file"; then
-        sed -i -E "s/$from/$to/g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
-        found=yes
+# copy_checkout TREE copies this checkout's files as they stand into TREE: every tracked file that
+# is still there, with its edits, and every untracked file git does not ignore, so the negative
+# control builds what a run of part one builds here but for the fault it plants.
+copy_checkout() {
+  local tree=$1
+  git -C "$root" ls-files -z --cached --others --exclude-standard |
+    while IFS= read -r -d '' path; do
+      if [ -e "$root/$path" ] || [ -L "$root/$path" ]; then
+        printf '%s\0' "$path"
       fi
-    done
-    [ "$found" = yes ] ||
-      fail "the copied part-one files hold no $from, which the control adapts since $why: read how the head's driver reads that seam now"
-  done
-  note "adapted the copied part-one files, since $why"
+    done |
+    tar -C "$root" --null --no-recursion -T - -cf - |
+    tar -xf - -C "$tree"
 }
 
 # jwt_exp TOKEN prints the exp claim of the JWT TOKEN, the second it ends at, read from its payload
@@ -824,7 +717,6 @@ part_two_step() {
 parts=both
 part_given=''
 control=''
-base_commit=''
 mkdir -p "$version_news_evidence"
 transcript_to "$version_news_evidence/transcript.log"
 trap finish EXIT
@@ -845,16 +737,7 @@ while [ $# -gt 0 ]; do
       control=1
       shift
       ;;
-    --base-commit)
-      [ $# -ge 2 ] || refuse "--base-commit takes the commit part one's negative control runs against"
-      base_commit=$2 control=1
-      shift 2
-      ;;
-    --base-commit=*)
-      base_commit=${1#--base-commit=} control=1
-      shift
-      ;;
-    *) refuse "unknown argument '$1': this script takes --part <one|both>, --control and --base-commit <rev>" ;;
+    *) refuse "unknown argument '$1': this script takes --part <one|both> and --control" ;;
   esac
 done
 case "$parts" in
@@ -863,7 +746,7 @@ case "$parts" in
 esac
 if [ -n "$control" ]; then
   [ "$parts" = one ] || [ -z "$part_given" ] ||
-    refuse "the negative control is part one's and runs part one alone: --part both does not go with --control or --base-commit"
+    refuse "the negative control is part one's and runs part one alone: --part both does not go with --control"
   parts=one
 fi
 # The pick of part two's runs, which the driver reads from the same three variables: the plan check
@@ -873,7 +756,7 @@ fi
 pick_step=${APPROVED_VERSION_NEWS_STEP:-} pick_arm=${APPROVED_VERSION_NEWS_ARM:-} pick_runs=${APPROVED_VERSION_NEWS_RUNS:-}
 pick=$pick_step$pick_arm$pick_runs
 [ -z "$pick" ] || [ "$parts" = both ] ||
-  refuse "APPROVED_VERSION_NEWS_STEP, APPROVED_VERSION_NEWS_ARM and APPROVED_VERSION_NEWS_RUNS pick part two's runs, and --part one, --control and --base-commit run part one alone"
+  refuse "APPROVED_VERSION_NEWS_STEP, APPROVED_VERSION_NEWS_ARM and APPROVED_VERSION_NEWS_RUNS pick part two's runs, and --part one and --control run part one alone"
 for tool in go git tar awk python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
@@ -891,29 +774,18 @@ unset ANTHROPIC_API_KEY
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
 note "store LEGION_TEST_PG_DSN on $db_host (not printed)"
-# The base is read only by a run that uses it: the control, and part two's base arm. It is the
-# commit --base-commit names, or else the one news_base finds.
+# The base is read only by a run that uses it, part two's base arm (news_base).
 base_sha=''
-if [ -n "$control" ] || [ "$parts" = both ]; then
-  if [ -n "$base_commit" ]; then
-    base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
-      refuse "the base '$base_commit' names no commit of $root"
-    note "the base: $base_sha"
-  else
-    news_base
-  fi
-fi
+[ "$parts" != both ] || news_base
 for entry in "${part_one_checks[@]}"; do
   expected=$((expected + ${entry##*:}))
 done
 build_tree=$root
 if [ -n "$control" ]; then
-  for module in packages/daemon packages/envoy; do
-    [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" "$module")" ] ||
-      refuse "the base $base_sha holds no $module, so it builds no daemon and no Dispatch to run the control against"
-  done
-  [ -f "$root/$driver_file" ] || fail "this checkout holds no $driver_file to run against the base"
-  note "part one's negative control against $base_sha"
+  [ -f "$root/$control_patch" ] || fail "this checkout holds no $control_patch, the fault part one's negative control plants"
+  git -C "$root" apply --check "$root/$control_patch" ||
+    fail "$control_patch does not apply to this checkout, so the control would plant no fault: make it take the changed sections out of the news again"
+  note "part one's negative control: this checkout with the fault $control_patch planted"
   expected=$control_setup_checks
 else
   note "part one against this checkout, $root"
@@ -996,15 +868,14 @@ if [ "$parts" = both ]; then
 fi
 
 if [ -n "$control" ]; then
-  begin base-tree
-  base_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-base.XXXXXXXX")
-  git -C "$root" archive "$base_sha" | tar -x -C "$base_tree" || fail "git archive $base_sha | tar -x into $base_tree failed"
-  for file in "$driver_file" "$steps_file" "$seed_file"; do
-    cp "$root/$file" "$base_tree/$file" || fail "could not copy $file into $base_tree"
-  done
-  build_tree=$base_tree
-  note "$base_sha extracted into $base_tree, with this checkout's $driver_file, $steps_file and $seed_file"
-  control_compat "$base_tree"
+  begin control-tree
+  control_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-control.XXXXXXXX")
+  copy_checkout "$control_tree" || fail "could not copy this checkout into $control_tree"
+  # The ceiling keeps git from taking a repository above the scratch tree for the tree's own.
+  (cd "$control_tree" && GIT_CEILING_DIRECTORIES=$(dirname "$control_tree") git apply --verbose "$root/$control_patch") ||
+    fail "$control_patch does not apply to the copy of this checkout in $control_tree"
+  build_tree=$control_tree
+  note "this checkout copied into $control_tree, with the fault $control_patch planted there (sha256 $(sha256sum "$root/$control_patch" | awk '{print $1}'))"
   pass
 fi
 
@@ -1050,17 +921,17 @@ if [ -z "$control" ]; then
 else
   begin control
   if ! control_verdict "$proof" "$part_one_status"; then
-    fail "$control_said (the base $base_sha; $part_one keeps the run's transcript and the driver's output)"
+    fail "$control_said (the fault $control_patch; $part_one keeps the run's transcript and the driver's output)"
   fi
-  note "the base run failed at $control_step after its $counted setup checks held, on its first one-approval check:"
+  note "the run with the planted fault failed at $control_step after the $counted checks the fault leaves standing held, on the check it breaks:"
   note "$control_said"
-  verdict="control bites at $control_step against $base_sha"
+  verdict="control bites at $control_step with the fault $control_patch"
   pass
 fi
 
 if [ "$parts" = one ]; then
   begin part-two
-  note "part two did not run: --part one, --control and --base-commit run part one alone"
+  note "part two did not run: --part one and --control run part one alone"
   pass
   run_end
   exit 0

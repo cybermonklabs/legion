@@ -6,7 +6,9 @@
 #
 # The proof runs twenty-one steps against one booted Go daemon (`legion start`'s `run`) over a real
 # PostgreSQL and a native `nats-server`, with `liveDispatch` (the whole-daemon proofs' Dispatch
-# stand-in), `noticeListener` and, for the findings of steps 11 and 12, the real Envoy listener
+# stand-in), `noticeListener` (which hands each task the daemon publishes to a claim's role to the
+# process the driver plays for that claim, whose take is the card it writes on the worker stream)
+# and, for the findings of steps 11 and 12, the real Envoy listener
 # (`cmd/listener`) running beside it on the proof's broker. The daemon boots with four roots: T,
 # whose children the steps close, and R2, R3 and R4, which steps 12, 13 and 23 close. The steps
 # run in this order, each with its number (the plan has no steps 15 and 16; steps 19 to 23 are the

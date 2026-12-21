@@ -30,6 +30,7 @@ The operator controller runs through `legion controller start` at the driver's p
 No production path starts a task sub-owner at this head: the driver starts those five Oh My Pi processes directly and prints a `departure:` line for each.
 Those starts prove composition size, not daemon launch support for sub-owners.
 The proof starts its own JetStream broker on a loopback address of the run's own.
+Each daemon-launched pane takes the tasks the daemon publishes to its role as Envoy cards from this checkout's Envoy listener, on a `natsd` of the driver's own (`paneEnvoy`); the daemon's notices go to the whole-daemon harness's `noticeListener`.
 
 For each process, the driver reads its own `/proc/<pid>/cmdline`, not the shim's arguments, and opens the file named by `--append-system-prompt`.
 It compares that file with an independent composition snapshot plus the launch's repository, addressing and deployment parts.
@@ -37,9 +38,9 @@ It sends tasks through the daemon and checks each workflow role's address in the
 It also checks that the child architect's address names the root architect.
 The final step prints a `composed size:` row for every composition that ran: process, file bytes, composed bytes and launch path.
 
-The run uses the whole-daemon harness's Dispatch board, a GitHub stand-in with no repository role file, a real NATS broker, placeholder App credentials and model stand-ins.
+The run uses the whole-daemon harness's Dispatch board, a GitHub stand-in with no repository role file, a real NATS broker, a real Envoy listener for the panes' tasks, placeholder App credentials and model stand-ins.
 The controller's project lookup returns no default repository.
 Seeded worker start tasks must finish delivery before the proof sends its own tasks.
-`ROLE_PROMPT_RULE_EVIDENCE_DIR` keeps the transcript, broker and daemon logs, and driver output.
+`ROLE_PROMPT_RULE_EVIDENCE_DIR` keeps the transcript, broker, Envoy listener, `natsd` and daemon logs, and driver output.
 Work directories and compiled binaries use `TMPDIR`.
 The entry script prints `role prompt rule e2e: PASS` only after all nine steps pass.

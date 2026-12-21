@@ -17,11 +17,12 @@
 #     with its report moves the issue to implementing, and Dispatch holds the report byte for byte
 #     as version 1 of the plan record, written for the planner's session;
 #   - A7: the tester's passing completion with its report is written as version 1 of the test
-#     record under the tester's session, and the reviewer the daemon starts is prompted with a task
-#     naming that version, the tester's session and the report, and reads the record back;
+#     record under the tester's session, and the reviewer the daemon starts takes a task the
+#     daemon publishes to its role over Envoy, naming that version, the tester's session and the
+#     report, and reads the record back;
 #   - rounds: the implementer's round-1 and round-2 completions are versions 1 and 2 of the
-#     implement record, around the tester's failing report, and each tester task the daemon sends
-#     names the version and carries the report of the round it tests;
+#     implement record, around the tester's failing report, and each tester task the daemon
+#     publishes names the version and carries the report of the round it tests;
 #   - completion head: the real findHandoffReport (packages/pi-shared/src/handoff-record.ts), run
 #     under bun through scripts/e2e/completion-head.ts, builds for the tester, the planner and the
 #     reviewer a completion whose commit is the head the report names, beside the report; control:

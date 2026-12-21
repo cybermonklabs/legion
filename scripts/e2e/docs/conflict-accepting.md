@@ -2,7 +2,7 @@
 
 - `conflict-accepting.sh` and `conflict-retro.sh`
 
-  an outstanding forward merge lands after the reviewer's approval while the issue stands in `accepting` or `retro`, driven through the live daemon's GitHub envelopes, HTTP routes and worker stream;
+  an outstanding forward merge lands after the reviewer's approval while the issue stands in `accepting` or `retro`, driven through the live daemon's GitHub envelopes, HTTP routes, the tasks it publishes to each role's Envoy topic and its worker stream, where each role takes its task by the task's card;
   the reviewer first takes its conflict hold, proving its topic is reachable, then takes no message or task after the landing;
   in `accepting`, CI's settlement tells the architect the merged head, and after `retro` the merger's start task names that head
 
@@ -21,7 +21,7 @@ A push onto the base confirms a conflict in two reads a minute apart while a req
 The reviewer's approval moves the issue to `accepting` before that merge lands.
 The retro proof also drives the architect's sign-off before the landing.
 
-Both assert that the landing keeps the phase, records the merged head, sends nothing to the reviewer's role topic or live connection, and logs no review request.
+Both assert that the landing keeps the phase, records the merged head, sends nothing to the reviewer's role topic or live connection and no task to its session, and logs no review request.
 The earlier delivery of the hold to that reviewer is the observation's positive control.
 In `accepting`, a CI settlement tells the architect the merged head before it signs off.
 Both then complete retro and read a merger start task that names the merged head.

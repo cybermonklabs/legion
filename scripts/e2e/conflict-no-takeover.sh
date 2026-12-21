@@ -2,18 +2,20 @@
 # The live proof that a conflict on a strict base does not interrupt a tester's round or
 # request a merge forward. While the tester
 # works its assignment, a push onto the base leaves the head conflicting: the daemon's first read of
-# it is logged and sends nothing to any role or its connection; the second read, a minute on,
-# confirms the conflict on a base that requires ci and a current head, with no ci run on the head.
-# The issue stays in testing, the tester is told once on its own Envoy role topic, nobody is asked
-# to merge or told to hold, the architect takes no checks-red notice, and nothing at all is sent to
-# the tester's connection, whose turn runs on. The tester's completion at the head it tested is
-# taken and moves the issue to reviewing, where nothing is asked and nobody is told of the conflict
-# again. The whole daemon is booted by the function `legion start` calls, over a real PostgreSQL
-# and a real nats-server, and driven only through GitHub envelopes on the ENVOY_NOTIFICATIONS
-# stream, the daemon's own HTTP routes and its worker stream, which the driver speaks as
-# `legion worker-shim` does; every step is read back from GET /legion/v1/state, from the
-# operator's claim listing, from what the daemon published to the Envoy stand-in, from what it
-# sent — or did not send — to a role's own connection, from the lines it logged for its decisions
+# it is logged and sends nothing to any role, its connection or its session; the second read, a
+# minute on, confirms the conflict on a base that requires ci and a current head, with no ci run on
+# the head. The issue stays in testing, the tester is told once on its own Envoy role topic, nobody
+# is asked to merge or told to hold, the architect takes no checks-red notice, and nothing at all is
+# sent to the tester's connection, whose turn runs on, nor any task to its session. The tester's
+# completion at the head it tested is taken and moves the issue to reviewing, where nothing is
+# asked and nobody is told of the conflict again. The whole daemon is booted by the function
+# `legion start` calls, over a real PostgreSQL and a real nats-server, and driven only through
+# GitHub envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP routes, the tasks it
+# publishes to each role's Envoy topic, which the Envoy stand-in hands the role's session, and its
+# worker stream, which the driver speaks as `legion worker-shim` does, taking each task by its card
+# there; every step is read back from GET /legion/v1/state, from the operator's claim listing, from
+# what the daemon published to the Envoy stand-in, from what it sent — or did not send — to a
+# role's own connection or as a task to its session, from the lines it logged for its decisions
 # and from the pull request's record of its conflict and its merge forward
 # (packages/daemon/internal/daemon/conflict_no_takeover_live_test.go, which this script builds with
 # `-tags e2e`). Each check prints `== <name>`, what it observed and `ok <name>`; the first that

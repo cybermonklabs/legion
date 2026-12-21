@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The live proof that a later review round is told the commit the review before it read: the task
-# the daemon prompts the reviewer with in its second review round holds ` Last reviewed commit:
+# the daemon gives the reviewer in its second review round holds ` Last reviewed commit:
 # <sha>.`, the head the reviewer's own deciding review of the first round was submitted at, and the
 # first round's task holds none. The driver (packages/daemon/internal/daemon/review_range_live_test.go,
 # which this script builds with `-tags e2e`) builds and starts the real Dispatch server from this
@@ -9,10 +9,11 @@
 # which the daemon writes as the handoff under the session the claim registered, submits the
 # reviewer's review through the daemon's POST /legion/v1/reviews/submit with a grant of its claim,
 # and publishes the implementer's push and GitHub's synchronize as Envoy relays GitHub's webhooks.
-# Each check reads the task the daemon prompted the reviewer's shim with, and first holds that it is
-# the reviewing task of its round: it says `Phase: reviewing.` and names the tester's handoff of
-# that round by its version. Each check prints `== <name>`, what it observed and `ok <name>`; the
-# first that fails ends the run non-zero, naming it:
+# Each check reads the task the daemon published over Envoy to the reviewer's role, which the
+# reviewer's pane took, and first holds that it is the reviewing task of its round: it says
+# `Phase: reviewing.` and names the tester's handoff of that round by its version. Each check
+# prints `== <name>`, what it observed and `ok <name>`; the first that fails ends the run
+# non-zero, naming it:
 #   - round-1-names-no-commit: an issue the tester passes reaches reviewing, and the reviewer's
 #     task ends with ` Last reviewed commit: none.`;
 #   - round-2-names-the-commit-of-round-1: the reviewer requests changes at the pull request's head

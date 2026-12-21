@@ -11,8 +11,8 @@
 # driver's proof.log afterwards, to count the proof's checks and judge its negative control. In a
 # run of both parts it hands each part's run the driver its plan check built (DRIVER).
 # busy-relaunch-delivery.sh's negative control also calls it in a subshell of its own, whose root
-# is a `git archive` of the base commit, so this run's EXIT trap is that subshell's and the script
-# goes on to read the run's proof.log.
+# is a copy of the checkout with the control's planted patches applied, so this run's EXIT trap is
+# that subshell's and the script goes on to read the run's proof.log.
 #
 # live_daemon_proof LABEL SLUG TEST EVIDENCE [TIMEOUT [DRIVER [STAMP]]] runs four checks, each
 # printing `== <check>`, what it observed and `ok <check> (<s>s)`; the first that fails prints
@@ -82,7 +82,7 @@
 # shellcheck source-path=SCRIPTDIR source=go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # packages/envoy/scripts/lib/nats-host.sh claims the loopback address the broker listens on. It is
-# sourced here, while root is this checkout: busy-relaunch-delivery.sh's negative control calls
+# sourced here, while root is this checkout: left-session-claims.sh's negative control calls
 # live_daemon_proof with root at a base tree that may have no such file, and claim_nats_host builds
 # from the checkout the file is in.
 # shellcheck source-path=SCRIPTDIR source=../../../packages/envoy/scripts/lib/nats-host.sh

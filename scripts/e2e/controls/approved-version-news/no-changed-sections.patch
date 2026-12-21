@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/workflow/design_news.go
++++ b/packages/daemon/internal/workflow/design_news.go
+@@ -576,9 +576,6 @@ func changeLines(tree string, item NewsChange, taker string) []string {
+ 	case changes.State == record.DesignChangesUnavailable:
+ 		lines = append(lines, couldNotRead("The change list", changes.Reason))
+ 	default:
+-		if len(changes.Sections) > 0 {
+-			lines = append(lines, sectionsLine(changes.Sections))
+-		}
+ 		lines = append(lines, blockLines(item.Step, changes.Blocks)...)
+ 		switch {
+ 		case len(lines) > 0:

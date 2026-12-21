@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import {
   a4,
   answers,
+  controlFailure,
   driverTest,
   failed,
   fullPlan,
@@ -29,10 +32,11 @@ import {
 
 // approved-version-news.sh's two controls, its plan of part two and its last line, taken from the
 // script by name and run over driver output written as each driver prints it. Part one's negative
-// control (control_verdict) bites only when A2's one-approval check fails in its own words after
-// the step's five setup checks: never on the line the driver prints when its harness fails, never
-// on a killed run. Part two's steps, arms and count of runs are the driver's plan, which the script
-// reads and keeps no copy of: its plan check holds head_only to the plan of a full run
+// control (control_verdict) bites only when A2's check that the news names the changed section
+// fails in its own words after the six checks the planted fault leaves standing: never on the line
+// the driver prints when its harness fails, never on a killed run. Part two's steps, arms and
+// count of runs are the driver's plan, which the script reads and keeps no copy of: its plan check
+// holds head_only to the plan of a full run
 // (check_plan), and its count of each arm (part_two_step) reads the arms the plan makes a step in.
 // That count counts only runs that reached the step's assertion: a run that stopped at its setup
 // is named and not counted, so it never makes the control bite, and a head run that stopped there
@@ -95,11 +99,12 @@ ${body}`,
 }
 
 const a2 = "a2-the-reviewer-is-told-the-changed-sections";
-// The base run's output up to A2's one-approval check: the driver's notes, then the step's five
-// setup checks, each printed as it held.
-const setup = (checks = 5) => [
+// The output of the run with the planted fault up to A2's check that the news names the changed
+// section: the driver's notes, then the six checks the fault leaves standing, each printed as it
+// held.
+const setup = (checks = 6) => [
   `=== RUN   ${driverTest}`,
-  "   Dispatch http://127.0.0.1:41871 built from /tmp/base, its events on nats://127.0.0.1:40111",
+  "   Dispatch http://127.0.0.1:41871 built from /tmp/control, its events on nats://127.0.0.1:40111",
   `== ${a2}`,
   ...[
     "the setup approval opened the gate of AVQ1-1 at version 1 of spec",
@@ -107,12 +112,13 @@ const setup = (checks = 5) => [
     "version 2 of AVQ1-1's spec, changing its Design section, closed the gate",
     "the reviewer of AVQ1-1 is in a turn",
     "the person's approval of version 2 opened the gate again",
+    "the news task (delivery outbox:41) reached the reviewer of AVQ1-1's session while its turn ran, its card taken in that turn, and the turn still runs",
   ]
     .slice(0, checks)
     .map((check) => `   assert ${a2}: ${check}`),
 ];
 const goFailure = [
-  `    approved_version_news_part_one_steps_live_test.go:147: ${a2}: waited 2m0s for a task queued for the reviewer of AVQ1-1 behind its open turn`,
+  `    approved_version_news_part_one_steps_live_test.go:170: ${a2}: the reviewer of AVQ1-1's task names The approved design of AVQ1-1 changed., want the changed section "Design"`,
   `--- FAIL: ${driverTest} (191.40s)`,
   "FAIL",
 ];
@@ -128,9 +134,17 @@ printf 'counted=%s\\nsaid=%s\\n' "$counted" "$control_said"`);
 }
 
 describe("part one's negative control", () => {
+  test("bites on the check that the news names the changed section, in its own words, after the six checks the fault leaves standing", () => {
+    const control = controlVerdict(
+      proofLog([...setup(), controlFailure(a2), ...goFailure.slice(1)]),
+      1
+    );
+    expect(control).toEqual({ verdict: "bites", counted: "counted=6", said: controlFailure(a2) });
+  });
+
   test("does not bite on the line the driver prints when its harness fails at that check", () => {
-    // The base daemon died during the wait: the harness's read of the claim failed the test, and
-    // the driver's run named the step in words of no check.
+    // The daemon died during the wait: the harness's read of the claim failed the test, and the
+    // driver's run named the step in words of no check.
     const harness = `FAIL ${a2}: the step stopped on the failure the test log above names`;
     const control = controlVerdict(
       proofLog([
@@ -143,9 +157,9 @@ describe("part one's negative control", () => {
       1
     );
     expect(control.verdict).toBe("no control");
-    expect(control.counted).toBe("counted=5");
+    expect(control.counted).toBe("counted=6");
     expect(control.said).toStartWith(
-      `no control: the base run stopped at ${a2}'s first one-approval check, but not on that check's own failure`
+      `no control: the run with the planted fault stopped at ${a2}'s check that the news names the changed section, but not on that check's own failure`
     );
     expect(control.said).toEndWith(harness);
   });
@@ -154,7 +168,7 @@ describe("part one's negative control", () => {
     const control = controlVerdict(proofLog(setup()), 137);
     expect(control.verdict).toBe("no control");
     expect(control.said).toBe(
-      "no control: the base run's driver ended (status 137) with no FAIL line naming a step, a killed or timed-out run"
+      "no control: the driver of the run with the planted fault ended (status 137) with no FAIL line naming a step, a killed or timed-out run"
     );
   });
 
@@ -163,7 +177,7 @@ describe("part one's negative control", () => {
     expect(control).toEqual({
       verdict: "no control",
       counted: "counted=0",
-      said: "no control: the base run failed (status 1) before its driver ran",
+      said: "no control: the run with the planted fault failed (status 1) before its driver ran",
     });
   });
 
@@ -173,7 +187,7 @@ describe("part one's negative control", () => {
       0
     );
     expect(control.verdict).toBe("no control");
-    expect(control.said).toBe("no control: part one passed against the base");
+    expect(control.said).toBe("no control: part one passed with the planted fault");
   });
 
   test("does not bite on a failure before the step", () => {
@@ -185,18 +199,27 @@ describe("part one's negative control", () => {
     );
     expect(control.verdict).toBe("no control");
     expect(control.said).toBe(
-      `no control: the base run failed somewhere other than ${a2}: ${setupFailure}`
+      `no control: the run with the planted fault failed somewhere other than ${a2}: ${setupFailure}`
     );
   });
 
-  test("does not bite on a failure inside the step's setup checks", () => {
+  test("does not bite on a failure inside the checks the fault leaves standing", () => {
     const early = `FAIL ${a2}: waited 2m0s for the reviewer of AVQ1-1 in a turn; last seen: state ready`;
     const control = controlVerdict(proofLog([...setup(3), early, ...goFailure.slice(1)]), 1);
     expect(control.verdict).toBe("no control");
     expect(control.counted).toBe("counted=3");
     expect(control.said).toStartWith(
-      `no control: the base run failed at ${a2} after 3 of its checks`
+      `no control: the run with the planted fault failed at ${a2} after 3 of its checks`
     );
+  });
+
+  test("does not bite on the old carrier's failure, a task queued behind the open turn", () => {
+    // The words the control bit on while the daemon held a reviewer's news behind its turn: a run
+    // that stops there is the daemon's hold back, not the planted fault.
+    const queued = `FAIL ${a2}: waited 2m0s for a task queued for the reviewer of AVQ1-1 behind its open turn; last seen: its claim holds no task`;
+    const control = controlVerdict(proofLog([...setup(5), queued, ...goFailure.slice(1)]), 1);
+    expect(control.verdict).toBe("no control");
+    expect(control.counted).toBe("counted=5");
   });
 });
 
@@ -586,225 +609,57 @@ describe("the key-leak check's count", () => {
   });
 });
 
-const transactSeam =
-  "packages/daemon/internal/daemon/approved_version_news_control_transact_live_test.go";
-const taskSeam = "packages/daemon/internal/daemon/approved_version_news_control_task_live_test.go";
-const contractSeam =
-  "packages/daemon/internal/daemon/approved_version_news_control_contract_live_test.go";
-const seedSeam = "packages/daemon/internal/daemon/approved_version_news_control_seed_live_test.go";
-const lineRoleSeam =
-  "packages/daemon/internal/daemon/approved_version_news_control_line_role_live_test.go";
-const daemonSeams = [
-  [transactSeam, "seedTransact"],
-  [taskSeam, "recordTaskAt"],
-  [contractSeam, "versionNewsPluginContract"],
-  [seedSeam, "seedIssueAt"],
-  [lineRoleSeam, "seedLineRole"],
-];
-// The checkout the script's own root names, whose scripts/e2e/lib holds the Go of each seam that
-// control_compat copies.
-const checkout = join(import.meta.dir, "../../..");
-// Part one's three driver files, which the control copies from the checkout into the base tree,
-// each at the path the script names it by.
-const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map((name) =>
-  assignment(name).slice(`${name}=`.length)
-);
-// The head's definition of each seam of another package that control_compat reads the base tree
-// for, by its path in the tree: phase.Verifying, workflow.Engine's PromotedScope, OpenFact and
-// StartArchitect, the test shim's serve and api.HandoffCompleteRequest's PlanRating. A tree that
-// holds them all needs no adaptation of the copied part-one files.
-const headSeams: Record<string, string> = {
-  "packages/daemon/internal/phase/phase.go":
-    'package phase\n\nconst (\n\tVerifying Phase = "verifying"\n)\n',
-  "packages/daemon/internal/workflow/engine.go":
-    "package workflow\n\nfunc (e *Engine) PromotedScope() {}\n\nfunc (e *Engine) OpenFact() {}\n\nfunc (e *Engine) StartArchitect() {}\n",
-  "packages/daemon/internal/daemon/shim_test.go": "package daemon\n\nfunc (s *shim) serve() {}\n",
-  "packages/daemon/internal/api/handoff.go":
-    "package api\n\ntype HandoffCompleteRequest struct {\n\tPlanRating *int\n}\n",
-};
+const gitHost = hostGate({ programs: ["git", "tar"] });
+const gitProgram = hostTool("git");
 
-/** Writes FILES, each a path under TREE and its text, into TREE. */
-function writeTree(tree: string, files: Record<string, string>) {
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(join(tree, dirname(path)), { recursive: true });
-    writeFileSync(join(tree, path), text);
-  }
-}
-
-/** Runs control_compat, with control_adapt beside it, over the scratch base tree TREE, and answers
- * the tree, the run's output and its exit. */
-function runControlCompat(tree: string) {
-  const result = Bun.spawnSync([
-    Bun.which("bash") ?? "bash",
-    "-c",
-    `set -euo pipefail
+// The negative control builds this checkout's files as they stand, with only its fault planted:
+// copy_checkout copies every tracked file still there, with its edits, and every untracked file
+// git does not ignore, and leaves out an ignored file and a tracked file that was deleted.
+gitHost.describe("the control's copy of the checkout", () => {
+  test("holds the files a build here reads, as they stand", () => {
+    const root = scratch();
+    const tree = scratch();
+    const result = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        `set -euo pipefail
 ${helperGuard}
-check=base-tree root=${JSON.stringify(checkout)}
-${assignment("driver_file")}
-${assignment("steps_file")}
-${assignment("seed_file")}
+cd ${JSON.stringify(root)}
+git init -q .
+printf 'ignored.txt\\n' >.gitignore
+printf 'kept\\n' >kept.txt
+printf 'before\\n' >edited.txt
+printf 'gone\\n' >deleted.txt
+git add .
+git -c user.name=proof -c user.email=proof@example.invalid commit -q -m base
+printf 'after\\n' >edited.txt
+rm deleted.txt
+printf 'new\\n' >untracked.txt
+printf 'skip\\n' >ignored.txt
 ${note}
 ${fail}
-${fn("control_compat")}
-${fn("control_adapt")}
-control_compat ${JSON.stringify(tree)}`,
-  ]);
-  const out = result.stdout.toString();
-  const err = result.stderr.toString();
-  expectNoMissingHelpers(out, err);
-  return { tree, out, err, code: result.exitCode };
-}
-
-/** Runs control_compat over a scratch base tree that holds the head's seams of other packages
- * (headSeams), the checkout's part-one files and five Go files of package daemon. DEFINED says,
- * for each seam of daemonSeams in its order, whether those files define it. Answers the tree, its
- * original daemon files, the run's output and its exit. */
-function controlCompat(...defined: boolean[]) {
-  const tree = scratch();
-  writeTree(tree, headSeams);
-  const files = [
-    "store_test.go",
-    "seed_test.go",
-    "claims_test.go",
-    "seed_at_test.go",
-    "roles_test.go",
-  ];
-  const originals = Object.fromEntries(
-    daemonSeams.map(([, name], place) => [
-      `packages/daemon/internal/daemon/${files[place]}`,
-      `package daemon\n\nfunc ${defined[place] ? name : `not${place}`}() {}\n`,
-    ])
-  );
-  writeTree(tree, originals);
-  writeTree(
-    tree,
-    Object.fromEntries(
-      partOneDriverFiles.map((path) => [path, readFileSync(join(checkout, path), "utf8")])
-    )
-  );
-  return { ...runControlCompat(tree), originals };
-}
-
-// Part one's control builds this checkout's part-one driver in a scratch copy of the base. Its
-// seed calls seedTransact, recordTaskAt, seedIssueAt and seedLineRole; its claims register their
-// contract through versionNewsPluginContract. The control writes each seam an older base lacks as
-// an e2e test file of package daemon, without changing a seam the base already defines.
-describe("the control's seam files", () => {
-  test("are written where the base defines no seam", () => {
-    const run = controlCompat(...daemonSeams.map(() => false));
-    expect(run.code).toBe(0);
-    expect(run.err).toBe("");
-    for (const [path, name] of daemonSeams) {
-      const written = readFileSync(join(run.tree, path), "utf8");
-      expect(written.startsWith("//go:build e2e\n")).toBe(true);
-      expect(written).toContain("\npackage daemon\n");
-      expect(written).toMatch(new RegExp(`^func ${name}\\(`, "m"));
-    }
-  });
-
-  test("are not written where the base defines every seam", () => {
-    const run = controlCompat(...daemonSeams.map(() => true));
-    expect(run.code).toBe(0);
-    expect(run.err).toBe("");
-    for (const [path] of daemonSeams) expect(existsSync(join(run.tree, path))).toBe(false);
-    for (const [path, original] of Object.entries(run.originals)) {
-      expect(readFileSync(join(run.tree, path), "utf8")).toBe(original);
-    }
-  });
-
-  test("are written for the one seam the base lacks", () => {
-    for (const lacking of daemonSeams.keys()) {
-      const run = controlCompat(...daemonSeams.map((_, place) => place !== lacking));
-      expect(run.code).toBe(0);
-      expect(run.err).toBe("");
-      for (const [place, [seam]] of daemonSeams.entries()) {
-        expect(existsSync(join(run.tree, seam))).toBe(place === lacking);
+root=${JSON.stringify(root)}
+${fn("copy_checkout")}
+copy_checkout ${JSON.stringify(tree)}`,
+      ],
+      {
+        env: {
+          PATH: `${dirname(gitProgram ?? "git")}:${process.env.PATH ?? ""}`,
+          ...versionControlEnvironment(join(scratch(), "home")),
+        },
       }
-      for (const [path, original] of Object.entries(run.originals)) {
-        expect(readFileSync(join(run.tree, path), "utf8")).toBe(original);
-      }
-    }
-  });
-});
-
-/** Runs control_compat over a scratch base tree that defines every seam of package daemon
- * (daemonSeams) and none of the head's seams of other packages, and that holds part one's driver
- * files as COPIED gives each by its path. DEFINED overrides the base's files to isolate an
- * adaptation family. Answers the tree, the run's output and its exit. */
-function controlAdapt(copied: (path: string) => string, defined: Record<string, string> = {}) {
-  const tree = scratch();
-  writeTree(tree, {
-    "packages/daemon/internal/daemon/seams_test.go": `package daemon\n\n${daemonSeams
-      .map(([, name]) => `func ${name}() {}\n`)
-      .join("")}`,
-    ...defined,
-  });
-  writeTree(tree, Object.fromEntries(partOneDriverFiles.map((path) => [path, copied(path)])));
-  return runControlCompat(tree);
-}
-
-// The copied part-one files call seams of other packages, and of the base's own test shim, that
-// an older base lacks and no file of package daemon can add to. Where the base tree lacks one, the
-// control writes a function of its own for it, from its .go.txt file under scripts/e2e/lib, and
-// points every call of the copied files at that function (control_adapt), naming each in its
-// transcript. A call the copied files no longer make fails the run, naming it, since the head then
-// calls that seam in a way the control does not adapt.
-describe("the control's adaptations", () => {
-  const withoutVerifying = {
-    ...headSeams,
-    "packages/daemon/internal/phase/phase.go": "package phase\n",
-  };
-
-  test("point the checkout's part-one files at the control's own functions where the base lacks each seam", () => {
-    const run = controlAdapt((path) => readFileSync(join(checkout, path), "utf8"));
-    expect(run.code).toBe(0);
-    expect(run.err).toBe("");
-    for (const seam of ["verifying", "promoted", "fact", "architect", "serve"]) {
-      const written = join(
-        run.tree,
-        `packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go`
-      );
-      const source = readFileSync(written, "utf8");
-      expect(source.startsWith("//go:build e2e\n")).toBe(true);
-      expect(source).toContain("\npackage daemon\n");
-    }
-    const adapted = partOneDriverFiles
-      .map((path) => readFileSync(join(run.tree, path), "utf8"))
-      .join("\n");
-    expect(adapted).not.toMatch(
-      /phase\.Verifying\b|engine\.(PromotedScope|StartPromotedWorker|OpenFact|SettleFact|StartArchitect)\(|c\.sh\.serve\(|c\.sh\.serving\.|PlanRating: /
     );
-    for (const call of [
-      "versionNewsVerifying",
-      "versionNewsPromotedScope(engine, ",
-      "versionNewsStartPromotedWorker(engine, ",
-      "versionNewsOpenFact(engine, ",
-      "versionNewsSettleFact(engine, ",
-      "versionNewsStartArchitect(engine, ",
-      "versionNewsServe(c.sh, ",
-      "versionNewsServing(c.sh).",
-    ]) {
-      expect(adapted).toContain(call);
-    }
-  });
-
-  test("leave the copied files as they are where the base holds every seam", () => {
-    const run = controlCompat(...daemonSeams.map(() => true));
-    expect(run.code).toBe(0);
-    expect(run.err).toBe("");
-    const copied = partOneDriverFiles.map((path) => readFileSync(join(run.tree, path), "utf8"));
-    expect(copied.join("\n")).toMatch(/phase\.Verifying\b/);
-    for (const [place, path] of partOneDriverFiles.entries()) {
-      expect(copied[place]).toBe(readFileSync(join(checkout, path), "utf8"));
-    }
-  });
-
-  test("fail the run, naming the call, where the copied files make none the control adapts", () => {
-    // Only phase.Verifying is absent, so the refusal names that call regardless of adapter order.
-    const run = controlAdapt(() => "package daemon\n", withoutVerifying);
-    expect(run.code).toBe(1);
-    expect(run.err).toMatch(/^FAIL base-tree:/);
-    expect(run.err).toContain("phase\\.Verifying\\b");
+    const out = result.stdout.toString();
+    const err = result.stderr.toString();
+    expectNoMissingHelpers(out, err);
+    expect({ code: result.exitCode, err }).toEqual({ code: 0, err: "" });
+    expect(readFileSync(join(tree, "kept.txt"), "utf8")).toBe("kept\n");
+    expect(readFileSync(join(tree, "edited.txt"), "utf8")).toBe("after\n");
+    expect(readFileSync(join(tree, "untracked.txt"), "utf8")).toBe("new\n");
+    expect(existsSync(join(tree, ".gitignore"))).toBe(true);
+    expect(existsSync(join(tree, "deleted.txt"))).toBe(false);
+    expect(existsSync(join(tree, "ignored.txt"))).toBe(false);
   });
 });
 
@@ -821,7 +676,7 @@ function finishRun(body: string, verdict = "") {
 ${helperGuard}
 . ${JSON.stringify(join(import.meta.dir, "run-verdict.sh"))}
 ${fn("finish")}
-parts=one base_tree='' prompts_tree='' plan_tree='' gateway_tree='' gateway_refresher='' counted=3 expected=52 part_two_said=''
+parts=one control_tree='' prompts_tree='' plan_tree='' gateway_tree='' gateway_refresher='' counted=3 expected=52 part_two_said=''
 verdict=${JSON.stringify(verdict)} version_news_evidence=/evidence version_news_started=$SECONDS check=driver
 trap finish EXIT
 ${body}`,
@@ -842,7 +697,7 @@ describe("the last line", () => {
   test("prints no control verdict for a control run a SIGTERM ended before its exit", () => {
     const run = finishRun(
       "kill -TERM $$\nsleep 5\nrun_end",
-      "control bites at a2 against a97cd593"
+      "control bites at a2 with the fault no-changed-sections.patch"
     );
     expect(run.out).toBe("");
     expect(run.err).toMatch(interrupted);
@@ -850,11 +705,14 @@ describe("the last line", () => {
   });
 
   test("prints the control's verdict for a control run that reached its end", () => {
-    const run = finishRun("run_end\nexit 0", "control bites at a2 against a97cd593");
+    const run = finishRun(
+      "run_end\nexit 0",
+      "control bites at a2 with the fault no-changed-sections.patch"
+    );
     expect(run.code).toBe(0);
     expect(run.err).toBe("");
     expect(run.out).toMatch(
-      /^approved version news e2e: control bites at a2 against a97cd593 in \d+s \(assertions: 3\/52; part one alone, part two did not run, evidence: \/evidence\)\n$/
+      /^approved version news e2e: control bites at a2 with the fault no-changed-sections\.patch in \d+s \(assertions: 3\/52; part one alone, part two did not run, evidence: \/evidence\)\n$/
     );
   });
 

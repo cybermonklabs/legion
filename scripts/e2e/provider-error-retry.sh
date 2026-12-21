@@ -3,9 +3,11 @@
 # it leaves (dispatch://INFRA-956 R2 and R3). The whole daemon is booted by the function `legion
 # start` calls, over a real PostgreSQL and a real nats-server, and three real `omp --mode rpc`
 # panes run under it — the real `legion worker-shim`, this checkout's `legion`, and this checkout's
-# @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of the run's own — against three
-# HTTP model stand-ins of the driver's own. A 529 keeps the task on the claim and the daemon sends
-# it to the same session again after 30 s, 60 s and 120 s; the sixth turn in a row tells the
+# @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of the run's own, each taking the
+# tasks the daemon publishes to its role as Envoy cards from this checkout's Envoy listener on a
+# natsd of the run's own — against three HTTP model stand-ins of the driver's own. A 529 keeps the
+# task on the claim and the daemon publishes it to the same session again, under a key of its own,
+# after 30 s, 60 s and 120 s; the sixth turn in a row tells the
 # project's controller, once, and holds nothing; an OpenAI `finish_reason: content_filter` with no
 # fallback model left carries no HTTP status at all, so the task goes again after 30 s, holding the
 # issue for nobody; an HTTP 400, a client error that is none of 401, 403, 408 and 429, fails the claim and
@@ -47,11 +49,13 @@
 # one this script builds into a directory of its own, started with JetStream on a
 # port of the run's own and stopped on any exit. PROVIDER_ERROR_RETRY_EVIDENCE_DIR (default a fresh
 # directory under TMPDIR, or /tmp when it is unset, kept and printed) keeps the transcript, the
-# nats-server's log, the daemon's own and the driver's output; the run's work directory, the driver
-# binary among it, is under TMPDIR too, since a pod's own disk is small and its TMPDIR names the
-# issue's volume. The driver builds `legion` and packs the two plugins from this checkout itself,
-# so it needs bun and the repository's node_modules. It needs no kube context and no tmux — the
-# panes are child process groups of the driver — so it runs in a Legion pod and on a devbox alike.
+# nats-server's log, the daemon's own, the Envoy listener's and natsd's, and the driver's output;
+# the run's work directory, the driver binary among it, is under TMPDIR too, since a pod's own disk
+# is small and its TMPDIR names the issue's volume. The driver builds `legion`, the Envoy listener
+# and natsd, and packs the two plugins from this checkout itself (LEGION_E2E_REPO_ROOT, which this
+# script exports), so it needs bun and the repository's node_modules. It needs no kube context and
+# no tmux — the panes are child process groups of the driver — so it runs in a Legion pod and on a
+# devbox alike.
 # The run around the driver is lib/live-daemon-proof.sh's, which claim-compaction.sh and
 # conflict-no-takeover.sh make too.
 set -euo pipefail
@@ -65,6 +69,7 @@ if [ ! -x "$LEGION_OMP_PATH" ]; then
   echo "FAIL setup: LEGION_OMP_PATH ($LEGION_OMP_PATH) is not an executable file" >&2
   exit 1
 fi
+export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 live_daemon_proof 'provider error retry' provider-error-retry \

@@ -11,8 +11,10 @@
 # fake runtime's, which records the spec the daemon handed it; the reviewer's launch head is that
 # spec's ReviewHead, which tmux and the Sandbox runtime hand the process as LEGION_REVIEW_HEAD, and
 # claims.review_launch_head at that launch's generation. Each check reads the task the daemon
-# prompted a launch's shim with. Each check prints `== <name>`, what it observed and `ok <name>`;
-# the first that fails ends the run non-zero, naming it:
+# published over Envoy to the claim's role and a launch's pane took: the pane's shim dials with
+# that launch's boot token, and its session takes the role when it registers, closing the queue
+# of the pane before it. Each check prints `== <name>`, what it observed and `ok <name>`; the
+# first that fails ends the run non-zero, naming it:
 #   - round-1-launches-the-reviewer-at-the-first-head: an issue the tester passes reaches
 #     reviewing; its reviewer is launched at the pull request's head H1 on the base tip GitHub
 #     answers, claims.review_launch_head is H1 at that launch's generation, which the daemon's
@@ -21,13 +23,13 @@
 #   - round-2-relaunches-the-reviewer-at-the-moved-head: the reviewer requests changes at H1, the
 #     implementer pushes H2 and completes at it, and the tester passes; the reviewer is launched
 #     again, at a higher generation, on the session its first launch registered, at H2, and the
-#     reviewing task of round 2 holds `Recorded review head: H2.` and reaches that launch's shim
-#     alone: the shim launched at H1 is sent nothing after its task of round 1;
+#     reviewing task of round 2 holds `Recorded review head: H2.` and reaches that launch's pane
+#     alone: the pane launched at H1 takes no task after its task of round 1;
 #   - a-send-at-the-same-head-relaunches-nothing: the reviewer's turn ends and the operator's
 #     `legion claims deliver` sends it a task while the record still holds H2; the task reaches
-#     the same shim, names H2, and for 3 s no launch follows, the generation unchanged;
+#     the same pane, names H2, and for 3 s no launch follows, the generation unchanged;
 #   - control-a-held-head-relaunches-nothing: on a second issue, the same rounds with no push, the
-#     implementer completing at H1; the reviewing task of round 2 reaches the shim launched at H1
+#     implementer completing at H1; the reviewing task of round 2 reaches the pane launched at H1
 #     in round 1, names H1, and no launch follows. The second check is this walk with the push.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses

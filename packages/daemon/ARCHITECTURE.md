@@ -130,6 +130,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
+- The daemon sends each task to the claim's role as an Envoy message under the task's delivery id, and holds no task while the agent is in a turn: Envoy hands the card to an idle session at once and to a running one at its next step.
+  The agent's take is the card's `message_end` on the worker stream, naming the event id the publish stored; the task settles at the first run end after it that is the last of its turn, and stays owed where that run ended on a provider error.
+  A publication stands until its take, the take's bound on a ready or idle claim, or the claim's process is let go, so a restart publishes nothing again and reads the take from the card the shim's backlog replays.
+  A plugin below the contract whose session reads tasks from cards is published no task; under Claude Code the bridge writes the same card when Claude Code takes a delivery.
+
 - A phase worker may declare a wait, only on its own current run, for one minute to 24 hours from when the daemon records it; the daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.
   The wait survives a restart of the same session, an idle release and a pod update.

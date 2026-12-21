@@ -66,10 +66,12 @@
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
-# routes and its worker stream, plus real controller ticks through the supervising hook.
-# The driver speaks the stream as `legion worker-shim` does. It reads the state API, persisted
-# records and durable outbox history, Dispatch's and the listener's stand-ins, and the
-# implementer's connection (packages/daemon/internal/daemon/parent_waits*_live_test.go,
+# routes, the tasks it publishes to the implementer's Envoy topic, which the listener's stand-in
+# hands its session, and its worker stream, plus real controller ticks through the supervising
+# hook. The driver speaks the stream as `legion worker-shim` does, taking each task by its card
+# there. It reads the state API, persisted records and durable outbox history, Dispatch's and the
+# listener's stand-ins, and the implementer's connection and session
+# (packages/daemon/internal/daemon/parent_waits*_live_test.go,
 # built with `-tags e2e`). Each check prints `== <name>`, what it observed and
 # `ok <name>`; the first that fails ends the run non-zero, naming it.
 #

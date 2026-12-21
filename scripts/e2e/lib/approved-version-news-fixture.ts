@@ -9,11 +9,11 @@ export const script = join(import.meta.dir, "..", "approved-version-news.sh");
 
 export const driverTest = "TestAnApprovedVersionReachesItsHolderLive";
 
-/** The line part one's driver prints when STEP's one-approval check fails on a daemon from before
- * the change, as awaitQueued writes it: the failure the negative control bites on
- * (control_failure). */
+/** The line part one's driver prints when STEP's check that the news names the changed section
+ * fails, as the planted fault of the negative control makes it fail: the failure the control bites
+ * on (control_failure). */
 export const controlFailure = (step: string) =>
-  `FAIL ${step}: waited 2m0s for a task queued for the reviewer of AVQ1-1 behind its open turn; last seen: its claim holds no task`;
+  `FAIL ${step}: the reviewer of AVQ1-1's task names The approved design of AVQ1-1 changed., want the changed section "Design", not the unchanged "Summary", and versions 2 and 1: "The approved design of AVQ1-1 changed.\\nDispatch named no changed section or block of it."`;
 
 export const a4 = "a4-the-architect-tells-the-child-reviewer";
 export const off = "off-the-architect-tells-the-holders";

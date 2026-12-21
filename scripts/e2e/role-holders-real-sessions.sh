@@ -11,9 +11,11 @@
 # running and their shims dial the new daemon.
 #
 # What stands in: each pane's model endpoint (one HTTP stand-in per claim, which answers each turn
-# with one line of plain prose, and for one step a tool call or a refusal), Envoy's listener as a
-# pane sees it, GitHub's REST API, and in the fault modes a proxy between the daemon and Dispatch
-# that holds or refuses a role-holder PUT. The model endpoint has no part in registering, readying,
+# with one line of plain prose, and for one step a tool call or a refusal), the listener the
+# daemon's own notices go to, GitHub's REST API, and in the fault modes a proxy between the daemon
+# and Dispatch that holds or refuses a role-holder PUT. Each pane takes the tasks the daemon
+# publishes to its role as Envoy cards from this checkout's Envoy listener on a natsd of the run's
+# own, both of which the driver builds. The model endpoint has no part in registering, readying,
 # suspending, stopping or restarting a claim. The start of each seeded claim is held at the runtime
 # until the step that drives it opens it; the process that starts then is the real one.
 #

@@ -4,7 +4,9 @@
 # real nats-server, with the current roles.
 # Real `omp --mode rpc` panes run under it — the real `legion worker-shim`, this
 # checkout's `legion`, and this checkout's @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi
-# profile of the run's own — each answered by an HTTP model stand-in of the driver's own. The daemon
+# profile of the run's own, each taking the tasks the daemon publishes to its role as Envoy cards
+# from this checkout's Envoy listener on a natsd of the run's own — each answered by an HTTP model
+# stand-in of the driver's own. The daemon
 # launches seven roles of one tree (its root architect and planner, a child's architect, and the
 # implementer, tester, reviewer and merger of four more children) and the project's controller
 # (`controller: daemon`). The daemon then boots again under `controller: operator`, and the
@@ -45,10 +47,12 @@
 # script builds into a directory of its own, started with JetStream on a port of
 # the run's own and stopped on any exit. ROLE_PROMPT_RULE_EVIDENCE_DIR (default a fresh directory
 # under TMPDIR, or /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's
-# log, the daemon's own and the driver's output; the run's work directory, the driver binary among
-# it, is under TMPDIR too, since a pod's own disk is small and its TMPDIR names the issue's volume.
-# The driver builds `legion` and packs the two plugins from this checkout itself, so it needs bun
-# and the repository's node_modules. It needs no kube context, no Claude Code, no tmux and no model
+# log, the daemon's own, the Envoy listener's and natsd's, and the driver's output; the run's work
+# directory, the driver binary among it, is under TMPDIR too, since a pod's own disk is small and
+# its TMPDIR names the issue's volume. The driver builds `legion`, the Envoy listener and natsd, and
+# packs the two plugins from this checkout itself (LEGION_E2E_REPO_ROOT, which this script
+# exports), so it needs bun and the repository's node_modules. It needs no kube context, no Claude
+# Code, no tmux and no model
 # route — the panes are child process groups of the driver, each answered by its stand-in, and the
 # operator's controller runs at a pseudo-terminal the driver opens (/dev/ptmx) — so it runs in a
 # Legion pod, on a devbox and on a GitHub-hosted runner (.github/workflows/e2e.yaml).
@@ -69,6 +73,7 @@ if [ ! -x "$LEGION_OMP_PATH" ]; then
   echo "FAIL setup: LEGION_OMP_PATH ($LEGION_OMP_PATH) is not an executable file" >&2
   exit 1
 fi
+export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 live_daemon_proof 'role prompt rule' role-prompt-rule \

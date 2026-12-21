@@ -7,11 +7,12 @@
 # this script builds with `-tags e2e`) writes the settings file and loads it with the daemon's own
 # loader, builds and starts the real Dispatch server from this checkout's packages/envoy on a
 # database of its own, boots the whole daemon with dispatch_url at it over three issues of one
-# project, plays each role's pane over the daemon's worker stream and its routes, and reads with
-# the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts under bun) as a person of the
-# project. GitHub is a fake API the daemon reads on its own (internal/githubtest), and each wait is
-# internal/testwait's. Each check prints `== <name>`, what it observed and `ok <name>`; the first
-# that fails ends the run non-zero, naming it:
+# project, plays each role's pane over the daemon's worker stream and its routes (each task the
+# run's stand-in of Envoy's listener hands the pane's session taken with the card the pane writes
+# on that stream), and reads with the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts
+# under bun) as a person of the project. GitHub is a fake API the daemon reads on its own
+# (internal/githubtest), and each wait is internal/testwait's. Each check prints `== <name>`, what
+# it observed and `ok <name>`; the first that fails ends the run non-zero, naming it:
 #   - checker-defined: the settings load in the driver's process (config.Load of the file that
 #     defines `roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model},
 #     prober: {type: testing, prompt_file: prober.md}}`) answers RoleOf(checker) with the type
