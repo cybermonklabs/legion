@@ -15,8 +15,8 @@ import {
 } from "./attempt-record"
 import type { NativeRowSync } from "./claude-transcript"
 import {
+  type RecordTurnState,
   readUserTurnState,
-  type UserTurnState,
   userTurnState,
   userTurnStateFile,
 } from "./user-turn-state"
@@ -35,16 +35,15 @@ const cell = (
   more: Partial<Omit<Decision, "frame" | "pass">> = {},
 ): Decision => ({ canWithdraw: false, answerGivenUp: false, ...more, frame, pass })
 
-/** The cannot-tell answer for `cause`, with the reply it gets. */
+/** The cannot-tell answer for `cause`. */
 const untold = (
   cause: CannotTellCause,
   more: Partial<Omit<Decision, "frame" | "pass">> = {},
-): Decision =>
-  cell("cannot-tell", "cannot-tell", { cannotTell: cause, reply: "cannot-tell", ...more })
+): Decision => cell("cannot-tell", "cannot-tell", { cannotTell: cause, ...more })
 
-/** The answer of a cause whose frame waits for a pass that posts the unknown-write reply. */
+/** The answer of a cause whose frame waits for a pass that posts the cannot-tell reply. */
 const waits = (cause: CannotTellCause): Decision =>
-  cell("wait", "cannot-tell", { cannotTell: cause, reply: "unknown-write" })
+  cell("wait", "cannot-tell", { cannotTell: cause })
 
 const input = (
   record: AttemptRecord | undefined,
@@ -85,6 +84,11 @@ const CELLS: readonly (readonly [string, DecideInput, Decision])[] = [
   [
     "a restored row by identity while the restore's transcript read is pending",
     input({ state: "row-by-identity", row: ROW, named: "attempt" }, { live: READ_PENDING }),
+    cell("wait", "nothing"),
+  ],
+  [
+    "a restored Send handed over while the restore's transcript read is pending",
+    input({ state: "handed" }, { live: READ_PENDING }),
     cell("wait", "nothing"),
   ],
   [
@@ -219,7 +223,7 @@ const CELLS: readonly (readonly [string, DecideInput, Decision])[] = [
   [
     "a give-up whose reply is owed",
     input({ state: "given-up", posted: false, drop: "hook" }),
-    cell("refuse", "give-up-reply"),
+    cell("refuse", "give-up-reply", { drop: "hook" }),
   ],
   [
     "a give-up whose reply posted",
@@ -276,6 +280,51 @@ const CELLS: readonly (readonly [string, DecideInput, Decision])[] = [
     input({ state: "row-by-identity", row: ROW, named: "attempt" }, { command: QUEUED }),
     cell("command", "nothing"),
   ],
+  [
+    "an attempt with no record",
+    input(undefined),
+    cell("hand-over", "nothing", { canWithdraw: true }),
+  ],
+  [
+    "a reservation whose Send this process holds",
+    input({ state: "reserved" }, { live: HOLDS }),
+    cell("taken", "nothing"),
+  ],
+  [
+    "a row of the Send's words this process holds",
+    input({ state: "row-by-words", row: ROW, named: "words" }, { live: HOLDS }),
+    cell("take", "take"),
+  ],
+  [
+    "a kept card while the restore's transcript read is pending",
+    input(undefined, { card: "kept", live: READ_PENDING }),
+    cell("card", "nothing", { answerGivenUp: true }),
+  ],
+  [
+    "an owed give-up while the restore's transcript read is pending",
+    input({ state: "given-up", posted: false, drop: "hook" }, { live: READ_PENDING }),
+    cell("wait", "nothing"),
+  ],
+  [
+    "a Stop's owed unknown mark while the restore's transcript read is pending",
+    input(stopUnknown, { live: READ_PENDING }),
+    cell("wait", "nothing"),
+  ],
+  [
+    "a file's reservation owed the cannot-tell reply on no row while the restore's transcript read is pending",
+    input({ state: "cannot-tell", posted: false, cause: "missing" }, { live: READ_PENDING }),
+    cell("wait", "nothing"),
+  ],
+  [
+    "an owed refusal while the restore's transcript read is pending: no row can change it",
+    input({ state: "refused", posted: false }, { live: READ_PENDING }),
+    cell("refuse", "refusal-reply"),
+  ],
+  [
+    "a cannot-tell reply owed for a held row's link while the restore's transcript read is pending: no row can change it",
+    input({ state: "cannot-tell", posted: false, cause: "link" }, { live: READ_PENDING }),
+    untold("link"),
+  ],
 ]
 
 test.each(CELLS)("decide: %s", (_name, given, expected) => {
@@ -314,6 +363,37 @@ const ORDER: readonly (readonly [string, DecideInput, Decision])[] = [
     input({ state: "given-up", posted: false, drop: "hook" }, { ownRowRead: true }),
     cell("take", "take"),
   ],
+  [
+    "a Stop's withdrawal beside the attempt's own row: the withdrawal stands",
+    input(
+      { state: "row-by-identity", row: ROW, named: "attempt" },
+      { withdrawal: { posted: false } },
+    ),
+    cell("refuse", "nothing", { canWithdraw: true }),
+  ],
+  [
+    "a Stop's withdrawal beside a guarded bridge's hold: the withdrawal stands",
+    input({ state: "reserved" }, { conflict: true, withdrawal: { posted: false } }),
+    cell("refuse", "nothing", { canWithdraw: true }),
+  ],
+  [
+    "a Stop's withdrawal beside a Stop's unknown mark: the withdrawal stands",
+    input(stopUnknown, { withdrawal: { posted: false } }),
+    cell("refuse", "nothing", { canWithdraw: true }),
+  ],
+  [
+    "a Stop's withdrawal beside a failed fsync's mark: the withdrawal stands",
+    input(
+      { state: "cannot-tell", row: ROW, named: "attempt", posted: false, cause: "unsynced" },
+      { withdrawal: { posted: false } },
+    ),
+    cell("refuse", "nothing", { canWithdraw: true }),
+  ],
+  [
+    "a Stop's withdrawal beside the restore's pending read: the withdrawal stands, and no Stop withdraws it again meanwhile",
+    input({ state: "reserved" }, { withdrawal: { posted: false }, live: READ_PENDING }),
+    cell("refuse", "nothing"),
+  ],
 ]
 
 test.each(ORDER)("decide, in order: %s", (_name, given, expected) => {
@@ -325,7 +405,7 @@ const turns = temporaryDirectories("claude-envoy-attempt-record")
 
 /** A turn state on a file of its own, with the attempt KEY reserved and `setup` run on it. */
 async function reservedState(
-  setup: (state: UserTurnState) => Promise<void>,
+  setup: (state: RecordTurnState) => Promise<void>,
   syncRow?: NativeRowSync,
 ) {
   const file = userTurnStateFile(turns(), "session")
@@ -352,60 +432,69 @@ async function whileUnwritable(file: string, act: () => Promise<unknown>): Promi
 }
 
 // Each state is saved before the act it permits, so where its save fails the act does not run, and
-// the record is what a later frame or pass reads.
+// the record is what a later frame or pass reads, which each row's last column gives.
 const SAVES: readonly (readonly [
   string,
-  (state: UserTurnState) => Promise<void>,
-  (state: UserTurnState) => Promise<unknown>,
-  (state: UserTurnState) => void,
+  (state: RecordTurnState) => Promise<void>,
+  (state: RecordTurnState) => Promise<unknown>,
+  (state: RecordTurnState) => void,
+  { readonly key?: string; readonly frame: Decision["frame"]; readonly pass: Decision["pass"] },
 ])[] = [
   [
     "a reservation, before its accept goes on: the accept rejects",
     async () => undefined,
     (state) => state.handle("message#2"),
     (state) => expect(state.record("message#2")?.state).toBe("reserved"),
+    { key: "message#2", frame: "hand-over", pass: "nothing" },
   ],
   [
     "handed, before the hand-over: the record stays reserved, so the redelivered frame hands it over",
     async () => undefined,
     (state) => state.handOver(KEY),
     (state) => expect(state.record(KEY)?.state).toBe("reserved"),
+    { frame: "hand-over", pass: "nothing" },
   ],
   [
     "a held row's link: the link stays in memory for the next save",
     (state) => state.handOver(KEY),
     (state) => state.linkRow("row-held", KEY),
     (state) => expect(state.record(KEY)).toMatchObject({ state: "handed", links: ["row-held"] }),
+    { frame: "cannot-tell", pass: "cannot-tell" },
   ],
   [
     "prompt-taken, before the frame's acknowledgement: the mark stays in memory for the redelivered frame to save",
     (state) => state.handOver(KEY),
     (state) => state.promptTaken(KEY),
     (state) => expect(state.record(KEY)?.state).toBe("prompt-taken"),
+    { frame: "cannot-tell", pass: "cannot-tell" },
   ],
   [
     "a row by identity: the record rests on it in memory for the next save",
     async () => undefined,
     (state) => state.delivered(ROW, "message", "identity", KEY),
     (state) => expect(state.record(KEY)).toMatchObject({ state: "row-by-identity", row: ROW }),
+    { frame: "take", pass: "take" },
   ],
   [
     "refused owed, before its reply: the record goes back to handed",
     (state) => state.handOver(KEY),
     (state) => state.oweRefusal(KEY),
     (state) => expect(state.record(KEY)?.state).toBe("handed"),
+    { frame: "hand-over", pass: "nothing" },
   ],
   [
     "reserved again, after a write rejected with no reply: the record stays handed",
     (state) => state.handOver(KEY),
     (state) => state.unhand(KEY),
     (state) => expect(state.record(KEY)?.state).toBe("handed"),
+    { frame: "hand-over", pass: "nothing" },
   ],
   [
     "a cannot-tell reply posted: the answer stays owed, so the next pass posts it again",
     (state) => state.oweCannotTell(KEY, "link"),
-    (state) => state.replyPosted(KEY),
+    (state) => state.confirmReceipt(KEY),
     (state) => expect(state.record(KEY)).toMatchObject({ state: "cannot-tell", posted: false }),
+    { frame: "cannot-tell", pass: "cannot-tell" },
   ],
   [
     "a Stop's withdrawal of a reserved attempt: the record is reserved again, so its frame hands it over",
@@ -415,22 +504,33 @@ const SAVES: readonly (readonly [
       expect(state.record(KEY)?.state).toBe("reserved")
       expect(state.withdrawal(KEY)).toBeUndefined()
     },
+    { frame: "hand-over", pass: "nothing" },
   ],
   [
-    "given-up, before its reply: the owed reply stays in memory for the next pass to post",
+    "given-up, before its reply: the record goes back as it was, so no pass posts a reply the file does not hold",
     async () => undefined,
     (state) => state.oweGivenUpReply(KEY, "hook"),
     (state) => {
-      expect(state.record(KEY)).toMatchObject({ state: "given-up", posted: false })
-      expect(state.givenUpReply(KEY)).toBe("hook")
+      expect(state.record(KEY)?.state).toBe("reserved")
+      expect(state.givenUpReply(KEY)).toBeUndefined()
     },
+    { frame: "hand-over", pass: "nothing" },
   ],
 ]
 
-test.each(SAVES)("a failed save of %s", async (_name, setup, act, after) => {
+test.each(SAVES)("a failed save of %s", async (_name, setup, act, after, next) => {
   const { file, state } = await reservedState(setup)
   expect(await whileUnwritable(file, () => act(state))).toBeInstanceOf(Error)
   after(state)
+  // What the next frame and pass of the attempt do: they read the record as the failed save left
+  // it.
+  const decision = decide({
+    ...state.attemptFacts(next.key ?? KEY),
+    live: NOT_LIVE,
+    command: NO_COMMAND,
+    card: "none",
+  })
+  expect([decision.frame, decision.pass]).toEqual([next.frame, next.pass])
 })
 
 test("a failed save of cannot-tell owed, before its reply: no reply posts, and the record goes back to its link", async () => {

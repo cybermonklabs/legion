@@ -22,6 +22,8 @@ import {
   HANDLED_ATTEMPTS_MAX,
   NativeRowUnsyncedError,
   pruneStaleSessionTurns,
+  type ReceiptTurnState,
+  type RecordTurnState,
   readUserTurnState,
   restoredNativeCandidates,
   type UserTurnState,
@@ -37,7 +39,8 @@ const commandState = temporaryDirectories("claude-envoy-command-state")
  *  read (tag rows, a bridge's answers under a message's tag, Stop marks on receipt states). */
 const receiptState = (
   ...[file, restored, now, nativeRows, syncRow]: Parameters<typeof userTurnState>
-): UserTurnState => userTurnState(file, restored, now, nativeRows, syncRow, { receiptBridge: true })
+): ReceiptTurnState =>
+  userTurnState(file, restored, now, nativeRows, syncRow, { receiptBridge: true })
 
 /** The row id a guarded Legion bridge writes the Send of attempt 1 of each message these tests
  *  name under, and a card of that attempt (`inboxAttemptUUID`): the message's tag
@@ -463,39 +466,6 @@ for (const ended of ["confirmed", "retired"] as const) {
   })
 }
 
-// A reservation's wait for the Legion bridge's take is its own too. A process beside no bridge that
-// takes receipts, as a session resumed outside its pane, restores a reservation a pane's process
-// saved awaiting that take. Once the bounded history has forgotten the key after that reservation
-// was confirmed or retired, a reservation of the key made again there, which a plain `handle`
-// makes (`../src/user-turn-router`), waits for no take: no bridge's take of it can come, and its
-// native write posts its receipt.
-for (const ended of ["confirmed", "retired"] as const) {
-  test(`a key reserved again beside no receipt bridge after the bounded history forgot its ${ended} reservation, restored awaiting the bridge's take, waits for no take, and its native write posts its receipt`, async () => {
-    const file = userTurnStateFile(commandState(), `reserved-again-take-${ended}`)
-    const key = "again#1"
-    await userTurnState(file, await readUserTurnState(file)).handleAwaitingTake(key)
-    const state = userTurnState(file, await readUserTurnState(file))
-    expect(state.takePending(key)).toBe(true)
-    await (ended === "confirmed" ? state.confirmReceipt(key) : state.retireReservation(key))
-    for (let index = 0; index < HANDLED_ATTEMPTS_MAX; index++) {
-      await state.handle(`later-${index}#1`)
-      await state.confirmReceipt(`later-${index}#1`)
-    }
-    expect(state.handled(key)).toBe(false)
-    expect(state.receiptConfirmed(key)).toBe(false)
-    await state.handle(key)
-    let receipts = 0
-    await state.settleNativeWrite(key, async () => {
-      receipts += 1
-    })
-    expect([state.takePending(key), receipts, state.receiptConfirmed(key)]).toEqual([
-      false,
-      1,
-      true,
-    ])
-  })
-}
-
 /** A row sync whose fsync fails, so the row it covers may have been dropped. */
 const failedSync: NativeRowSync = {
   sync: async () => "failed",
@@ -539,7 +509,7 @@ const ATTEMPT_FACTS: readonly (readonly [
     "whose take the bridge reported before any sync covered its row",
     "unknown",
     async (file, key) => {
-      const state = userTurnState(file, await readUserTurnState(file))
+      const state = receiptState(file, await readUserTurnState(file))
       await state.handle(key)
       await state.rowUnsyncedAtBridge(key)
       return state
@@ -731,7 +701,7 @@ test("a native observer records evidence before its owned receipt without confir
 // written reservation's receipt at once.
 test("a native write handled awaiting the bridge's take is recorded and posts its receipt only once the take is, across a restart too", async () => {
   const file = userTurnStateFile(commandState(), "native-take")
-  const state = userTurnState(file, await readUserTurnState(file))
+  const state = receiptState(file, await readUserTurnState(file))
   const posted: string[] = []
   const receipt = (key: string) => async () => {
     posted.push(key)
@@ -749,7 +719,7 @@ test("a native write handled awaiting the bridge's take is recorded and posts it
     ["taken#1", "written"],
   ])
 
-  const restarted = userTurnState(file, await readUserTurnState(file))
+  const restarted = receiptState(file, await readUserTurnState(file))
   restarted.leaveRowSyncToBridge()
   expect(restarted.takePending("pending#1")).toBe(true)
   expect(restarted.takePending("taken#1")).toBe(false)
@@ -761,7 +731,7 @@ test("a native write handled awaiting the bridge's take is recorded and posts it
   expect(posted).toEqual(["taken#1", "pending#1"])
   expect(restarted.receiptAttempts()).toEqual([])
 
-  const earlier = userTurnState(userTurnStateFile(commandState(), "native-take-earlier"), {
+  const earlier = receiptState(userTurnStateFile(commandState(), "native-take-earlier"), {
     handled: ["earlier#1"],
     commands: [],
     rows: [],
@@ -1295,7 +1265,7 @@ test("a retirement whose save fails keeps its reservation's late-accept reason a
 test("a retirement whose save fails keeps its reservation's wait for the bridge's take, so its native write posts no receipt before the take", async () => {
   const file = userTurnStateFile(commandState(), "failed-retirement-take-pending")
   const key = "message#1"
-  const state = userTurnState(file, await readUserTurnState(file))
+  const state = receiptState(file, await readUserTurnState(file))
   await state.handleAwaitingTake(key)
   await withBlockedStateFile(file, async () => {
     await expect(actOnAttempt(key, () => state.retireReservation(key))).rejects.toThrow()
@@ -1985,7 +1955,7 @@ test("a turn file written beside a bridge that takes no receipts and restored be
   const receipt = (key: string) => async () => {
     receipts.push(key)
   }
-  const decided = (state: UserTurnState, key: string) =>
+  const decided = (state: RecordTurnState, key: string) =>
     decide({ ...state.attemptFacts(key), live: NOT_LIVE, command: NO_COMMAND, card: "none" })
   const terminal = userTurnState(file, await readUserTurnState(file))
   for (const key of [written, reserved, handed, withdrawn]) await terminal.handle(key)
@@ -2036,6 +2006,147 @@ test("a turn file written beside a bridge that takes no receipts and restored be
   expect(receipts).toEqual([written])
 })
 
+/** What a session whose Legion bridge takes receipts does with the attempt `key` of a turn file
+ *  it restored, read from the state's own answers as its router reads them: a withdrawal refuses
+ *  the frame, a confirmed receipt answers it, a write counted takes it, an unknown write is
+ *  answered cannot-tell by a pass with nothing handed over, an owed give-up posts its reply with
+ *  nothing handed over, and any other reservation is handed over. */
+const receiptAnswer = (state: UserTurnState, key: string): string => {
+  if (state.withdrawal(key) !== undefined) return "withdrawn"
+  if (state.receiptConfirmed(key)) return "answered"
+  if (state.nativeWritten(key)) return "take"
+  if (state.nativeUnknown(key)) return "cannot-tell"
+  if (state.givenUpReply(key) !== undefined) return "not-run-reply"
+  return state.receiptAttempts().includes(key) ? "hand-over" : "nothing"
+}
+
+/** The same words for what a record session's restore of that file does with `key`, in a pane
+ *  whose released bridge names lines by their message, the upgrade path (`decide`). Its refusal
+ *  and its give-up each post a reply that the Send did not run. */
+const recordAnswer = (state: RecordTurnState, key: string): string => {
+  const decision = decide({
+    ...state.attemptFacts(key),
+    live: NOT_LIVE,
+    command: NO_COMMAND,
+    card: "none",
+    unguardedPane: true,
+  })
+  if (decision.frame === "wait") return decision.pass
+  if (decision.frame !== "refuse") return decision.frame === "taken" ? "answered" : decision.frame
+  if (decision.pass === "refusal-reply" || decision.pass === "give-up-reply") {
+    return "not-run-reply"
+  }
+  return state.record(key)?.state === "withdrawn" ? "withdrawn" : "answered"
+}
+
+const PROJECTED = "55555555-5555-4555-8555-555555555555#1"
+const PROJECTED_OWN_ROW = inboxAttemptUUID({
+  messageId: "55555555-5555-4555-8555-555555555555",
+  attempt: 1,
+})
+
+// A record session saves, beside its records, what a session whose bridge takes receipts reads of
+// them, so a pane that restarts beside such a bridge, the upgrade, answers each Send as its record
+// does. Each record below goes through the record session's own save and the receipt session's
+// own restore, and the restore must do what the record would: hand over only what the record hands
+// over, take only what it takes, answer cannot-tell what it cannot tell, and post a reply that the
+// Send did not run where the record owes a refusal or a give-up. A record before its answer is also
+// saved while a sync of its write still reads for the row, which the save writes as the record was
+// before the write. The record answers as in a pane on a released bridge, where a Send handed over
+// before the restart cannot be told (361); a pane on a bridge that writes under the attempt's own
+// id saves the same (decision B). Control: the save of this release before the projection read
+// each record's saved receipt (`projection-by-lifecycle`).
+/** A saved record of the attempt `PROJECTED`, as `attempts` holds it. */
+type SavedAttempt = Readonly<Record<string, unknown>> & { readonly row?: string }
+const PROJECTIONS: readonly (readonly [string, SavedAttempt, "syncing"?])[] = [
+  ["reserved", { state: "reserved" }],
+  ["handed", { state: "handed" }],
+  ["handed with a held row's link", { state: "handed", links: ["held-row"] }],
+  ["prompt-taken", { state: "prompt-taken" }],
+  ["row-by-words", { state: "row-by-words", row: "words-row", named: "words" }],
+  ["row-by-identity", { state: "row-by-identity", row: PROJECTED_OWN_ROW, named: "attempt" }],
+  ["handed, its write's sync reading", { state: "handed" }, "syncing"],
+  [
+    "row-by-words, its write's sync reading",
+    { state: "row-by-words", row: "words-row", named: "words" },
+    "syncing",
+  ],
+  [
+    "row-by-identity, its write's sync reading",
+    { state: "row-by-identity", row: PROJECTED_OWN_ROW, named: "attempt" },
+    "syncing",
+  ],
+  ["written", { state: "written", row: PROJECTED_OWN_ROW, named: "attempt" }],
+  ["confirmed", { state: "confirmed" }],
+  ...(
+    [
+      "link",
+      "prompt",
+      "words",
+      "missing",
+      "unguarded",
+      "unsynced",
+      "conflict",
+      "unknown",
+      "same-words",
+    ] as const
+  ).map((cause): readonly [string, SavedAttempt] => [
+    `cannot-tell owed, cause ${cause}`,
+    { state: "cannot-tell", posted: false, cause },
+  ]),
+  ["cannot-tell posted", { state: "cannot-tell", posted: true, cause: "missing" }],
+  ["refused owed", { state: "refused", posted: false }],
+  ["refused posted", { state: "refused", posted: true }],
+  ["withdrawn, its reply owed", { state: "withdrawn", withdrawal: { reason: "", recorded_at: 1 } }],
+  [
+    "withdrawn, its reply posted",
+    { state: "withdrawn", withdrawal: { reason: "" }, receipt: "confirmed", posted: true },
+  ],
+  ["given-up owed", { state: "given-up", posted: false, drop: "hook" }],
+  ["given-up posted", { state: "given-up", posted: true, drop: "hook" }],
+]
+// Each case has three members, so bun hands the test no `done` callback in place of a third.
+test.each(
+  PROJECTIONS.map(([name, record, during]) => [name, record, during ?? "at rest"] as const),
+)(
+  "a record saved %s is restored beside a bridge that takes receipts to the answer the record gives",
+  async (_name, record, during) => {
+    const file = userTurnStateFile(commandState(), "projection")
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(
+      file,
+      JSON.stringify({
+        handled: [PROJECTED],
+        commands: [],
+        rows: [],
+        attempts: [{ key: PROJECTED, ...record }],
+      }),
+    )
+    // The transcript holds the attempt's own row where the record rests on it, and no row else.
+    const transcript = new Set<string>(
+      "row" in record && record.row === PROJECTED_OWN_ROW ? [PROJECTED_OWN_ROW] : [],
+    )
+    const reading: NativeRowSync = {
+      sync: () => new Promise(() => undefined),
+      held: async () => false,
+      close: async () => undefined,
+    }
+    const saving = userTurnState(
+      file,
+      await readUserTurnState(file),
+      undefined,
+      transcript,
+      during === "syncing" ? reading : undefined,
+    )
+    if (during === "syncing") void saving.recordNativeWrite(PROJECTED).catch(() => undefined)
+    await saving.handleWithoutReservation("other#1")
+    const saved = await readUserTurnState(file)
+    const records = userTurnState(file, saved, undefined, transcript)
+    const receipts = receiptState(file, saved, undefined, transcript)
+    expect(receiptAnswer(receipts, PROJECTED)).toBe(recordAnswer(records, PROJECTED))
+  },
+)
+
 /** Main's schema of the turn file, copied from 8e79a101's src/user-turn-state.ts:59-71: what a
  *  downgrade to main reads of this release's file. */
 const MainDeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
@@ -2056,7 +2167,7 @@ const MainUserTurnStateSchema = z.object({
 // with a record (`recorded-not-handled`).
 const DOWNGRADE_SAVES: readonly (readonly [
   AttemptState,
-  (state: UserTurnState, key: string) => Promise<unknown>,
+  (state: RecordTurnState, key: string) => Promise<unknown>,
   string | undefined,
 ])[] = [
   ["handed", async () => undefined, undefined],

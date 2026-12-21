@@ -2202,8 +2202,11 @@ function unreadTranscript(rows: readonly string[]): UnreadNativeRows {
 // waited there, and a message's id cannot tell which. So the Stop withdraws and names Z/8, whose
 // line this process handed over, and neither withdraws nor names Z/7, which stays unknown: a later
 // read of the transcript that finds no row of Z/7 does not make it known, no frame hands it over
-// again, and recovery answers it with the error a later real reply replaces. A later read that
-// finds Z/7's own row counts it written, and nothing writes it again.
+// again, and recovery answers it with the cannot-tell reply, which names the unread transcript as
+// every cannot-tell reply does (decision 376), so the attempt stays open and a later real reply
+// replaces it. A later read that finds Z/7's own row counts it written, and nothing writes it
+// again. Control: the reply's reason read from what this process held in memory, none for a
+// Stop's mark (`unknown-reply-by-memory`).
 for (const found of [false, true] as const) {
   test(`a Stop the bridge answers for a message whose restored attempt's transcript read failed, beside a newer attempt the bridge queued, withdraws and names the newer alone, and a later read that finds ${found ? "the restored attempt's row counts it written" : "no row of the restored attempt leaves it unknown, answered with an error"}, with no second write`, async () => {
     const sequence = found ? 331 : 330
@@ -2240,7 +2243,11 @@ for (const found of [false, true] as const) {
       } else {
         expect(rig.written).toEqual([])
         expect(rig.replies).toEqual([
-          expect.objectContaining({ id, error: NATIVE_WRITE_UNKNOWN_REPLY }),
+          expect.objectContaining({
+            id,
+            error: NATIVE_WRITE_UNKNOWN_REPLY,
+            reason: "transcript_unread",
+          }),
         ])
       }
       // A frame of Z/7 that comes back hands the bridge nothing.
@@ -2255,7 +2262,9 @@ for (const found of [false, true] as const) {
 }
 
 // The process stops after the Stop, before recovery. Only Z/8 is withdrawn, and Z/7's saved unknown
-// mark prevents another handoff after a restart, even when a transcript read then finds no row.
+// mark prevents another handoff after a restart, even when a transcript read then finds no row. Its
+// cannot-tell reply names the unread transcript. Control: as the row above's
+// (`unknown-reply-by-memory`).
 for (const restart of ["finds no row of it", "fails"] as const) {
   test(`a Stop saves its unknown mark across a restart whose read ${restart}`, async () => {
     const sequence = restart === "fails" ? 334 : 333
@@ -2302,7 +2311,11 @@ for (const restart of ["finds no row of it", "fails"] as const) {
       await restarted.router.recover()
       expect(restarted.state.receiptConfirmed(restoredKey)).toBe(true)
       expect(restarted.replies).toEqual([
-        expect.objectContaining({ id, error: NATIVE_WRITE_UNKNOWN_REPLY }),
+        expect.objectContaining({
+          id,
+          error: NATIVE_WRITE_UNKNOWN_REPLY,
+          reason: "transcript_unread",
+        }),
       ])
       expect(restarted.written).toEqual([])
       // A frame of Z/7 that comes back hands the bridge nothing.

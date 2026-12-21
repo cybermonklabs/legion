@@ -43,6 +43,8 @@ import {
 } from "../src/user-turn-router"
 import {
   type LateWrite,
+  type ReceiptTurnState,
+  type RecordTurnState,
   readUserTurnState,
   type UserTurnState,
   userTurnState,
@@ -574,6 +576,7 @@ async function pane(
       ...(stops ? { claudeStop: { inboxSocket: path, stopSocket: path } } : {}),
       ...(rowSync === undefined ? {} : { nativeRowSync: rowSync }),
       router: (state, channelReply, taken, stopsSettled) => {
+        if (state.kind !== "receipt") throw new Error("this pane's bridge takes receipts")
         turnState = state
         router = createUserTurnRouter({
           state:
@@ -582,14 +585,14 @@ async function pane(
             writeSaves === undefined &&
             clock === undefined
               ? state
-              : Object.assign(Object.create(state) as UserTurnState, {
+              : Object.assign(Object.create(state) as ReceiptTurnState, {
                   saveLateWrites: (watches: readonly LateWrite[]) =>
                     (takeSaves ?? new SaveGate()).run(() => state.saveLateWrites(watches)),
                   confirmTake: (key: string) =>
                     (takeSaves ?? new SaveGate()).run(() => state.confirmTake(key)),
                   recordNativeWrite: (key: string) =>
                     (writeSaves ?? new SaveGate()).run(() => state.recordNativeWrite(key)),
-                  saveInboxHolds: (...args: Parameters<UserTurnState["saveInboxHolds"]>) =>
+                  saveInboxHolds: (...args: Parameters<ReceiptTurnState["saveInboxHolds"]>) =>
                     (holdSaves ?? new SaveGate()).run(() => state.saveInboxHolds(...args)),
                   ...(clock === undefined ? {} : { now: clock }),
                 }),
@@ -3490,11 +3493,14 @@ async function sendBehindSavedHold(delivered: number, heldFor: number | undefine
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
   const agentLine = ["evt-agent", "uuid-agent"] as const
-  await userTurnState(userTurnStateFile(directory, SESSION), {
-    handled: [],
-    commands: [],
-    rows: [],
-  }).saveInboxHolds(
+  await userTurnState(
+    userTurnStateFile(directory, SESSION),
+    { handled: [], commands: [], rows: [] },
+    undefined,
+    undefined,
+    undefined,
+    { receiptBridge: true },
+  ).saveInboxHolds(
     [agentLine],
     heldFor === undefined ? undefined : { since: Date.now() - heldFor, lines: [agentLine] },
   )
@@ -3641,7 +3647,8 @@ for (const resumedBridge of ["knows the mark", "predates the mark"] as const) {
 // identity, before J's write was recorded, and the person sent the message again: attempt 2, N.
 // J's row is no row of N, so it decides nothing for N after a restart: N's line goes to the bridge
 // with its words, not marked row_seen, and no write receipt of N posts before the bridge's take.
-// Control: a row that names any attempt of the message (`rowAttempt` in `../src/user-turn-state`).
+// Control: a row that names any attempt of the message (`identityRowOf` in
+// `../src/user-turn-state`).
 test("a retry whose earlier attempt's row the turn file holds by identity is handed to a receipt-capable bridge with its words, and that row decides nothing for it", async () => {
   const directory = scratch()
   const path = join(directory, "inbox.sock")
@@ -3701,17 +3708,66 @@ test("beside a bridge that takes receipts, a retry after a card whose row names 
 })
 
 /** Leaves over `directory` the turn file of a pane's process beside a bridge that takes no
- *  receipts, one record per attempt, with `setup` run on its state: what a pane upgraded to a
- *  bridge that takes receipts restores. */
+ *  receipts, one record per attempt, with `setup` run on its state and `syncRow`, where given, its
+ *  sync of a Send's row: what a pane upgraded to a bridge that takes receipts restores. */
 async function recordSessionFile(
   directory: string,
-  setup: (state: UserTurnState) => Promise<void>,
+  setup: (state: RecordTurnState) => Promise<void>,
+  syncRow?: NativeRowSync,
 ): Promise<void> {
   const file = userTurnStateFile(directory, SESSION)
   await mkdir(dirname(file), { recursive: true })
-  const state = userTurnState(file, { handled: [], commands: [], rows: [] })
+  const state = userTurnState(
+    file,
+    { handled: [], commands: [], rows: [] },
+    undefined,
+    undefined,
+    syncRow,
+  )
   await setup(state)
   await state.idle()
+}
+
+/** The error replies a session that keeps one record per attempt posts at one recovery pass over a
+ *  copy of the turn file `directory` holds, where Dispatch holds the Send accepted and unsettled:
+ *  what the earlier session would have posted had it lived. */
+async function recordPassReplies(directory: string): Promise<unknown[]> {
+  const file = userTurnStateFile(scratch(), SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, await readFile(userTurnStateFile(directory, SESSION), "utf8"))
+  const replies: unknown[] = []
+  const router = createUserTurnRouter({
+    state: userTurnState(file, await readUserTurnState(file)),
+    reply: async (_target, result) => {
+      replies.push(result)
+      return undefined
+    },
+    taken: async () => undefined,
+    sessionId: () => SESSION,
+    dispatch: async () =>
+      ({
+        recoverMessageDelivery: async (id: string) => ({
+          message_id: id,
+          body: "stored words",
+          delivery: "steer",
+          write_receipt: "required",
+        }),
+      }) as unknown as DispatchClient,
+    session: modSession({
+      link: {
+        connected: () => false,
+        request: async () => {
+          throw new Error("a pass hands nothing over")
+        },
+      },
+      warn: () => undefined,
+    }),
+    refreshSettings: () => undefined,
+    effortPicked: () => undefined,
+    warn: () => undefined,
+  })
+  await router.recover()
+  return replies
 }
 
 // A pane whose bridge takes no receipts had a person's Send handed over when its process ended,
@@ -3785,6 +3841,83 @@ test("after a pane's upgrade to a bridge that takes receipts, an owed cannot-tel
       ]),
     )
     expect(session.replies).toHaveLength(2)
+    expect(inbox.sends()).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// The same upgrade, where the earlier session saved its file while a sync of a Send's write still
+// read for the row: one save always lands in that window, as the record of the Send's words row
+// that started the sync. The file holds the Send's record as it was before the write, so the
+// restored session holds its write unknown, as the record would: it answers the Send cannot-tell
+// once and hands the bridge nothing. No control fails this row alone: the saved words row of the
+// Send answers it cannot-tell beside such a bridge whatever the projection holds
+// (`answerByRows`); the state's row "a record saved %s is restored beside a bridge that takes
+// receipts to the answer the record gives" holds the projection's choice
+// (`projection-by-lifecycle`).
+test("a Send whose write's sync was still reading when its pane's file was saved gets one cannot-tell reply after an upgrade to a bridge that takes receipts, and is not handed over again", async () => {
+  const directory = scratch()
+  const reading: NativeRowSync = {
+    sync: () => new Promise(() => undefined),
+    held: async () => false,
+    close: async () => undefined,
+  }
+  await recordSessionFile(
+    directory,
+    async (state) => {
+      await state.handle(KEY)
+      await state.handOver(KEY)
+      await state.delivered("words-row", MESSAGE, "words", KEY)
+      void state.recordNativeWrite(KEY).catch(() => undefined)
+      await state.handle(`${OTHER_MESSAGE}#1`)
+    },
+    reading,
+  )
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory, new Set(["words-row"]))
+  try {
+    await session.router().recover()
+    await session.deliver(1)
+    await session.router().recover()
+    expect(session.posts).toEqual([
+      ["reply", expect.objectContaining({ error: NATIVE_WRITE_UNKNOWN_REPLY })],
+    ])
+    expect(inbox.sends()).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// The same upgrade, where the earlier session owed a Send its refusal reply: the composer refused
+// the write, and the reply's post did not land before the process ended. The restored session
+// keeps no refusal reply of its own, so the Send comes back as an owed give-up, whose reply says
+// what the refusal's did, that the Send did not run and can be sent again, and is posted as the
+// refusal's would have been, an error reply with no reason, which Dispatch settles failed. Nothing
+// is handed over. Control: the save that saved an owed refusal as a plain reservation
+// (`projection-by-lifecycle`).
+test("a Send whose refusal reply was owed when its pane's process ended gets the reply that it did not run after an upgrade to a bridge that takes receipts, posted as the refusal's, and is not handed over", async () => {
+  const directory = scratch()
+  await recordSessionFile(directory, async (state) => {
+    await state.handle(KEY)
+    await state.handOver(KEY)
+    await state.oweRefusal(KEY)
+  })
+  const [refusal] = await recordPassReplies(directory)
+  expect(refusal).toEqual({ error: NATIVE_WRITE_REFUSED_REPLY, followUp: false })
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory, new Set<string>())
+  try {
+    await session.router().recover()
+    await session.deliver(1)
+    await session.router().recover()
+    expect(session.posts).toEqual([
+      ["reply", { error: GIVEN_UP_REPLIES.prompt_check, followUp: false }],
+    ])
+    for (const words of [NATIVE_WRITE_REFUSED_REPLY, GIVEN_UP_REPLIES.prompt_check]) {
+      expect(words).toMatch(/^Claude Code did not run this message: .* Send it again to run it\.$/)
+    }
+    expect((await session.attemptAtDispatch())?.state).toBe("failed")
     expect(inbox.sends()).toEqual([])
   } finally {
     await session.close()
@@ -4166,11 +4299,14 @@ test("a late first accept stating the bridge's hold that Dispatch fails uncommit
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok")
   const agentLine = ["evt-agent", "uuid-agent"] as const
-  await userTurnState(userTurnStateFile(directory, SESSION), {
-    handled: [],
-    commands: [],
-    rows: [],
-  }).saveInboxHolds([agentLine], { since: Date.now() - 120_000, lines: [agentLine] })
+  await userTurnState(
+    userTurnStateFile(directory, SESSION),
+    { handled: [], commands: [], rows: [] },
+    undefined,
+    undefined,
+    undefined,
+    { receiptBridge: true },
+  ).saveInboxHolds([agentLine], { since: Date.now() - 120_000, lines: [agentLine] })
   const storedAt = new Date(Date.now() - 90_000).toISOString()
   const first = await pane(directory, undefined, { unanswered: true })
   try {

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import { MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { readClaudeNativeUserRows } from "../src/claude-transcript"
 import {
@@ -19,6 +19,7 @@ import { SessionIdentity } from "../src/session-identity"
 import type { TakenMessage } from "../src/taken-messages"
 import {
   createUserTurnRouter,
+  NATIVE_WRITE_UNKNOWN_REPLY,
   STOP_WITHDREW_SEND,
   type UserTurnRouter,
 } from "../src/user-turn-router"
@@ -347,56 +348,58 @@ async function restartedPane(input: {
 }
 
 // A process held Send A of attempt 7 reserved and handed it to the Legion bridge, then died
-// before the bridge answered; the bridge keeps the line. The restarted process reads the
-// transcript before the bridge writes A, so the read finds no row of it. The bridge then writes
-// A, and Claude Code's live append of that row carries the bridge's id of that attempt
-// (`inboxAttemptUUID`) and no Dispatch message id. That row counts A written at once, before any
-// wait, and records A's take once under the session that restored it: a Stop that follows neither
-// withdraws nor names A, a frame of attempt 7 that comes back hands the bridge nothing, and
-// recovery confirms A's write once Dispatch authorizes attempt 7.
-test("a restored Send whose tagged row the bridge writes after the restore's transcript read counts written at once, so a Stop leaves it and its frame hands nothing over again", async () => {
+// before the bridge answered; the bridge keeps the line. The turn file holds receipt states and
+// no records, and the restarted process reads the transcript before the bridge writes A, so the
+// read finds no row of it: A may have been handed over, so the restore's pass answers it
+// cannot-tell once and hands nothing over, a Stop leaves it, and its frame hands nothing over
+// again. The bridge then writes A, and Claude Code's live append of that row carries the bridge's
+// id of that attempt (`inboxAttemptUUID`): A's own row, which A's record then rests on, so a sync
+// that finds it durable supersedes the cannot-tell answer, which records A's take once, as the
+// live path records it, and the next pass posts A's write receipt once. A row of another id that
+// says the same, or an assistant row, is no row of A. Controls: the answered record not resting
+// on its own row (`restored-answer-unrested`); a supersession that records no take
+// (`superseded-take-unrecorded`).
+test("a restored Send of a file with no records whose own row the bridge writes after the restore's cannot-tell reply gets one written receipt and one take, and nothing is handed over again", async () => {
   const pane = await restartedPane({
     restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
     rows: [inboxAttemptUUID({ messageId: FRESH, attempt: 1 })],
   })
-  const release = Promise.withResolvers<void>()
-  let holding: Promise<unknown> | undefined
   try {
     const routing = pane.routing()
     if (routing === undefined) throw new Error("the restored router is absent")
     await routing.router.recover()
     expect(pane.reads).toEqual(["read"])
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
     expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
-    expect(pane.takes).toEqual([])
-    holding = actOnAttempt(SEND_KEY, () => release.promise)
-    await appendFile(pane.transcript, sendRow(SEND, 7))
+    expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
+    expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
+    expect(await pane.channel.enqueue(personSend(SEND, 7), openDelivery)).toBe(true)
+    expect(pane.lines).toEqual([])
+    expect(pane.cards).toEqual([])
 
+    await appendFile(pane.transcript, sendRow(SEND, 7))
     const row = liveRow(inboxAttemptUUID({ messageId: SEND, attempt: 7 }))
     routing.router.observe({ ...row, uuid: "unrelated-row-with-equal-text" })
-    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
     routing.router.observe({ ...row, message: { ...row.message, type: "assistant" } })
+    await routing.router.idle()
     expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
     expect(pane.takes).toEqual([])
     routing.router.observe(row)
+    await routing.router.idle()
     expect(routing.state.nativeWritten(SEND_KEY)).toBe(true)
     expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: SEND }])
 
-    expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
-    expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
-    release.resolve()
-    await holding
-    expect(await pane.channel.enqueue(personSend(SEND, 7), openDelivery)).toBe(true)
+    await routing.router.recover()
     await routing.router.recover()
     expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
-    expect(pane.requests).toContain(`written ${SEND}`)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
     expect(pane.requests.filter((request) => request.startsWith("accept"))).toEqual([])
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
     expect(pane.lines).toEqual([])
     expect(pane.cards).toEqual([])
     expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
     expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: SEND }])
   } finally {
-    release.resolve()
-    await holding
     await settled()
     await pane.session.shutdown()
   }

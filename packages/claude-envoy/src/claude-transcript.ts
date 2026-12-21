@@ -1745,9 +1745,10 @@ const NODE_ROW_SYNC_FILES: RowSyncFiles = { open: (path) => open(path, "r"), sta
 /** How long a row sync reads on for a Send's row that has not reached the transcript yet, and how
  *  long it waits between reads. Claude Code writes the row about when it reports it, and the
  *  receipt waits for the sync, so the wait is short; a row that never comes leaves the receipt to
- *  a later recovery pass. A group of Sends of the same words waits as long for its rows, and its
- *  cannot-tell comes up to one heartbeat (`SESSION_HEARTBEAT_MS`, 90 s by default) after the
- *  bound, which `ENVOY_HEARTBEAT_MS` changes (`./user-turn-router`, `sameWordsDeadline`). */
+ *  a later recovery pass. A Send that waits for a row of its words alone, lone or in a group of
+ *  Sends of the same words, waits as long, and its cannot-tell comes up to one heartbeat
+ *  (`SESSION_HEARTBEAT_MS`, 90 s by default) after the bound, which `ENVOY_HEARTBEAT_MS` changes
+ *  (`./user-turn-router`, `waitEnds`). */
 export const ROW_SYNC_WAIT_MS = 10_000
 const ROW_SYNC_POLL_MS = 20
 const ROW_SYNC_CHUNK_BYTES = 256 * 1024
@@ -1808,7 +1809,7 @@ export type SyncedRows = ReadonlySet<string> | (() => ReadonlySet<string>)
 /** Makes Claude Code's transcript row of a Send durable before the turn state saves its write and
  *  posts its receipt (`claudeTranscriptRowSync`). A host with no such transcript, Codex's, has
  *  none. A pane whose bridge takes receipts makes no fsync of it, and only asks `held` of the rows
- *  a failure saved by an earlier process may hold (`UserTurnState.leaveRowSyncToBridge`). */
+ *  a failure saved by an earlier process may hold (`ReceiptTurnState.leaveRowSyncToBridge`). */
 export interface NativeRowSync {
   /** Reads on to a row that holds one of `rows` written and fsyncs the transcript, answering
    *  `"synced"`, or `"failed"` where a failed fsync may have dropped that row, which is never

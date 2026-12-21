@@ -216,9 +216,12 @@ const uploadedDocument = {
 };
 
 /** The person or session a review or a retraction names, as `actorText` reads it, in the payload's
- *  form (`InboundActorSchema`), which drops a member it does not name: here it keeps it, as every
- *  row does. */
-const actor = z.looseObject(InboundActorSchema.shape);
+ *  form (`InboundActorSchema`), which drops a member it does not name, also in its `act`: here it
+ *  keeps it, as every row does. */
+const actor = z.looseObject({
+  ...InboundActorSchema.shape,
+  act: z.looseObject(InboundActorSchema.shape.act.unwrap().shape).optional(),
+});
 
 /** The rows of the POSTs that store nothing, each marked where `WRITE_ROWS` holds it
  *  (`storesNothing`), the one place the flag is kept: Dispatch's parse and render of a text
