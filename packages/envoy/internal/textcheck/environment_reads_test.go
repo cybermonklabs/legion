@@ -19,9 +19,9 @@ import (
 	"testing"
 )
 
-// The packages under internal/dispatch that read the process environment for themselves, test
-// support that only test files may import: storetestImport, the Postgres fixture of Dispatch's
-// tests (DISPATCH_TEST_DATABASE_URL, which it reads through internal/testpg/testdb);
+// The packages under internal/dispatch that only test files may import, test support whose
+// environment use the non-test-importer check holds to: storetestImport, the Postgres fixture of
+// Dispatch's tests, which reads its server through internal/testpg/testdb;
 // telemetrytestImport, the event store's servers and reader of the store's tests
 // (telemetrytest.EnvOptions' TELEMETRY_* settings), whose reader subprocess inherits the test's
 // environment; and xidwindowtestImport, the xid window rig (DISPATCH_XID_REQUIRE_GAP_JUDGMENT).

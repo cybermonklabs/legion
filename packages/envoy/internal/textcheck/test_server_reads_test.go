@@ -36,7 +36,7 @@ var serverVariables = map[string]string{
 // constant in a list of strings, the form of a test that reads each variable of a list in a loop.
 // The list rule does not read the loop: a list that only clears the variables for a child is
 // found too, so such a clear names each variable on its own (outbox's
-// TestTheClaimRowSkipsWithoutADatabase compares each name; storetest's teardown row sets each). A
+// TestTheClaimRowSkipsWithoutADatabase compares each name). A
 // read takes DISPATCH_TEST_DATABASE_URL as the server, so a test of a binary whose server
 // DISPATCH_TEST_DATABASE_URL_FROM names (api_pg_stat_test, which sets no other) skips or fails
 // where testdb.Server answers the server. A file that names neither variable is not parsed.
