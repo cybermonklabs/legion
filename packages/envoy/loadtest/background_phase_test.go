@@ -5,12 +5,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -170,25 +173,78 @@ func TestStepOneReadsEachOwedDocumentThroughARouteWhoseReadQueuesItsCompaction(t
 	}
 }
 
+// documents gives the copy n live documents of one issue and answers their ids.
+func (c backgroundCopy) documents(t *testing.T, n int) []string {
+	t.Helper()
+	c.exec(t, `insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`)
+	c.exec(t, `insert into projects (key, name, next_number, default_assignee) values ('CMP', 'Compaction fixture', 2, 'alice') on conflict do nothing`)
+	c.exec(t, `insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('CMP-1', 'CMP', 1, 'documents', 'triage', '{"kind":"user","id":"alice"}'::jsonb, 'm') on conflict do nothing`)
+	rows, err := c.database.Pool.Query(context.Background(), `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select 'CMP-1', 'CMP', 'doc-' || gen_random_uuid(), 'doc.md', 'doc', '{"kind":"user","id":"alice"}'::jsonb from generate_series(1, $1)
+		returning id::text`, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.clearTriggeredWork(t)
+	return ids
+}
+
+// clearTriggeredWork empties the work the fixture's rows owe, through the server's triggers, the
+// term statistics, the coverage counts and the backlink counts, which no server here drains, so a
+// drain owes only what its test makes. The backlink tables take a delete only from their worker's
+// transaction.
+func (c backgroundCopy) clearTriggeredWork(t *testing.T) {
+	t.Helper()
+	c.exec(t, `delete from search_term_queue`)
+	c.exec(t, `delete from search_coverage_deltas`)
+	c.exec(t, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_pending; delete from backlink_marks; commit`)
+}
+
+// oweApart owes the compaction sweep a deleted document and an id with no document row, the two
+// owed documents no read through Dispatch queues.
+func (c backgroundCopy) oweApart(t *testing.T) {
+	t.Helper()
+	deleted := c.documents(t, 1)[0]
+	c.exec(t, `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}'::jsonb, 1)`, deleted)
+	c.exec(t, `insert into doc_compaction_owed (artifact_id) values ($1), ('00000000-0000-4000-a000-0000000000ff')`, deleted)
+	c.clearTriggeredWork(t)
+}
+
+// Step 1 drains each loop the phase feeds and names each still owing at its bound. The compaction
+// sweep's drain counts and reads only live documents: an owed document deleted or with no document
+// row is counted apart and read by none, and does not keep the drain from finishing; a live
+// document whose read Dispatch refused is named, with its answer, by the stop it leaves owed.
 func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
-	owedDocs := []string{"00000000-0000-4000-a000-000000000001", "00000000-0000-4000-a000-000000000002", "00000000-0000-4000-a000-000000000003"}
+	owedDocs := c.documents(t, 3)
+	slices.Sort(owedDocs)
 	for _, id := range owedDocs {
 		c.exec(t, `insert into doc_compaction_owed (artifact_id) values ($1)`, id)
 	}
+	c.oweApart(t)
 	c.exec(t, `insert into events (seq, type, actor, payload, notify)
 		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 2) g`)
 	conn := openBackgroundConn(t, c)
 	js := c.js
 	// The server's compaction queue, which compacts a document read cold: here the read deletes its
-	// owed row, as the queue's fold does.
+	// owed row, as the queue's fold does, unless Dispatch refuses it.
 	var mu sync.Mutex
 	var read []string
+	refuse := map[string]bool{}
 	reader := func(ctx context.Context, id string) error {
 		mu.Lock()
 		read = append(read, id)
+		refused := refuse[id]
 		mu.Unlock()
+		if refused {
+			return errors.New("answered 503")
+		}
 		_, err := c.database.Pool.Exec(ctx, `delete from doc_compaction_owed where artifact_id = $1`, id)
 		return err
 	}
@@ -197,36 +253,88 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 		d.bound = 300 * time.Millisecond
 		drains[name] = d
 	}
+	byLoop := func(drained []backgroundDrained) map[string]backgroundDrained {
+		out := map[string]backgroundDrained{}
+		for _, d := range drained {
+			out[d.Loop] = d
+		}
+		return out
+	}
+	apart := func(d backgroundDrained) string {
+		if d.OwedDeleted == nil || d.OwedNoRow == nil {
+			return "none"
+		}
+		return fmt.Sprintf("%d deleted, %d with no row", *d.OwedDeleted, *d.OwedNoRow)
+	}
 	drained, err := drainPhaseLoops(ctx, conn, js, drains, 50*time.Millisecond, reader, sleepFor)
 	if err == nil || !strings.Contains(err.Error(), "outbox publisher (2 events left") {
 		t.Fatalf("step 1 with two unpublished events and no server to publish them answered %v, want a stop naming the outbox publisher and what it left", err)
 	}
 	slices.Sort(read)
 	if !slices.Equal(read, owedDocs) {
-		t.Errorf("step 1 read %v, want each owed document once, %v", read, owedDocs)
-	}
-	byLoop := map[string]backgroundDrained{}
-	for _, d := range drained {
-		byLoop[d.Loop] = d
+		t.Errorf("step 1 read %v, want each live owed document once, %v", read, owedDocs)
 	}
 	if len(drained) != len(phaseLoops()) {
 		t.Errorf("step 1 recorded %d drains, want one of each of the %d loops the phase feeds", len(drained), len(phaseLoops()))
 	}
-	if d := byLoop["compaction sweep"]; d.OwedAtStart != 3 || d.Left != 0 || d.Read != 3 || d.ReadFailed != 0 {
-		t.Errorf("step 1's drain of the compaction sweep is %+v, want 3 owed at its start, 3 read and 0 left", d)
+	loops := byLoop(drained)
+	if d := loops["compaction sweep"]; d.OwedAtStart != 3 || d.Left != 0 || d.Read != 3 || d.ReadFailed != 0 || d.Refused != nil || apart(d) != "1 deleted, 1 with no row" {
+		t.Errorf("step 1's drain of the compaction sweep is %+v (apart %s), want 3 live owed at its start, 3 read, 0 left, and 1 deleted and 1 with no row apart", d, apart(d))
 	}
-	if d := byLoop["outbox publisher"]; d.OwedAtStart != 2 || d.Left != 2 {
-		t.Errorf("step 1's drain of the outbox is %+v, want 2 owed and 2 left at its bound", d)
+	if d := loops["outbox publisher"]; d.OwedAtStart != 2 || d.Left != 2 || apart(d) != "none" {
+		t.Errorf("step 1's drain of the outbox is %+v (apart %s), want 2 owed and 2 left at its bound, nothing apart", d, apart(d))
 	}
 	if strings.Contains(err.Error(), "compaction sweep (") || strings.Contains(err.Error(), "edit notices (") {
 		t.Errorf("step 1 names a loop it drained, or one that owed nothing: %v", err)
 	}
-	// With no unpublished event, every loop drains and step 1 answers no error.
+	// With no unpublished event, every loop drains and step 1 answers no error, though the deleted
+	// document and the id with no row are still owed.
 	c.exec(t, `update events set published_at = now()`)
 	c.exec(t, `insert into issue_facts_cursor (name, position) values ('events', (select max(id) from events))
 		on conflict (name) do update set position = excluded.position`)
-	if _, err := drainPhaseLoops(ctx, conn, js, drains, 50*time.Millisecond, reader, sleepFor); err != nil {
-		t.Errorf("step 1 on a copy owing nothing answered %v", err)
+	read = nil
+	drained, err = drainPhaseLoops(ctx, conn, js, drains, 50*time.Millisecond, reader, sleepFor)
+	if err != nil {
+		t.Errorf("step 1 on a copy owing no live document answered %v", err)
+	}
+	if d := byLoop(drained)["compaction sweep"]; d.OwedAtStart != 0 || d.Left != 0 || len(read) != 0 || apart(d) != "1 deleted, 1 with no row" {
+		t.Errorf("step 1's drain of the compaction sweep is %+v (apart %s) after reads of %v, want none owed or read, and 1 deleted and 1 with no row apart", d, apart(d), read)
+	}
+	// A live document whose read Dispatch refuses stays owed, and the stop names it.
+	refused := c.documents(t, 1)[0]
+	refuse[refused] = true
+	c.exec(t, `insert into doc_compaction_owed (artifact_id) values ($1)`, refused)
+	drained, err = drainPhaseLoops(ctx, conn, js, drains, 50*time.Millisecond, reader, sleepFor)
+	if err == nil || !strings.Contains(err.Error(), "compaction sweep (1 documents left") || !strings.Contains(err.Error(), refused+": answered 503") {
+		t.Errorf("step 1 whose read of a live owed document was refused answered %v, want a stop naming the compaction sweep and %s's refusal", err, refused)
+	}
+	if d := byLoop(drained)["compaction sweep"]; d.Read != 1 || d.ReadFailed != 1 || !slices.Equal(d.Refused, []string{refused + ": answered 503"}) {
+		t.Errorf("step 1's drain of the compaction sweep is %+v, want its 1 read refused and recorded by id", d)
+	}
+}
+
+// The runner's log line of each loop the setup wait drained and of each step 1 drain gives the
+// owed documents the drain set apart, so the log alone says why the compaction sweep finished with
+// rows owed; a loop that sets nothing apart says nothing of it.
+func TestTheDrainsLogLinesGiveTheOwedDocumentsSetApart(t *testing.T) {
+	deleted, noRow := int64(2), int64(0)
+	const apart = "; set apart for the hourly sweep: 2 deleted, 0 with no document row"
+	for name, c := range map[string]struct {
+		line, starts string
+		apart        bool
+	}{
+		"step 0's compaction sweep": {backgroundDebt{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 5, Read: 5, OwedDeleted: &deleted, OwedNoRow: &noRow}.logLine(3),
+			"setup wait: compaction sweep: 5 documents owed at the start, 5 read (0 refused)", true},
+		"step 0's outbox": {backgroundDebt{Loop: "outbox publisher", Unit: "events", OwedAtStart: 2}.logLine(3),
+			"setup wait: outbox publisher: 2 events owed at the start", false},
+		"step 1's compaction sweep": {backgroundDrained{Loop: "compaction sweep", How: "reads", BoundSeconds: 300, OwedDeleted: &deleted, OwedNoRow: &noRow}.logLine(),
+			"compaction sweep: 0 owed at the drain's start, 0 left after 0 s of its 300 s bound (reads)", true},
+		"step 1's outbox": {backgroundDrained{Loop: "outbox publisher", How: "publishes", BoundSeconds: 300, OwedAtStart: 2, Left: 2}.logLine(),
+			"outbox publisher: 2 owed at the drain's start, 2 left", false},
+	} {
+		if !strings.HasPrefix(c.line, c.starts) || strings.Contains(c.line, apart) != c.apart {
+			t.Errorf("%s logs %q, want it to start %q and to give the documents set apart: %t", name, c.line, c.starts, c.apart)
+		}
 	}
 }
 
@@ -275,11 +383,12 @@ func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
 }
 
 // Step 0's setup wait drains each loop step 1 drains that owes work at its start: it reads each
-// document the compaction sweep owes once, waits for each loop to begin draining within its step 1
-// bound, reads its rate from the minute after, and waits for it to reach 0 within its delay and
-// twice the time that rate gives its work, or its step 1 bound where that is longer; a loop that
-// does not begin draining, or is past its bound, stops the wait naming its numbers, and a copy
-// owing nothing waits for nothing.
+// live document the compaction sweep owes once, waits for each loop to begin draining within its
+// step 1 bound, reads its rate from the minute after, and waits for it to reach 0 within its delay
+// and twice the time that rate gives its work, or its step 1 bound where that is longer; a loop
+// that does not begin draining, or is past its bound, stops the wait naming its numbers and each
+// read Dispatch refused, and a copy owing nothing waits for nothing. An owed document deleted or
+// with no document row is counted apart, read by none and waited for by none.
 func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
@@ -293,12 +402,15 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 	if err := settle(ctx); err != nil {
 		t.Fatal(err)
 	}
+	var live []string
 	owe := func(n int) {
 		c.exec(t, `delete from doc_compaction_owed`)
-		c.exec(t, `insert into doc_compaction_owed (artifact_id) select gen_random_uuid() from generate_series(1, $1)`, n)
+		live = c.documents(t, n)
+		c.exec(t, `insert into doc_compaction_owed (artifact_id) select unnest($1::uuid[])`, live)
 	}
 	compactOne := func(ctx context.Context) error {
-		_, err := c.database.Pool.Exec(ctx, `delete from doc_compaction_owed where artifact_id = (select artifact_id from doc_compaction_owed limit 1)`)
+		_, err := c.database.Pool.Exec(ctx, `delete from doc_compaction_owed
+			where artifact_id = (select artifact_id from doc_compaction_owed where artifact_id = any($1::uuid[]) limit 1)`, live)
 		return err
 	}
 	var reads atomic.Int64
@@ -326,6 +438,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 	// document every 5 s; the outbox and the facts consumer take both of two events at once, 100 s
 	// in, as a loop at a longer period's pass does.
 	owe(10)
+	c.oweApart(t)
 	c.exec(t, `insert into events (seq, type, actor, payload, notify)
 		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 2) g`)
 	now, sleep := clocked(func(ctx context.Context, poll int) error {
@@ -343,12 +456,13 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 	if err != nil {
 		t.Fatalf("a wait whose loops each drain within their bounds answered %v", err)
 	}
+	one, none := int64(1), int64(0)
 	want := []backgroundDebt{
 		{Loop: "outbox publisher", Unit: "events", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
-		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 10, Read: 10, DrainStartSeconds: 100, AfterMinute: 0, RatePerSecond: 0.2, BoundSeconds: 200, WaitedSeconds: 150},
+		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 10, Read: 10, OwedDeleted: &one, OwedNoRow: &one, DrainStartSeconds: 100, AfterMinute: 0, RatePerSecond: 0.2, BoundSeconds: 200, WaitedSeconds: 150},
 		{Loop: "Legion facts", Unit: "events", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
 	}
-	if !slices.Equal(debts, want) || reads.Load() != 10 {
+	if !reflect.DeepEqual(debts, want) || reads.Load() != 10 {
 		t.Errorf("the wait recorded %+v after %d reads, want %+v after 10", debts, reads.Load(), want)
 	}
 
@@ -366,7 +480,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		return nil
 	})
 	debts, err = drainSetupDebts(ctx, conn, c.js, slow, reader, 5*time.Second, now, sleep)
-	if want := []backgroundDebt{{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 10, Read: 10, DrainStartSeconds: 5, AfterMinute: 4, RatePerSecond: 0.1, BoundSeconds: 300, WaitedSeconds: 240}}; err != nil || !slices.Equal(debts, want) {
+	if want := []backgroundDebt{{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 10, Read: 10, OwedDeleted: &none, OwedNoRow: &none, DrainStartSeconds: 5, AfterMinute: 4, RatePerSecond: 0.1, BoundSeconds: 300, WaitedSeconds: 240}}; err != nil || !reflect.DeepEqual(debts, want) {
 		t.Errorf("a loop that drains within its step 1 bound, past the time its rate gives, answered %+v, %v; want %+v", debts, err, want)
 	}
 
@@ -384,13 +498,23 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 
 	owe(10)
 	now, sleep = clocked(func(context.Context, int) error { return nil })
-	if _, err := drainSetupDebts(ctx, conn, c.js, drains, reader, 5*time.Second, now, sleep); err == nil ||
-		!strings.Contains(err.Error(), "compaction sweep: none of the 10 documents owed at its start drained within its step 1 bound, 2m0s") {
-		t.Errorf("a loop that drains nothing answered %v, want a stop at its step 1 bound naming what it owes", err)
+	refusing := func(context.Context, string) error { return errors.New("answered 503") }
+	if _, err := drainSetupDebts(ctx, conn, c.js, drains, refusing, 5*time.Second, now, sleep); err == nil ||
+		!strings.Contains(err.Error(), "compaction sweep: none of the 10 documents owed at its start drained within its step 1 bound, 2m0s; of its reads, 10 refused: ") ||
+		!strings.Contains(err.Error(), live[0]+": answered 503") {
+		t.Errorf("a loop that drains nothing, each read refused, answered %v, want a stop at its step 1 bound naming what it owes and each refusal", err)
 	}
 
 	owe(0)
+	c.oweApart(t)
 	sleeps = 0
+	reads.Store(0)
+	if debts, err := drainSetupDebts(ctx, conn, c.js, drains, reader, 5*time.Second, now, sleep); err != nil || sleeps != 0 || reads.Load() != 0 ||
+		!reflect.DeepEqual(debts, []backgroundDebt{{Loop: "compaction sweep", Unit: "documents", OwedDeleted: &one, OwedNoRow: &one}}) {
+		t.Errorf("a copy owing only a deleted document and an id with no row answered %+v, %v after %d polls and %d reads; want them counted apart and no wait", debts, err, sleeps, reads.Load())
+	}
+
+	owe(0)
 	if debts, err := drainSetupDebts(ctx, conn, c.js, drains, reader, 5*time.Second, now, sleep); err != nil || len(debts) != 0 || sleeps != 0 {
 		t.Errorf("a copy owing nothing answered %+v, %v after %d polls; want nothing owed and no wait", debts, err, sleeps)
 	}

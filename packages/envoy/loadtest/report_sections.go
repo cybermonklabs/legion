@@ -184,12 +184,14 @@ func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns) {
 
 // reportBackground is the report's background work: the loops' owed work at the window's start
 // and at its end, either nil where the run wrote no such file; the pre-window phase, nil for a run
-// with none; and the window's webhook sender's record, nil for a run without one.
+// with none; the window's webhook sender's record, nil for a run without one; and the passes of the
+// server's compaction sweep in the window, nil where the judge's input holds no reading of them.
 type reportBackground struct {
-	Start     *backgroundFile  `json:"start"`
-	End       *backgroundFile  `json:"end"`
-	Prewindow *reportPrewindow `json:"prewindow,omitempty"`
-	Webhooks  *webhooksSummary `json:"webhooks,omitempty"`
+	Start           *backgroundFile         `json:"start"`
+	End             *backgroundFile         `json:"end"`
+	Prewindow       *reportPrewindow        `json:"prewindow,omitempty"`
+	Webhooks        *webhooksSummary        `json:"webhooks,omitempty"`
+	CompactionSweep *compactionSweepReading `json:"compaction_sweep,omitempty"`
 }
 
 // renderLayoutMarkdown appends the Layout section: the layout, each Deployment's roles, replicas,
@@ -230,11 +232,11 @@ func poolSettingsText(pools map[string]string) string {
 	return strings.Join(parts, ", ")
 }
 
-// renderBackgroundMarkdown appends the Background work section: the multiple, and each loop's owed
-// work at the window's start and at its end with how the start's count was made, then the
-// pre-window phase (renderPrewindowMarkdown); or the reason there is none. A loop a file holds
-// unmeasured shows "unmeasured" in place of its count, which the file holds as 0, so that no reader
-// takes the loop for one that owed nothing.
+// renderBackgroundMarkdown appends the Background work section: the multiple, each loop's owed
+// work at the window's start and at its end with how the start's count was made, and the passes of
+// the server's compaction sweep in the window, then the pre-window phase (renderPrewindowMarkdown);
+// or the reason there is none. A loop a file holds unmeasured shows "unmeasured" in place of its
+// count, which the file holds as 0, so that no reader takes the loop for one that owed nothing.
 func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	fmt.Fprint(b, "\n## Background work\n\n")
 	if bg.Start == nil && bg.End == nil {
@@ -294,6 +296,7 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 		r := rows[name]
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", name, r.unit, r.start, r.end, strings.ReplaceAll(r.how, "|", "\\|"))
 	}
+	fmt.Fprintf(b, "\n%s\n", compactionSweepSentence(bg.CompactionSweep))
 	out := bg.End
 	if bg.Start != nil {
 		out = bg.Start
@@ -307,6 +310,34 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	for _, o := range out.Out {
 		fmt.Fprintf(b, "| %s | %s |\n", o.Loop, strings.ReplaceAll(o.Reason, "|", "\\|"))
 	}
+}
+
+// compactionSweepSentence says how many passes the server's compaction sweep ran in the window,
+// each with its counts or its error, or why that is unmeasured, never a count of 0 in its place.
+func compactionSweepSentence(s *compactionSweepReading) string {
+	switch {
+	case s == nil:
+		return "The server's compaction sweep in the window: unmeasured, since the judge's input holds no reading of the Dispatch pods' logs for it."
+	case s.Unmeasured != "":
+		return "The server's compaction sweep in the window: unmeasured, since " + s.Unmeasured + "."
+	case len(s.Passes) == 0:
+		return "The server's compaction sweep ran no pass in the window."
+	}
+	passes := make([]string, len(s.Passes))
+	for i, p := range s.Passes {
+		at := p.At.UTC().Format(time.RFC3339)
+		if p.Error != "" {
+			passes[i] = fmt.Sprintf("at %s, failed: %s", at, p.Error)
+			continue
+		}
+		passes[i] = fmt.Sprintf("at %s, %d compacted of %d candidates (%d rows deleted, %d left to the queue, %d forgotten)",
+			at, p.Compacted, p.Candidates, p.RowsDeleted, p.LeftToQueue, p.Forgotten)
+	}
+	noun := "passes"
+	if len(s.Passes) == 1 {
+		noun = "pass"
+	}
+	return fmt.Sprintf("The server's compaction sweep ran %d %s in the window: %s.", len(s.Passes), noun, strings.Join(passes, "; "))
 }
 
 // renderMinutesMarkdown appends the table of each minute's requests, 5xx answers, resets and other

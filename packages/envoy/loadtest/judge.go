@@ -466,23 +466,46 @@ func distinctLabel(delta map[string]float64, metric, label string) []string {
 	return sortedKeys(seen)
 }
 
-// requestLines is what judge-input reads of the copy's request lines: each family's elapsed times
-// (ms) and the largest answer of the artifacts listing, which the report gives on a line of its
-// own. The Dispatch pods' logs the run followed (final-metrics-<pod>.log) hold the request lines
-// as slog text, scanned across pods.
+// requestLines is what judge-input reads of the Dispatch pods' logs the run followed
+// (final-metrics-<pod>.log), slog text scanned across pods: each family's elapsed times (ms) and the
+// largest answer of the artifacts listing, which the report gives on a line of its own, from the
+// copy's request lines; and each pass of the server's compaction sweep, from its lines, with the
+// first sweep line that did not read (sweepUnread: its line number, its time where it has one, and
+// why).
 type requestLines struct {
 	byFamily         map[routeFamily][]int64
 	artifactsLargest *int64
+	sweeps           []compactionSweepPass
+	sweepUnread      string
 }
 
-// read adds each request line of r: a line that is not a request line is skipped, and one whose
-// family is none counts for no family.
+// read adds each request line and compaction sweep line of r: a line that is neither is skipped,
+// and a request line whose family is none counts for no family. A sweep line that does not read,
+// one cut short among them, is kept in sweepUnread, so the sweep's passes are never given as all
+// there are, and every other line is still read.
 func (rl *requestLines) read(r io.Reader) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
-	for sc.Scan() {
-		line, ok := parseRequestLine(time.Time{}, strings.TrimSpace(sc.Text()))
-		if !ok {
+	for n := 1; sc.Scan(); n++ {
+		text := strings.TrimSpace(sc.Text())
+		fields, err := parseLineFields(text)
+		if err != nil {
+			if strings.Contains(text, compactionSweepMsgField) {
+				rl.unreadSweep(n, time.Time{}, err)
+			}
+			continue
+		}
+		pass, isSweep, err := compactionSweepPassOf(fields)
+		switch {
+		case err != nil:
+			rl.unreadSweep(n, pass.At, err)
+			continue
+		case isSweep:
+			rl.sweeps = append(rl.sweeps, pass)
+			continue
+		}
+		line, err := requestLineOf(time.Time{}, fields)
+		if err != nil {
 			continue
 		}
 		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
@@ -494,6 +517,19 @@ func (rl *requestLines) read(r io.Reader) error {
 		}
 	}
 	return sc.Err()
+}
+
+// unreadSweep keeps the first compaction sweep line that did not read: line n, at its time where
+// the line gave one, and why.
+func (rl *requestLines) unreadSweep(n int, at time.Time, why error) {
+	if rl.sweepUnread != "" {
+		return
+	}
+	where := fmt.Sprintf("line %d", n)
+	if !at.IsZero() {
+		where += " (at " + at.UTC().Format(time.RFC3339Nano) + ")"
+	}
+	rl.sweepUnread = where + ", a compaction sweep line, does not read: " + why.Error()
 }
 
 // requestLineP95OfFamilies is each family's nearest-rank p95, in seconds, over its request lines'

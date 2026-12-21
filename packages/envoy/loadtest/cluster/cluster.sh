@@ -382,13 +382,15 @@
 #       of --layout split)
 #       runs the pre-window phase before the window, each step stopping the run on a failure, naming
 #       it: step 0 drains the work the copy left owed in each loop step 1 drains, one read of each
-#       document the compaction sweep owes through Dispatch, each loop beginning within its step 1
-#       bound and then within twice the time its first minute of draining's rate gives its work,
-#       then waits for the embedding queue to come down to N pending rows (above 1000), and reads
-#       each loop's count B
+#       live document the compaction sweep owes through Dispatch (one deleted or with no document
+#       row is counted apart, as step 1 counts it, and left to the server's hourly sweep), each loop
+#       beginning within its step 1 bound and then within twice the time its first minute of
+#       draining's rate gives its work, then waits for the embedding queue to come down to N
+#       pending rows (above 1000), and reads each loop's count B
 #       (loadgen background -phase before); step 1 drains each loop the phase feeds by the server's
 #       own path, each within its bound, 15 minutes in all, the coverage counts' rows at or below
-#       the largest id at its start (-phase drain); step 2 scales dispatch-worker to 0 and reads R
+#       the largest id at its start and the compaction sweep's live documents (-phase drain); step 2
+#       scales dispatch-worker to 0 and reads R
 #       (-phase held); step 3 replays the mix's writes for T at --mix-hour, each sent M times at its
 #       offset to a different replica (loadgen run -phase-copies M, with the merges driver under
 #       --merges-per-day), and, with --webhook-rates, each delivery M times (loadgen webhooks

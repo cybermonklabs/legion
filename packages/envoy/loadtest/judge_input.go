@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,9 +44,11 @@ import (
 //                            edges the scrapes do not hold.
 //   - final-metrics-<pod>.log  each Dispatch pod's log the run followed (slog text): its process's
 //                            final metrics (cmd/dispatch's writeFinalMetrics), named by a record's
-//                            final_log and read by readFinalMetricsLog, and its request lines, which
-//                            this command reads for request_line_p95 so the Job need not ship these
-//                            logs to the issue pod.
+//                            final_log and read by readFinalMetricsLog, its request lines, which
+//                            this command reads for request_line_p95, and the lines of the server's
+//                            compaction sweep passes, which it reads for the passes in the window
+//                            (background.compaction_sweep), so the Job need not ship these logs to
+//                            the issue pod.
 //   - the mix document       the mix the run drove (mix-<day>.json, -mix): the families it drove
 //                            and the routes of more than 1,000 requests a day in its source day.
 //   - pg-statements.json     the window's ranked statements, statements_partial and the lock waits
@@ -212,7 +215,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	requestLineP95, artifactsLargest, err := readStepRequestLines(step)
+	requestLineP95, artifactsLargest, compactionSweep, err := readStepPodLogs(step, ws, we)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -301,7 +304,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Copy:                  copyFacts,
 		Load:                  load,
 		Layout:                layout,
-		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks},
+		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CompactionSweep: compactionSweep},
 		Rollout:               rollout,
 		Minutes:               sum.Minutes,
 		StandIns:              standIns,
@@ -429,6 +432,38 @@ const (
 	finalLogPrefix = "final-metrics-"
 	finalLogSuffix = ".log"
 )
+
+// compactionSweepMessage is the msg of the line each pass of the server's compaction sweep logs
+// (docs' compactionSweepPass), and compactionSweepCounts the counts a whole pass's line names; a
+// failed pass's line names its error alone. compactionSweepMsgField is that msg as slog writes it,
+// which still names a sweep line cut short past it.
+const compactionSweepMessage = "dispatch: document compaction sweep"
+
+var (
+	compactionSweepCounts   = []string{"candidates", "compacted", "rows_deleted", "left_to_queue", "forgotten"}
+	compactionSweepMsgField = "msg=" + strconv.Quote(compactionSweepMessage)
+)
+
+// compactionSweepPass is one pass of the server's compaction sweep as its line gives it: its time,
+// and its counts, or the error that failed it.
+type compactionSweepPass struct {
+	At          time.Time `json:"at"`
+	Candidates  int64     `json:"candidates"`
+	Compacted   int64     `json:"compacted"`
+	RowsDeleted int64     `json:"rows_deleted"`
+	LeftToQueue int64     `json:"left_to_queue"`
+	Forgotten   int64     `json:"forgotten"`
+	Error       string    `json:"error,omitempty"`
+}
+
+// compactionSweepReading is the passes of the server's compaction sweep in the window, in time
+// order, or why they are unmeasured. Only that sweep compacts an owed document whose artifact is
+// deleted or has no row, which the pre-window phase's drains leave to it, so the report says
+// whether it ran.
+type compactionSweepReading struct {
+	Passes     []compactionSweepPass `json:"passes"`
+	Unmeasured string                `json:"unmeasured,omitempty"`
+}
 
 // oldestUnsentReadings are the window's envoy_dispatch_outbox_oldest_unsent_seconds readings, each
 // a reading v at scrape time t of an event committed at t − v: the greatest of those of an event
@@ -699,32 +734,78 @@ func readStepFleet(step string) (*reportFleet, error) {
 	return &fleet, nil
 }
 
-// readStepRequestLines reads the copy's own request lines from the Dispatch pods' logs the run
-// followed (final-metrics-<pod>.log, which hold the pods' request lines as well as their final
-// metrics) into each family's p95 and the artifacts listing's largest answer; nil for each when
-// the step holds no such log. judge-input writes them into judge-input.json so the Job need not
-// ship those logs to the issue pod.
-func readStepRequestLines(step string) (map[routeFamily]float64, *int64, error) {
-	logs, err := filepath.Glob(filepath.Join(step, "final-metrics-*.log"))
+// readStepPodLogs reads the Dispatch pods' logs the run followed (final-metrics-<pod>.log, which
+// hold each pod's lines as well as its final metrics): the copy's own request lines, into each
+// family's p95 and the artifacts listing's largest answer, nil for each when the step holds no such
+// log; and the passes of the server's compaction sweep in [ws, we], unmeasured when it holds none
+// or a sweep line in one does not read, naming the log and the line. judge-input writes them into
+// judge-input.json so the Job need not ship those logs to the issue pod.
+func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *int64, *compactionSweepReading, error) {
+	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(logs) == 0 {
-		return nil, nil, nil
+		return nil, nil, &compactionSweepReading{Unmeasured: "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"}, nil
 	}
 	rl := requestLines{byFamily: map[routeFamily][]int64{}}
+	var unread string
 	for _, path := range logs {
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, nil, fmt.Errorf("the copy's request lines: %w", err)
+			return nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
 		}
 		err = rl.read(f)
 		_ = f.Close()
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", path, err)
+			return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if unread == "" && rl.sweepUnread != "" {
+			unread = filepath.Base(path) + "'s " + rl.sweepUnread
 		}
 	}
-	return requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest, nil
+	p95, largest := requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest
+	if unread != "" {
+		return p95, largest, &compactionSweepReading{Unmeasured: unread}, nil
+	}
+	sweep := &compactionSweepReading{Passes: []compactionSweepPass{}}
+	for _, p := range rl.sweeps {
+		if !p.At.Before(ws) && !p.At.After(we) {
+			sweep.Passes = append(sweep.Passes, p)
+		}
+	}
+	slices.SortStableFunc(sweep.Passes, func(a, b compactionSweepPass) int { return a.At.Compare(b.At) })
+	return p95, largest, sweep, nil
+}
+
+// compactionSweepPassOf is the pass a compaction sweep line's fields give, and whether they are
+// such a line; a sweep line with no time, or with neither its error nor each of its counts as a
+// whole number, answers an error, with the pass's time where the line gave one.
+func compactionSweepPassOf(fields []lineField) (compactionSweepPass, bool, error) {
+	var pass compactionSweepPass
+	if !slices.Contains(fields, lineField{Key: "msg", Value: compactionSweepMessage}) {
+		return pass, false, nil
+	}
+	values := make(map[string]string, len(fields))
+	for _, f := range fields {
+		values[f.Key] = f.Value
+	}
+	at, err := time.Parse(time.RFC3339Nano, values["time"])
+	if err != nil {
+		return pass, true, fmt.Errorf("it has no time: %w", err)
+	}
+	pass.At = at
+	if pass.Error = values["error"]; pass.Error != "" {
+		return pass, true, nil
+	}
+	into := map[string]*int64{"candidates": &pass.Candidates, "compacted": &pass.Compacted, "rows_deleted": &pass.RowsDeleted,
+		"left_to_queue": &pass.LeftToQueue, "forgotten": &pass.Forgotten}
+	for _, key := range compactionSweepCounts {
+		if *into[key], err = strconv.ParseInt(values[key], 10, 64); err != nil {
+			return pass, true, fmt.Errorf("it has no whole %s: %w", key, err)
+		}
+	}
+	return pass, true, nil
 }
 
 // replayEntries are the run's per-entry offered/sent/answered/dropped counts, from summary.json's

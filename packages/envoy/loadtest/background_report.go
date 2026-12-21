@@ -259,8 +259,9 @@ func setupOf(before *backgroundFile) *backgroundSetup {
 	return before.Setup
 }
 
-// renderSetupMarkdown gives step 0's setup wait: each loop it found owing work, with what it owed,
-// the documents read, its rate, the time it took and its bound.
+// renderSetupMarkdown gives step 0's setup wait: each loop it found owing work or setting owed
+// documents apart, with what it owed, the documents read, its rate, the time it took and its bound,
+// the owed documents it set apart and the reads Dispatch refused.
 func renderSetupMarkdown(b *strings.Builder, s *backgroundSetup) {
 	switch {
 	case s == nil:
@@ -279,18 +280,38 @@ func renderSetupMarkdown(b *strings.Builder, s *backgroundSetup) {
 		if d.Read > 0 {
 			owed += fmt.Sprintf(" (%d read through Dispatch, %d refused)", d.Read, d.ReadFailed)
 		}
-		fmt.Fprintf(b, "- %s: %s, began draining after %.0f s, %d left a minute later, %.2f a second, 0 after %.0f s of its %.0f s bound.\n",
-			d.Loop, owed, d.DrainStartSeconds, d.AfterMinute, d.RatePerSecond, d.WaitedSeconds, d.BoundSeconds)
+		line := fmt.Sprintf("- %s: %s.", d.Loop, owed)
+		if d.OwedAtStart > 0 {
+			line = fmt.Sprintf("- %s: %s, began draining after %.0f s, %d left a minute later, %.2f a second, 0 after %.0f s of its %.0f s bound.",
+				d.Loop, owed, d.DrainStartSeconds, d.AfterMinute, d.RatePerSecond, d.WaitedSeconds, d.BoundSeconds)
+		}
+		if apart := setApartText(d.OwedDeleted, d.OwedNoRow); apart != "" {
+			line += " " + apart + "."
+		}
+		if d.ReadFailed > 0 {
+			line += " Of its reads, " + refusals(d.ReadFailed, d.Refused) + "."
+		}
+		fmt.Fprintln(b, line)
 	}
 	fmt.Fprint(b, "\n")
+}
+
+// setApartText says how many owed documents a drain set apart at its start, "" for a drain that
+// sets none apart. It gives both counts, 0 too, so a reader sees the drain counted them.
+func setApartText(deleted, noRow *int64) string {
+	if deleted == nil || noRow == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d owed documents were set apart as deleted and %d as having no document row, left to the hourly sweep", *deleted, *noRow)
 }
 
 // renderPrewindowMarkdown appends the pre-window phase to the Background work section: M, T and the
 // phase's rate, step 0's setup wait on the work the copy left owed, its target and the embedding
 // queue at steps 0 and 5, the stub embedder's answer time, each loop's B, R, start and end counts
-// with its base and its start over its base, step 1's drains with each mark, each pod's stop after
-// the phase's last write, and the readings of events committed before the window; or, with no
-// phase, that the run raised nothing before its window.
+// with its base and its start over its base, step 1's drains with each mark, the owed documents set
+// apart and the reads Dispatch refused, each pod's stop after the phase's last write, and the
+// readings of events committed before the window; or, with no phase, that the run raised nothing
+// before its window.
 func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	p := bg.Prewindow
 	fmt.Fprint(b, "\n### Pre-window phase\n\n")
@@ -341,6 +362,12 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 		for _, d := range p.Drain.Drained {
 			if d.Mark != nil && d.WrittenDuring != nil {
 				fmt.Fprintf(b, "\n%s drained the %d rows at or below id %d, the largest at step 1's start; %d rows were written past it during step 1.\n", d.Loop, d.OwedAtStart, *d.Mark, *d.WrittenDuring)
+			}
+			if apart := setApartText(d.OwedDeleted, d.OwedNoRow); apart != "" {
+				fmt.Fprintf(b, "\n%s at step 1's start: %s.\n", d.Loop, apart)
+			}
+			if d.ReadFailed > 0 {
+				fmt.Fprintf(b, "\n%s at step 1: of its reads, %s.\n", d.Loop, refusals(d.ReadFailed, d.Refused))
 			}
 		}
 	}
