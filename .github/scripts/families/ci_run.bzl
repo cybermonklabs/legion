@@ -1,6 +1,9 @@
 """The machinery of a ci.yaml run: its routes, the targets job's selection, the legs and their
 evidence, the graph checks, the change base and fetches, and the Go and Bun records a leg keeps.
 
+Also the log guard for a step's network commands, the writer of a step's own workflow commands and
+the helper that writes its file commands.
+
 Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -302,6 +305,78 @@ def ci_run_targets():
             "//.github/actions:tree",
             "//:github_workflows",
             "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
+        ],
+        tools = ["pyyaml"],
+    )
+
+    # Job test-arm64: ci-log-guard.sh under bash and dash, over a stand-in client that plants each
+    # workflow command form on both streams, read in the runner's four stream orders; and each
+    # inline copy of the guard that a step of a workflow or action file in the test's list of
+    # converted files defines, found with the declared PyYAML, driven the same way, each npm publish
+    # step whole, its own workflow commands through the writer beside the guard (ci-log-command).
+    # The list draws from every workflow and action file, which the data holds.
+    tool_harness_test(
+        name = "ci_log_guard_test",
+        src = "ci-log-guard.test.sh",
+        data = [
+            "ci-log-parse.py",
+            "test-lib.sh",
+            ":ci_log_command",
+            "//:github_workflows",
+            "//.github/actions:tree",
+        ],
+        tools = ["pyyaml"],
+    )
+
+    # Job test-arm64: the step writer, ci-log-command, run alone and through ci-log-command.sh: its
+    # frame and escaping, the cut at the one write's limit, the plain command with no token file,
+    # and its refusal of a bad token, sink or writer; and each run-step template of
+    # ci-log-templates.txt: the writer it embeds is ci-log-command, a planted workflow command on
+    # either stream stays inert in each of the runner's read orders (ci-log-parse.py), and each
+    # failure of its prelude stops the step before its script runs.
+    harness_test(
+        name = "ci_log_command_test",
+        src = "ci-log-command.test.sh",
+        data = [
+            "ci-log-command.test.py",
+            "ci-log-parse.py",
+            "ci-log-templates.txt",
+            "test-lib.sh",
+            ":ci_log_command",
+        ],
+    )
+
+    # Job test-arm64: ci_log_command.py's emit: the plain command on standard error with no token
+    # file, the framed command on the sink with one, and its refusal of a missing or failed writer.
+    harness_test(
+        name = "ci_log_command_python_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_log_command_test",
+        ],
+        data = [
+            "ci_log_command_test.py",
+            ":ci_log_command",
+        ],
+    )
+
+    # Job test-arm64: ci-file-command.sh under bash and dash, its records read with the runner's
+    # env and PATH file rules, each refusal beside a control that writes; the real file-command step
+    # bodies the test's rows name, with planted values and helper-removed controls; and each write
+    # in a step of a workflow or action file in its list of converted files, found with the
+    # declared PyYAML. The rows and the list draw from every workflow and action file, which the
+    # data holds.
+    tool_harness_test(
+        name = "ci_file_command_test",
+        src = "ci-file-command.test.sh",
+        data = [
+            "ci-file-command.sh",
+            "ci-file-command.test.py",
+            "ci-log-templates.txt",
+            ":ci_log_command",
+            "//:github_workflows",
+            "//.github/actions:tree",
         ],
         tools = ["pyyaml"],
     )

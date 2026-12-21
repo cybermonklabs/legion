@@ -79,6 +79,21 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# What a target needs to run the writer of a step's own workflow commands: the writer, the shell
+# wrapper and the Python module its callers run it through, and the guard those callers source
+# beside the wrapper. Each target whose files source, import or run the writer names this in its
+# data.
+filegroup(
+    name = "ci_log_command",
+    srcs = [
+        "ci-log-command",
+        "ci-log-command.sh",
+        "ci-log-guard.sh",
+        "ci_log_command.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "reads_dispatch_harness",
     # dispatch's full-lane and shard-split tests read the shard runner's project selection.
@@ -95,7 +110,10 @@ exports_files(
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
+        "ci-file-command.sh",
         "ci-graph.sh",
+        "ci-log-guard.sh",
+        "ci-log-templates.txt",
         "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",

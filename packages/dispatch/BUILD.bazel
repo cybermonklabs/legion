@@ -175,6 +175,9 @@ bun_test(
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
+        # The writer that scripts/ci-log-command.ts runs where no step's token file is set, which
+        # e2e/__tests__/ci-log-command.test.ts drives.
+        "//.github/scripts:ci_log_command",
         # The Codex frames agent-codex-kinds.e2e.ts reads when it loads; listing the specs loads
         # it.
         "//packages/claude-envoy:reads_dispatch",

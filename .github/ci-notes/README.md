@@ -7,6 +7,16 @@ A `run:` body of more than 10 lines is a script under `.github/scripts/`, run by
 A body stays inline where its job makes no checkout, and where its job holds a credential of a release workflow, as `release.yaml`'s publish job does, because `.github/scripts/check-release-credentials.sh` refuses a credentialed job that runs any script under a `scripts/` directory but `.github/scripts/release-push.sh` and `.github/scripts/check-private-names.sh`, each run by its path behind `$GITHUB_WORKSPACE/`.
 The longer bodies of `ci.yaml` are moved, and so are those of `dispatch-browser.yaml`, of `release.yaml` and of `tool-fallback.yaml`, but for those two kinds of job.
 The bodies of the other workflow files are not moved yet, and a file that reaches the size limit moves its bodies then, as the size check's refusal says.
+`.github/scripts/ci-log-guard.sh` defines `ci_log_guard` and `ci_log_guard_stderr`, which run a command inside a stop-commands block of their own, so a server's text that the command copies to the log becomes no workflow command.
+Inside the block of a [run-step template](#the-run-step-templates) they change nothing: a block opened inside the step's block is never registered, so its markers print as plain text.
+A step that holds credentials or checks nothing out defines the two functions inline, and `.github/scripts/ci-log-guard.test.sh` drives the library and each inline copy in the workflow and action files of its list of converted files.
+Writes to `$GITHUB_ENV` and `$GITHUB_PATH` go through the sourced POSIX shell library `.github/scripts/ci-file-command.sh` in the workflow and action files that `.github/scripts/ci-file-command.test.py` lists as converted, and the writes of the other files are not moved yet.
+`ci_file_env NAME VALUE` writes a random-delimiter record; `ci_file_path PATH` refuses LF or CR because GitHub's path file has no delimited form.
+For programs that print `NAME=value` lines, `ci_file_env_lines NAME...` validates the entire expected set before writing: unknown, repeated or missing names fail without writing.
+`ci_file_command_read NAME...` performs the same validation without writing, so a caller can select one validated variable without exporting the others.
+These line-based interfaces admit no multiline value; a program with such a value must pass it directly to `ci_file_env`.
+The two files of `go-install-archive.sh` are not runner file commands: its model-build and browser-timing callers read them as shell text and a plain path, including from older checkouts.
+`.github/scripts/ci-file-command.test.sh` runs the helper under bash and dash and reads its records with the runner's file-command rules, runs the real step text of each write its rows name with planted values and helper-removed controls, and fails each write in a listed file that no row names.
 A derivation or a history goes in `.github/ci-notes/<the workflow file's name without its suffix>.md`, and the step it belongs to keeps one comment line, `# why: .github/ci-notes/<file>.md#<the section's anchor>`, that names it; a value's own arithmetic stays on its line in the workflow file.
 `ci.yaml` has no omnibus notes file: a fact its code does not show stays beside the step or in narrowly scoped notes for that job.
 The graph jobs use ci-job-targets.md, ci-job-test-arm64.md, ci-job-test-x86_64.md and ci-job-test-browser.md.
@@ -22,6 +32,32 @@ The shared YAML loader used by the workflow checks separately refuses scalar key
 It does not refuse every alias key.
 Rule 4's alias-key refusal in `.github/scripts/check-workflow-files.sh` applies to workflows, not action metadata.
 The checker reports the shared loader's action-input refusals without discarding previously collected workflow errors or repeating read and syntax errors already reported by rule 11.
+
+## The run-step templates
+
+`.github/scripts/ci-log-templates.txt` holds the four custom shell strings, one a line.
+t-default replaces the runner's `bash -e {0}`, t-bash replaces `shell: bash`, and t-sh replaces `sh -e {0}`, the runner's shell for a step of a container job that names none.
+t-bash-shared is t-bash that keeps the calling job's problem matchers, for `architecture-check` and `spec-check`, the actions other repositories use.
+No workflow or action names a template yet.
+A workflow placed under them names its template in `defaults.run.shell` or in a step's `shell:`; a template that more than one step or job of a file names is written once as a YAML anchor and then by its alias, and each run step of a composite action holds the whole text in its `shell:`.
+Each copy is the text after the template's name on its line of the file, byte for byte.
+The prelude draws a token into a new 0600 file under `$RUNNER_TEMP` and exports only that file's path, `CI_LOG_STEP_TOKEN_FILE`, so a child that sends its environment to a server sends no token.
+It decodes the writer into a new 0700 directory under `$RUNNER_TEMP` and exports the writer's path, `CI_LOG_STEP_WRITER`.
+That directory stays off `PATH`: `.bazelrc` passes `PATH` into every test (`--test_env=PATH`), so a new directory on it in each step would change the cache key of every test the step runs.
+It sends standard output to standard error and exports `/proc/<its pid>/fd/2`, its own standard error, as `CI_LOG_STEP_SINK`, so every line of the step reaches the runner on one pipe in the order it was written.
+It holds no other descriptor on that pipe, so a process the step leaves running, such as a Bazel server, does not keep the step open.
+Then it removes the problem matchers of `setup-go` and `setup-node`, since a matcher still turns a line inside a block into an annotation, writes `::stop-commands::<token>`, and execs the step's script with the shell and options it replaces.
+The runner keeps the stop state for each step, so the block ends with the step and no line closes it.
+The writer writes `::<token>::`, the escaped command and `::stop-commands::<token>` to the sink in one write, so no other line falls inside its window.
+The writer opens the sink by its path, so a capture with `$(…)` or a redirection on a child command does not catch the window; but while the step's main shell redirects its own standard error, as `exec 2>file` does, or `2>` on a group, a loop, an `if`, a function call or a builtin that runs in the main shell, the window goes where that redirection points.
+A command whose name is an expansion is such a function call when the expansion names a shell function: `"$@" 2> "$dir/err"` in `gh-read.sh`'s `_gh_read_run` would send to that file the window of a writer call the named function makes, and its callers pass the `gh` program, not a function.
+A builtin's redirection holds only while the builtin runs, but `wait $! 2>/dev/null` runs while a background writer can write, and sends that writer's whole window to `/dev/null`.
+The writer appends, so in a file that the main shell opened with `2>` the lines already there stay and the window follows them; but the shell writes on at its own offset, which the window did not move, so its next write overwrites the window from its start, the resume line first.
+With `2>>`, the shell writes after the window, which acts when the file is printed to the log.
+With no token file, as in a builds Job, a local run, a Bazel test or a step that names no template, the writer writes the plain command on standard error.
+Shell calls it through `ci_log_command` (`.github/scripts/ci-log-command.sh`), Python through `ci_log_command.emit` (`.github/scripts/ci_log_command.py`) and TypeScript through `writeCiLogCommand` (`packages/dispatch/scripts/ci-log-command.ts`).
+A Bazel target whose files source, import or run the writer names `//.github/scripts:ci_log_command` in its data, which holds the writer, the files its callers run it through and the guard.
+`.github/scripts/ci-log-command.test.sh` checks the writer and each template's prelude.
 
 ## The workflow boundary harnesses
 
