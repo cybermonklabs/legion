@@ -277,7 +277,10 @@
 // times out if a non-cancellable holder outlasts it. A migration's own SET LOCAL lock_timeout
 // changes the bound for its statements, not the first lock.
 //
-// [RetryLockTimeouts] tries again only on a lock timeout. [Locking.ForRun] shares one
+// [RetryLockTimeouts] tries again only on a lock timeout, with one exception, the opt-in
+// [Locking.GiveWayTo]: under it, a marked build's or drop's deadlock (SQLSTATE 40P01) with a
+// session of that application, or with one that has ended, is a [GiveWayDeadlockError], which it
+// tries again as a lock timeout. [Locking.ForRun] shares one
 // [LockTimeoutRetryBudget] across the run's steps. Each timed-out attempt, including its
 // diagnosis, and each pause spends its elapsed time; a successful attempt spends none.
 // Dispatch rolls back or closes the attempt's connection and releases the advisory key
@@ -293,13 +296,19 @@
 // on a committed relation ([cancelWaitQuery]). A relation created by the attempt is
 // not visible to the watch and does not count. Other waits retain their own bounds,
 // including a concurrent build's waits for older snapshots and a concurrent drop's waits.
-// The watch never cancels another session. A lock granted between its read and cancel
-// can let the cancel interrupt the statement's work instead; a transactional attempt
-// rolls back. A failed watch read leaves the wait under its own bound.
-// A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
-// time and ends the retries. A statement timeout without a watch cancellation is not
+// The watch never cancels another session, with one exception, the opt-in [Locking.GiveWayTo]
+// below. A lock granted between its read and cancel can let the cancel interrupt the statement's
+// work instead; a transactional attempt rolls back. A failed watch read leaves the wait under its
+// own bound. A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the
+// attempt's time and ends the retries. A statement timeout without a watch cancellation is not
 // retried. The budget is not a whole-boot deadline: successful attempts spend none,
 // and waits that hold no readers can outlast the attempt's cut.
+//
+// Under [Locking.GiveWayTo], each reading of the watch, before the cut and from it, cancels each
+// session of that application that blocks the runner's wait for a relation lock, its first lock
+// among them, whether that session builds or drops an index, and logs each at WARN. At a wait of
+// any other locktype it cancels nobody, so a long build on another table, which a concurrent
+// build's wait for older snapshots waits for, goes on.
 //
 // The broker applies each contiguous transactional batch once: retrying a batch would roll back
 // its earlier migrations too. It diagnoses a batch's lock timeout after BeginFunc rolls it back.

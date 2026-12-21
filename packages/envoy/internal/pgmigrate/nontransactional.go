@@ -147,8 +147,8 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // build also fails, leaving the same leftover, when two rows of its table share a key; its error
 // then names that key (uniqueBuildError), and the next attempt fails the same way until the rows
 // no longer share it. A relation of that name that is not an index on the target table is refused
-// instead, because the runner did not build it and IF NOT EXISTS would skip over it, and so, for a
-// unique build, is a valid index of that name there that is not unique.
+// instead (*IndexNameTakenError), because the runner did not build it and IF NOT EXISTS would skip
+// over it, and so, for a unique build, is a valid index of that name there that is not unique.
 // A drop needs no such step, since it is idempotent as it stands. Its IF EXISTS makes a repeat
 // after a failed version record a no-op. A drop that failed part-way, after Postgres committed the
 // index's INVALID state in a transaction of its own, leaves the index standing, INVALID, and the
@@ -432,6 +432,22 @@ func uniqueBuildError(err error, index indexStatement) error {
 	return fmt.Errorf("%w: %sThe build left the index %s INVALID, and the next attempt drops it and builds it again: delete or change the rows that share a key first", err, detail, pgx.Identifier{index.Idxname}.Sanitize())
 }
 
+// IndexNameTakenError is each of dropOwnLeftover's three refusals: a relation of the index's name
+// that is not the index the migration would build, which the build's IF NOT EXISTS would skip
+// over. Only an operator's rename or drop clears it, so a caller that tries other failures again
+// tells it from them by its type. Index is the index the migration builds, and Reason says which
+// of the three it is, in the refusal's words after the migration's name: a relation that is no
+// index, an index the runner did not build (on another table), or, for a unique build, a valid
+// index that is not unique; each names the relation and the way out.
+type IndexNameTakenError struct {
+	Migration, Index string
+	Reason           string
+}
+
+func (e *IndexNameTakenError) Error() string {
+	return "migration " + e.Migration + ": " + e.Reason
+}
+
 // dropOwnLeftover reads the one relation of the index's name in the target table's schema and
 // decides from the catalog alone. An INVALID index of that name on the target table is the
 // runner's own leftover: it drops it, so the build that follows makes it again. A valid index of
@@ -472,7 +488,7 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 	case relkind != "i":
 		// DROP INDEX CONCURRENTLY refuses a relation that is no index, so the remedy here is
 		// the operator's own.
-		return fmt.Errorf("migration %s: %s is a relation of relkind %q, not a plain index the runner can DROP INDEX CONCURRENTLY; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename or remove that relation, then retry the migration", migration.Name, qualified, relkind, target)
+		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("%s is a relation of relkind %q, not a plain index the runner can DROP INDEX CONCURRENTLY; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename or remove that relation, then retry the migration", qualified, relkind, target)}
 	case !onTarget:
 		// On another table, VALID or INVALID alike: the runner did not build it, so it is not
 		// this migration's to drop.
@@ -480,9 +496,9 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 		if valid {
 			validity = "a VALID"
 		}
-		return fmt.Errorf("migration %s: index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, validity, target, qualified)
+		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", qualified, validity, target, qualified)}
 	case valid && index.Unique && !unique:
-		return fmt.Errorf("migration %s: index %s on %s is a VALID index that is not UNIQUE; the build's IF NOT EXISTS would skip over it and the unique index would never be built. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, target, qualified)
+		return &IndexNameTakenError{Migration: migration.Name, Index: index.Idxname, Reason: fmt.Sprintf("index %s on %s is a VALID index that is not UNIQUE; the build's IF NOT EXISTS would skip over it and the unique index would never be built. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", qualified, target, qualified)}
 	case valid:
 		// The index this migration builds, already built: the build skips it.
 		return nil

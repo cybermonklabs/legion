@@ -951,16 +951,22 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 }
 
 // The runner drops only an index that is its own: its name, on its own table. Anything else of
-// that name is a relation it did not build, and it refuses, naming the relation and the way out
-// that relation leaves: another table's index can be dropped concurrently, a table cannot.
+// that name is a relation it did not build, and it refuses with an *IndexNameTakenError of the
+// build's index, naming the relation and the way out that relation leaves: another table's index
+// can be dropped concurrently, a table cannot.
 func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	t.Parallel()
-	// Every refusal names the relation; the remedy is each case's own, so the subtest brings it.
+	// Every refusal names the relation and is an *IndexNameTakenError of the build's index; the
+	// remedy is each case's own, so the subtest brings it.
 	refusal := func(t *testing.T, conn *pgx.Conn, remedy ...string) {
 		t.Helper()
 		err := ExecNonTransactional(context.Background(), conn, indexMigration(), nil)
 		if err == nil || !strings.Contains(err.Error(), "things_kind") {
 			t.Fatalf("ExecNonTransactional = %v, want a refusal naming things_kind", err)
+		}
+		var taken *IndexNameTakenError
+		if !errors.As(err, &taken) || taken.Index != "things_kind" {
+			t.Fatalf("ExecNonTransactional = %v, want an *IndexNameTakenError of the build's index things_kind", err)
 		}
 		for _, want := range remedy {
 			if !strings.Contains(err.Error(), want) {
@@ -1015,10 +1021,11 @@ func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 }
 
 // A unique build whose name a valid index on its own table already holds, with no uniqueness, is
-// refused by name: the build's IF NOT EXISTS would skip over that index, and the migration would
-// count as applied with no unique index built. The refusal leaves that index as it was and names
-// the DROP INDEX CONCURRENTLY that clears the way. The control is a valid unique index of that
-// name, the index the migration builds, already built, which the build skips.
+// refused by name, with an *IndexNameTakenError of the build's index: the build's IF NOT EXISTS
+// would skip over that index, and the migration would count as applied with no unique index
+// built. The refusal leaves that index as it was and names the DROP INDEX CONCURRENTLY that clears
+// the way. The control is a valid unique index of that name, the index the migration builds,
+// already built, which the build skips.
 func TestExecNonTransactionalRefusesANonUniqueIndexOfAUniqueBuildsName(t *testing.T) {
 	t.Parallel()
 	t.Run("a valid index that is not unique", func(t *testing.T) {
@@ -1031,6 +1038,10 @@ func TestExecNonTransactionalRefusesANonUniqueIndexOfAUniqueBuildsName(t *testin
 		err := ExecNonTransactional(ctx, conn, uniqueIndexMigration(), nil)
 		if err == nil || !strings.Contains(err.Error(), "is a VALID index that is not UNIQUE") || !strings.Contains(err.Error(), `DROP INDEX CONCURRENTLY "public"."things_kind"`) {
 			t.Fatalf("ExecNonTransactional = %v, want a refusal naming the index that is not unique and its DROP INDEX CONCURRENTLY", err)
+		}
+		var taken *IndexNameTakenError
+		if !errors.As(err, &taken) || taken.Index != "things_kind" {
+			t.Fatalf("ExecNonTransactional = %v, want an *IndexNameTakenError of the build's index things_kind", err)
 		}
 		if got := indexState(t, ctx, conn, "things_kind"); got != before || indexUnique(t, ctx, conn, "things_kind") {
 			t.Fatalf("things_kind = %+v, want the plain index untouched (%+v)", got, before)
