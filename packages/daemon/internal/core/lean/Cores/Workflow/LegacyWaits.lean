@@ -123,11 +123,12 @@ theorem backed_iff (s : State) :
     Backed s ↔ ∀ t ∈ s.tasks, AgentWaiting t → ∃ w ∈ s.agentWaiters, HeldBy s t w :=
   ⟨fun h t ht hw => (held_iff s t).1 (h t ht hw.1 hw.2), fun h t ht h1 h2 => (held_iff s t).2 (h t ht ⟨h1, h2⟩)⟩
 
-/-- A held start is not stale exactly where it is of the state's generation and the task of its id still waits for it
-at its place, whose step still wants it. -/
+/-- A held start is not stale exactly where its generation matches, its task waits at the place or stands at
+that member, and the step still wants the start. -/
 theorem stale_empty_iff (s : State) (w : AgentWaiter) :
     staleWait s w = "" ↔ w.generation = s.generation ∧
-      ∃ t, taskWithId s w.task = some t ∧ KeepsWaitAt t w.place ∧ WantsWait s t w := by
+      ∃ t, taskWithId s w.task = some t ∧
+        (KeepsWaitAt t w.place ∨ memberStanding t w.place = true) ∧ WantsWait s t w := by
   unfold staleWait
   by_cases hg : w.generation = s.generation
   · simp only [hg, ne_eq, not_true_eq_false, ↓reduceIte, true_and]
@@ -135,7 +136,7 @@ theorem stale_empty_iff (s : State) (w : AgentWaiter) :
     | none => simp [Core.TaskWithdrawn]
     | some t =>
       simp only [Option.some.injEq, exists_eq_left']
-      by_cases hk : KeepsWaitAt t w.place
+      by_cases hk : KeepsWaitAt t w.place ∨ memberStanding t w.place = true
       · by_cases hw : WantsWait s t w
         · simp [hk, hw]
         · simp [hk, hw, Core.NoLongerWanted]
@@ -216,7 +217,7 @@ theorem migrated_heldBy {s : State} (hN : (s.tasks.map (·.id)).Nodup) {t : Task
     (hw : AgentWaiting t) (hst : (stepAt t t.«at»).2 = true) {w : AgentWaiter} (hm : MigratedHold s t w) :
     HeldBy s t w := by
   obtain ⟨hg, htk, hpl, hrole, hcl, hag, hca, h0, -, hsk, hsp, hsr, hsc, hsph⟩ := hm
-  refine ⟨htk, hpl, h0, hg, (stale_empty_iff s w).2 ⟨hg, t, ?_, ⟨hw.2, hpl.symm, Or.inl hw.1⟩, ?_⟩⟩
+  refine ⟨htk, hpl, h0, hg, (stale_empty_iff s w).2 ⟨hg, t, ?_, Or.inl ⟨hw.2, hpl.symm, Or.inl hw.1⟩, ?_⟩⟩
   · rw [taskWithId_eq, htk]
     simp only [taskIndex_mem_found ht, getD_taskIndex_self hN ht, ↓reduceIte]
   · unfold WantsWait
@@ -399,10 +400,10 @@ def startedClose (B : Stepping) (j : Nat) : Effect :=
     close := { kind := "start", subject := agentWaitSubject B.s.issue (B.s.agentWaiters.getD j default),
                episode := (B.s.agentWaiters.getD j default).episode, outcome := Core.Started } }
 
-/-- A start emits, after the effects before it, the `Close` `started` of its held start first. -/
-theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFrom B j s' effs) :
+private theorem startFromOwn_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Effect}
+    (h : StartFromOwn B j s' effs) :
     ∃ rest, effs = B.effects ++ startedClose B j :: rest := by
-  unfold StartFrom at h
+  unfold StartFromOwn at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4⟩ := h
   generalize B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default = T at h1 h2 h3 h4
@@ -424,6 +425,26 @@ theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Eff
       exact ⟨_, he⟩
   · obtain ⟨-, he⟩ := h1 hr
     exact ⟨_, he⟩
+
+/-- A start emits, after the effects before it, the `Close` `started` of its held start first. -/
+theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFrom B j s' effs) :
+    ∃ rest, effs = B.effects ++ startedClose B j :: rest := by
+  let w := B.s.agentWaiters.getD j default
+  let T := B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default
+  unfold StartFrom at h
+  by_cases hm : memberStanding T w.place = true
+  · have hM := h.2 hm
+    unfold StartFromMember at hM
+    dsimp only at hM
+    obtain ⟨h1, h2, h3⟩ := hM
+    let M := memberView T w.place
+    let step := (stepAt T w.place).1
+    rcases ht : (step.phase == Merging && takesMergeAtMove B.s M) with _ | _
+    · rcases hb : (step.phase == Merging && M.pullState == PullRequestMerged && M.pullMergedIntoIssueBase) with _ | _
+      · exact ⟨_, (h3 ht hb).2⟩
+      · exact ⟨_, (h2 ht hb).2⟩
+    · exact ⟨_, (h1 ht).2⟩
+  · exact startFromOwn_effects (h.1 (Bool.eq_false_iff.mpr hm))
 
 /-- A starting pass keeps every effect it starts with. -/
 theorem startPass_keeps {p : Option WorkPoint} :
