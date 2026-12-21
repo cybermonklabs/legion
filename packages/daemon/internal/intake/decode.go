@@ -1567,14 +1567,15 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 // A push to anything but a branch - a tag - is no fact, and neither is one that names no branch or
 // no commit it left.
 //
-// A push to an issue's branch whose after is record.NoCommit is no fact either. It is GitHub
-// deleting the branch, which a repository that deletes a merged pull request's branch
-// (delete_branch_on_merge) does right after every merge. The deletion names no head, so it is no
-// Push. Workflow's push refuses a deletion from any other source too, and says why. A push to a
-// base with that after is still a BasePush: the commit it records (record.PullRequest.BaseMoved) is
-// only a mark that the merge state on record may be stale. It is compared for equality and cleared
-// by the next read, and nothing reads it as a commit. So is the deletion of a linked pull request's
-// head branch, which names no head either and may be another pull request's base.
+// A push whose after is record.NoCommit is GitHub deleting the branch, which a repository that
+// deletes a merged pull request's branch (delete_branch_on_merge) does right after every merge. The
+// deletion names no head, so it is no Push on any branch: workflow's push refuses one from any
+// source, and says why. It is the BasePush of the branch, an issue's or a task's branch among them,
+// since a task's branch is the base of the pull request of each task that needs it, and the
+// deletion takes back what a read of that base found it holds (workflow's baseAncestryOnPush). The
+// commit a BasePush records (record.PullRequest.BaseMoved) is only a mark that the merge state on
+// record may be stale. It is compared for equality and cleared by the next read, and nothing reads
+// it as a commit.
 func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, error) {
 	ref, _ := rawString(raw, "ref")
 	branch, isHead := strings.CutPrefix(ref, "refs/heads/")
@@ -1587,17 +1588,15 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	}
 	named := repository.String()
 	before, _ := rawString(raw, "before")
+	if after == record.NoCommit {
+		return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
+	}
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
-		linked := false
-		if after != record.NoCommit {
-			named, linked = links.headLinked(named, branch)
-		}
+		var linked bool
+		named, linked = links.headLinked(named, branch)
 		if !linked {
 			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
 		}
-	}
-	if after == record.NoCommit {
-		return nil, nil
 	}
 	pusher, _ := rawString(raw, "pusher")
 	sender, _ := rawString(raw, "sender")

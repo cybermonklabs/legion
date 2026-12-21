@@ -441,35 +441,34 @@ func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // onMain is whether task's work is already on main by either way R7 names: its own pull request
-// merged (ownPullRequestMerged), or the base of its branch holds its passed head (passedHeadOnBase).
-// It is the workflow core's onMain (core/workflow's onMain) over the record's fields.
+// merged (ownPullRequestMerged), or the base of its branch holds its passed head: the answer of the
+// read of the base, while it is of the task's base now and of its passed head
+// (record.PassedHeadHeldOnBase; the core's PassedHeadOnMain). It is the workflow core's onMain
+// (core/workflow's onMain) over the record's fields.
 func (e *Engine) onMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
-	if passedHeadOnBase(task) {
-		return true, nil
+	held, err := record.PassedHeadHeldOnBase(ctx, tx, e.store, issue, stored, task)
+	if err != nil || held {
+		return held, err
 	}
 	return e.ownPullRequestMerged(ctx, tx, issue, stored, task)
 }
 
-// passedHeadOnBase is R7's other way to main: the base of task's branch holds its passed head, the
-// ancestry the read of the base answers (PlanTask.PassedHeadOnBase, kept only while that head still
-// stands; the core's PassedHeadOnMain).
-func passedHeadOnBase(task record.PlanTask) bool {
-	return task.PassedHead != "" && task.PassedHeadOnBase == task.PassedHead
-}
-
 // ownWorkOnMain is whether the work of the task s walks is already on main by either way R7 names,
 // as the core's onMain reads them: own, the round's own pull request, merged, or the base of the
-// task's branch holds its passed head (passedHeadOnBase). A run with no plan rows has no passed
-// head, so its own merge alone is read.
-func ownWorkOnMain(s TaskScope, own *record.PullRequest) bool {
+// task's branch holds its passed head (record.PassedHeadHeldOnBase). A run with no plan rows has no
+// passed head, so its own merge alone is read.
+func (e *Engine) ownWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (bool, error) {
 	if record.IssueMerged(own) {
-		return true
+		return true, nil
 	}
 	if s.plan == nil {
-		return false
+		return false, nil
 	}
 	task, ok := s.plan.TaskOf(s.walk.Task)
-	return ok && passedHeadOnBase(task)
+	if !ok {
+		return false, nil
+	}
+	return record.PassedHeadHeldOnBase(ctx, tx, e.store, s.issue, s.plan, task)
 }
 
 // inputDone is whether need holds no stopped merge (stoppedMergeVerifies): it is done, or its steps
@@ -544,7 +543,11 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	// takes the reviewed one in its place, roundPullsAt), or the base of the task's branch holds its
 	// passed head. The plan read below is set: settleReview asks this only in an open round, which a
 	// run with no plan rows never has (it stands where derivedStanding puts it).
-	if ownWorkOnMain(s, own) {
+	onMain, err := e.ownWorkOnMain(ctx, tx, s, own)
+	if err != nil {
+		return false, err
+	}
+	if onMain {
 		return false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
 	}
 	if s.plan.Implements(task.Task) {

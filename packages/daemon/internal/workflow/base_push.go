@@ -29,8 +29,9 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 
 // basePush records that a pull request's base branch moved. Two facts are such a push: the push
 // Envoy publishes for a branch that is no issue's, which is the shape of a branch pull requests sit
-// on (intake.BasePush), and a push on an issue's or a task's branch (intake.Push), on which the pull
-// request of a task that needs that task is based, walked here after the push's own handling.
+// on, and GitHub's deletion of any branch (intake.BasePush), and a push on an issue's or a task's
+// branch (intake.Push), on which the pull request of a task that needs that task is based, walked
+// here after the push's own handling.
 // GitHub recomputes whether each head on that base still merges into it, and sends no event for the
 // pull request itself while it does, so a head the record holds as clean can already be behind or
 // dirty with nothing in the record saying so. Recording the commit the push left the base at says
@@ -64,12 +65,14 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 // daemon reads the pull requests in GraphQL batches instead of one REST call per pull request.
 //
 // Every push it applies is told to Config.BasePushed on the commit, before the lookup, so a push to
-// a branch no pull request is on is told as well.
+// a branch no pull request is on is told as well. Before the lookup it also takes back what the
+// push can change of the answers of whether a task's base holds its passed head
+// (baseAncestryOnPush), which hold of a branch whether or not a pull request is recorded on it.
 func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) (intake.Result, error) {
 	if e.cfg.BasePushed != nil {
 		pg.OnCommit(ctx, func() { e.cfg.BasePushed(fact.Repo, fact.Branch, fact.Before, fact.After) })
 	}
-	if err := e.queueBaseAncestryOnPush(ctx, tx, fact); err != nil {
+	if err := e.baseAncestryOnPush(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)

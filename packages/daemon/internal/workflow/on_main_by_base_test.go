@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -19,12 +20,36 @@ import (
 func seedPassedHeadOnBase(t *testing.T, f *attestationFixture, task, head string) {
 	t.Helper()
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		wrote, err := f.engine.store.SetPassedHeadOnBase(t.Context(), tx, f.issue.Key, 1, task, head)
+		wrote, err := recordHeldOnBase(t.Context(), tx, f.engine.store, f.issue.Key, 1, task, head)
 		if err == nil && !wrote {
 			t.Fatalf("the base ancestry of %s at %s was not recorded", task, head)
 		}
 		return err
 	})
+}
+
+// recordHeldOnBase records in tx the answer of a read of the base of task of issue at generation:
+// that the base its pull request targets now (record.ReadTaskBase) holds head, its passed head, at
+// a commit of that base, read at the task's epoch. It answers whether the record wrote it.
+func recordHeldOnBase(ctx context.Context, tx pgx.Tx, store record.Store, issue string, generation uint64, task, head string) (bool, error) {
+	stored, err := store.Plan(ctx, tx, issue, generation)
+	if err != nil {
+		return false, err
+	}
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		return false, fmt.Errorf("the plan of %s at generation %d holds no task %s", issue, generation, task)
+	}
+	held, err := store.Issue(ctx, tx, issue)
+	if err != nil || held == nil {
+		return false, fmt.Errorf("read issue %s: %v", issue, err)
+	}
+	base, err := record.ReadTaskBase(ctx, tx, store, *held, stored, row)
+	if err != nil {
+		return false, err
+	}
+	return store.RecordBaseAncestry(ctx, tx, issue, generation, task, record.BaseAncestry{Head: head, Repo: held.Repo, Branch: base,
+		Tip: "tip-of-" + base, Epoch: row.BaseAncestryEpoch, Held: true})
 }
 
 // C reviews A alone. A passed at head-a, its own pull request is open, and the base of its branch
@@ -238,7 +263,7 @@ func TestARejectionOfATaskWhosePassedHeadTheBaseHoldsReturnsNothingOnAPlanThatDo
 				if err := records.SetPassedHead(ctx, tx, "LEGION-208", generation, task, headOne); err != nil || !onBase {
 					return err
 				}
-				wrote, err := records.SetPassedHeadOnBase(ctx, tx, "LEGION-208", generation, task, headOne)
+				wrote, err := recordHeldOnBase(ctx, tx, records, "LEGION-208", generation, task, headOne)
 				if err == nil && !wrote {
 					t.Fatalf("the base ancestry of %s at %s was not recorded", task, headOne)
 				}

@@ -90,7 +90,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	lines := linesOf(stored)
 	for _, l := range lines {
-		task, err := c.task(ctx, tx, *issue, l)
+		task, err := c.task(ctx, tx, *issue, stored, l)
 		if err != nil {
 			return workflow.State{}, err
 		}
@@ -249,10 +249,12 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
 // owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
 // waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
-// of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
-func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
+// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), the state and head
+// of its own pull request, whether it merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge), and
+// whether its base holds its passed head (PassedHeadOnMain): the base that pull request records,
+// else the one stored, the issue's plan, gives (record.StoredPlan.TaskBase, record.PlanTask.HeldOnBase).
+func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
 		return workflow.Task{}, err
@@ -266,7 +268,6 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
-	t.PassedHeadOnMain = l.task.PassedHeadOnBase != "" && l.task.PassedHeadOnBase == l.task.PassedHead
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
@@ -283,6 +284,16 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+	}
+	// The base holds the passed head while the answer of the read of the base is of the task's base
+	// now, the branch this pull request targets where the record holds its base, else the plan's
+	// (record.StoredPlan.TaskBase), and of the task's passed head.
+	if l.task.PassedHead != "" && l.task.PassedHeadOnBase == l.task.PassedHead {
+		base, err := stored.TaskBase(issue, l.task.Task, pr)
+		if err != nil {
+			return workflow.Task{}, err
+		}
+		t.PassedHeadOnMain = l.task.HeldOnBase(issue.Repo, base)
 	}
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
 		return workflow.Task{}, err

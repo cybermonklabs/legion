@@ -30,8 +30,8 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 // saved work or other rows; its roll forward restores unknown/false defaults. The fixture takes
 // 20261217084907_core_agent_wait and 20261219223239_passed_head_on_base out of order before it
 // writes a row, since record's reads of the issue and its plan name plan_tasks.agent_wait_effect
-// and plan_tasks.passed_head_on_base; each only adds a column with a default, which the rows read
-// before and after this migration hold alike.
+// and the base ancestry columns of plan_tasks; each only adds columns with defaults, which the rows
+// read before and after this migration hold alike.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)

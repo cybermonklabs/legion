@@ -1814,7 +1814,11 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		if s.plan != nil && s.plan.TaskAttestations || ownWorkOnMain(s, pulls.own) {
+		onMain, err := e.ownWorkOnMain(ctx, tx, s, pulls.own)
+		if err != nil {
+			return false, err
+		}
+		if s.plan != nil && s.plan.TaskAttestations || onMain {
 			ready, err := e.rejectedAttestation(ctx, tx, s, row, pulls.own, r.other)
 			if err != nil || !ready {
 				return false, err
