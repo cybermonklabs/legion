@@ -68,7 +68,6 @@ type WorldSpec struct {
 	IgnoreRepositories bool
 }
 
-// The refusals of Token, which worldauth reads as appauth's ErrNotInstalled and ErrNarrowingRefused.
 var (
 	// ErrNotInstalled is a token of an App the World has no installation of on the owner.
 	ErrNotInstalled = errors.New("the App is not installed on the owner")

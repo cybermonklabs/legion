@@ -114,7 +114,7 @@ A row compares the HTTP status, the value of each field the daemon and the proof
 The refusal row sends its write with a token of an App that may only read that owner.
 
 No file here holds GitHub's answer to a token outside the repositories it names, so the World's token scope rows (`checkTokenScope` in `world_test.go`) hold it to GitHub's scoping of installation tokens, not to a capture: a private repository the token does not reach answers 404 `Not Found`, a write to a public one the refusal of `issue-comment-create-refused`, and a read of a public one 200.
-A token naming a repository its owner does not hold is not minted, as GitHub's token exchange refuses it (422), which `worldauth` answers as `appauth.ErrNarrowingRefused`.
+The World can also mint a token for a list of repositories, but refuses a name the installation does not hold, as GitHub does (422). The daemon's token source does not send a list: its leases reach the whole installation.
 
 The implementer of INFRA-204 captured these answers on 2026-12-18, between 07:08Z and 07:29Z, from the private repository `cybermonklabs/legion-verdict-scratch`, the first repository of the plan's list that `gh api /installation/repositories --jq '.repositories[].full_name'` listed.
 Every request but the refusal went through the capturing session's own `gh` (2.106.0), with the GitHub App installation token the secrets broker minted for that session, at the REST API version `2022-11-28`; no App private key was read.

@@ -10,10 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
@@ -22,14 +22,14 @@ func Source(w *githubtest.World) appauth.Source { return source{w} }
 
 type source struct{ w *githubtest.World }
 
-// Token is a lease of role's App on owner, at what its installation may do there.
-func (s source) Token(_ context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	return s.lease(role, owner, repositories, false)
+// Token is a write lease for the whole installation of role's App on owner.
+func (s source) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return s.lease(role, owner, false)
 }
 
-// ReadToken is a lease of role's App on owner that may only read.
-func (s source) ReadToken(_ context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	return s.lease(role, owner, repositories, true)
+// ReadToken is a read-only lease for the whole installation of role's App on owner.
+func (s source) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return s.lease(role, owner, true)
 }
 
 // InstalledOwners are the owners role's App is installed on, lowercased and sorted.
@@ -41,30 +41,19 @@ func (s source) InstalledOwners(_ context.Context, role appauth.AppRole) ([]stri
 	return s.w.InstalledOwners(app.Slug), nil
 }
 
-// lease mints the token for repositories of owner alone, as appauth's Tokens narrows each lease. It
-// refuses what appauth's Manager refuses before it mints (an owner with no name, a request naming no
-// repository and a name ghrepo.Parse refuses), and answers the World's refusals as the Manager answers
-// GitHub's: appauth.ErrNotInstalled for an owner the App is not installed on, and
-// appauth.ErrNarrowingRefused for a repository the installation does not hold.
-func (s source) lease(role appauth.AppRole, owner string, repositories []string, read bool) (appauth.Lease, error) {
-	if owner == "" || len(repositories) == 0 {
-		return appauth.Lease{}, fmt.Errorf("a %s token names owner %q and repositories %v: a token needs both", role, owner, repositories)
-	}
-	for _, name := range repositories {
-		if _, err := ghrepo.Parse(fmt.Sprintf("a repository the %s App's token on %s names", role, owner), owner+"/"+name); err != nil {
-			return appauth.Lease{}, err
-		}
+func (s source) lease(role appauth.AppRole, owner string, read bool) (appauth.Lease, error) {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return appauth.Lease{}, fmt.Errorf("the %s App's token names no owner account to mint on", role)
 	}
 	app, ok := s.w.AppOfRole(string(role))
 	if !ok {
 		return appauth.Lease{}, fmt.Errorf("the World has no App of role %s", role)
 	}
-	grant, err := s.w.Token(app.Slug, owner, read, repositories...)
+	grant, err := s.w.Token(app.Slug, owner, read)
 	switch {
 	case errors.Is(err, githubtest.ErrNotInstalled):
 		return appauth.Lease{}, fmt.Errorf("%w: %w", appauth.ErrNotInstalled, err)
-	case errors.Is(err, githubtest.ErrNotHeld):
-		return appauth.Lease{}, fmt.Errorf("%w (repositories %v of %s): %w", appauth.ErrNarrowingRefused, repositories, owner, err)
 	case err != nil:
 		return appauth.Lease{}, err
 	}
