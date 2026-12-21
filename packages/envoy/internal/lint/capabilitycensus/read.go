@@ -198,9 +198,10 @@ type passedAt struct {
 
 // made is one refusal a function's own body makes: its codes, or the index of the function's
 // parameter that holds the code, read at each call site; sink marks one made at a sink (sink.go),
-// read one that is a pgx read's not-found, a stored row's rule wherever it is made, cut the
-// routes on which a route stop the error ran through holds it, and by, for a read's not-found, the
-// function that hands the writer its error, without which a route's walk does not answer it.
+// read one that is a not-found, a pgx read's or a value use of pgx.ErrNoRows or of an error that
+// holds it, a stored row's rule wherever it is made, cut the routes on which a route stop the
+// error ran through holds it, and by, for a read's not-found, the function that hands the writer
+// its error, without which a route's walk does not answer it.
 type made struct {
 	at         token.Pos
 	codes      []code
@@ -339,6 +340,16 @@ type reader struct {
 	declared map[string][]string
 	// layerTable is routeLayerTable read row by row, with the calls its rows settle (readLayers).
 	layerTable layerTable
+	// mappingReads is each 4xx mapping readMappings reads of an error declared outside the module,
+	// and mappingUnread each branch it reads that maps by a test it cannot read (mappings.go).
+	mappingReads  []mappingRead
+	mappingUnread []mappingUnread
+	// notFoundReads is Census.NotFoundReads, and noRowsRead each function whose value use of
+	// pgx.ErrNoRows it held as a read's own not-found; noRowsHeld is each package-level error
+	// whose initializer holds pgx.ErrNoRows (readRefusalVars).
+	notFoundReads map[string]string
+	noRowsRead    map[*node]bool
+	noRowsHeld    map[string]bool
 }
 
 func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, table Census) *reader {
@@ -355,6 +366,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 		funcsRead: map[funcsKey]funcs{}, returnsRead: map[followKey][]value{}, handedRead: map[handedKey][]value{},
 		returnsReading: map[followKey]int{}, returnsGuess: map[followKey][]value{}, matches: map[*types.Named]bool{},
 		attributed: map[paramKey]bool{}, converted: map[*program.Func][]string{}, declared: map[string][]string{},
+		notFoundReads: table.NotFoundReads, noRowsRead: map[*node]bool{}, noRowsHeld: map[string]bool{},
 	}
 	for _, pkg := range prog.Packages {
 		for _, each := range pkg.Converted {
@@ -951,7 +963,8 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 // they call, that tests an error with errors.As or errors.Is, directly or through a helper
 // (refusalWords[T], widerThanParentWords, docs.IsTooLarge), maps what it tests to the codes it
 // writes, read in the branch and in the helpers it calls (editPreconditionBody,
-// preconditionBody).
+// preconditionBody). It keeps each such mapping of an error declared outside the module, and each
+// branch that maps by a test it cannot read, for the census table to name (mappingFaults).
 func (r *reader) readMappings() {
 	mappers := map[*node]bool{}
 	for _, name := range r.errorWriters {
@@ -971,25 +984,34 @@ func (r *reader) readMappings() {
 		ast.Inspect(mapper.body, func(visited ast.Node) bool {
 			switch x := visited.(type) {
 			case *ast.IfStmt:
-				tests := r.errorTests(x.Init, 0)
-				r.mapBranch(mapper, append(tests, r.errorTests(x.Cond, 0)...), x.Body)
+				tests := r.errorTests(x.Init, 0, nil)
+				r.mapBranch(mapper, x.Pos(), append(tests, r.errorTests(x.Cond, 0, nil)...), x.Body)
 			case *ast.SwitchStmt:
 				for _, clause := range x.Body.List {
 					var tests []tested
 					for _, expression := range clause.(*ast.CaseClause).List {
-						tests = append(tests, r.errorTests(expression, 0)...)
+						if x.Tag != nil {
+							tests = append(tests, r.caseTests(x.Tag, expression)...)
+							continue
+						}
+						tests = append(tests, r.errorTests(expression, 0, nil)...)
 					}
-					r.mapBranch(mapper, tests, &ast.BlockStmt{List: clause.(*ast.CaseClause).Body})
+					r.mapBranch(mapper, clause.Pos(), tests, &ast.BlockStmt{List: clause.(*ast.CaseClause).Body})
 				}
 			case *ast.TypeSwitchStmt:
+				onError := r.switchesOnError(x)
 				for _, clause := range x.Body.List {
 					var tests []tested
 					for _, expression := range clause.(*ast.CaseClause).List {
-						if name := r.typeName(expression); name != nil {
+						name := r.typeName(expression)
+						switch {
+						case name != nil && !(onError && types.IsInterface(name.Type())):
 							tests = append(tests, tested{name: objectKey(name), isType: true})
+						case onError && !r.pass.TypesInfo.Types[expression].IsNil():
+							tests = append(tests, tested{unread: "a type switch case " + types.ExprString(expression)})
 						}
 					}
-					r.mapBranch(mapper, tests, &ast.BlockStmt{List: clause.(*ast.CaseClause).Body})
+					r.mapBranch(mapper, clause.Pos(), tests, &ast.BlockStmt{List: clause.(*ast.CaseClause).Body})
 				}
 			}
 			return true
@@ -997,16 +1019,18 @@ func (r *reader) readMappings() {
 	}
 }
 
-// tested is a type or a package-level variable an error is tested for, by "<path>.<name>".
+// tested is a type or a package-level variable an error is tested for, by "<path>.<name>"; or,
+// where unread is set, a test the census cannot read, as the source writes it.
 type tested struct {
 	name   string
 	isType bool
+	unread string
 }
 
-// mapBranch maps each error tests names to the refusal codes body, a branch of in's, writes; the
-// codes it maps pgx.ErrNoRows to are notFound, which no use of pgx.ErrNoRows makes, since only a
-// read answers it (sinkMade).
-func (r *reader) mapBranch(in *node, tests []tested, body ast.Node) {
+// mapBranch maps each error tests names to the refusal codes body, a branch of in's at at,
+// writes; the codes it maps pgx.ErrNoRows to are notFound. A mapping of an error declared outside
+// the module, and a branch with a test the census cannot read, are kept for mappingFaults.
+func (r *reader) mapBranch(in *node, at token.Pos, tests []tested, body ast.Node) {
 	if len(tests) == 0 {
 		return
 	}
@@ -1019,8 +1043,12 @@ func (r *reader) mapBranch(in *node, tests []tested, body ast.Node) {
 	if len(codes) == 0 {
 		return
 	}
+	var unread []string
 	for _, test := range tests {
 		switch {
+		case test.unread != "":
+			unread = append(unread, test.unread)
+			continue
 		case test.isType:
 			r.mappedTypes[test.name] = unionCodes(r.mappedTypes[test.name], codes)
 		case test.name == notFoundName:
@@ -1028,23 +1056,62 @@ func (r *reader) mapBranch(in *node, tests []tested, body ast.Node) {
 		default:
 			r.mappedVars[test.name] = unionCodes(r.mappedVars[test.name], codes)
 		}
+		if !report.InModule(packageOf(test.name)) {
+			r.mappingReads = append(r.mappingReads, mappingRead{in: in, at: at, err: test.name, codes: codes})
+		}
+	}
+	if len(unread) > 0 {
+		r.mappingUnread = append(r.mappingUnread, mappingUnread{in: in, at: at, tests: slices.Compact(slices.Sorted(slices.Values(unread))), codes: codes})
 	}
 }
 
-// errorTests is what root tests an error for: the type errors.As reads into, the package-level
-// error errors.Is or == compares with, and, for any other call, its type arguments, its
-// package-level error arguments and the tests of the helper it calls, to two helpers deep.
-func (r *reader) errorTests(root ast.Node, depth int) []tested {
+// errorTests is what root tests an error for: the type errors.As reads into or a type assertion
+// asserts, the package-level error errors.Is or == compares with, and, for any other call, its
+// type arguments, its package-level error arguments and the tests of the helper it calls, to two
+// helpers deep. Each test of an error it cannot read is an unread test: errors.Is against any
+// other value, errors.As into an interface or any other target, == or != between an error and any
+// other value than nil, an assertion of an error to an interface; and a call given an error of a
+// helper past that depth, of a method of an interface, through a func value, or of a function
+// outside the module that answers a bool. In a helper's body, whose parameters are params, an
+// errors.Is against a parameter, and an errors.As or an assertion into a type parameter, are read
+// at each call of the helper, by the argument it passes there (targetParams) and by its type
+// arguments.
+func (r *reader) errorTests(root ast.Node, depth int, params []*types.Var) []tested {
 	if root == nil {
 		return nil
 	}
+	info := r.pass.TypesInfo
 	var tests []tested
+	unread := func(expression ast.Expr, why string) {
+		tests = append(tests, tested{unread: types.ExprString(expression) + why})
+	}
 	ast.Inspect(root, func(visited ast.Node) bool {
-		if binary, ok := visited.(*ast.BinaryExpr); ok && (binary.Op == token.EQL || binary.Op == token.NEQ) {
-			for _, operand := range []ast.Expr{binary.X, binary.Y} {
+		switch x := visited.(type) {
+		case *ast.BinaryExpr:
+			if x.Op != token.EQL && x.Op != token.NEQ {
+				return true
+			}
+			named := false
+			for _, operand := range []ast.Expr{x.X, x.Y} {
 				if variable := r.objectVar(operand); packageLevel(variable) && isErrorType(variable.Type()) {
 					tests = append(tests, tested{name: objectKey(variable)})
+					named = true
 				}
+			}
+			if !named && r.comparesError(x) {
+				unread(x, "")
+			}
+			return true
+		case *ast.TypeAssertExpr:
+			if x.Type == nil || !r.errorValue(x.X) || typeParameter(info.TypeOf(x.Type)) {
+				return true
+			}
+			if name := r.typeName(x.Type); name != nil && !types.IsInterface(name.Type()) {
+				if key := objectKey(name); key != apiErrorName {
+					tests = append(tests, tested{name: key, isType: true})
+				}
+			} else {
+				unread(x, ", an assertion to an interface")
 			}
 			return true
 		}
@@ -1055,16 +1122,29 @@ func (r *reader) errorTests(root ast.Node, depth int) []tested {
 		fn := r.calledFunc(c)
 		switch {
 		case fn != nil && fn.Pkg().Path() == "errors" && fn.Name() == "As" && len(c.Args) == 2:
-			if target, ok := ast.Unparen(c.Args[1]).(*ast.UnaryExpr); ok {
-				if variable := r.objectVar(target.X); variable != nil {
-					if key := namedKey(variable.Type()); key != "" && key != apiErrorName {
-						tests = append(tests, tested{name: key, isType: true})
-					}
-				}
+			var variable *types.Var
+			if target, ok := ast.Unparen(c.Args[1]).(*ast.UnaryExpr); ok && target.Op == token.AND {
+				variable = r.objectVar(target.X)
+			}
+			key := ""
+			if variable != nil && !types.IsInterface(variable.Type()) {
+				key = namedKey(variable.Type())
+			}
+			switch {
+			case variable != nil && typeParameter(variable.Type()):
+			case key == "":
+				unread(c, ", errors.As into an interface or a target the census cannot name")
+			case key != apiErrorName:
+				tests = append(tests, tested{name: key, isType: true})
 			}
 		case fn != nil && fn.Pkg().Path() == "errors" && fn.Name() == "Is" && len(c.Args) == 2:
-			if variable := r.objectVar(c.Args[1]); packageLevel(variable) {
+			variable := r.objectVar(c.Args[1])
+			switch {
+			case packageLevel(variable):
 				tests = append(tests, tested{name: objectKey(variable)})
+			case variable != nil && slices.Contains(params, variable), info.Types[c.Args[1]].IsNil():
+			default:
+				unread(c, ", errors.Is against no package-level error")
 			}
 		default:
 			var arguments []ast.Expr
@@ -1084,10 +1164,36 @@ func (r *reader) errorTests(root ast.Node, depth int) []tested {
 					tests = append(tests, tested{name: objectKey(variable)})
 				}
 			}
-			if depth < 2 {
+			given := slices.ContainsFunc(c.Args, r.errorValue)
+			switch {
+			case fn == nil:
+				if given && r.callsValue(c) {
+					unread(c, ", a call through a func value")
+				}
+			case program.Rendering(fn):
+			case fn.Signature().Recv() != nil && types.IsInterface(fn.Signature().Recv().Type()):
+				if given {
+					unread(c, ", a method of an interface")
+				}
+			case !report.InModule(fn.Pkg().Path()):
+				if given && answersBool(fn) {
+					unread(c, ", a function outside the module")
+				}
+			case depth < 2:
 				if helper := r.helper(c); helper != nil {
 					tests = append(tests, r.helperTests(helper, depth+1)...)
+					for _, index := range r.targetParams(helper) {
+						if index >= len(c.Args) {
+							continue
+						}
+						variable := r.objectVar(c.Args[index])
+						if !packageLevel(variable) && !info.Types[c.Args[index]].IsNil() {
+							unread(c.Args[index], ", the error "+helper.name+" tests with errors.Is")
+						}
+					}
 				}
+			case given:
+				unread(c, ", a helper past the census's depth of two calls")
 			}
 		}
 		return true
@@ -1096,10 +1202,11 @@ func (r *reader) errorTests(root ast.Node, depth int) []tested {
 }
 
 // helperTests is errorTests of helper's whole body: package api's from its syntax, any other's
-// from the summaries of it and of the literals it declares.
+// from the summaries of it and of the literals it declares, where a call given an error that
+// resolves to no one function of the module, or one past the census's depth, is an unread test.
 func (r *reader) helperTests(helper *node, depth int) []tested {
 	if helper.api {
-		return r.errorTests(helper.body, depth)
+		return r.errorTests(helper.body, depth, helper.params)
 	}
 	var tests []tested
 	for _, held := range r.bodyOf(helper) {
@@ -1112,12 +1219,19 @@ func (r *reader) helperTests(helper *node, depth int) []tested {
 				tests = append(tests, tested{name: name})
 			}
 		}
-		if depth >= 2 {
-			continue
-		}
 		for _, site := range held.Calls {
-			if callee := r.summaryHelper(site); callee != nil {
+			callee := r.summaryHelper(site)
+			switch {
+			case len(site.Call.Errors) == 0:
+				if callee != nil && depth < 2 {
+					tests = append(tests, r.helperTests(callee, depth+1)...)
+				}
+			case callee == nil && (site.Call.Var > 0 || len(site.Named) > 1):
+				tests = append(tests, tested{unread: "a call of " + calledText(site) + " in " + helper.name + ", which runs no one function of the module"})
+			case callee != nil && depth < 2:
 				tests = append(tests, r.helperTests(callee, depth+1)...)
+			case callee != nil:
+				tests = append(tests, tested{unread: "a call of " + callee.name + " in " + helper.name + ", a helper past the census's depth of two calls"})
 			}
 		}
 	}
@@ -1410,6 +1524,9 @@ func (r *reader) readRefusals(files []*ast.File) {
 	}
 	for {
 		r.refusalVars = maps.Clone(r.mappedVars)
+		if len(r.notFound) > 0 {
+			r.refusalVars[notFoundName] = r.notFound
+		}
 		r.readRefusalVars(files)
 		for _, n := range r.all {
 			n.refusals = r.madeBy(n)
@@ -1450,33 +1567,52 @@ func (r *reader) fixedWriters() []string {
 	return writers
 }
 
-// readRefusalVars adds each package-level error of package api whose initializer makes a refusal.
+// readRefusalVars adds each package-level error of the module whose initializer makes a refusal or
+// holds an error that makes one, pgx.ErrNoRows among them: package api's read from its syntax, any
+// other package's from its declared value (Package.Sentinels), read again while one is added, so
+// an alias of another such error is one wherever it is declared.
 func (r *reader) readRefusalVars(files []*ast.File) {
-	for _, file := range files {
-		for _, declared := range file.Decls {
-			general, ok := declared.(*ast.GenDecl)
-			if !ok || general.Tok != token.VAR {
-				continue
+	for changed := true; changed; {
+		changed = false
+		add := func(key string, codes []code, noRows bool) {
+			if merged := unionCodes(slices.Clone(r.refusalVars[key]), codes); len(merged) > len(r.refusalVars[key]) {
+				r.refusalVars[key], changed = merged, true
 			}
-			for _, spec := range general.Specs {
-				value, ok := spec.(*ast.ValueSpec)
-				if !ok || len(value.Names) != len(value.Values) {
+			if noRows && len(codes) > 0 && !r.noRowsHeld[key] {
+				r.noRowsHeld[key], changed = true, true
+			}
+		}
+		for _, file := range files {
+			for _, declared := range file.Decls {
+				general, ok := declared.(*ast.GenDecl)
+				if !ok || general.Tok != token.VAR {
 					continue
 				}
-				for index, name := range value.Names {
-					variable, ok := r.pass.TypesInfo.Defs[name].(*types.Var)
-					if !ok {
+				for _, spec := range general.Specs {
+					value, ok := spec.(*ast.ValueSpec)
+					if !ok || len(value.Names) != len(value.Values) {
 						continue
 					}
-					var codes []code
-					for _, refusal := range r.madeIn(nil, value.Values[index]) {
-						codes = unionCodes(codes, refusal.codes)
-					}
-					if len(codes) > 0 {
-						key := objectKey(variable)
-						r.refusalVars[key] = unionCodes(r.refusalVars[key], codes)
+					for index, name := range value.Names {
+						variable, ok := r.pass.TypesInfo.Defs[name].(*types.Var)
+						if !ok {
+							continue
+						}
+						var codes []code
+						noRows := false
+						for _, refusal := range r.madeIn(nil, value.Values[index]) {
+							codes = unionCodes(codes, refusal.codes)
+							noRows = noRows || refusal.read
+						}
+						add(objectKey(variable), codes, noRows)
 					}
 				}
+			}
+		}
+		for name, held := range r.sentinels {
+			if packageOf(name) != apiPath {
+				codes, noRows := r.declaredCodes(held.pkg, held.from)
+				add(name, codes, noRows)
 			}
 		}
 	}
@@ -1497,11 +1633,14 @@ func (r *reader) madeBy(n *node) []made {
 	for _, site := range n.fn.Function.Census {
 		name := n.fn.Package.Strings[site.Name]
 		var codes []code
+		read := false
 		switch site.Kind {
 		case program.ErrorLiteral, program.ErrorConversion:
 			codes = r.mappedTypes[name]
 		case program.ErrorVar:
-			codes = r.refusalVars[name]
+			if !r.readsNotFound(n, name) {
+				codes, read = r.refusalVars[name], r.holdsNoRows(name)
+			}
 		}
 		var kept []code
 		for _, each := range codes {
@@ -1510,7 +1649,7 @@ func (r *reader) madeBy(n *node) []made {
 			}
 		}
 		if len(kept) > 0 {
-			refusals = append(refusals, made{codes: kept, param: -1})
+			refusals = append(refusals, made{codes: kept, param: -1, read: read})
 		}
 	}
 	return append(refusals, r.sinkMade(n)...)
@@ -1518,11 +1657,13 @@ func (r *reader) madeBy(n *node) []made {
 
 // codeRef is what the census reads off a code expression: its codes, the index of the parameter
 // that holds it, or skip for a code read off the value a constructor returned in the same
-// function, which that constructor's refusal already holds.
+// function, which that constructor's refusal already holds; read marks the not-found of a value
+// use of pgx.ErrNoRows, or of an error that holds it, a stored row's rule wherever it is made.
 type codeRef struct {
 	codes []code
 	param int
 	skip  bool
+	read  bool
 }
 
 func (c codeRef) withStatus(status int) codeRef {
@@ -1588,7 +1729,7 @@ func (r *reader) madeIn(n *node, root ast.Node) []made {
 			}
 		}
 		if len(codes) > 0 || ref.param >= 0 {
-			refusals = append(refusals, made{at: at, codes: codes, param: ref.param})
+			refusals = append(refusals, made{at: at, codes: codes, param: ref.param, read: ref.read})
 		}
 	}
 	ast.Inspect(root, func(visited ast.Node) bool {
@@ -1601,8 +1742,10 @@ func (r *reader) madeIn(n *node, root ast.Node) []made {
 			}
 		case *ast.Ident:
 			if variable, ok := info.Uses[x].(*types.Var); ok && !excluded[x] {
-				if codes, refusal := r.refusalVars[objectKey(variable)]; refusal && packageLevel(variable) {
-					record(x.Pos(), codeRef{codes: codes, param: -1})
+				if key := objectKey(variable); packageLevel(variable) && !r.readsNotFound(n, key) {
+					if codes, refusal := r.refusalVars[key]; refusal {
+						record(x.Pos(), codeRef{codes: codes, param: -1, read: r.holdsNoRows(key)})
+					}
 				}
 			}
 		case *ast.CallExpr:
@@ -1622,7 +1765,7 @@ func (r *reader) madeIn(n *node, root ast.Node) []made {
 			if callee := r.byObject[fn.Origin()]; callee != nil && callee.inherits {
 				for _, inherited := range callee.refusals {
 					if inherited.param < 0 {
-						record(x.Pos(), codeRef{codes: inherited.codes, param: -1})
+						record(x.Pos(), codeRef{codes: inherited.codes, param: -1, read: inherited.read && !inherited.sink})
 					} else if inherited.param < len(x.Args) {
 						record(x.Pos(), r.classify(n, x.Args[inherited.param]))
 					}

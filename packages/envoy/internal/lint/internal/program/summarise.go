@@ -376,8 +376,8 @@ func receiverOf(decl *ast.FuncDecl) string {
 	return name
 }
 
-// collectCalls reads every call of n's own body, a go or a defer statement's marked, and what
-// each names and is passed.
+// collectCalls reads every call of n's own body, a go or a defer statement's marked and each call
+// in os.Exit's arguments, and what each names and is passed.
 func (b *builder) collectCalls(n *node) {
 	var visit func(root ast.Node, flags Flags)
 	visit = func(root ast.Node, flags Flags) {
@@ -395,11 +395,27 @@ func (b *builder) collectCalls(n *node) {
 				c := &call{expr: x, flags: flags, first: -1}
 				b.resolveCall(c)
 				n.calls = append(n.calls, c)
+				if b.callsExit(x) {
+					for _, argument := range x.Args {
+						visit(argument, flags|InExit)
+					}
+					return false
+				}
 			}
 			return true
 		})
 	}
 	visit(n.body, 0)
+}
+
+// callsExit reports whether c calls os.Exit.
+func (b *builder) callsExit(c *ast.CallExpr) bool {
+	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	fn, ok := b.pass.TypesInfo.Uses[selector.Sel].(*types.Func)
+	return ok && fn.Pkg() != nil && fn.Pkg().Path() == "os" && fn.Name() == "Exit"
 }
 
 // resolveCall reads what c names, as the type checker says: a function or method, a variable or

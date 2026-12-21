@@ -543,13 +543,6 @@ func refuseLateRule(name string) error {
 	return nil
 }
 
-func refuseNeverNamed(name string) error {
-	if name == "never" {
-		return errorf(apicode.IssueClosed, "never named")
-	}
-	return nil
-}
-
 func writeRefusalDirectly(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, apicode.IssueClosed, "the issue is closed")
 }

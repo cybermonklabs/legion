@@ -1027,10 +1027,10 @@ const messageThreadCTE = `
 // target - the conversation the whole thread belongs to - together with the mode of the
 // thread's most recent delivery attempt, so a reply can be delivered like the thread was.
 // An untargeted thread yields nothing.
-func threadRootDelivery(ctx context.Context, tx pgx.Tx, inReplyTo string) (*string, string, error) {
+func threadRootDelivery(ctx context.Context, q queryer, inReplyTo string) (*string, string, error) {
 	var target *string
 	var delivery *string
-	err := tx.QueryRow(ctx, messageThreadCTE+`
+	err := q.QueryRow(ctx, messageThreadCTE+`
 		select
 			(select target from thread where in_reply_to is null),
 			(select d.delivery from message_deliveries d join thread t on d.message_id = t.id

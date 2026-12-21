@@ -10,19 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-// drops is the fault of each walk or route stop with no kind, of each route stop that ends the
-// step at an at-call and has one, and of each way the signature of a Drops stop's function can
-// carry an error out (carriesOut): a Drops stop's reason holds only while its function cannot hand
-// a refusal beneath it to its caller, which its signature shows.
+// drops is the fault of each walk or route stop with no kind, and of each way the signature of a
+// Drops stop's function can carry an error out (carriesOut): a Drops stop's reason holds only
+// while its function cannot hand a refusal beneath it to its caller, which its signature shows.
 func (r *run) drops(table Census) []finding {
 	var faults []finding
 	for _, name := range slices.Sorted(maps.Keys(table.Walk)) {
-		faults = append(faults, r.c.kindFaults(name, "the walk stop of "+name, table.Walk[name].Kind, false)...)
+		faults = append(faults, r.c.kindFaults(name, "the walk stop of "+name, table.Walk[name].Kind)...)
 	}
 	for _, route := range slices.Sorted(maps.Keys(table.Routes)) {
 		for _, name := range slices.Sorted(maps.Keys(table.Routes[route])) {
-			stop := table.Routes[route][name]
-			faults = append(faults, r.c.kindFaults(name, route+": the route stop of "+name, stop.Kind, stop.AtCall != "")...)
+			faults = append(faults, r.c.kindFaults(name, route+": the route stop of "+name, table.Routes[route][name].Kind)...)
 		}
 	}
 	return faults
@@ -36,13 +34,11 @@ const (
 		"refusals beneath it refuse"
 )
 
-// kindFaults is the fault of a stop of name, named as a finding names it, whose kind is not one
-// its shape takes, and for a Drops stop each fault of its function's signature.
-func (c *checker) kindFaults(name, named string, kind Kind, atCall bool) []finding {
+// kindFaults is the fault of a stop of name, named as a finding names it, with no kind, and for a
+// Drops stop each fault of its function's signature.
+func (c *checker) kindFaults(name, named string, kind Kind) []finding {
 	switch {
-	case atCall && kind != 0:
-		return []finding{c.stopAt(name, checkStop, named+" ends the step at an at-call, which takes no kind: take its Kind off (capabilitycensus.Stops)")}
-	case atCall, kind == Holds:
+	case kind == Holds:
 		return nil
 	case kind != Drops:
 		return []finding{c.stopAt(name, checkStop, named+" has no kind: "+kindAdvice)}

@@ -336,14 +336,10 @@ func (r *run) convertedBeneath(n *node) []string {
 	return types
 }
 
+// atCallOf is the at-call of expr, a ruleAtCallOf call of in's: the rules its entry of
+// Census.AtCalls names (readAtCalls), and the code it passes.
 func (r *run) atCallOf(in *node, expr *ast.CallExpr) atCall {
-	at := atCall{in: in, expr: expr}
-	if len(expr.Args) != 3 {
-		return at
-	}
-	if rule := r.c.functionValue(expr.Args[2]); rule != nil {
-		at.rules = []*node{rule}
-	}
+	at := atCall{in: in, expr: expr, rules: r.c.atCallRules[expr]}
 	if each, ok := r.c.codeOf(r.c.objectVar(expr.Args[0])); ok {
 		at.code, at.readable = each, true
 	}
@@ -687,11 +683,16 @@ func (r *run) codesBeneath(n *node) []code {
 	return codes
 }
 
-// atCallFaults are the faults of each ruleAtCallOf the walk met that names no rule a judge may
-// name.
+// atCallFaults are the faults of each ruleAtCallOf the walk met that names a rule no judge may
+// name, or whose first rule, the predicate whose code the answer keeps, makes no refusal of the
+// code the call passes; a rule named after it keeps its own codes. A call whose entry names no
+// rule is readAtCalls' fault.
 func (r *run) atCallFaults(w *walk) []finding {
 	var faults []finding
 	for _, at := range w.atCalls {
+		if len(at.rules) == 0 {
+			continue
+		}
 		lead := ""
 		if at.in.lit != nil {
 			lead = at.in.name + " "
@@ -699,14 +700,10 @@ func (r *run) atCallFaults(w *walk) []finding {
 		fault := func(format string, args ...any) {
 			faults = append(faults, finding{at: at.expr.Pos(), check: checkAtCall, subject: at.in.function(), message: lead + fmt.Sprintf(format, args...)})
 		}
-		if len(at.rules) == 0 {
-			fault("names at-call no function the census can read: name the rule's function or method by itself")
-			continue
-		}
 		if !at.readable {
 			fault("names at-call a code the census cannot read: give the apicode code the rule answers")
 		}
-		for _, named := range at.rules {
+		for index, named := range at.rules {
 			switch {
 			case named.takesWriter:
 				fault("names at-call %s, which takes an http.ResponseWriter: name the predicate that decides the rule, which the write and the judge both call", named.name)
@@ -721,7 +718,7 @@ func (r *run) atCallFaults(w *walk) []finding {
 				fault("names at-call %s, an entry of another package whose walk reaches no rule", named.name)
 				continue
 			}
-			if at.readable && !slices.Contains(r.codesBeneath(named), at.code) {
+			if index == 0 && at.readable && !slices.Contains(r.codesBeneath(named), at.code) {
 				fault("names at-call %s with %s, which the census finds nowhere beneath it", named.name, at.code)
 			}
 		}
@@ -808,8 +805,7 @@ func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 
 // judgeReach is, for each route a judge names, what its judge reaches, and, under the empty route,
 // what judgeStep reaches, with every rule each names at-call, which it keeps for its holdings
-// (atCalled); and the faults of those at-call names and of the general route stops, whose at-call
-// the route's judge must name.
+// (atCalled); and the faults of those at-call names.
 func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]reach, []finding) {
 	var faults []finding
 	reaches := map[string]reach{}
@@ -823,15 +819,6 @@ func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]r
 		reaches[route] = reach{judge: w.reached(), layers: layers, atCall: w.atCallCodes()}
 		faults = append(faults, r.atCallFaults(w)...)
 		r.atCalled(w)
-	}
-	for _, route := range slices.Sorted(maps.Keys(r.stops.route)) {
-		for _, function := range slices.Sorted(maps.Keys(r.stops.route[route])) {
-			stop := r.stops.route[route][function]
-			if _, named := reaches[route].atCall[stop.AtCall]; stop.AtCall != "" && !named {
-				faults = append(faults, finding{at: judges[route].at, check: checkStop, subject: function, message: fmt.Sprintf("%s: the route stop ends the step at %s, "+
-					"which the route's judge does not name at-call: name it there, or point the stop (capabilitycensus.Stops) at the at-call the step ends at", route, stop.AtCall)})
-			}
-		}
 	}
 	return reaches, faults
 }

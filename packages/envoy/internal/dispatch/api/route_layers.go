@@ -335,7 +335,7 @@ func (s *server) judgeDelegatedWrite(ctx context.Context, q queryer, caller rule
 		return layerJudgement{refusal: err}, nil
 	case delivery != nil:
 		return layerJudgement{atCall: ruleAtCallOf(apicode.DelegationOnlyToken,
-			"the delivery names another session, and only the Envoy listener says whether this subject holds the message's role or replaced that session", delegatedReplierRefusal)}, nil
+			"the delivery names another session, and only the Envoy listener says whether this subject holds the message's role or replaced that session")}, nil
 	}
 	step.decoded = decoded
 	return layerJudgement{}, nil

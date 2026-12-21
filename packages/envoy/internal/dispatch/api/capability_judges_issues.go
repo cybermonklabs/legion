@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -258,7 +257,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 // reads it too, so only the write decides 409 DEPENDENCY_CYCLE.
 func parentWaitPathAtCall() *ruleAtCall {
 	return ruleAtCallOf(apicode.DependencyCycle,
-		"the write checks the wait path of the parent link it writes, which only the write itself reads", assertNoWaitPath)
+		"the write checks the wait path of the parent link it writes, which only the write itself reads")
 }
 
 // issueAskStatesAtCall is the document work of a close (closing) or a reopen of the issue key,
@@ -279,7 +278,7 @@ func issueAskStatesAtCall(ctx context.Context, q queryer, key string, closing bo
 		return nil, nil
 	}
 	return ruleAtCallOf(apicode.DocumentUnloadable,
-		"a close or a reopen writes the state of the issue's asks into its documents, which only the write loads", (*docs.Service).WriteIssueAskStates), nil
+		"a close or a reopen writes the state of the issue's asks into its documents, which only the write loads"), nil
 }
 
 // judgeIssueStatusChange judges the status change of the issue key input asks for as
@@ -323,7 +322,7 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 		if ruled && (step.changesStatus() || step.changesParent()) {
 			if index > 0 {
 				return ruleAtCallOf(apicode.ParentStatusConflict,
-					"each step of a status change checks the parent-status rule on what the steps before it wrote, which only the call itself writes", parentStatusConflictOf), nil
+					"each step of a status change checks the parent-status rule on what the steps before it wrote, which only the call itself writes"), nil
 			}
 			conflict, err := parentStatusConflictOf(ctx, q, issueWritePlan{steps: []issueWriteStep{step.issueWriteStep}}, writer.callerProject)
 			if err != nil {
@@ -384,7 +383,7 @@ func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCal
 	}
 	if input.External == "" && !input.Force {
 		return ruleAtCallOf(apicode.PossibleDuplicate,
-			"the near-copy gate searches the project in a read of its own, which the call alone makes", nearCopyRefusal), nil
+			"the near-copy gate searches the project in a read of its own, which the call alone makes"), nil
 	}
 	return s.judgeIssueCreateWrite(ctx, q, writer, input, create)
 }
@@ -427,7 +426,7 @@ func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer is
 	}
 	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		return ruleAtCallOf(apicode.InvalidMarkdown,
-			"the spec is seeded into the issue's document by the document service, which only the call itself writes", (*docs.Service).SeedText), nil
+			"the spec is seeded into the issue's document by the document service, which only the call itself writes"), nil
 	}
 	if parentKey != "" && s.deps.ParentStatusRule.On() {
 		if err := createParentStatusConflict(ctx, q, createParentStatusSelect, parentKey); err != nil {
@@ -441,7 +440,7 @@ func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer is
 	if len(waits.targets) > 0 {
 		if parentKey != "" {
 			return ruleAtCallOf(apicode.DependencyCycle,
-				"the write checks the wait path of its blockers through the parent link it writes, which only the write itself reads", assertNoWaitPath), nil
+				"the write checks the wait path of its blockers through the parent link it writes, which only the write itself reads"), nil
 		}
 		if err := assertBlockersLeaveNoWaitPath(ctx, q, key, waits.targets); err != nil {
 			return nil, err
@@ -504,7 +503,7 @@ func (s *server) judgeIssueRelease(ctx context.Context, q queryer, caller ruleCa
 func claimAtCall(err error) (*ruleAtCall, error) {
 	if errors.Is(err, errHolderUnjudged) {
 		return ruleAtCallOf(apicode.IssueClaimed,
-			"a session holds the claim, and only its liveness, which the Envoy listener answers, decides whether it keeps it", claimBlockedBy), nil
+			"a session holds the claim, and only its liveness, which the Envoy listener answers, decides whether it keeps it"), nil
 	}
 	return nil, err
 }

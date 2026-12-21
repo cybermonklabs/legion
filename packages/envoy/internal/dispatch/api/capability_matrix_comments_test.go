@@ -470,6 +470,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "missing-issue",
 		targets: map[string]string{"issue": matrixCommentsIssue(999)}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantTargetNotReadable(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
+	{tool: "dispatch_comment", state: "missing-project-document",
+		targets: map[string]string{"artifact": capabilityMissingID}, withheld: matrixWithheldBody,
+		want: matrixIssuesWant(wantTargetNotReadable(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
 	{tool: "dispatch_comment", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, policy: map[string]any{"actor": matrixOtherSession}, withheld: matrixWithheldBody,
 		added: map[string]any{"actor": matrixOtherSession},
@@ -573,6 +576,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		targets: map[string]string{"comment": matrixOtherSessionComment}, policy: map[string]any{"actor": matrixOtherSession}, withheld: matrixWithheldBody,
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixIssuesWant(wantAllowed(), matrixWithProvingSession(map[string]matrixWant{"browser": wantDenied("NOT_AUTHOR")}))},
+	{tool: "dispatch_edit_comment", state: "missing-comment",
+		targets: map[string]string{"comment": capabilityMissingID}, withheld: matrixWithheldBody,
+		want: matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
 
 	{tool: "dispatch_delete_comment", state: "persons-comment",
 		targets: map[string]string{"comment": matrixPersonsComment},
@@ -633,6 +639,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_resolve_comment", state: "in-the-delegated-project",
 		targets: map[string]string{"comment": chosenID(capabilityCommentPrefix, 1)},
 		want:    matrixIssuesWant(wantAllowed(), nil), delegated: &matrixDelegatedAllowed},
+	{tool: "dispatch_resolve_comment", state: "missing-comment",
+		targets: map[string]string{"comment": capabilityMissingID},
+		want:    matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
 }
 
 // matrixWithProvingSession is byClass with the refusal of a body naming another session than the
@@ -682,6 +691,16 @@ var _ = capabilityMatrixStates{
 	"api.server.askIDInputForOwner": {cases: []string{"dispatch_comment/reply-to-an-ask-with-no-id"}},
 	"api.server.threadHeadFrom": {noFixture: "it refuses a reply_to chain deeper than parentDepthCap, which no write of this server stores: " +
 		"a reply's reply_to is its thread's head"},
+	"api.scanComment": {noFixture: "the path's comment is read first, on the pool before any transaction opens (requireReadCommentV2), " +
+		"which refuses one no row holds (404 COMMENT_NOT_FOUND, or 403 PROJECT_SCOPE to a credential that names a project), and a " +
+		"reply's root is held by reply_to's foreign key; no statement of this server deletes a comment, so each comment it reads exists"},
+	"POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:217 in api.pooledOwnerRead": {
+		noFixture: "the owner it reads is the path's issue, which the handler reads first, on the pool before it (requireIssueV2), " +
+			"answering 404 ISSUE_NOT_FOUND where no row holds it, and no statement of this server deletes an issue, so the issue it reads exists"},
+	"POST /api/v2/artifacts/{id}/comments the function literal at internal/dispatch/api/owner.go:217 in api.pooledOwnerRead": {
+		noFixture: "the owner it reads is the path's project document, which the handler reads first, on the pool before it " +
+			"(documentOwnerOf), answering 404 where no row holds it, and the one statement that deletes a document, its removal, " +
+			"never takes a project document, so the document it reads exists"},
 	"PATCH /api/v2/comments/{id} api.actingPersonOf":          {noInput: "no planned step sends the session query parameter, the one value actingPersonOf refuses"},
 	"DELETE /api/v2/comments/{id} api.actingPersonOf":         {noInput: "no planned step sends the session query parameter, the one value actingPersonOf refuses"},
 	"PUT /api/v2/comments/{id}/state api.actingPersonOf":      {noInput: "no planned step sends the session query parameter, the one value actingPersonOf refuses"},

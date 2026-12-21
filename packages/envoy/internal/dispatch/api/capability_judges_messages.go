@@ -38,7 +38,7 @@ func (s *server) judgeIssueMessage(ctx context.Context, q queryer, caller ruleCa
 		}
 	}
 	key := step.path.PathValue("key")
-	return nil, s.judgeMessageCreate(ctx, q, actor, &key, input, step.memberSent("body"))
+	return s.judgeMessageCreate(ctx, q, actor, &key, input, step.memberSent("body"))
 }
 
 // judgeAgentMessage judges a step of POST /api/v2/agents/{session_id}/messages as
@@ -54,46 +54,68 @@ func (s *server) judgeAgentMessage(ctx context.Context, q queryer, caller ruleCa
 	if !step.memberSent("delivery") {
 		input.Delivery = "btw"
 	}
-	return nil, s.judgeMessageCreate(ctx, q, actor, nil, input.messageTo(step.path.PathValue("session_id")), step.memberSent("body"))
+	return s.judgeMessageCreate(ctx, q, actor, nil, input.messageTo(step.path.PathValue("session_id")), step.memberSent("body"))
 }
 
 // judgeMessageCreate judges the create createStoredMessage makes of input, by actor, on the issue
 // issueKey or none, in its order, reading on q with no lock what the write reads under the issue's
 // owner lock: the body where the check sends it (messageBody) and the routing
 // (validateMessageRouting), the message a reply names (loadMessageReplyParent), its delete and its
-// block, then the index the body is planned into. The message's node and the send that follows
-// the write's commit refuse nothing a step can meet.
-func (s *server) judgeMessageCreate(ctx context.Context, q queryer, actor model.Actor, issueKey *string, input createMessageInput, bodySent bool) error {
+// block, then the index the body is planned into, and last the send of a targeted message
+// (messageSendAtCall). The message's node refuses nothing a step can meet.
+func (s *server) judgeMessageCreate(ctx context.Context, q queryer, actor model.Actor, issueKey *string, input createMessageInput, bodySent bool) (*ruleAtCall, error) {
 	if bodySent {
 		body, err := messageBody(input.Body, apicode.InvalidMessage)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		input.Body = body
 	}
 	if _, err := validateMessageRouting(&input); err != nil {
-		return err
+		return nil, err
 	}
 	parent, err := loadMessageReplyParent(ctx, q, issueKey, input.Target, input.InReplyTo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := withdrawnMessageRefusal(parent.Deleted); err != nil {
-		return err
+		return nil, err
 	}
 	if input.InReplyToBlock != nil {
 		if _, _, err := s.planReplyBlock(ctx, q, actor, refs.ItemMessage, parent.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if !bodySent {
-		return nil
+	if bodySent {
+		if issueKey == nil && input.InReplyTo == nil {
+			if _, err := refs.PlanNewItemIndex(refs.ItemMessage, input.Body, s.deps.Origins, nil); err != nil {
+				return nil, err
+			}
+		} else if err := messageIndexRefusal(input.Body, s.deps.Origins); err != nil {
+			return nil, err
+		}
 	}
-	if issueKey == nil && input.InReplyTo == nil {
-		_, err = refs.PlanNewItemIndex(refs.ItemMessage, input.Body, s.deps.Origins, nil)
-		return err
+	return messageSendAtCall(ctx, q, actor, input)
+}
+
+// messageSendAtCall is the send a targeted message's create makes once its transaction has
+// committed (createStoredMessage): the send's settle reads the attempt again under the claim the
+// send took (completeMessageDelivery, settleMessageDelivery), which only the call itself takes, so
+// the step is at-call where the message is targeted, as the write decides it: a person's reply
+// that names no target goes where its thread's root went (threadRootDelivery).
+func messageSendAtCall(ctx context.Context, q queryer, actor model.Actor, input createMessageInput) (*ruleAtCall, error) {
+	target := input.Target
+	if target == nil && input.InReplyTo != nil && actor.Kind == "user" {
+		root, _, err := threadRootDelivery(ctx, q, *input.InReplyTo)
+		if err != nil {
+			return nil, err
+		}
+		target = root
 	}
-	return messageIndexRefusal(input.Body, s.deps.Origins)
+	if target == nil {
+		return nil, nil
+	}
+	return ruleAtCallOf(apicode.NotFound, "the send after the message's commit reads its attempt again under the claim it took, which only the call itself takes"), nil
 }
 
 // judgeMessageReply judges a step of POST /api/v2/messages/{id}/replies as replyMessageV2 answers
@@ -156,7 +178,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 	}
 	if attempt.SessionID != actor.ID {
 		return ruleAtCallOf(apicode.ReplyForbidden,
-			"the attempt names another session, and only the Envoy listener says whether this one holds the message's role or replaced that session", replierRefusal), nil
+			"the attempt names another session, and only the Envoy listener says whether this one holds the message's role or replaced that session"), nil
 	}
 	if err := commandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
 		return nil, err

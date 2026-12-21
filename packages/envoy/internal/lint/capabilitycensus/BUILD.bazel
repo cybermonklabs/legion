@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 go_library(
     name = "capabilitycensus",
     srcs = [
+        "atcalls.go",
         "built.go",
         "capabilitycensus.go",
         "drops.go",
@@ -10,6 +11,7 @@ go_library(
         "held.go",
         "layers.go",
         "leaves.go",
+        "mappings.go",
         "matrix.go",
         "read.go",
         "readfirst.go",
@@ -43,6 +45,7 @@ go_analysis_test(
         "capabilitycensus_corpus_test.go",
         "capabilitycensus_test.go",
         "layers_test.go",
+        "mappings_test.go",
         "writes_test.go",
     ],
     data = glob(["testdata/**"]) + ["//packages/envoy:go.mod"],

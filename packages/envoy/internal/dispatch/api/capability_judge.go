@@ -46,17 +46,18 @@ const (
 )
 
 // ruleAtCall is a rule the step's call meets that the check cannot judge, since only the write
-// computes what it reads, or a slow or outside read decides it: the code its refusal answers, the
-// words that say which, and the rule function the write calls.
+// computes what it reads, or a slow or outside read decides it: the code its refusal answers and
+// the words that say which. The capability rule census names the rule each call of ruleAtCallOf
+// answers in its own table (capabilitycensus.Census.AtCalls), by the function that makes the call
+// and the call's ordinal there.
 type ruleAtCall struct {
 	code   apicode.Code
 	detail string
-	rule   any
 }
 
 // ruleAtCallOf is the one constructor of a ruleAtCall.
-func ruleAtCallOf(code apicode.Code, detail string, rule any) *ruleAtCall {
-	return &ruleAtCall{code: code, detail: detail, rule: rule}
+func ruleAtCallOf(code apicode.Code, detail string) *ruleAtCall {
+	return &ruleAtCall{code: code, detail: detail}
 }
 
 // allowedStep is a step whose call no check refuses.

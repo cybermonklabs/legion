@@ -18,8 +18,16 @@
 // that returns the error of a pgx read of one row, or hands it a writer itself, makes a 404 of the
 // code the writers answer pgx.ErrNoRows with, which the judge reaches by calling the same read,
 // or a site stop of Stops pins by function with its reason (a path target, or a body-named row
-// readStepTargets judges). An access predicate's not-found counts as a rule except where it is the
-// read of a target readStepTargets judges, a site stop with that reason too.
+// readStepTargets judges). A value use of pgx.ErrNoRows, or of a package-level error of the module
+// that holds it, is a 404 of its function in the same way, but where Stops names the function a
+// read's own not-found (Census.NotFoundReads). An access predicate's not-found counts as a rule
+// except where it is the read of a target readStepTargets judges, a site stop with that reason too.
+//
+// A refusal of an error is read by the writers' mappings (readMappings), so the census reads each
+// mapping or reports it: a writer's branch whose test it cannot read, a 4xx mapping of an error
+// declared outside the module that Stops does not name with its reason, and a unique violation a
+// route's walk answers with a refusal whose constraint its test and Stops do not both name
+// (mappings.go).
 //
 // The rule is judged in the pass of package api whose files hold its test files: that pass holds
 // the package's non-test files, which the census reads from their syntax, and the verdict matrix's
@@ -86,11 +94,13 @@ func newAnalyzer(table Census) *analysis.Analyzer {
 	}
 }
 
-// census is the reading of package api's test pass the rule judges.
+// census is the reading of package api's test pass the rule judges; atCallRules are the rules each
+// ruleAtCallOf call names (readAtCalls).
 type checker struct {
 	*reader
 	files, tests []*ast.File
 	read         *routes.Result
+	atCallRules  map[*ast.CallExpr][]*node
 }
 
 // finding is one thing the rule reports: at a place of the pass's own files, or at site, a place
@@ -114,6 +124,7 @@ const (
 	checkDrops  = "drops"
 	checkMatrix = "matrix"
 	checkInput  = "input"
+	checkMap    = "mapping"
 )
 
 func judgePass(pass *analysis.Pass, table Census) error {
@@ -170,6 +181,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, unread...)
 	judges, faults := c.judges()
 	findings = append(findings, faults...)
+	findings = append(findings, c.readAtCalls(table.AtCalls)...)
 	r := &run{c: c, stops: resolved, beneath: map[*node][]beneathRead{}, walks: map[string]*walk{}, convertedStops: map[*node][]string{}}
 	if table.RowIndependent != nil {
 		found, faults := c.readFirst(table.RowIndependent)
@@ -192,6 +204,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	reaches, faults := r.judgeReach(judges, step)
 	findings = append(findings, faults...)
 	findings = append(findings, r.unknown(inventory)...)
+	findings = append(findings, r.mappingFaults(table)...)
 	findings = append(findings, r.sameReadFaults(table.SameRead, reaches)...)
 	held, faults := r.holdings(table)
 	findings = append(findings, faults...)

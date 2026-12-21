@@ -28,10 +28,8 @@ import (
 // the listed sites (a function, a method by its own name, a writer named bare in the store's
 // package or through another name of it, a file outside internal/dispatch), a method of another
 // type of a writer's name, a writer a comment names, a blank import, a test file, a read of the
-// tables, the statements of the store's own package and of graphseedtest, a driver an external
-// test file declares where the package has no internal test file, and a writer a capability judge
-// names at call time (ruleAtCallOf's rule, which it never runs, beside the same writer handed to
-// another function, which is reported) are not.
+// tables, the statements of the store's own package and of graphseedtest, and a driver an
+// external test file declares where the package has no internal test file are not.
 func TestAStoreWriterOffTheRegisterIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), storewriters.Analyzer,

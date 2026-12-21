@@ -55,6 +55,15 @@ type Census struct {
 	// Routes are the (route, function) pairs the census does not count on that route, by the route
 	// ("<METHOD> <pattern>") and the function.
 	Routes map[string]map[string]RouteStop
+	// AtCalls are the rules each ruleAtCallOf call of package api names at-call, by site (the
+	// declared function whose body makes the call, the form "ruleAtCallOf", and the call's ordinal
+	// among that function's ruleAtCallOf calls, literals' among them): first the predicate whose
+	// rule the at-call answers, which must make a refusal of the code the call passes, then each
+	// rule the write meets after it at that point, which keeps its own codes. Each counts as
+	// reached from the judge that makes the call, and Held pins what it holds. A call with no
+	// entry, an entry that names no call, and an entry that names no rule or a name that is no
+	// function of package api or of a package it imports, are faults.
+	AtCalls map[SiteKey][]string
 	// Held pins what each walk, route, writer and at-call stop holds, one line per item:
 	// "<stop>\t<item>\t<count>", where the stop is "walk <name>", "route <METHOD pattern> <name>",
 	// "writer <name>" or "atcall <rule>" (a rule a judge names with ruleAtCallOf, which counts as
@@ -138,6 +147,32 @@ type Census struct {
 	// statements of that name), each with the hash of the code that builds its text, as a
 	// built-statement stop pins it, and why every text it builds only reads.
 	BuiltReads map[SiteKey]BuiltRead
+	// Mappings are the 4xx mappings of an error declared outside the module: each one an error
+	// writer (writeHandlerError and the forwarding writers, readMappings) makes of such a type or
+	// package-level variable, by the function whose branch maps it, the error and the code; and
+	// each unique violation (23505) a function on a route's walk answers with a refusal, by the
+	// function, the constraint its test names and the code. A mapping the census reads that no
+	// entry names is a fault at its branch, and so is a 23505 test that names no constraint, since
+	// it admits every unique index behind the statements the error comes from; an entry that names
+	// no mapping the census reads is a fault too.
+	Mappings []Mapping
+	// NotFoundReads are the functions whose value use of pgx.ErrNoRows is the not-found of a read
+	// of one row, that read's own as a pgx read's is, by the census's name for each, with its
+	// reason. Any other value use of pgx.ErrNoRows (a return, an assignment, an argument, a %w
+	// operand, a composite literal's element; not a comparison or an errors.Is target), or of a
+	// package-level error of the module whose initializer holds a mapped error, is a refusal of
+	// its function, of the code the writers answer pgx.ErrNoRows with. An entry whose function
+	// makes no such use is a fault.
+	NotFoundReads map[string]string
+}
+
+// Mapping is a named mapping (Census.Mappings): In, the function whose branch maps, by the
+// census's name for it; Err, the error it maps, "<path>.<name>" of the type or the variable;
+// Constraint, the constraint a unique violation's test names, empty for any other mapping; Code,
+// the code it answers, by its /api/v2 name; and the reason: what makes the error, and why the
+// capability check's answer holds where the write meets it.
+type Mapping struct {
+	In, Err, Constraint, Code, Reason string
 }
 
 // BuiltRead is a statement whose SQL is built at run time that the walk of the capability route's
@@ -196,7 +231,7 @@ type WalkStop struct {
 }
 
 // Kind is what the reason of a walk or a route stop claims of the refusals beneath it. Each walk
-// stop and each route stop but one that ends the step at an at-call has one.
+// stop and each route stop has one.
 type Kind int
 
 const (
@@ -262,13 +297,11 @@ type ForeignKey struct {
 	Nullable                bool
 }
 
-// RouteStop is a stop of the census at a (route, entry) or (route, rule) pair. AtCall names the
-// rule the route's judge names at-call that the step ends at, for a general route stop, which
-// takes no kind; it is empty for any other route stop, whose Kind says what its reason claims, as
-// a walk stop's does.
+// RouteStop is a stop of the census at a (route, entry) or (route, rule) pair, whose Kind says what
+// its reason claims, as a walk stop's does.
 type RouteStop struct {
-	Reason, AtCall string
-	Kind           Kind
+	Reason string
+	Kind   Kind
 }
 
 // Stops is the census of the server's routes.
@@ -280,6 +313,7 @@ var Stops = Census{
 	Built:           builtStops,
 	SameRead:        sameReadStops,
 	Routes:          routeStops,
+	AtCalls:         atCalls,
 	Held:            stopsHeld,
 	Origins:         unreadOrigins,
 	RowIndependent:  rowIndependent,
@@ -291,6 +325,8 @@ var Stops = Census{
 	ThirdParty:      thirdParty,
 	Calls:           depsCalls,
 	Resolution:      resolutionWrites,
+	NotFoundReads:   notFoundReads,
+	Mappings:        mappings,
 }
 
 // resolutionWrites are the caller resolution's writes (Census.Resolution), as the trace test of
@@ -337,6 +373,90 @@ var depsCalls = map[SiteKey]Call{
 	{Function: "api.server.judgeIssueWrite", Form: "On", Ordinal: 2}:        {Read: true, Reason: parentStatusRuleRead},
 	{Function: "api.server.judgeIssueStatusChange", Form: "On", Ordinal: 1}: {Read: true, Reason: parentStatusRuleRead},
 	{Function: "api.server.judgeIssueCreateWrite", Form: "On", Ordinal: 1}:  {Read: true, Reason: parentStatusRuleRead},
+}
+
+// atCalls are the rules each ruleAtCallOf call of package api names at-call (Census.AtCalls).
+var atCalls = map[SiteKey][]string{
+	// A block ask's reword commits its block's text.
+	{Function: "api.server.judgeAskReword", Form: atCallForm, Ordinal: 1}: {"docs.Service.SetAskBlockText", "docs.Ledger.Commit", "docs.Ledger.CommitReading"},
+	// A transition commits a block ask's block.
+	{Function: "api.blockStateAtCall", Form: atCallForm, Ordinal: 1}:            {"docs.Service.KeepAskBlockInStep", "docs.Ledger.Commit", "docs.Ledger.CommitReading"},
+	{Function: "api.server.judgeAskSetterAtCall", Form: atCallForm, Ordinal: 1}: {"api.askStateRefusal"},
+	{Function: "api.askOwnerAtCall", Form: atCallForm, Ordinal: 1}:              {"api.refuseClosed"},
+	{Function: "api.askOwnerAtCall", Form: atCallForm, Ordinal: 2}:              {"api.artifactDeletedError"},
+	// The version a delete writes once its reject took a pending insert's words out, its commit and
+	// its block index (commitArtifactVersionEvent).
+	{Function: "api.server.judgeCommentDelete", Form: atCallForm, Ordinal: 1}: {"docs.Service.RejectDeletedCommentSuggestion", "docs.Service.SettleVersion",
+		"docs.Ledger.Commit", "graphstore.QueueCaused"},
+	// The accepted suggestion's named version, its block index (commitArtifactVersionEvent) and its
+	// commit; an accept and a reject read the suggestion's kind from the live document.
+	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 1}: {"docs.Service.AcceptSuggestion", "docs.Service.NamedVersion", "graphstore.QueueCaused",
+		"docs.Ledger.Commit", "docs.Service.SuggestionKind"},
+	{Function: "api.server.judgeCommentState", Form: atCallForm, Ordinal: 2}: {"docs.Service.RejectSuggestion", "docs.Ledger.Commit", "docs.Service.SuggestionKind"},
+	// The margin record's commit, and its read of the suggestion's kind (projectThreadMark).
+	{Function: "api.projectMarkAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.ProjectMark", "docs.Ledger.Commit", "docs.Ledger.CommitReading",
+		"docs.Service.SuggestionKind"},
+	{Function: "api.anchorDocumentAtCall", Form: atCallForm, Ordinal: 1}: {"api.commentAnchorDocument"},
+	// An anchor's snapshot follows its quote's mark, and the join of its write and its snapshot
+	// follow the mark it names (resolveAnchor), each with the snapshot's commit and block index
+	// (commitArtifactVersionEvent); a new comment reads its suggestion's kind past either, and a
+	// suggestion's at-call (suggestionMarkRefusal) is met before that read and the block index.
+	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.MarkQuote", "docs.Service.SnapshotVersion",
+		"docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
+	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 2}: {"api.suggestionMarkRefusal", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
+	{Function: "api.server.anchorAtCall", Form: atCallForm, Ordinal: 3}: {"docs.Service.VerifyMark", "docs.Service.JoinWrite", "docs.Service.SnapshotVersion",
+		"docs.Ledger.Commit", "docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.Service.SuggestionKind"},
+	// The edit's named version, its snapshot, the commit of its document writes and the version's
+	// block index under its event.
+	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 1}: {"docs.Service.ApplyOps",
+		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"},
+	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 2}: {"docs.Service.ApplyOps",
+		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"},
+	{Function: "api.parentWaitPathAtCall", Form: atCallForm, Ordinal: 1}: {"api.assertNoWaitPath"},
+	// A close's and a reopen's ask-state writes, and their commit.
+	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}:          {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit"},
+	{Function: "api.server.judgeIssueStatusChange", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
+	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}:       {"api.nearCopyRefusal"},
+	// The spec's seed, its commit, its references' index and its block index.
+	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 1}: {"docs.Service.SeedText", "docs.Ledger.Commit",
+		"docs.Service.IndexDocumentReferences", "graphstore.QueueCaused"},
+	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 2}: {"api.assertNoWaitPath"},
+	{Function: "api.claimAtCall", Form: atCallForm, Ordinal: 1}:                  {"api.claimBlockedBy"},
+	{Function: "api.server.judgeMessageReply", Form: atCallForm, Ordinal: 1}:     {"api.replierRefusal"},
+	// The settle's read of a targeted message's attempt under its send's claim.
+	{Function: "api.messageSendAtCall", Form: atCallForm, Ordinal: 1}:            {"api.scanMessageDelivery"},
+	{Function: "api.server.judgeResultRetraction", Form: atCallForm, Ordinal: 1}: {"api.resultRetractionRefusal"},
+	// The live read of the check block's attributes the proof judges (checkBlockAttributes, through
+	// the document service's read of the text and its parse), the record's rules, which its
+	// handler runs only after refuseCheckProvedByCI, the negative control's, which it judges under
+	// its locks (recordResultUnderOwnerLocks), the row's insert, and the answer of what those
+	// locks return (recordCheckResultFrom).
+	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 1}: {"api.refuseCheckProvedByCI",
+		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
+		"api.server.refuseUnknownCommit", "api.issuesOpenForResult", "api.indexedCheckBlock", "api.server.recordResultUnderOwnerLocks",
+		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult", "api.server.recordCheckResultFrom"},
+	{Function: "api.server.judgeDeploy", Form: atCallForm, Ordinal: 1}:         {"api.server.recordDeploy"},
+	{Function: "api.server.judgeProjectCreate", Form: atCallForm, Ordinal: 1}:  {"api.heldProjectKeyRefusal"},
+	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 1}: {"api.findWrittenNode"},
+	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 2}: {"api.lensKindNamed"},
+	{Function: "api.server.judgeLensInvocation", Form: atCallForm, Ordinal: 3}: {"graphstore.Write"},
+	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 1}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
+	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 2}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
+	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 3}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
+	{Function: "api.server.judgeUpload", Form: atCallForm, Ordinal: 4}:         append([]string{"docs.WriteDocumentText"}, afterUploadText...),
+	{Function: "api.blankUploadAtCall", Form: atCallForm, Ordinal: 1}:          {"api.blankUploadRefusal"},
+	{Function: "api.blankUploadAtCall", Form: atCallForm, Ordinal: 2}:          {"api.blankUploadRefusal"},
+	{Function: "api.blankUploadAtCall", Form: atCallForm, Ordinal: 3}:          {"api.blankUploadRefusal"},
+	{Function: "api.server.judgeDelegatedWrite", Form: atCallForm, Ordinal: 1}: {"api.delegatedReplierRefusal"},
+}
+
+// afterUploadText are a document's work, which an upload reaches only after docs.WriteDocumentText:
+// the commit of the text and its block index, the move and the carry of a replaced document's
+// approval, the form of The Spec it is judged by, with the read of the issues under its root, and
+// the read of the written document's row its answer makes (artifactMetadata's docs.ScanArtifact).
+var afterUploadText = []string{
+	"docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.MoveApprovalAsk", "docs.CarryUploadedApproval", "api.SpecForm.approvedSpecTexts",
+	"api.specFormMarkdown", "api.specFormResult.refusal", "specform.ExtractDocument", "refs.IssueDescendants", "docs.ScanArtifact",
 }
 
 // resultOnly are the calls outside the module the walk of the capability route's writes passes,
@@ -524,6 +644,31 @@ var noStatus = map[string]string{
 	"net/http.ResponseController.EnableFullDuplex": "it lets the handler read the body while it writes, and writes nothing",
 }
 
+// notFoundReads are the functions whose value use of pgx.ErrNoRows is a read's own not-found
+// (Census.NotFoundReads).
+var notFoundReads = map[string]string{
+	"store.batchRow.Scan": "it answers pgx.ErrNoRows where the statement its caller queued with Queued.QueryRow returned no row " +
+		"(writebatch.go): the not-found of that read of one row, its own, as pgx's Row.Scan answers it for a QueryRow",
+}
+
+// mappings are the 4xx mappings of errors declared outside the module that the error writers make,
+// and the unique violations a route's walk answers with a refusal (Census.Mappings), as
+// readMappings' inventory of the server lists them.
+var mappings = []Mapping{
+	{In: handlerErrorName, Err: notFoundName, Code: "NOT_FOUND",
+		Reason: "a read of one row that finds none, or a value use of pgx.ErrNoRows: the census counts each where it is made, a read's not-found " +
+			"at the read and a value use in its function, which the route's judge reaches or a site stop pins"},
+	{In: "api.writeExternalLinks", Err: pgErrorName, Constraint: "issue_external_links_url", Code: "EXTERNAL_LINK_TAKEN",
+		Reason: "another issue's commit took a URL after refuseTakenExternalLinks read the links' owners in the write's read phase; the " +
+			"function's site stop holds the refusal"},
+	{In: "api.server.createProjectFrom", Err: pgErrorName, Constraint: "projects_pkey", Code: "PROJECT_EXISTS",
+		Reason: "a create of the same key committed after heldProjectKeyRefusal read the projects row in the write's transaction; the function's " +
+			"site stop holds the refusal"},
+	{In: "api.server.createProjectFrom", Err: pgErrorName, Constraint: "project_rank_orders_pkey", Code: "PROJECT_EXISTS",
+		Reason: "a delivery-rank setting of the key committed after heldProjectKeyRefusal read the project_rank_orders row in the write's " +
+			"transaction; the function's site stop holds the refusal"},
+}
+
 // serveHTTP are the calls of a handler outside the module that write no status the census must
 // read.
 var serveHTTP = map[SiteKey]string{}
@@ -548,15 +693,6 @@ var walkStops = map[string]WalkStop{
 		"only as a code span cut to 64 runes; the outage route's join puts its body's kind, subject and last_error into the words (outageJoinComment), but no step " +
 		"can be planned for POST /api/v2/projects/{key}/legion-outages, which no going tool writes and no CLI binding names, and POST /api/v2/issues hands " +
 		"createIssueFrom no outage"},
-	"api.server.checkBlockAttributes": {Kind: Holds, Reason: "the live attributes of the check a result names, which it reads with no refusal of its own, reached only by " +
-		"the results route's resolution before its transaction (resolveCheck) and in its redo with nothing held (recordResultWithFreshWords), so no live write of " +
-		"its own is open on the document and the closed-issue refusal of a write's fork read (joinRead, readFork, allowInjectOf) is never met. The judge and the call " +
-		"resolve the check alike before the read (resolveCheckRows, which leaves out a check the caller may not see); past it the judge ends the step " +
-		"at-call at refuseCheckProvedByCI, which judges the attributes this read answers, and the redo runs past that at-call; between them refuseUncoveredCheck " +
-		"asks the credential what resolveCheckRows asked (access.CredentialCovers), so it refuses only a check whose project turned private between the two reads, " +
-		"which no read can judge. So the document's refusals (DOC_SCHEMA, DOCUMENT_UNLOADABLE) are met only on a step the judge ends at that at-call; its parse of " +
-		"the rendering counts no element (readBackBudget), so REQUEST_TOO_LARGE never fires, and the tree reader refuses a stored attribute value first as a schema " +
-		"refusal, so INVALID_MARKDOWN never fires"},
 	"api.server.missingDocumentAnswer":   {Kind: Holds, Reason: "the not-found answer of a path target, which judgeStep answers at-call TARGET_NOT_READABLE where the target is missing or unreadable"},
 	"api.seenBy":                         {Kind: Holds, Reason: "a viewer filter: its access predicate (access.CredentialCovers) leaves out of an answer's body what the caller may not read, and answers no not-found"},
 	"docs.LoggedError":                   {Kind: Holds, Reason: "it renders an error for the operator's log line, and refuses nothing"},
@@ -612,6 +748,8 @@ var siteStops = map[string]map[string]SiteStop{
 	},
 	"api.markStatusChangeFinished":   {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
 	"api.server.resumedStatusChange": {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
+	"api.server.replayedUploadV1": {"NOT_FOUND": {Count: 1, Reason: "the keyed layer's replay of an /api/v1 upload whose Idempotency-Key a committed " +
+		"upload holds, which reads the version that upload stored (uploadRecovery): the layer judges the request's Idempotency-Key, which no step sends"}},
 	"api.server.readIssueCreate": {
 		"access.CredentialCovers": {Count: 1, Reason: "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable"},
 	},
@@ -646,6 +784,9 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.loadArtifactRowByIDWith":     {"ARTIFACT_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.loadProject":          {"PROJECT_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.callerReads":          {"api.viewerReads": {Count: 1, Reason: targetReason}},
+	"api.server.requireCommentReads":  {"NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireMessageReads":  {"NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireAskReads":      {"NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.viewerReadsRow":              {"api.viewerReads": {Count: 1, Reason: targetReason}},
 	"api.server.hiddenRowRefusal": {
 		"PROJECT_SCOPE":         {Count: 1, Reason: hiddenScopeReason},
@@ -825,6 +966,7 @@ var oneRowStops = map[string]map[string]OneRowStop{
 	"api.askWaitingOnPerson": {"f85f01576f0ad2bb": {Reason: "it selects from one row of its parameters (select $1, $2, $3) with only left joins, so it answers that row; " +
 		"a person no join finds reads as null, which fails the Scan with its own error"}},
 	"api.insertCheckResultRetraction": {"999103cd175770c2": {Reason: oneValuesRow, Insert: "check_result_retractions"}},
+	"delivery.RecordDeploy":           {"364e5bca5f6fb913": {Reason: oneValuesRow, Insert: "deploys"}},
 	"api.server.recordHandoff": {"3338a9160d273af9": {Insert: "handoffs", Reason: "it inserts the one row its SELECT answers and returns it: " +
 		"coalesce(max(version), 0) + 1 over the issue's handoffs of the phase, an aggregate with no GROUP BY, HAVING, LIMIT or ON CONFLICT, " +
 		"which answers one row over no rows too; no trigger or rule of handoffs drops a row"}},
@@ -1040,7 +1182,9 @@ var literalStops = []LiteralStop{
 	{"api.queueRequestKeyRecovery", "KEY_IN_FLIGHT", 1, keyedReason},
 	{"api.queueStatusChangeStep", "KEY_IN_FLIGHT", 1, keyedReason},
 	{"api.server.refuseUploadToAClosedIssue", "ISSUE_NOT_FOUND", 1, "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
+	{"api.server.refuseUploadToAClosedIssue", "NOT_FOUND", 1, "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
 	{"api.server.gateApproveOnlyAskAnswer", "", 1, unreadOriginsReason},
+	{"api.server.gateApproveOnlyAskAnswer", "NOT_FOUND", 1, "an approve-only credential's ask it may not read is answered on /api/v1 as a missing one, pgx.ErrNoRows (hiddenRowRefusal): the target's answer, which the row's judge answers at-call TARGET_NOT_READABLE where the ask is missing or unreadable"},
 	{"api.server.gateApproveOnlyAskAnswer", "ASK_NOT_FOUND", 1, "an approve-only token's answer for an ask its person may not read is what an id " +
 		"no ask has (askNotFoundV2); the row's judge (judgeApproveOnlyAskAnswer) runs the same decision (approveOnlyAskAnswerRefusal) and answers such " +
 		"an ask unreadable, which judgeStep answers at-call TARGET_NOT_READABLE, as it answers a missing ask"},
@@ -1053,23 +1197,22 @@ var literalStops = []LiteralStop{
 }
 
 // routeStops are the (route, entry) and (route, rule) pairs the census does not count on that
-// route, each with its reason; a general route stop names the at-call its step ends at, which the
-// route's judge must name.
+// route, each with its reason.
 var routeStops = map[string]map[string]RouteStop{
 	"PATCH /api/v2/issues/{key}":   issuePatchStops,
-	"PATCH /api/v2/asks/{id}":      withStops(runOnlyWrites, documentGraphWrites, askRewordStops),
+	"PATCH /api/v2/asks/{id}":      withStops(runOnlyWrites, documentGraphWrites),
 	"PATCH /api/v2/comments/{id}":  withStops(runOnlyWrites, documentGraphWrites, commentEditStops),
 	"DELETE /api/v2/comments/{id}": withStops(runOnlyWrites, documentGraphWrites, commentDeleteStops),
 	"PATCH /api/v2/messages/{id}":  withStops(runOnlyWrites, messageCorrectionStops),
 	"DELETE /api/v2/messages/{id}": withStops(runOnlyWrites, messageCorrectionStops, messageDeleteStops),
-	"POST /api/v2/issues/{key}/comments": withStops(commentNodeWrites, anchorWrites, commentCreateStops, map[string]RouteStop{
+	"POST /api/v2/issues/{key}/comments": withStops(commentNodeWrites, commentCreateStops, map[string]RouteStop{
 		"api.server.ownerAddress": {Kind: Holds, Reason: "the owner of this route's comment is the path's issue (issueOwner), whose ArtifactID is nil, so " +
 			"ownerAddress answers the issue's key before its read of a document's address, which runs only for a document's comment"},
 	}),
 	"POST /api/v2/issues":                  issueCreateStops,
-	"POST /api/v2/artifacts/{id}/comments": withStops(commentNodeWrites, anchorWrites, commentCreateStops),
-	"POST /api/v2/issues/{key}/asks":       withStops(anchorWrites, askCreateStops),
-	"POST /api/v2/artifacts/{id}/asks":     withStops(anchorWrites, askCreateStops),
+	"POST /api/v2/artifacts/{id}/comments": withStops(commentNodeWrites, commentCreateStops),
+	"POST /api/v2/issues/{key}/asks":       askCreateStops,
+	"POST /api/v2/artifacts/{id}/asks":     askCreateStops,
 	"PUT /api/v2/asks/{id}/state": {
 		"graphstore.QueueCaused":    {Kind: Holds, Reason: askTransitionReason},
 		"asks.Settled.Queue":        {Kind: Holds, Reason: askTransitionReason},
@@ -1079,6 +1222,10 @@ var routeStops = map[string]map[string]RouteStop{
 		"docs.Ledger.CommitReading": {Kind: Holds, Reason: askTransitionCommitReason},
 		"specform.ExtractDocument": {Kind: Holds, Reason: "the form of The Spec an approval request's answer judges each document it names by (approvalDocuments, which the judge calls): " +
 			specFormParseReason},
+		"docs.Service.SettleCopiesOf": {Kind: Holds, Reason: "the answer's marking of the copies of a block ask owed a settlement: it reads, by the ask's " +
+			"block_artifact_id, the document the judge's readAskForTransition joins first (ba), which asks_block_artifact_id_fkey keeps while the ask " +
+			"stands, then that document's owner under the owner's lock (lockArtifactOwner), whose issue no write deletes, and the room's members over " +
+			"pg_stat_activity, an aggregate with no GROUP BY, which answers one row (queueRoomQueryMembers)"},
 	},
 	"PUT /api/v2/asks/{id}/followers/{session_id}": {
 		"asks.Follow":            {Kind: Holds, Reason: askFollowReason},
@@ -1088,22 +1235,11 @@ var routeStops = map[string]map[string]RouteStop{
 		"asks.Follow":            {Kind: Holds, Reason: "only a follow reaches it (writeAskFollower's follow branch); an unfollow never does"},
 		"graphstore.QueueCaused": {Kind: Holds, Reason: "the retraction an unfollow states on the ask's node, over nodes the server builds from the path's ask and session"},
 	},
-	"POST /api/v2/issues/{key}/results": {
-		"api.server.refuseUnknownCommit":         afterProvedByCI,
-		"api.issuesOpenForResult":                afterProvedByCI,
-		"api.indexedCheckBlock":                  afterProvedByCI,
-		"api.server.recordResultUnderOwnerLocks": afterProvedByCI,
-		"api.server.refuseResultScreenshots":     afterProvedByCI,
-	},
 	"POST /api/v2/projects/{key}/architecture-syncs": {
 		"api.server.importArchitectureSource": {Kind: Drops, Reason: architectureImportReason},
 		"api.server.importProjectSources":     {Kind: Drops, Reason: architectureImportReason},
 	},
 	"POST /api/v2/artifacts/{id}/edits": {
-		"docs.Service.NamedVersion":    {Reason: "the edit's named version, which the write reaches only after ApplyOps, named at-call on every edit", AtCall: "docs.Service.ApplyOps"},
-		"docs.Service.SnapshotVersion": {Reason: "the edit's snapshot, which the write reaches only after ApplyOps, named at-call on every edit", AtCall: "docs.Service.ApplyOps"},
-		"docs.Ledger.Commit":           {Reason: "the commit of the edit's document writes, which the write reaches only after ApplyOps, named at-call on every edit", AtCall: "docs.Service.ApplyOps"},
-		"graphstore.QueueCaused":       {Reason: "the version's block index under its event, which the write reaches only after ApplyOps, named at-call on every edit", AtCall: "docs.Service.ApplyOps"},
 		"docs.Service.AcquireConditionalEdit": {Kind: Holds, Reason: "the bound of the conditional edits that wait on one document, which only the edits waiting at the call decide, " +
 			"as a lock not taken in time: no read can judge it"},
 	},
@@ -1116,15 +1252,6 @@ var routeStops = map[string]map[string]RouteStop{
 		"graphstore.QueueNodes":  {Kind: Holds, Reason: removalNodesReason},
 		"graphstore.QueueCaused": {Kind: Holds, Reason: removalNodesReason},
 		"graphstore.WriteState":  {Kind: Holds, Reason: removalNodesReason},
-	},
-	"PUT /api/v2/comments/{id}/state": {
-		"docs.Service.NamedVersion": {Reason: "the accepted suggestion's named version, which the write reaches only after AcceptSuggestion, named at-call", AtCall: "docs.Service.AcceptSuggestion"},
-		"docs.Service.SuggestionKind": {Kind: Holds, Reason: suggestionKindRead + ": a resolve, an accept and a reject read it, and a reopen's margin record (projectThreadMark), " +
-			"each of an anchored thread, which the judge ends at an at-call of that document (ProjectMark, AcceptSuggestion, RejectSuggestion); " + suggestionKindAtCall},
-		"graphstore.QueueCaused": {Reason: "the accepted version's block index (commitArtifactVersionEvent), which the write reaches only after AcceptSuggestion, named at-call; " +
-			"and " + answerFactsReason, AtCall: "docs.Service.AcceptSuggestion"},
-		"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit refuses only the document writes it applies: on this route an accept's, a reject's and the margin record's, " +
-			"which the judge names at-call (AcceptSuggestion, RejectSuggestion, ProjectMark); a state of a thread anchored nowhere commits no document write"},
 	},
 	"POST /api/v2/issues/{key}/messages":         messageCreateStops,
 	"POST /api/v2/agents/{session_id}/messages":  messageCreateStops,
@@ -1169,58 +1296,27 @@ func withStops(stops ...map[string]RouteStop) map[string]RouteStop {
 
 // commentCreateStops are the entries of a comment's create that no input of a step and no row a
 // write of this server stores can make refuse: the follow a session's reply in an ask's thread
-// writes, the ledger's commit of the document writes the judge names at-call, and the suggestion
-// kind the write reads past its anchor's at-call or before its reply root's.
+// writes.
 var commentCreateStops = map[string]RouteStop{
 	"asks.PlannedFollow.Queue": {Kind: Holds, Reason: "the follow of the ask a session's reply joins (asks.PlanFollowAuthor): the writer's own follow, over nodes the server builds"},
-	"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit refuses only the document writes it applies: on this route an anchor's mark and the margin records, which the judge " +
-		"names at-call (MarkQuote, VerifyMark, ProjectMark); a comment no anchor ties to a document, replying to no anchored root, commits no document write"},
-	"docs.Service.SuggestionKind": {Kind: Holds, Reason: suggestionKindRead + ": the new comment's, past its anchor's MarkQuote or VerifyMark (resolveAnchor), and the " +
-		"anchored root's a reply joins, before its margin record; the judge names an at-call of that document on every such anchor and root (MarkQuote, VerifyMark, " +
-		"suggestionMarkRefusal, ProjectMark); " + suggestionKindAtCall},
 }
 
 // commentEditStops are the entries and rules of PATCH /api/v2/comments/{id} that no input of a
 // step and no row a write of this server stores can make refuse: the If-Match an edit of the body
-// alone is held to, the ledger's commit of the margin record the judge names at-call, and the
-// suggestion kind that record reads.
+// alone is held to.
 var commentEditStops = map[string]RouteStop{
 	"api.commentBodyPrecondition": {Kind: Holds, Reason: ifMatchReason},
 	"api.readCommentBody":         {Kind: Holds, Reason: ifMatchReason},
-	"docs.Ledger.CommitReading": {Kind: Holds, Reason: ifMatchReason + "; every PATCH commits through docs.Ledger.Commit, CommitReading with no read, whose refusals are " +
-		"those of the document writes it applies: on this route the margin record, which the judge names at-call (ProjectMark) for an anchored thread; an edit of a " +
-		"thread anchored nowhere commits no document write"},
-	"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit refuses only the document writes it applies: on this route the margin record, which the judge names at-call " +
-		"(ProjectMark) for an anchored thread; an edit of a thread anchored nowhere commits no document write"},
-	"docs.Service.SuggestionKind": {Kind: Holds, Reason: suggestionKindRead + ": the margin record an edit projects reads it (projectThreadMark), owner-verified " +
-		"(WithCommentMarks), so its closed-issue refusal never runs, and only where the edited comment or the root it replies to is anchored, which the judge names " +
-		"at-call (threadMarkAtCall, ProjectMark); " + suggestionKindAtCall},
+	"docs.Ledger.CommitReading":   {Kind: Holds, Reason: ifMatchReason + "; every PATCH commits through docs.Ledger.Commit, CommitReading with no read"},
 }
 
 // commentDeleteStops are the entries of DELETE /api/v2/comments/{id} that no input of a step and
-// no row a write of this server stores can make refuse, or that the delete reaches only past the
-// reject of a pending suggestion, which its judge names at-call.
+// no row a write of this server stores can make refuse.
 var commentDeleteStops = map[string]RouteStop{
-	"docs.Service.SettleVersion": {Reason: "the version a delete writes once its reject took a pending insert's words out, which it reaches only after " +
-		"RejectDeletedCommentSuggestion, named at-call", AtCall: "docs.Service.RejectDeletedCommentSuggestion"},
 	"refs.PlanItemIndex": {Kind: Holds, Reason: "the delete's clear indexes the empty body it leaves (clearDeletedPostBody), which it cannot refuse"},
-	"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit refuses only the document writes it applies: on this route the reject of a pending suggestion and the margin " +
-		"record, which the judge names at-call (RejectDeletedCommentSuggestion, ProjectMark); a delete of a thread anchored nowhere commits no document write"},
-	"docs.Service.SuggestionKind": {Kind: Holds, Reason: suggestionKindRead + ": the margin record a delete projects reads it (projectThreadMark), owner-verified " +
-		"(WithCommentMarks), so its closed-issue refusal never runs, and only for the anchored root of a deleted reply, the delete having cleared the deleted comment's " +
-		"own suggestion first; the judge names that record at-call (threadMarkAtCall, ProjectMark); " + suggestionKindAtCall},
-	"graphstore.QueueCaused": {Kind: Holds, Reason: runOnlyReason + "; the block index of the version the delete settles once its reject took a pending insert's words " +
-		"out (commitArtifactVersionEvent), which it writes only past docs.Service.RejectDeletedCommentSuggestion, named at-call; and " + answerFactsReason},
 }
 
-const (
-	ifMatchReason = "PATCH passes editCommentAs no If-Match, so only PUT /api/v2/comments/{id}/body holds the edit to the body read under one"
-	// suggestionKindRead and suggestionKindAtCall open and close the reason of the stop at
-	// docs.Service.SuggestionKind on each comment route, whose own words name where it reads it.
-	suggestionKindRead = "the kind of an anchored suggestion's mark, which commentProjectionKind reads from the live document for an anchored suggestion alone, " +
-		"a mark the document does not hold answering found false, no refusal"
-	suggestionKindAtCall = "so its refusals, the live read's own and a malformed kind's DOC_SCHEMA, are met only on a step the judge ends at an at-call of that document"
-)
+const ifMatchReason = "PATCH passes editCommentAs no If-Match, so only PUT /api/v2/comments/{id}/body holds the edit to the body read under one"
 
 // architectureImportReason is why the census does not count an architecture source's import on
 // the sync route: its refusals never reach the call's answer.
@@ -1228,16 +1324,6 @@ const architectureImportReason = "the import of the project's sources (architect
 	"and no error: a failure the import records on the source's row (last_error) the route answers 200 with the row; one it could not record is logged " +
 	"(logUnrecordedImport) and answered 500, a failed write and no refusal; and a source it found gone the handler refuses itself, through sourceHeldRefusal, " +
 	"which the judge reaches (namedArchitectureSources), or with syncProjectSources' own 404"
-
-// anchorWrites are the live-document entries an anchored comment or ask reaches past the one the
-// judge names at-call for its anchor (resolveAnchor): a quote's mark (docs.Service.MarkQuote) or a
-// mark it names (docs.Service.VerifyMark), and the join and the snapshot that follow either.
-var anchorWrites = map[string]RouteStop{
-	"docs.Service.JoinWrite": {Reason: "the join of a mark's write to the document, which the write reaches only after docs.Service.VerifyMark, named at-call on an anchor that names a mark",
-		AtCall: "docs.Service.VerifyMark"},
-	"docs.Service.SnapshotVersion": {Reason: "the anchor's snapshot, which the write reaches only after docs.Service.MarkQuote or docs.Service.VerifyMark, each named at-call on the anchor that reaches it",
-		AtCall: "docs.Service.MarkQuote"},
-}
 
 // runOnlyWrites are the run-only graph writes graphstore.PlanChangedForRun plans, directly or
 // through planCommentChangedForRun and planMessageChangedForRun: the zero write for a call made
@@ -1283,10 +1369,18 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 	"asks.Settled.Queue":      {Kind: Holds, Reason: askTransitionReason},
 	"docs.Service.FollowClosedIssueVersions": {Kind: Holds, Reason: "a reopen's follow of the versions a settlement wrote while the issue was closed (recordRestoredAsksTx), " +
 		"which moves each open approval request and carries an approval as a version's own write does: graph writes over nodes and words the server builds from stored versions"},
-	"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit refuses only the document writes it applies: on this route the close's and the reopen's ask-state writes, " +
-		"which the judge names at-call (docs.Service.WriteIssueAskStates), and the reopen's follow of stored versions; a write that queues none commits no document"},
+	"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit of the reopen's follow of stored versions (docs.Service.FollowClosedIssueVersions), graph writes over " +
+		"nodes and words the server builds from stored versions"},
 	"api.SpecForm.approvedSpecTexts": {Kind: Holds, Reason: reopenSpecFormReadsReason},
 	"api.specFormMarkdown":           {Kind: Holds, Reason: reopenSpecFormReadsReason},
+	"api.artifactMetadata": {Kind: Holds, Reason: "the read of each document a withdrawn approval request names, which a reopen's judgment of the request " +
+		"reads (openRestoredRequests): a removal refuses a document any approval request names (artifactIsUntouched) and no write deletes an ask, " +
+		"so the row stands as long as the request does"},
+	"docs.Service.ClosedIssueVersions": {Kind: Holds, Reason: "a reopen's read of the issue's documents it lists in its transaction under the issue's owner lock, " +
+		"and of each one's owner and latest version: a document's row and its versions are deleted together, only by a removal, which takes that lock " +
+		"first (removeArtifact), and every document's first version is written in the transaction that inserts its row (an issue create's " +
+		"QueueVersion, WriteDocumentText), so each listed document has both until the write ends; the issue the owner's read selects is the " +
+		"write's own, which no write deletes"},
 	"api.specFormRestoreReason": {Kind: Drops, Reason: "a reopen's judgment of each withdrawn approval request it restores by the form of The Spec (openRestoredRequests): " +
 		"it answers the words of the form's refusal and whether there is one, never the refusal, and a breach leaves the request resolved with those words as its " +
 		"reason while the reopen goes on to answer 200"},
@@ -1311,17 +1405,14 @@ const specFormParseReason = "its one error is the UnreadableError of a stored te
 
 // issueCreateStops are the entries and rules of POST /api/v2/issues that no input of a step and no
 // row a write of this server stores can make refuse: the nodes the server builds for the issue and
-// its spec, the spec's document work, which a create with no spec runs over an empty document and
-// a create with one reaches only past SeedText, which the judge names at-call, the existence
-// read of the issue its advances name, which the create inserted before, and the outage route's
-// join, which only the hooks of an outage create reach.
+// its spec, the commit of the empty document of a create with no spec, the existence read of the
+// issue its advances name, which the create inserted before, and the outage route's join, which
+// only the hooks of an outage create reach.
 var issueCreateStops = map[string]RouteStop{
-	"graphstore.QueueNodes": {Kind: Holds, Reason: issueCreateNodesReason},
-	"graphstore.QueueCaused": {Kind: Holds, Reason: issueCreateNodesReason + "; and the spec's block index, which holds no block for a create with no spec, " +
-		"and which a create with one reaches only past docs.Service.SeedText, which the judge names at-call"},
-	"docs.Ledger.Commit":                   {Kind: Holds, Reason: "it commits the spec's version, an empty document for a create with no spec, which it cannot refuse; a create with a spec reaches it only past docs.Service.SeedText, which the judge names at-call"},
-	"docs.Service.IndexDocumentReferences": {Kind: Holds, Reason: "it indexes the spec's references, none for a create with no spec; a create with a spec reaches it only past docs.Service.SeedText, which the judge names at-call"},
-	"api.requireIssueForAdvances":          {Kind: Holds, Reason: "the create inserts the issue before it writes the priorities the issue advances, so the issue this reads always exists"},
+	"graphstore.QueueNodes":       {Kind: Holds, Reason: issueCreateNodesReason},
+	"graphstore.QueueCaused":      {Kind: Holds, Reason: issueCreateNodesReason},
+	"docs.Ledger.Commit":          {Kind: Holds, Reason: "it commits an empty document for a create with no spec, which it cannot refuse"},
+	"api.requireIssueForAdvances": {Kind: Holds, Reason: "the create inserts the issue before it writes the priorities the issue advances, so the issue this reads always exists"},
 	"docs.documentOwner": {Kind: Holds, Reason: "the one document a create seeds is its spec, which the create registers pending " +
 		"(Ledger.RegisterPendingArtifact) before SeedText, so documentOwner answers its owner from the ledger and reads no row"},
 	"api.server.loadIssue": {Kind: Holds, Reason: "the create reads back, in its own transaction, the issue it inserted just before (createIssueFrom); " +
@@ -1332,16 +1423,15 @@ var issueCreateStops = map[string]RouteStop{
 
 const issueCreateNodesReason = "the issue's node and its spec's node, which the server builds from the key it numbers, the project the body names and the writer it resolves"
 
-// commentNodeWrites are the graph writes of a comment: its author node, its own node, whose
+// commentNodeWrites are the graph writes of a comment: its author node, and its own node, whose
 // visibility the going tool sets no input for (dispatch_comment and dispatch_suggest declare no
-// visibility, though the comment body takes one), and those beneath its anchor's document work.
+// visibility, though the comment body takes one).
 var commentNodeWrites = map[string]RouteStop{
 	"graphstore.QueueAuthored": {Kind: Holds, Reason: "the author node of a comment, over a node the server builds"},
 	"graphstore.QueueNodes": {Kind: Holds, Reason: "the comment's own node (queueCommentRow), whose visibility the going tool sets no input for; and " +
 		documentNodesReason},
-	"graphstore.QueueCaused": {Kind: Holds, Reason: "the comment's own node (queueCommentCreated), whose visibility the going tool sets no input for; the anchor's " +
-		"snapshot's block index (commitArtifactVersionEvent), which the write reaches only past the anchor's docs.Service.MarkQuote or docs.Service.VerifyMark " +
-		"(resolveAnchor), on an anchor the judge names at-call (MarkQuote, VerifyMark, suggestionMarkRefusal); and " + answerFactsReason},
+	"graphstore.QueueCaused": {Kind: Holds, Reason: "the comment's own node (queueCommentCreated), whose visibility the going tool sets no input for; and " +
+		answerFactsReason},
 	"graphstore.CheckVisibilityAdmitted": {Kind: Holds, Reason: "commentStored's check of the comment's own node, whose visibility the going tool sets no input for"},
 }
 
@@ -1396,75 +1486,35 @@ const askTransitionReason = "a graph write of the ask transition (QueueCaused ov
 
 // askCreateStops are the entries of an ask create that no input of a step and no row a write of
 // this server stores can make refuse: the ask's node and the asker's follow, which the server
-// builds, the graph writes beneath its anchor's document work, and the ledger's commit, which
-// writes a document only for an anchored ask.
+// builds.
 var askCreateStops = map[string]RouteStop{
-	"graphstore.QueueNodes": {Kind: Holds, Reason: askCreateNodesReason + "; and " + documentNodesReason},
-	"graphstore.QueueCaused": {Kind: Holds, Reason: askCreateNodesReason + "; the anchor's snapshot's block index (commitArtifactVersionEvent), which the write reaches " +
-		"only past docs.Service.MarkQuote or docs.Service.VerifyMark, each named at-call on the anchor that reaches it; and " + answerFactsReason},
-	"asks.PlannedFollow.Queue":  {Kind: Holds, Reason: "the asker's follow of the ask it opened, over the writer the server resolves and the ask's node it builds"},
-	"docs.Ledger.Commit":        {Kind: Holds, Reason: askCreateCommitReason},
-	"docs.Ledger.CommitReading": {Kind: Holds, Reason: askCreateCommitReason},
-}
-
-// askRewordStops are the ledger's commits of PATCH /api/v2/asks/{id}, which write a document only
-// for a block ask's reword.
-var askRewordStops = map[string]RouteStop{
-	"docs.Ledger.Commit":        {Kind: Holds, Reason: askRewordCommitReason},
-	"docs.Ledger.CommitReading": {Kind: Holds, Reason: askRewordCommitReason},
+	"graphstore.QueueNodes":    {Kind: Holds, Reason: askCreateNodesReason + "; and " + documentNodesReason},
+	"graphstore.QueueCaused":   {Kind: Holds, Reason: askCreateNodesReason + "; and " + answerFactsReason},
+	"asks.PlannedFollow.Queue": {Kind: Holds, Reason: "the asker's follow of the ask it opened, over the writer the server resolves and the ask's node it builds"},
 }
 
 const (
 	askCreateNodesReason      = "the ask's node and the asker's follow, which the server builds from the ask it draws, the owner the path names and the writer it resolves; the ask's body sets no value of either"
-	askCreateCommitReason     = "the ledger commits a document only for an anchored ask, its snapshot, which the write reaches only past docs.Service.MarkQuote or docs.Service.VerifyMark, each named at-call on the anchor that reaches it; an unanchored ask commits none"
-	askRewordCommitReason     = "the ledger commits a document only for a block ask's reword, its block's text, which the write reaches only past docs.Service.SetAskBlockText, named at-call on a block ask; any other reword and a hand-on commit none"
-	askTransitionCommitReason = "the ledger commits the documents a transition writes: a block ask's block, whose write (docs.Service.KeepAskBlockInStep) the judge " +
-		"names at-call on a block ask (blockStateAtCall), its copies, and an approval's reviews; the ledger's own refusals are those over a stored document " +
-		"no write of this server produces"
+	askTransitionCommitReason = "the ledger's commit of a transition's copies of a block ask's block and of an approval's reviews, whose own refusals are those over a stored " +
+		"document no write of this server produces"
 	askFollowReason = "the follower's node and the followed_by the follow states on the ask's node, which the server builds from the path's ask and session; the route's body sets no value of either"
 )
 
-// afterProvedByCI is a rule of the results route its handler runs only after refuseCheckProvedByCI,
-// which the judge names at-call on every result.
-var afterProvedByCI = RouteStop{
-	Reason: "the handler runs it only after refuseCheckProvedByCI, which the judge names at-call on every result",
-	AtCall: "api.refuseCheckProvedByCI",
-}
-
-// uploadStops are the entries and rules of an upload (storeArtifact) that no input of a step can
-// make refuse, on each of its three routes: the new artifact's node, which the server builds; the
-// answer's read of the row, which reads no text and no blocks; and a document's work past
-// docs.WriteDocumentText, which the judge names at-call on every upload that sends text or
-// replaces a document, the move and the carry of its approval among it.
+// uploadStops are the entries of an upload (storeArtifact) that no input of a step can make
+// refuse, on each of its three routes: the new artifact's node, which the server builds; the
+// commit of an empty document's seed; and the answer's read of the row, which reads no text and no
+// blocks.
 var uploadStops = map[string]RouteStop{
 	"docs.QueueNewArtifact": {Kind: Holds, Reason: "the new artifact's node, which the server builds from the owner the path names, the slug it mints and the writer it resolves: " +
 		"dispatch_artifact sets no visibility"},
-	"graphstore.QueueCaused": {Kind: Holds, Reason: "the new artifact's node the server builds (docs.QueueNewArtifact), and the block index of the text the upload writes: " +
-		"none for a file or an empty document, and a document with text reaches it only past docs.WriteDocumentText, which the judge names at-call"},
-	"docs.Ledger.CommitReading": {Kind: Holds, Reason: "it commits the document writes the upload queued: none for a file, an empty document's seed, which it cannot refuse, " +
-		"and a document with text reaches it only past docs.WriteDocumentText, which the judge names at-call"},
-	"docs.Service.Blocks":            {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.Service.KeptText":          {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.Service.KeptTexts":         {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.Service.TextWithAsks":      {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.Service.TextsWithAsks":     {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.Service.VersionAskedText":  {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.MoveApprovalAsk":           afterUploadText,
-	"docs.CarryUploadedApproval":     afterUploadText,
-	"api.SpecForm.approvedSpecTexts": afterUploadText,
-	"api.specFormMarkdown":           afterUploadText,
-	"api.specFormResult.refusal":     afterUploadText,
-	"specform.ExtractDocument":       afterUploadText,
+	"graphstore.QueueCaused":        {Kind: Holds, Reason: "the new artifact's node the server builds (docs.QueueNewArtifact)"},
+	"docs.Ledger.CommitReading":     {Kind: Holds, Reason: "it commits an empty document's seed, which it cannot refuse, and nothing for a file"},
+	"docs.Service.Blocks":           {Kind: Holds, Reason: uploadAnswerReason},
+	"docs.Service.KeptText":         {Kind: Holds, Reason: uploadAnswerReason},
+	"docs.Service.KeptTexts":        {Kind: Holds, Reason: uploadAnswerReason},
+	"docs.Service.TextWithAsks":     {Kind: Holds, Reason: uploadAnswerReason},
+	"docs.Service.TextsWithAsks":    {Kind: Holds, Reason: uploadAnswerReason},
+	"docs.Service.VersionAskedText": {Kind: Holds, Reason: uploadAnswerReason},
 }
 
 const uploadAnswerReason = "the upload's answer reads its row with no include (answerUploadV2), so it reads no document text and no blocks"
-
-// afterUploadText is an entry or a rule of a replaced document's upload that the write reaches
-// only after docs.WriteDocumentText, which the judge names at-call on every upload that replaces a
-// document, or before it, where the check sends no content, the rule of an upload with none
-// (blankUploadRefusal).
-var afterUploadText = RouteStop{
-	Reason: "a replaced document's work, which the write reaches only after docs.WriteDocumentText, named at-call on every replacement whose content the check sends " +
-		"(and on one whose content it does not send, blankUploadRefusal before it)",
-	AtCall: "docs.WriteDocumentText",
-}

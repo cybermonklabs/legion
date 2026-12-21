@@ -761,6 +761,9 @@ func (p *Program) render(fn *Func) string {
 		if site.Call.Flags&InDefer != 0 {
 			item += " defer"
 		}
+		if site.Call.Flags&InExit != 0 {
+			item += " exit"
+		}
 		for _, argument := range site.Call.Args {
 			text := "unread"
 			if argument.Known {
