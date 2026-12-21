@@ -5,11 +5,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
-import type { IssueReferenceSummary, MyReplyThreadRow } from "../../api/types";
+import type { CommentWithTrees, IssueReferenceSummary, MyReplyThreadRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import { MarginProvider } from "../margin/margin-context";
@@ -154,6 +155,28 @@ const core1: IssueReferenceSummary = {
   title: "Cut the release",
 };
 
+/** The comments read supplies the full root, separately from the reply row's subject. */
+function rootComment(issueKey: string, body: string): CommentWithTrees {
+  return {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "bob", kind: "user" },
+    body,
+    body_tree: displayTree(body),
+    created_at: "2026-10-12T00:00:00Z",
+    edited_at: null,
+    id: "comment-1",
+    issue_key: issueKey,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+}
+
 /** A comment thread whose subject is `\ufeffCORE-1 ships Friday.`, as the replies read answers
  *  it under `Dispatch-Trees: 1`: a line at its root's first byte drops the byte order mark, and
  *  a line after a blank line keeps it as text and says so. */
@@ -183,54 +206,51 @@ function subjectThread(piece: boolean): MyReplyThreadRow {
   };
 }
 
-const subjectReaders: readonly {
-  readonly draw: (thread: MyReplyThreadRow) => ReactNode;
-  readonly line: (container: HTMLElement) => HTMLElement | null;
-  readonly name: string;
-}[] = [
-  {
-    draw: (thread) => <ThreadTitle className="" thread={thread} />,
-    line: (container) => container,
-    name: "thread title",
-  },
-  {
-    draw: (thread) => <ThreadPane thread={thread} />,
-    line: (container) => container.querySelector<HTMLElement>("[data-inbox-thread-subject]"),
-    name: "reading pane subject",
-  },
-];
-
-for (const reader of subjectReaders) {
-  for (const piece of [true, false]) {
-    test(`the ${reader.name} reads a ${piece ? "piece" : "whole"} subject's references by the extent its row names`, async () => {
-      const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(core1);
-      const { view } = renderThread(reader.draw(subjectThread(piece)));
-      try {
-        if (piece) {
-          await waitFor(() =>
-            expect(reader.line(view.container)?.textContent).toContain("ships Friday.")
-          );
-          expect(getIssueSummary.mock.calls.map(([key]) => key)).not.toContain("CORE-1");
-          expect(reader.line(view.container)?.querySelector("[data-dispatch-ref]")).toBeNull();
-        } else {
-          await waitFor(() => {
-            const line = reader.line(view.container);
-            if (line === null) throw new Error(`the ${reader.name} drew no subject line`);
-            expect(
-              within(line).getByRole("link", { name: "CORE-1, In progress, Cut the release" })
-            ).toHaveAttribute("href", "/issues/CORE-1");
-          });
-          expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
-        }
-      } finally {
-        view.unmount();
-        getIssueSummary.mockRestore();
+for (const piece of [true, false]) {
+  test(`the thread title reads a ${piece ? "piece" : "whole"} subject's references by the extent its row names`, async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(core1);
+    const { view } = renderThread(<ThreadTitle className="" thread={subjectThread(piece)} />);
+    try {
+      if (piece) {
+        await waitFor(() => expect(view.container.textContent).toContain("ships Friday."));
+        expect(getIssueSummary.mock.calls.map(([key]) => key)).not.toContain("CORE-1");
+        expect(view.container.querySelector("[data-dispatch-ref]")).toBeNull();
+      } else {
+        expect(
+          await view.findByRole("link", { name: "CORE-1, In progress, Cut the release" })
+        ).toHaveAttribute("href", "/issues/CORE-1");
+        expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
       }
-    });
-  }
+    } finally {
+      view.unmount();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  test(`the reading pane reads the full root and its references with a ${piece ? "piece" : "whole"} row subject`, async () => {
+    listComments.mockResolvedValue([
+      rootComment("CORE-7", "CORE-1 ships Friday.\n\nRelease checklist."),
+    ]);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(core1);
+    const { view } = renderThread(<ThreadPane thread={subjectThread(piece)} />);
+    try {
+      const pane = screen.getByTestId("inbox-pane");
+      const paragraph = await within(pane).findByText("Release checklist.");
+      const root = paragraph.closest<HTMLElement>('[data-inbox-thread-turn="comment-1"]');
+      if (root === null) throw new Error("the pane did not draw the root comment");
+      expect(root).toHaveTextContent("ships Friday.");
+      expect(
+        await within(root).findByRole("link", { name: "CORE-1, In progress, Cut the release" })
+      ).toHaveAttribute("href", "/issues/CORE-1");
+      expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
+    } finally {
+      view.unmount();
+      getIssueSummary.mockRestore();
+    }
+  });
 }
 
-test("an issue comment keeps its subject and quote under an issue-first card head", async () => {
+test("an issue comment keeps its root and quote under an issue-first card head", async () => {
   mocks.getIssue.mockResolvedValue({
     ...cardIssue("CORE-1"),
     closed_at: "2026-10-12T00:00:00Z",
@@ -241,6 +261,9 @@ test("an issue comment keeps its subject and quote under an issue-first card hea
     issue: { key: "CORE-1", title: "Retry budget" },
     priority: 0,
   };
+  listComments.mockResolvedValue([
+    { ...rootComment("CORE-1", "The retry budget"), anchor: thread.anchor ?? null },
+  ]);
   const { view } = renderThread(<ThreadPane thread={thread} />);
   try {
     const pane = screen.getByTestId("inbox-pane");
@@ -253,8 +276,12 @@ test("an issue comment keeps its subject and quote under an issue-first card hea
     expect(owner.compareDocumentPosition(priority) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(priority.compareDocumentPosition(kind) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(priority).not.toHaveAttribute("aria-disabled", "true");
-    expect(pane.querySelector("[data-inbox-thread-subject]")).toHaveTextContent("The retry budget");
-    expect(pane.querySelector("[data-inbox-thread-quote]")).toHaveTextContent("three attempts");
+    const root = await within(pane).findByText("The retry budget");
+    const quote = pane.querySelector("[data-inbox-thread-quote]");
+    if (quote === null) throw new Error("the thread has no anchor quote");
+    expect(quote).toHaveTextContent("three attempts");
+    expect(head.compareDocumentPosition(quote) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(quote.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     await userEvent.setup().click(within(head).getByRole("button", { name: "More" }));
     expect(within(head).getByRole("link", { name: "Open page" })).toHaveAttribute(
       "href",

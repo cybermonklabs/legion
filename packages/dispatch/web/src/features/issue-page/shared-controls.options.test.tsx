@@ -70,6 +70,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { liveTextQueryOptions } from "../doc/ProofDocument";
 import { AskCard } from "../inbox/AskCard";
 import { UnsentReply } from "../inbox/AskThread";
+import { cardIssue } from "../inbox/inbox-fixture";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import type { StepEntry } from "../issue/gated-steps";
@@ -180,6 +181,7 @@ interface Stubs {
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
+  readonly getIssue: Mock<typeof api.getIssue>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
@@ -240,6 +242,7 @@ beforeEach(() => {
       read_at: null,
       version: null,
     })),
+    getIssue: spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key)),
     getIssueDecisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,

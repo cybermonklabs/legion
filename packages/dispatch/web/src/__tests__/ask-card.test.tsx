@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RenderResult } from "@testing-library/react";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, a press on a control the send holds disabled, and a key that must not press the button it reaches
@@ -25,6 +25,7 @@ import { AskCard } from "../features/inbox/AskCard";
 import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
+import { cardIssue } from "../features/inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
@@ -57,6 +58,16 @@ const getReferences = spyOn(api, "getReferences").mockResolvedValue({
 
 afterAll(() => {
   getReferences.mockRestore();
+});
+
+let getIssue: ReturnType<typeof spyOn<typeof api, "getIssue">>;
+
+beforeEach(() => {
+  getIssue = spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key));
+});
+
+afterEach(() => {
+  getIssue.mockRestore();
 });
 
 function ask(overrides: Partial<OwnedAsk> = {}): OwnedAsk {

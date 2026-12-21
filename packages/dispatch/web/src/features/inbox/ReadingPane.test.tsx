@@ -456,14 +456,13 @@ function openHeadMore(): void {
 test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
   const { opened, runtime, view } = renderPane({
     ask: decisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
     seed: (client) => seedDocument(client, document()),
   });
 
   try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    await drawnAt(runtime, "ship_it");
     expect(opened).toEqual(["artifact-1"]);
-    runtime.sync();
-    await waitFor(() => expect(runtime.editors).toHaveLength(1));
     // What `surface="pane"` means where the editor is built: no presence, and no edits.
     expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
     openHeadMore();
@@ -959,7 +958,7 @@ function expectUnknownSecondDocument(controls: HTMLElement): void {
   ).toEqual(["spec.md v4 · Approved", "verification.md v2"]);
 }
 
-test("on a phone the item shows no approval state until its document is read", async () => {
+test("on a phone the review chip appears in the controls only after its document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
   getArtifact.mockReturnValue(read.promise);
   const { controls, head, view } = renderPhonePane({
@@ -976,10 +975,13 @@ test("on a phone the item shows no approval state until its document is read", a
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: false, earlier: false });
     expect(within(controls).queryByRole("list", { name: "Documents of this request" })).toBeNull();
-    expect(controls.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+    expectNoApprovalState(controls);
     expect(head.querySelector("[data-ask-head-issue]")).toBeNull();
     await act(async () => read.resolve(phoneSpec("approved")));
-    await within(item).findByRole("button", { name: "Approved v4" });
+    await within(controls).findByRole("button", { name: "Approved v4" });
+    expectApprovedSpecChip(controls);
+    await within(item).findByLabelText("Document version 4");
+    expectNoApprovalState(item);
     expectNoApprovalState(head);
   } finally {
     view.unmount();
@@ -987,7 +989,7 @@ test("on a phone the item shows no approval state until its document is read", a
   }
 });
 
-test("on a phone the item of a one-document request shows a chip that opens the document's reviews", async () => {
+test("on a phone the review chip for one waiting document opens its reviews", async () => {
   const { controls, head, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
@@ -997,14 +999,10 @@ test("on a phone the item of a one-document request shows a chip that opens the 
   });
   try {
     expectApprovalControls(controls, { approve: true, earlier: false });
-    const headerChip = within(controls).getByRole("button", { name: "Awaiting approval" });
-    expect(headerChip).toHaveAttribute("aria-haspopup", "dialog");
-    expect(headerChip).not.toHaveAttribute("title");
-    const item = approvalItem();
-    const chip = await within(item).findByRole("button", { name: "Awaiting approval" });
+    const chip = within(controls).getByRole("button", { name: "Awaiting approval" });
     expect(chip).toHaveAttribute("aria-haspopup", "dialog");
     expect(chip).not.toHaveAttribute("title");
-    expect(item.querySelector("[data-request-awaits]")).toBeNull();
+    expectNoApprovalState(approvalItem());
     expectNoApprovalState(head);
     await userEvent.setup().click(chip);
     expect(screen.getByRole("dialog", { name: "Reviews" })).toHaveTextContent("No reviews yet.");
@@ -1013,15 +1011,15 @@ test("on a phone the item of a one-document request shows a chip that opens the 
   }
 });
 
-test("on a phone the item of an approved one-document request shows its chip", async () => {
+test("on a phone the controls show one review chip for an approved one-document request", async () => {
   const { controls, head, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
   });
   try {
-    const item = approvalItem();
-    await within(item).findByRole("button", { name: "Approved v4" });
-    expectApprovedSpecChip(item);
+    await within(approvalItem()).findByLabelText("Document version 4");
+    expectApprovedSpecChip(controls);
+    expectNoApprovalState(approvalItem());
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: false, earlier: true });
   } finally {
@@ -1124,7 +1122,7 @@ test("on a phone the item counts the documents that wait", async () => {
   }
 });
 
-test("on a phone the item shows the lead chip when all documents are approved", async () => {
+test("on a phone the controls show the lead review chip when all documents are approved", async () => {
   const { controls, head, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => {
@@ -1139,9 +1137,9 @@ test("on a phone the item shows the lead chip when all documents are approved", 
   });
   try {
     const item = approvalItem();
-    await within(item).findByRole("button", { name: "Approved v4" });
-    expectApprovedSpecChip(item);
-    expect(item.querySelector("[data-request-awaits]")).toBeNull();
+    await within(item).findByLabelText("Document version 4");
+    expectApprovedSpecChip(controls);
+    expectNoApprovalState(item);
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: false, earlier: true });
   } finally {
@@ -3175,38 +3173,44 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
   }
 });
 
-// The column's subject line prints the thread's root in one line: a root its author deleted has
-// no subject left and reads as the deleted line, an edited one carries ` · edited`, and one that
-// stands unedited carries neither.
-test("a thread's subject line reads as deleted for a deleted root and marks an edited one", async () => {
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
-  const subject = async (overrides: Partial<MyReplyThreadRow>) => {
-    const { view } = renderThread(
-      threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, ...overrides })
-    );
+test("the thread's root shows its edit or deletion from the comment read", async () => {
+  const root = rootComment("comment-1", "CORE-1");
+  const drawRoot = async (overrides: Partial<Comment>, check: (turn: HTMLElement) => void) => {
+    const thread = threadRow({ issue: { key: "CORE-1", title: "Fix the thing" } });
+    const { view } = renderThread(thread, {
+      seed: (client) => client.setQueryData(["comments", "CORE-1"], [{ ...root, ...overrides }]),
+    });
     try {
       const body = await paneBody();
-      return body.querySelector("[data-inbox-thread-subject]")?.textContent;
+      const turn = body.querySelector<HTMLElement>('[data-inbox-thread-turn="comment-1"]');
+      if (turn === null) throw new Error("the pane did not draw the root comment");
+      check(turn);
     } finally {
       view.unmount();
     }
   };
-  try {
-    expect(await subject({ edited_at: "2026-10-12T00:20:00Z" })).toBe("The retry budget · edited");
-    expect(await subject({})).toBe("The retry budget");
-    // The deleted root was edited first, so ` · edited` can be drawn, and only the column's own
-    // reading of the delete keeps it off.
-    const deleted = await subject({
+  const editedAt = "2026-10-12T00:20:00Z";
+  await drawRoot({ edited_at: editedAt }, (turn) => {
+    expect(turn).toHaveTextContent("The retry budget is too small.");
+    expect(turn).toHaveTextContent("· edited");
+  });
+  await drawRoot({}, (turn) => {
+    expect(turn).toHaveTextContent("The retry budget is too small.");
+    expect(turn).not.toHaveTextContent("· edited");
+  });
+  await drawRoot(
+    {
+      body: "",
       deleted_at: "2026-10-12T00:40:00Z",
       deleted_by: { id: "alice", kind: "user" },
-      edited_at: "2026-10-12T00:20:00Z",
-      subject: "",
-    });
-    expect(deleted).toContain("Deleted by alice");
-    expect(deleted).not.toContain("edited");
-  } finally {
-    listComments.mockRestore();
-  }
+      edited_at: editedAt,
+    },
+    (turn) => {
+      expect(turn).toHaveTextContent("Deleted by alice");
+      expect(turn).not.toHaveTextContent("· edited");
+      expect(turn).not.toHaveTextContent("The retry budget");
+    }
+  );
 });
 
 test("an issue message conversation reads the issue's messages", async () => {

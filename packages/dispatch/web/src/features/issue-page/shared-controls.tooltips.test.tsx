@@ -44,6 +44,7 @@ import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
+import { cardIssue } from "../inbox/inbox-fixture";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { GitHubLink } from "../issue/GitHubLink";
@@ -214,6 +215,7 @@ interface Stubs {
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
+  readonly getIssue: Mock<typeof api.getIssue>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
@@ -248,6 +250,7 @@ beforeEach(() => {
     getArtifactBlocks: spyOn(api, "getArtifactBlocks"),
     getArtifactText: spyOn(api, "getArtifactText"),
     getDocumentRead: spyOn(api, "getDocumentRead"),
+    getIssue: spyOn(api, "getIssue"),
     getIssueDecisions: spyOn(api, "getIssueDecisions"),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers"),
     getReferences: spyOn(api, "getReferences"),
@@ -303,6 +306,7 @@ function answerDefaults(): void {
     read_at: null,
     version: null,
   }));
+  stubs.getIssue.mockImplementation(async (key) => cardIssue(key));
   stubs.getIssueDecisions.mockResolvedValue({
     decisions: [],
     document: null,

@@ -76,8 +76,8 @@ function draw(node: ReactNode) {
   });
   queryClient.setQueryData(issueQuery("CORE-1").queryKey, cardIssue("CORE-1"));
   queryClient.setQueryData(["subscribers", "CORE-1"], []);
-  const { view } = renderCard(node, queryClient);
-  return view;
+  const { rerender, view } = renderCard(node, queryClient);
+  return { ...view, rerender };
 }
 
 function FramedBody({
@@ -254,27 +254,29 @@ test("a framed rewrite toggles the original wording without replacing its status
   }
 });
 
-test("a framed approval places its state and document after the question without duplicate approval controls", async () => {
-  const view = draw(
-    <FramedBody
-      approvalAwaits={false}
-      approvalState={<p>Already reviewed</p>}
-      ask={approvalAsk()}
-      documentPanel={<p>Review document</p>}
-      frame="card"
-      questionTestId="approval-question"
-      thread={<p>Thread replies</p>}
-    />
-  );
+test("a framed approval orders its state and replies, with no extra question when a document hosts it", async () => {
+  const props = {
+    approvalAwaits: false,
+    approvalState: <p>Already reviewed</p>,
+    ask: approvalAsk(),
+    frame: "card" as const,
+    questionTestId: "approval-question",
+    thread: <p>Thread replies</p>,
+  };
+  const view = draw(<FramedBody {...props} />);
   try {
     const body = within(bodyOf(view.container));
     const question = await body.findByTestId("approval-question");
     const state = body.getByText("Already reviewed");
-    const document = body.getByText("Review document");
     const thread = body.getByText("Thread replies");
     expect(precedes(question, state)).toBe(true);
-    expect(precedes(state, document)).toBe(true);
-    expect(precedes(document, thread)).toBe(true);
+    expect(precedes(state, thread)).toBe(true);
+
+    view.rerender(<FramedBody {...props} documentPanel={<p>Review document</p>} />);
+    expect(body.queryByText(props.ask.question)).toBeNull();
+    const document = body.getByText("Review document");
+    expect(precedes(body.getByText("Already reviewed"), document)).toBe(true);
+    expect(precedes(document, body.getByText("Thread replies"))).toBe(true);
     expect(body.queryByRole("radio", { name: "Approve" })).toBeNull();
     expect(body.getByRole("textbox", { name: "Ask a question back" })).toBeTruthy();
     expect(body.getByRole("button", { name: "Ask back" })).toBeTruthy();
@@ -283,32 +285,35 @@ test("a framed approval places its state and document after the question without
   }
 });
 
-test("a settled framed card keeps one byline and puts the approval state and document after its question", async () => {
+test("a settled framed card keeps one byline and shows the approval state before its document", async () => {
   const ask = {
     ...approvalAsk(),
     answer: { at: "2026-10-08T00:00:00Z", selected: ["Approve"], text: null, user: "alice" },
     state: "answered" as const,
   };
-  const view = draw(
-    <FramedBody
-      approvalState={<p>Approved version 12</p>}
-      ask={ask}
-      documentPanel={<p>Review document</p>}
-      frame="card"
-      questionTestId="settled-question"
-    />
-  );
+  const props = {
+    approvalState: <p>Approved version 12</p>,
+    ask,
+    frame: "card" as const,
+    questionTestId: "settled-question",
+  };
+  const view = draw(<FramedBody {...props} />);
   try {
     const card = within(view.container);
     const byline = view.container.querySelector("[data-ask-byline]");
     const question = await card.findByTestId("settled-question");
     const state = card.getByText("Approved version 12");
-    const document = card.getByText("Review document");
     if (byline === null) throw new Error("no byline");
     expect(view.container.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
     expect(precedes(byline, question)).toBe(true);
     expect(precedes(question, state)).toBe(true);
-    expect(precedes(state, document)).toBe(true);
+
+    view.rerender(<FramedBody {...props} documentPanel={<p>Review document</p>} />);
+    expect(card.queryByText(ask.question)).toBeNull();
+    expect(view.container.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
+    expect(precedes(card.getByText("Approved version 12"), card.getByText("Review document"))).toBe(
+      true
+    );
     expect(view.container.querySelector("[data-ask-state-label]")).toBeNull();
     expect(card.getByText(/Answered by/)).toBeTruthy();
   } finally {
