@@ -139,6 +139,10 @@ type windowTestGitHub struct {
 	beforeQuery func()
 	beforeList  func()
 	beforeQueue func()
+	// beforeList, when set, is called as each page of the open pull request list arrives, outside
+	// the fake's lock, after the read took its start on the database's clock: an event it records
+	// fences that page's writes off.
+	beforeList func()
 	// beforeQueueOf, when set, is called with the repository's name as each read of its merge queue
 	// arrives, after beforeQueue and outside the fake's lock.
 	beforeQueueOf       func(repo string)
@@ -316,6 +320,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		}
 		if beforeQueue != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueue()
+		}
+		if beforeList != nil && strings.Contains(body.Query, "pullRequests(states:OPEN") {
+			beforeList()
 		}
 		if beforeQueueOf != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueueOf(queueOf)

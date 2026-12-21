@@ -173,6 +173,11 @@ func testGitHubReadinessEvents(t *testing.T) {
 			}
 			got := readGitHubReadinessTest(t, r)
 			if unread == "" {
+				var journaled bool
+				if err := r.pool.QueryRow(ctx, `select exists(select from merge_window_events
+					where repo='acme/widgets' and number=7 and head='head-7' and kind='unlabeled' and source='github')`).Scan(&journaled); err != nil || !journaled {
+					t.Fatalf("label-only delivery did not reach the verdict journal: %v", err)
+				}
 				if got["review"] != "APPROVED" {
 					t.Fatalf("label-only delivery lost the readiness observation: %v", got)
 				}
@@ -312,7 +317,7 @@ func testGitHubReadinessCoverage(t *testing.T) {
 				p["mergeable"] = "UNKNOWN"
 			}
 			if err := r.sweepGitHubReadiness(ctx); (err != nil) != (kind == "incomplete_page") {
-				t.Fatalf("%s: unexpected sweep result %v", kind, err)
+				t.Errorf("%s: unexpected sweep result %v", kind, err)
 			}
 			now, got := readAt(), readGitHubReadinessTest(t, r)
 			if kind == "incomplete_page" && (!now.Equal(first) || got["head_checks"] != nil) {

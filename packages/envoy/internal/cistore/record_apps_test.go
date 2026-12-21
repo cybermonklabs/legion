@@ -4,12 +4,33 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+// The fold needs one working run map per name. Cloning each input's by-App map
+// and folding the result for both inputs of that name exceeds this allowance.
+func TestMergeStatesFoldsRunsWithoutCloningEachInputMap(t *testing.T) {
+	const names = 64
+	st := State{Checks: make(map[string]Check, names), ChecksByApp: make(map[string]map[string]AppRun, names)}
+	for i := range names {
+		name := "check-" + strconv.Itoa(i)
+		st.Checks[name] = Check{Name: name, CheckRunID: 2, AppID: "15368"}
+		st.ChecksByApp[name] = map[string]AppRun{"5341240": {CheckRunID: 1}}
+	}
+	var merged State
+	allocations := testing.AllocsPerRun(10, func() { merged = MergeStates(st) })
+	if len(merged.ChecksByApp) != names {
+		t.Fatalf("merged App runs cover %d check names, want %d", len(merged.ChecksByApp), names)
+	}
+	if max := float64(4 * names); allocations > max {
+		t.Fatalf("fold allocated %.0f times for %d names, want at most %.0f", allocations, names, max)
+	}
+}
 
 // appsCIOK is the check the rules here pin to an App. appsActions is GitHub Actions' App id, the
 // App a base branch's rules name for ci-ok, and appsOther another App that posts a run of the same
@@ -214,6 +235,45 @@ func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
 	}
 }
 
+func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		app   string
+		label string
+		opts  []Option
+	}{
+		{contracts.MergeBotCheck, appsOther, "bot configured", []Option{WithMergeBotApp(appsOther)}},
+		{contracts.MergeWindowCheck, windowApp, "window configured", []Option{WithMergeWindowApp(windowApp)}},
+		{contracts.MergeBotCheck, appsOther, "bot not configured", nil},
+		{contracts.MergeWindowCheck, windowApp, "window not configured", nil},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn, tc.opts...)
+			foreign := recordRunsCheck(tc.name, 250, "completed", "failure", "2026-12-20T00:04:00Z")
+			foreign.AppID = appsActions
+			newer := recordRunsCheck(tc.name, 300, "completed", "success", "2026-12-20T00:05:00Z")
+			newer.AppID = tc.app
+			recordAll(t, s, foreign)
+			before, _ := recordRunsStored(t, s)
+			recordAll(t, s, newer)
+			after, _ := recordRunsStored(t, s)
+			want := []CheckRunRef{
+				{Name: tc.name, ID: 250, Conclusion: "failure", AppID: 15368},
+				{Name: tc.name, ID: 300, Conclusion: "success", AppID: appIDNumber(tc.app)},
+			}
+			if got := settledRunsByApp(t, after); !slices.Equal(got, want) {
+				t.Errorf("settlement App runs = %+v, want %+v", got, want)
+			}
+			delete(after.ChecksByApp, tc.name)
+			if got := settledRunsByApp(t, MergeStates(before, after)); !slices.Equal(got, want) {
+				t.Errorf("merged records' App runs = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // Records of one commit fold into the same runs by App in any order (MergeStates). One record
 // keeps App 5341240's run 200 of ci-ok as its own and Actions' run 100 beside it; another, last
 // written by a writer that dropped the run's App, holds run 100 as its own with no App; a third
@@ -247,6 +307,21 @@ func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
 		if !reflect.DeepEqual(merged.ChecksByApp, want) || merged.Checks[appsCIOK].CheckRunID != 200 {
 			t.Errorf("records whose own runs of ci-ok are %v, folded in that order, keep run %d and the runs by App %+v; want run 200 and %+v",
 				ids, merged.Checks[appsCIOK].CheckRunID, merged.ChecksByApp, want)
+		}
+	}
+}
+
+func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
+	const name = contracts.MergeBotCheck
+	older := State{Checks: map[string]Check{name: {Name: name, AppID: appsOther, CheckRunID: 100}}}
+	newer := State{Checks: map[string]Check{name: {Name: name, AppID: appsOther, CheckRunID: 200, MergeBot: true}}}
+	for _, order := range [][]State{{older, newer}, {newer, older}} {
+		st := MergeStates(order...)
+		if got := st.Checks[name]; got.CheckRunID != 200 || !got.MergeBot {
+			t.Fatalf("primary run = %+v, want marked run 200", got)
+		}
+		if len(st.ChecksByApp) != 0 {
+			t.Errorf("secondary App runs = %+v, want none for the primary App", st.ChecksByApp)
 		}
 	}
 }
