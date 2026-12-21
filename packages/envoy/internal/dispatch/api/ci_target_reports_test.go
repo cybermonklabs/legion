@@ -302,3 +302,37 @@ func TestAPostedReportMovesTheCheckStateAtItsHead(t *testing.T) {
 		t.Fatalf("settled state (%s, %s, %s), want (yes, empty, target_pass)", verdict, reason, ciCase)
 	}
 }
+
+func TestAPostedSelectionMovesTheCheckStateAtItsHead(t *testing.T) {
+	restore := pmdoc.CreateStagedForTest()
+	defer restore()
+	rig := newActionsResultsRig(t)
+	issue := issueOfProject(t, rig.handler, actionsProject, "A selection moves the target's check state", reportCheckDocument)
+	writeHead(t, rig.database, actionsRepository, 1, actionsPullHead, "open", issue)
+	callers, err := rig.database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("check states")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settler := newCheckStatesSettler(rig.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	wantState := func(wantVerdict, wantReason, wantCase string) {
+		t.Helper()
+		var verdict, reason, ciCase string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select state,reason,ci_case from check_states where issue_key=$1 and head_sha=$2`, issue, actionsPullHead).Scan(&verdict, &reason, &ciCase); err != nil {
+			t.Fatal(err)
+		}
+		if verdict != wantVerdict || reason != wantReason || ciCase != wantCase {
+			t.Fatalf("settled state (%q, %q, %q), want (%q, %q, %q)", verdict, reason, ciCase, wantVerdict, wantReason, wantCase)
+		}
+	}
+	settleOwedBy(t, rig.database, settler)
+	wantState("no", "no_result", "target_no_result")
+	token := relayToken(t, rig, "selection-report")
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath,
+		selectionReportBody(actionsPullHead, actionsMergeCommit, ""), token))
+	settleOwedBy(t, rig.database, settler)
+	wantState("yes", "", "target_not_selected")
+}

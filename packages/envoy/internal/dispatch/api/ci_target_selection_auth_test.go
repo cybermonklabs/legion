@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -63,6 +64,34 @@ func TestASelectionSnapshotOfTheTargetsJobIsTaken(t *testing.T) {
 	}
 }
 
+// observeSelectionGitHubReads starts after setup; the producer job read proves the recorder saw
+// this request's actual GitHub traffic before it checks for absent selector SHAs.
+func observeSelectionGitHubReads(t *testing.T, g *specGitHub, forbidden ...string) func() {
+	t.Helper()
+	g.mu.Lock()
+	start := len(g.requestURIs)
+	g.mu.Unlock()
+	return func() {
+		t.Helper()
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		uris := g.requestURIs[start:]
+		producerJob := "/repos/" + actionsRepository + "/actions/jobs/" + strconv.FormatInt(reportTargetsCheckRun, 10)
+		sawProducer := false
+		for _, uri := range uris {
+			sawProducer = sawProducer || uri == producerJob
+			for _, sha := range forbidden {
+				if strings.Contains(uri, sha) {
+					t.Errorf("selection asked GitHub about selector commit %s: %s", sha, uri)
+				}
+			}
+		}
+		if !sawProducer {
+			t.Fatalf("recorder did not see the selection's required producer read %s; saw %v", producerJob, uris)
+		}
+	}
+}
+
 func TestStagingSelectionStoresTheSelectorBase(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
@@ -78,7 +107,9 @@ func TestStagingSelectionStoresTheSelectorBase(t *testing.T) {
 	// This SHA is arbitrary and GitHub has no fixture for it.
 	const base = "7d90f3750483a76b541205d14c7d6b0beb9d43af"
 	body["base"] = base
+	checkGitHubReads := observeSelectionGitHubReads(t, rig.github, base)
 	id := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
+	checkGitHubReads()
 	var stored string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select base_sha from ci_selection_reports where id=$1`, id).Scan(&stored); err != nil {
 		t.Fatal(err)
@@ -124,7 +155,9 @@ func TestMergeGroupSelectionNeedsAComparisonHead(t *testing.T) {
 		t.Fatalf("invalid comparison head stored %d snapshots", n)
 	}
 	body := selectionReportBody(actionsQueueCommit, actionsQueueCommit, actionsOtherCommit)
+	checkGitHubReads := observeSelectionGitHubReads(t, rig.github, actionsScheduleCommit, actionsOtherCommit)
 	id := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
+	checkGitHubReads()
 	var stored string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select header->>'comparison_head' from ci_selection_reports where id=$1`, id).Scan(&stored); err != nil {
 		t.Fatal(err)
