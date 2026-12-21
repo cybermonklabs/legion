@@ -2,19 +2,19 @@
   "issue": "DETAIL-1",
   "asks": [
     {
-      "id": "120f6ea7-95e5-405a-8f08-103888222106",
+      "id": "7f15220f-f709-4fa4-a040-3160380fb767",
       "question": "Which image?"
     },
     {
-      "id": "489f5fdd-4dc5-452b-922b-99d15cbebcf5",
+      "id": "597ef37e-2459-47a5-a66a-20800549b2d5",
       "question": "Which mirror?"
     },
     {
-      "id": "ba78f658-c7b1-4fda-98fc-a52cc2186198",
+      "id": "0f0c83b5-747c-4fcc-a06f-52527e6f04c6",
       "question": "Which window?"
     },
     {
-      "id": "f505c22d-9c18-412c-b348-7eb29f6f80bf",
+      "id": "324a641d-6054-4273-b9b0-73efdc0241dd",
       "question": "Which floor?"
     }
   ]
