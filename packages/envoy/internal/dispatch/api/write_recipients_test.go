@@ -233,13 +233,19 @@ func audienceOf(t *testing.T, response *httptest.ResponseRecorder) model.WriteRe
 func TestWriteAudienceAndReplayWithholdASubscriberOutsideTheProject(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
-	const hidden, visible = "ses_audience_outside", "ses_audience_inside"
+	const hidden, visible, revoked = "ses_audience_outside", "ses_audience_inside", "ses_audience_revoked"
+	f.mu.Lock()
 	f.interests[hidden] = []string{"notifications.dispatch.issue." + f.issue + ".>"}
 	f.interests[visible] = f.interests[hidden]
+	f.interests[revoked] = f.interests[hidden]
+	f.mu.Unlock()
 	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'RECIP'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.db.Pool.Exec(t.Context(), `insert into agent_sessions (id, project_key) values ($1, null), ($2, 'RECIP')`, hidden, visible); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Pool.Exec(t.Context(), `insert into agent_sessions (id, listed_projects) values ($1, '{RECIP}')`, revoked); err != nil {
 		t.Fatal(err)
 	}
 	key := uuid.NewString()
@@ -258,6 +264,21 @@ func TestWriteAudienceAndReplayWithholdASubscriberOutsideTheProject(t *testing.T
 		}
 		if !has(visible) {
 			t.Errorf("%s omitted subscriber %s that sees the project: %+v", attempt, visible, audience)
+		}
+		if attempt == "write" {
+			if !has(revoked) {
+				t.Fatalf("the original write did not name subscriber %s before its token lost access", revoked)
+			}
+			if _, err := f.db.Pool.Exec(t.Context(), `update agent_sessions set listed_projects = '{}' where id = $1`, revoked); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+				t.Fatalf("the second response was not an idempotent replay: got headers %v", response.Header())
+			}
+			if has(revoked) {
+				t.Errorf("replay named subscriber %s after its token lost access", revoked)
+			}
 		}
 	}
 }

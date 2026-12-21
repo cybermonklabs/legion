@@ -152,7 +152,7 @@ func (s *server) postDeliverySight(ctx context.Context, post listenerwire.Dispat
 	}
 	var limited bool
 	if !private {
-		if err := db.QueryRow(ctx, `select exists (select 1 from people where member_kind = 'restricted')`).Scan(&limited); err != nil {
+		if err := db.QueryRow(ctx, `select `+accessrule.SightMayWithholdSQL("p")+` from projects p where p.key = $1`, project).Scan(&limited); err != nil {
 			return false, unreadDeliverySight + err.Error()
 		}
 		if !limited {

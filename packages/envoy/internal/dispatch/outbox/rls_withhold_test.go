@@ -84,7 +84,7 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 				{name: "own_project_visible", project: "TT", personSees: true, want: 1},
 				{name: "person_hidden", list: []string{"TT"}},
 				{name: "credential_hidden", list: []string{}, personSees: true},
-				{name: "H78_claim_only", personSees: true},
+				{name: "missing_credential", personSees: true},
 			} {
 				t.Run(arm.name, func(t *testing.T) {
 					ctx := t.Context()
@@ -153,7 +153,7 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 func TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne(t *testing.T) {
 	db := storetest.Open(t)
 	seedIssue(t, db, "T-1", nil)
-	sightExec(t, db, `insert into projects (key, name, visibility) values ('PRIV', 'Private', 'private')`)
+	sightExec(t, db, `insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'Private', 'alice', 'private')`)
 	sightExec(t, db, `insert into agent_sessions (id, project_key) values ('subject-hidden', 'PRIV'), ('subject-visible', 'TT')`)
 	broker := events.NewBroker()
 	publisher := &recordingPublisher{}
@@ -182,7 +182,7 @@ func TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne(t *testing.T)
 func TestSharedMessageReceiptUsesTheStoredDeliveryAttempt(t *testing.T) {
 	db := storetest.Open(t)
 	seedIssue(t, db, "T-1", nil)
-	sightExec(t, db, `insert into projects (key, name, visibility) values ('PRIV', 'Private', 'private')`)
+	sightExec(t, db, `insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'Private', 'alice', 'private')`)
 	const hidden, title = "message-hidden", "Hidden session title"
 	sightExec(t, db, `insert into agent_sessions (id, project_key) values ($1, 'PRIV')`, hidden)
 	broker := events.NewBroker()
@@ -219,7 +219,7 @@ func TestSharedMessageReceiptUsesTheStoredDeliveryAttempt(t *testing.T) {
 func TestBusCopiesNameOnlyIssuesTheirReaderSees(t *testing.T) {
 	db := storetest.Open(t)
 	seedIssue(t, db, "T-1", new("session:"+sightSession))
-	sightExec(t, db, `insert into projects (key, name, visibility) values ('PRIV', 'Private', 'private')`)
+	sightExec(t, db, `insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'Private', 'alice', 'private')`)
 	sightExec(t, db, `insert into issues (key, project_key, number, title, created_by, rank)
 		values ('T-2', 'PRIV', 1, 'Private parent', '{"kind":"user","id":"alice"}', 'V')`)
 	// The issue's text key deliberately does not identify its project.
@@ -296,7 +296,7 @@ func TestPrivateRoleWaitsForAHolderWhoseSightCanBeJudged(t *testing.T) {
 			rig := newRoleRig(t)
 			event := rig.routedEvent(t, "T-1", role, sightAuthor)
 			sightExec(t, rig.database, `update projects set visibility = 'private' where key = 'TT'`)
-			sightExec(t, rig.database, `insert into projects (key, name) values ('OTHER', 'Other')`)
+			sightExec(t, rig.database, `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`)
 			project := "OTHER"
 			if arm.visible {
 				project = "TT"

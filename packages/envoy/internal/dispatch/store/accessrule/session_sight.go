@@ -25,8 +25,11 @@ func SessionSeesProjectClause(sessionExpr, projectAlias string) string {
 }
 
 func SightMayWithholdSQL(projectAlias string) string {
-	return fmt.Sprintf(`/* project access: SightMayWithholdSQL */ (coalesce(%s.visibility = 'private', false)
-		or exists (select 1 from people where member_kind = 'restricted'))`, projectAlias)
+	return fmt.Sprintf(`/* project access: SightMayWithholdSQL */ (coalesce(%[1]s.visibility = 'private', false)
+		or (%[1]s.key is not null and exists (
+			select 1 from people limited where limited.member_kind = 'restricted'
+			and not coalesce(%[2]s, false))))`,
+		projectAlias, PersonSeesProjectSQL("limited.email", "limited.member_kind", projectAlias))
 }
 
 func AnySightMayWithholdSQL() string {

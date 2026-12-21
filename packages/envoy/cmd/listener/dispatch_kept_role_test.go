@@ -139,8 +139,16 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	database := migratedDispatchDatabase(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('limited@example.test', 'restricted')`); err != nil {
+		t.Fatal(err)
+	}
+	outboxRoleIssue(t, database, key, role)
+	if _, err := database.Pool.Exec(t.Context(), `insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('TT', 'person', 'limited@example.test', '{"kind":"user","id":"alice"}')`); err != nil {
+		t.Fatal(err)
+	}
 	broker := events.NewBroker()
-	event := outboxRoleEvent(t, database, broker, key, role)
+	event := outboxIssueEvent(t, database, broker, key, "3b2f4a6d-7c18-4a52-9e0b-1d5c7a9f2e34", "for whoever takes the role")
 	runOutbox(t, harness, database, broker)
 
 	testwait.Eventually(t, "Dispatch's outbox to publish the event of an unheld role", func() bool {
@@ -199,6 +207,11 @@ func TestDispatchDoesNotKeepAPrivateCopyForAnOutsideRoleHolder(t *testing.T) {
 		}
 		return decided
 	})
+	if _, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role)); err == nil {
+		t.Errorf("the outbox stored the private item on %s's unjudged shared lane", role)
+	} else if !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("read the role's shared lane: %v", err)
+	}
 
 	lane.register(t, holder)
 	lane.claim(t, holder, role)
