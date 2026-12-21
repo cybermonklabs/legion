@@ -538,7 +538,10 @@ export function cardHeadLayoutChecks() {
                 };
                 return {
                   issueBox: inStrip
-                    ? read(element.closest("[data-inbox-reading-row]"), "[data-inbox-reading-title]")
+                    ? read(
+                        element.closest("[data-inbox-reading-row]"),
+                        "[data-inbox-reading-title]"
+                      )
                     : read(element, "[data-ask-head-issue]"),
                   priorityBox: read(element, "[data-ask-head-priority]"),
                   urgencyBox: read(element, "[data-ask-head-urgency]"),

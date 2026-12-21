@@ -1086,13 +1086,17 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
     const strip = readingView(page).locator("[data-inbox-reading-bar]");
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     const scroller = paneScroller(page);
-    const start = await scroller.evaluate((element) => element.scrollTop);
-    await (await openSelectedCardMore(paneAsk(page, seed.decisionAskId)))
+    const card = paneAsk(page, seed.decisionAskId);
+    // The section is known, but its automatic placement must not scroll the phone head away.
+    await expect(pane.getByTestId("pane-section-bar")).toBeVisible();
+    await expect(scroller).toHaveJSProperty("scrollTop", 0);
+    await expect(card.locator("[data-ask-card-head]")).toBeInViewport({ ratio: 1 });
+    await (await openSelectedCardMore(card))
       .getByRole("menuitem", { exact: true, name: "Skip to the answer" })
       .click();
     await expect
       .poll(() => scroller.evaluate((element) => element.scrollTop))
-      .toBeGreaterThan(start);
+      .toBeGreaterThan(0);
     await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
   } finally {
     await alice.close();

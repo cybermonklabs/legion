@@ -492,9 +492,8 @@ function ApprovalBody({
   );
 }
 
-/** A question written as a decision block: the live document, drawn by the document page's own
- *  component in its pane surface, scrolled so that the heading of the question's section sits
- *  at the top of the column, with a bar marking the section down to the block. */
+/** A decision block's live document. The wide pane opens at its section; the phone view opens
+ * at the shared card head and keeps the section reachable through Skip to the answer. */
 function DecisionBody({
   artifactId,
   ask,
@@ -502,6 +501,7 @@ function DecisionBody({
   onAnswered,
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
+  const phoneReading = useContext(ReadingViewSlotsContext) !== null;
   return (
     <DocumentPane
       anchoredThread={undefined}
@@ -534,6 +534,7 @@ function DecisionBody({
       item={ask.id}
       loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
       onAskAnswered={onAnswered}
+      openAt={phoneReading ? "start" : "section"}
     />
   );
 }
