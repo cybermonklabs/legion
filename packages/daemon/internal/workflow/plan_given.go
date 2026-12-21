@@ -99,6 +99,7 @@ type givenVersion struct {
 	stored     *record.StoredPlan
 	changed    []string
 	textOnly   []string
+	replaced   map[string]bool
 	source     string
 	taken      bool
 	passedOver *record.PlanVersion
@@ -354,6 +355,18 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
 	held := heldPlan(given.stored, fact.Held)
+	known := make(map[string]plan.Task, len(held.Tasks))
+	for _, task := range held.Tasks {
+		known[task.ID] = task
+	}
+	for _, task := range fact.Plan.Tasks {
+		if task.Replaces(known[task.ID]) {
+			if given.replaced == nil {
+				given.replaced = make(map[string]bool)
+			}
+			given.replaced[task.ID] = true
+		}
+	}
 	var running []plan.Refusal
 	for _, id := range plan.ChangedTasks(held, fact.Plan) {
 		task, ok := given.stored.TaskOf(id)
@@ -372,7 +385,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			continue
 		}
 		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil &&
-			(replacesTask(given.stored, fact.Plan, task) || !e.definesRefusedRole(fact, given.stored, task, held)) {
+			(given.replaced[id] || !e.definesRefusedRole(fact, given.stored, task, held)) {
 			running = append(running, *refusal)
 			continue
 		}
@@ -569,13 +582,10 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if given.stored != nil {
 		for _, task := range given.stored.Tasks {
 			written.started = written.started || task.Place.Started()
-			if !slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == task.Task }) {
+			if given.replaced[task.Task] || !slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == task.Task }) {
 				removed = append(removed, task.Task)
-			} else if replacesTask(given.stored, fact.Plan, task) {
-				removed = append(removed, task.Task)
-				continue
 			}
-			if task.State == record.TaskStopped && slices.Contains(given.changed, task.Task) {
+			if !given.replaced[task.Task] && task.State == record.TaskStopped && slices.Contains(given.changed, task.Task) {
 				written.stopped = append(written.stopped, task.Task)
 			}
 		}
@@ -915,6 +925,9 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 		}
 		if readBlock, ok := read.TaskOf(task.Task); ok {
 			block.PartOf, block.ParentRef, block.Owner = readBlock.PartOf, readBlock.ParentRef, readBlock.Owner
+			if stored.Version.Source == record.PlanSourceOwner && block.BlockID == "" {
+				block.BlockID = readBlock.BlockID
+			}
 		}
 		if !task.StepsByDefault {
 			block.Steps = record.NamedSteps(stored.Steps[task.Task])
@@ -936,7 +949,7 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 // deployment, and of the version (plan.RolesOf, planSteps).
 func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, d plan.Deployment, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
-		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Added: addedTasks(given.stored, fact.Plan)}
+		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Added: addedTasks(given, fact.Plan)}
 	roles := plan.RolesOf(fact.Plan, d)
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
@@ -963,19 +976,14 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 // next's order: every task of next where stored is nil, a generation's first version, and [] for a
 // version that adds none, never nil. A task next changes or keeps is not added, and a task it
 // removes is in no list.
-func addedTasks(stored *record.StoredPlan, next plan.Plan) []string {
+func addedTasks(given givenVersion, next plan.Plan) []string {
 	added := []string{}
 	for _, task := range next.Tasks {
-		if prior, held := stored.TaskOf(task.ID); !held || stored.Version.Source == record.PlanSourceOwner && task.Replaces(prior.Block()) {
+		if _, held := given.stored.TaskOf(task.ID); !held || given.replaced[task.ID] {
 			added = append(added, task.ID)
 		}
 	}
 	return added
-}
-
-func replacesTask(stored *record.StoredPlan, next plan.Plan, held record.PlanTask) bool {
-	return stored.Version.Source == record.PlanSourceOwner &&
-		slices.ContainsFunc(next.Tasks, func(task plan.Task) bool { return task.Replaces(held.Block()) })
 }
 
 // roleRows is the rows of the roles fact's version defines (plan_roles), one for each role block,

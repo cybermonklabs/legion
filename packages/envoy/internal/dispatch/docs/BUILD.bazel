@@ -123,6 +123,7 @@ go_library(
         "tree.go",
         "typed_sources.go",
         "upload_rebuild.go",
+        "version_task_identities.go",
         "websocket.go",
         "write_queue.go",
         "yjs_state_testhook.go",

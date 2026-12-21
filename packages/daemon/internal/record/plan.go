@@ -976,6 +976,11 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
+	if slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.BlockID != "" }) {
+		if err := s.bindLegacyAttestationBlocks(ctx, tx, v.Issue, v.Generation); err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
+		}
+	}
 	if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = $2 and task = any($3)`,
 		v.Issue, int64(v.Generation), given); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)

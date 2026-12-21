@@ -104,9 +104,12 @@ func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
 	keepPlan := func(tx pgx.Tx, version int, role, typ string) {
 		t.Helper()
 		v, tasks, steps := ownersPlan(planIssue, gen, version, planOwner, planGivenAt)
-		tasks[0].BlockID = planIssue + "/plan-md#a@1"
-		tasks = append(tasks, PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: version,
-			BlockID: planIssue + "/plan-md#c@1", Needs: []string{"a"}, State: TaskRunning, Place: place})
+		c := PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: version,
+			Needs: []string{"a"}, State: TaskRunning, Place: place}
+		if version > 1 {
+			tasks[0].BlockID, c.BlockID = planIssue+"/plan-md#a@1", planIssue+"/plan-md#c@1"
+		}
+		tasks = append(tasks, c)
 		steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: role, Type: plan.Type(typ)})
 		putPlan(t, tx, v, tasks, steps)
 	}
@@ -138,6 +141,12 @@ func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
 		end(t, tx, before.Ref)
 		must(t, records.StopTask(ctx, tx, task, "replace the tester"))
 		keepPlan(tx, 2, "reviewer", "review")
+		var upgraded string
+		must(t, tx.QueryRow(ctx, `delete from outbox where kind = $1 and payload->>'attester_block_id' = $2
+			returning payload->>'step'`, string(OutboxKindAttestationRecord), planIssue+"/plan-md#c@1").Scan(&upgraded))
+		if upgraded != oldStep {
+			t.Fatalf("identifying the legacy task changed the tester's step from %q to %q", oldStep, upgraded)
+		}
 		after := startRole(tx, taskOf(t, tx, planIssue, gen, "c").ID, "reviewer", newStep)
 		if before.Entry != after.Entry || before.Ref.Position() != after.Ref.Position() || before.Kept.ID == after.Kept.ID || before.Role == after.Role {
 			t.Fatalf("did not create a role-local entry collision: before %+v, after %+v", before, after)
