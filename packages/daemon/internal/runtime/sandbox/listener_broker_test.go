@@ -79,7 +79,7 @@ func TestListenerBrokerNeedsTheExchangeIdentityAndNoBearer(t *testing.T) {
 func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
 	t.Parallel()
 	t.Run("no Envoy bearer", func(t *testing.T) {
-		g := newRig(t, nil, withOptions(dispatchBearer))
+		g := newRig(t, nil, withOptions(builtBeforeTheBroker))
 		loc := g.spawn(workerSpec(t))
 		r2 := restartedOver(t, g, loc, listenerBroker)
 		before := len(startsSent(g, workerToken, 0))
@@ -106,9 +106,9 @@ func TestAKeptPodWithNoEnvoyCredentialWaitsForItsRound(t *testing.T) {
 	})
 
 	t.Run("control: the daemon holds the bearer", func(t *testing.T) {
-		g := newRig(t, nil, withOptions(dispatchBearer))
+		g := newRig(t, nil, withOptions(builtBeforeTheBroker))
 		loc := g.spawn(workerSpec(t))
-		r2 := restartedOver(t, g, loc, dispatchBearer)
+		r2 := restartedOver(t, g, loc, builtBeforeTheBroker)
 		next := resumeTester(t, g, r2, loc)
 		if next.Sandbox.PodUID != loc.Sandbox.PodUID {
 			t.Fatalf("Resume replaced the pod; this case is about the pod a launch keeps")

@@ -35,13 +35,15 @@ go_test(
         "leakcheck_test.go",
         "standin_test.go",
     ],
+    # These tests spend most of their time waiting for the race-instrumented gh stand-in to exit.
+    args = ["-test.parallel=8"],  # keep
     data = [
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
     ],
     deadline = 900,  # keep
     embed = [":ghtool"],
-    # .github/ci-notes/ci-job-daemon-go.md, "Why the question pipeline's packages run under the
-    # race detector".
+    # One model turn's calls run at once and share the gh help they have read, and the daemon
+    # installs the leak check while those calls read it.
     race = "on",  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
@@ -51,7 +53,6 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/intake",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/programbound",

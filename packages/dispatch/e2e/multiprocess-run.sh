@@ -1,43 +1,15 @@
 #!/usr/bin/env bash
-# //packages/dispatch:e2e_multiprocess: three Playwright runs, each against stacks of the harness's
-# own, whose Postgres starts from the PostgreSQL 18 tree the target declares: its tool sets PGBIN
-# (bazel/tools/defs.bzl, postgresql_server), which this script hands the harness as
-# DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts's binaries provider). First the two-builds rows, with
-# Dispatch B serving the previous release's dashboard and the retention build on
-# DISPATCH_E2E_RETENTION_BUILD (no DISPATCH_E2E_PG_STALL_DIR: only the stall row reads it); then the
-# dashboard against two server processes, both serving this tree's dashboard; then a sign-in across
-# them, which names its one spec: the same OIDC profile also selects the verified GitHub specs, which
-# //packages/dispatch:e2e_verified_github runs with the webhook listener and the signed-IAP server
-# they need. e2e/playwright.config.ts runs the two-builds spec only in a run that names a B.
+# //packages/dispatch:e2e_multiprocess runs the two-builds rows with the pinned release's
+# dashboard as B, two concurrent one-worker dashboard shards, then the cross-process sign-in.
+# Each run starts its own stack, with PostgreSQL from PGBIN and the declared Chromium.
 #
-#   e2e/multiprocess-run.sh <previous release>
+# The argument is the previous release directory (web/ beside COMMIT), either an absolute
+# path or its path in TEST_SRCDIR. Retention and stall files stay under TEST_TMPDIR.
+# The retention tool compares the declared pair. If that pair requires a walk of older
+# releases, the tool fails: the copy of the target's files has no git history.
 #
-# <previous release> is the directory packages/envoy/scripts/build-dispatch-build.sh writes for the
-# previous release dispatch-build-pins.txt pins (PREVIOUS_RELEASE_COMMIT): its web/ beside its
-# COMMIT. The target names //packages/envoy/scripts:dispatch_previous_release, a Bazel build of that
-# commit, by its runfiles path, which this script reads under TEST_SRCDIR; an absolute path is read
-# as it is. The retention pair comes from e2e/tools/retention-pair.ts over this tree's dashboard and
-# that release's (the last line of its report), and the stall directory is under $TEST_TMPDIR.
-# The tool walks the release tags of the repository's history for a retention pair only where the
-# given pair lacks a witness, a lazy file of one side the other does not hold (e2e/two-builds-pair.ts):
-# where the two dists are one build, or differ only in their entry chunks. A release this tree has
-# moved on from holds witnesses both ways, so the walk does not run; a copy of the target's files
-# holds no history, so where it would, it fails, and this script fails with it, naming the pair.
-# Both dists are runfiles, each file a link, which readDist reads as the file it names.
-#
-# Each run writes its Playwright output under a directory of its own beneath the target's undeclared
-# outputs, $TEST_UNDECLARED_OUTPUTS_DIR/test-results/<run> (--output), which Bazel keeps with the
-# result; a run empties its output directory when it starts.
-#
-# e2e/own-network.sh runs each Playwright run in a network namespace of its own, with a veth beside
-# its loopback: the target's sandbox has a loopback alone, where Chromium reads navigator.onLine as
-# false, and a page that reads itself offline never reloads for a failed script download
-# (web/src/features/shell/DeploymentResilience.tsx), which the two-builds rows rely on. The
-# script's header says what else it avoids. Each stack's Postgres is reached on its Unix socket,
-# which the namespace does not change.
-#
-# Run from packages/dispatch, as the target runs it (bazel/bun/runner.sh, directory
-# packages/dispatch). DISPATCH_E2E_WEB_DIST names the dashboard, or a local run uses web/dist.
+# Each run gets its own Playwright output directory under the test's undeclared outputs.
+# Run from packages/dispatch. DISPATCH_E2E_WEB_DIST names A's dashboard, or use web/dist.
 set -euo pipefail
 
 if (($# != 1)); then
@@ -67,7 +39,7 @@ bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:-web/dist}" --b "$p
 status=${PIPESTATUS[0]}
 set -o pipefail
 if [[ "$status" -ne 0 ]]; then
-  echo "e2e/multiprocess-run.sh: retention-pair.ts exited $status: the pinned previous release $(cat "$previous/COMMIT") and this tree's dashboard lack a witness in a direction its report names above, and the retention walk needs a history this copy does not hold" >&2
+  echo "e2e/multiprocess-run.sh: retention-pair.ts exited $status: could not pair the pinned previous release $(cat "$previous/COMMIT") with this tree's dashboard; see the report above" >&2
   exit "$status"
 fi
 DISPATCH_E2E_RETENTION_BUILD=$(tail -n 1 "$report")
@@ -75,9 +47,51 @@ export DISPATCH_E2E_RETENTION_BUILD
 export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
 
 env -u DISPATCH_E2E_PG_STALL_DIR DISPATCH_E2E_WEB_DIST_B="$previous/web" \
-  e2e/own-network.sh bun run e2e:multiprocess:run -- --output "$output/two-builds" two-builds.multiprocess
-e2e/own-network.sh bun run e2e:multiprocess:run -- --output "$output/two-processes"
+  bun run e2e:multiprocess:run -- --output "$output/two-builds" two-builds.multiprocess
+# Each dashboard shard is a separate Playwright run: its global setup starts two Dispatch
+# processes and its own Postgres. Playwright rejects two workers inside one two-process run.
+# Give each shard its own stall library directory, test output and Bazel report directory, so
+# neither can replace the other's files.
+stall_root=
+if [[ -n "${DISPATCH_E2E_PG_STALL_DIR:-}" ]]; then
+  mkdir -p "$DISPATCH_E2E_PG_STALL_DIR"
+  stall_root=$(mktemp -d "$DISPATCH_E2E_PG_STALL_DIR/multiprocess.XXXXXXXX")
+  mkdir -p "$stall_root/1" "$stall_root/2"
+fi
+pids=()
+cleanup_dashboard() {
+  for pid in "${pids[@]}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+  for pid in "${pids[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
+  if [[ -n "$stall_root" ]]; then rm -rf -- "$stall_root"; fi
+}
+trap cleanup_dashboard EXIT
+for shard in 1 2; do
+  shard_env=()
+  if [[ -n "$stall_root" ]]; then
+    shard_env+=("DISPATCH_E2E_PG_STALL_DIR=$stall_root/$shard")
+  fi
+  if [[ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]]; then
+    report_dir="$TEST_UNDECLARED_OUTPUTS_DIR/dashboard-shard-$shard"
+    mkdir -p "$report_dir"
+    shard_env+=("TEST_UNDECLARED_OUTPUTS_DIR=$report_dir")
+  fi
+  env "${shard_env[@]}" \
+    bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &
+  pids+=("$!")
+done
+dashboard_status=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || dashboard_status=1
+done
+pids=()
+cleanup_dashboard
+trap - EXIT
+if ((dashboard_status != 0)); then exit "$dashboard_status"; fi
 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
   NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  e2e/own-network.sh bunx playwright test --config e2e/playwright.config.ts --output "$output/sign-in" \
+  bunx playwright test --config e2e/playwright.config.ts --output "$output/sign-in" \
   e2e/signin.multiprocess.e2e.ts

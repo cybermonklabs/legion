@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -74,10 +73,7 @@ func Roomy(t testing.TB, pool Execer, relation string) {
 func Copy(t testing.TB, source string) string {
 	t.Helper()
 	ctx := context.Background()
-	server := os.Getenv("LEGION_TEST_PG_DSN")
-	if server == "" {
-		t.Skip(testdb.SkipMessage)
-	}
+	server := testdb.ServerDSN(t)
 	parsed, err := url.Parse(source)
 	if err != nil {
 		t.Fatal("the source database's URL does not parse")

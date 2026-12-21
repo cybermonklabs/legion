@@ -1,12 +1,13 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The one test of refs_test that walks a whole tree: TestEveryHeadCutOfDispatchTextIsListed
-# (heads_test.go) reads every Go file under internal/dispatch ("..") that is not a test. refs_test
-# skips it, and refs_head_cuts_test runs it with //packages/envoy/internal/dispatch:tree, so an edit
-# under internal/dispatch that refs_test's tests neither import nor read runs this test again, not
-# refs_test. The files refs_test's other tests read outside this package (the store's migrations)
-# are named in its data.
-HEAD_CUTS = ["TestEveryHeadCutOfDispatchTextIsListed"]
+# The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
+# configuration gives: refs_test skips them and refs_measurements_test, tagged manual, runs them
+# by hand, so no CI run reports their skips as a pass.
+# keep
+MEASUREMENTS = [
+    "TestExcerptStatementPlans",
+    "TestStatementTimings",
+]
 
 go_library(
     name = "refs",
@@ -119,6 +120,7 @@ go_test(
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
         "external_ref_test.go",
+        "fence_cases_test.go",
         "github_repository_names_test.go",
         "gone_block_pointers_test.go",
         "grammar_reindex_xid_window_test.go",
@@ -162,21 +164,20 @@ go_test(
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
     ],
-    # Every test but the tree walk (HEAD_CUTS), which refs_head_cuts_test runs.
+    # Every test but MEASUREMENTS, which refs_measurements_test runs by hand.
     args = [
         "-test.skip",
-        anchored(HEAD_CUTS),
+        anchored(MEASUREMENTS),
     ],  # keep
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # fence_cases_test.go reads the shared fence cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
     ],
     embed = [":refs"],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
-    # Its inner keeps no args, so refs_head_cuts_test (go_test_part's shared) runs this one binary
-    # with its own args, compiled and linked once.
-    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -194,6 +195,8 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/fencecases",
+        "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
@@ -207,24 +210,23 @@ go_test(
     ],
 )
 
-# The tree walk of HEAD_CUTS, on refs_test's binary (shared) with refs_test's data, and
-# //packages/envoy/internal/dispatch:tree beside them, which only this test reads. The walk opens no
-# database, so the part starts no Postgres: with DISPATCH_TEST_DATABASE_URL unset, TestMain's
-# storetest.Main makes nothing before the tests. refs_test has no deadline, so the part takes one of
-# its own: its wrapper then runs the inner by its $(rootpath) with the inner in its data, as every
-# shared part's does, and the test inventory reads which tests it runs.
+# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
 # keep
 go_test_part(
-    name = "refs_head_cuts_test",
+    name = "refs_measurements_test",
     of = "refs_test",
     args = [
         "-test.run",
-        anchored(HEAD_CUTS),
+        anchored(MEASUREMENTS),
     ],
-    data = ["//packages/envoy/internal/dispatch:tree"],
-    deadline = 300,
-    services = [],
-    shared = True,
+    env_inherit = [
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_EXCERPT_REPAIR_PLANS",
+    ],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
 )
 
 # The file the Bun tests of //packages/contracts read by relative path

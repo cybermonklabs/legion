@@ -164,6 +164,11 @@ var (
 	// SpecFormBroken is an approval request, or an approval, of a document a root of The Spec
 	// covers whose text breaks the form of The Spec (refuseSpecForm).
 	SpecFormBroken = Condition{"text breaks the form of The Spec"}
+	// PersonPodDecision is a person's own decision on an ask, an answer, an approval, a decline, a
+	// hand-on to another person or the close of another session's approval request, made under a
+	// person's pod's broker token: an agent in that person's pod, which acts for them but is not
+	// the person deciding (recordAnswer, recordDecline, handAskOn, recordResolution).
+	PersonPodDecision = Condition{"a person's decision on an ask made under a person's pod's token"}
 	// DocumentOpenInRoom is the rebuild of a document a room holds open.
 	DocumentOpenInRoom = Condition{"document open in a room"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
@@ -286,6 +291,11 @@ var (
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
 	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
+	// while another item's outage is open, and an end of an item whose join has not opened its
+	// issue. Each is answered again by the same write once the other has landed, so its answer
+	// releases the request key rather than being kept for a repeat under it.
+	OutageNotYet = Condition{"outage write the project's state does not take yet"}
 	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
 	// credential but its project's Legion daemon's and a person's.
 	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
@@ -338,8 +348,8 @@ var (
 	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or
 	// one on a first upload of a name, which replaces no version.
 	DocumentPreconditionUnmet = Condition{"document precondition unmet"}
-	// EditLost is an edit, or a suggestion's accept, whose text a concurrent change removed before
-	// it could be versioned.
+	// EditLost is an edit, a suggestion's accept, or a reject whose update reinserted kept text,
+	// whose text a concurrent change removed before it could be versioned.
 	EditLost = Condition{"edit lost to a concurrent change"}
 	// QuoteAmbiguous is a quote an edit or an anchor names that the document holds in several
 	// places, or a quote a reply names that its block holds more than once, with no occurrence.
@@ -814,6 +824,9 @@ var (
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
+	// UTC date, YYYY-MM-DD.
+	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.

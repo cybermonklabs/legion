@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +35,8 @@ func seedOwnedSession(t *testing.T, server leftServer) {
 // pgx preserves DialFunc in Config's copy, so routing the replacement needs no production seam.
 func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 	t.Parallel()
-	servers := startLeftServers(t, postgres16, postgres18)
+	docker := dockerFor(t, noDockerForLeftSettings)
+	servers := startLeftServers(t, docker, postgres16, postgres18)
 	legacy, capable := servers[0], servers[1]
 	seedOwnedSession(t, legacy)
 	seedOwnedSession(t, capable)
@@ -69,9 +68,9 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 		trace.take()
 		content, found, err := Read(ctx, conn, podSessionFile)
 		sent, connects := trace.take()
-		want, version, cache := OpenRead16, postgres16.version, openingLegacy
+		want, version, cache := OpenRead16, "16.16", openingLegacy
 		if i == 1 {
-			want, version, cache = OpenRead17, postgres18.version, openingCapable
+			want, version, cache = OpenRead17, "18.6", openingCapable
 		}
 		if err != nil || !found || string(content) != session {
 			t.Fatalf("Read after physical selection %d = %q, %t, %v; want the original session whole", i, content, found, err)
@@ -167,7 +166,8 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 
 func TestTheOpeningStopsALeftTransactionTimeoutThroughAPool(t *testing.T) {
 	t.Parallel()
-	server := startLeftServers(t, postgres18)[0]
+	docker := dockerFor(t, noDockerForLeftSettings)
+	server := startLeftServers(t, docker, postgres18)[0]
 	startLeftPool(t, &server)
 	seedOwnedSession(t, server)
 	ctx := context.Background()
@@ -289,13 +289,10 @@ func mustConnectOwned(t *testing.T, address string) *Conn {
 	return conn
 }
 
-// psqlOnOwned runs the psql of the server's own tree on its socket, as postgres on names.database,
-// with PGAPPNAME=psql, and answers what psql wrote.
 func psqlOnOwned(server leftServer, args ...string) ([]byte, error) {
-	psql := exec.Command(server.psql, append([]string{"-h", server.socketDir, "-p", strconv.Itoa(leftServerPort), "-U", "postgres",
-		"-d", server.names.database, "-X", "-q", "-A", "-t"}, args...)...)
-	psql.Env = append(os.Environ(), "PGAPPNAME=psql")
-	return psql.CombinedOutput()
+	command := append([]string{"exec", "-e", "PGAPPNAME=psql", server.container, "psql", "-h", "/server", "-U", "postgres", "-d", server.names.database,
+		"-X", "-q", "-A", "-t"}, args...)
+	return exec.Command(server.docker, command...).CombinedOutput()
 }
 
 // psql receives each original constant as one -c argument, without interpolating or rewriting it.
@@ -303,16 +300,17 @@ func psqlOnOwned(server leftServer, args ...string) ([]byte, error) {
 // COMMIT and ROLLBACK by the rows another connection reads afterwards.
 func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
 	t.Parallel()
+	docker := dockerFor(t, noDockerForLeftSettings)
 	for _, fixture := range []postgresFixture{postgres16, postgres18} {
 		t.Run(fixture.version, func(t *testing.T) {
 			t.Parallel()
-			server := startLeftServers(t, fixture)[0]
+			server := startLeftServers(t, docker, fixture)[0]
 			admin := connectFor(t, server.admin)
 			if _, err := admin.Exec(context.Background(), "CREATE TABLE public.psql_opening_result (name text)"); err != nil {
 				t.Fatal(err)
 			}
 			for _, form := range openingForms {
-				if form.capable != (fixture == postgres18) {
+				if form.capable != (fixture.version == "18.6") {
 					continue
 				}
 				for _, ending := range []string{"COMMIT", "ROLLBACK"} {

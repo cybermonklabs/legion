@@ -2,9 +2,8 @@
 
 Each is a target of //.github/scripts: its BUILD.bazel calls workflow_checks_targets()."""
 
-load("@bazel_skylib//lib:shell.bzl", "shell")
-load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
 # 10, 12 to 14 and 18 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
@@ -27,14 +26,15 @@ _WORKFLOW_CHECK_MODULES = [
 
 def workflow_checks_targets():
     """Declares the targets."""
-    # Job test-arm64: the shared YAML loader.
-    harness_test(
+    # Job test-arm64: the shared YAML loader, with the declared PyYAML.
+    tool_harness_test(
         name = "workflow_paths_test",
         src = "workflow_paths.test.sh",
         data = [
             "test-lib.sh",
             "workflow_paths.py",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the workflow boundary harness, with the size and call limits' boundary
@@ -50,19 +50,21 @@ def workflow_checks_targets():
     )
 
     # Job test-arm64: the workflow file check's rules 12 to 14 and 18, ci_workflow_rules.py's,
-    # over fixtures of its own, through the real check-workflow-files.sh.
-    harness_test(
+    # over fixtures of its own, through the real check-workflow-files.sh, which reads them with the
+    # declared PyYAML.
+    tool_harness_test(
         name = "ci_workflow_rules_test",
         src = "ci-workflow-rules.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
             "test-lib.sh",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the workflow file check's bun test reports rule. A case reads the upload
-    # action.
-    harness_test(
+    # action. The check reads the workflows with the declared PyYAML.
+    tool_harness_test(
         name = "bun_test_steps_test",
         src = "bun_test_steps.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
@@ -70,6 +72,7 @@ def workflow_checks_targets():
             "test-lib.sh",
             "//.github/actions/bun-test-reports-upload:action.yml",
         ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: every workflow file GitHub can read and its size. It reads every workflow,
@@ -77,42 +80,39 @@ def workflow_checks_targets():
     # scripts reaching gh-read.sh), runs postgres-service-settings.sh --command for its rule 7 and
     # bazel/cache-fill.sh platforms for its rule 14, and imports the modules beside it, each
     # declared, so its copy of the runfiles holds every file it reads; a workflow added later is in
-    # //:github_workflows' glob, an action in //.github/actions:tree and a script in :all_files.
-    harness_test(
+    # //:github_workflows' glob, an action in //.github/actions:tree and a script in :all_files. It
+    # reads them with the declared PyYAML.
+    tool_harness_test(
         name = "check_workflow_files",
         src = "check-workflow-files.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             ":all_files",
             "//.github/actions:tree",
         ],
+        tools = ["pyyaml"],
     )
 
-    # Job test-arm64: actionlint over every workflow file, with .github/actionlint.yaml: the
-    # declared actionlint, ShellCheck and Pyflakes (bazel/tools/defs.bzl), the releases the
-    # actionlint image of .github/ci-images.yaml carries, so its result is cached until one of them
-    # or a declared file changes. actionlint lints the workflows of the git repository it runs in,
-    # so it runs in source_tree_git's repository of the declared files (bazel/sh/checkout.sh).
-    with_tools_test(
+    # Job test-arm64: actionlint over every workflow file, a docker run of the actionlint copy
+    # .github/ci-images.yaml's actionlint row names, with .github/actionlint.yaml, over the
+    # checkout. ACTIONLINT_IMAGE is that copy's digest reference: a change of that row's digest
+    # changes this reference too.
+    step_test(
         name = "actionlint",
-        args = ["--"] + [shell.quote(word) for word in [
-            "actionlint",
-            "-verbose",
-            "-format",
-            "{{range $$err := .}}::error file={{$$err.Filepath}},line={{$$err.Line}},col={{$$err.Column}}::" +
-            "{{$$err.Filepath}}:{{$$err.Line}}:{{$$err.Column}}: {{$$err.Message}} [{{$$err.Kind}}]\\n{{end}}",
-        ]],
+        command = [
+            "bash",
+            "-c",
+            "docker run --rm -e SHELLCHECK_OPTS=--severity=warning -v \"$$PWD:/repo\" -w /repo \"$$ACTIONLINT_IMAGE\" " +
+            "-verbose -format '{{range $$err := .}}::error file={{$$err.Filepath}},line={{$$err.Line}},col={{$$err.Column}}::" +
+            "{{$$err.Filepath}}:{{$$err.Line}}:{{$$err.Column}}: {{$$err.Message}} [{{$$err.Kind}}]\\n{{end}}'",
+        ],
         data = [
             "//:.github/actionlint.yaml",
-            "//:bazel_pins",
             "//:github_workflows",
             "//.github/actions:tree",
         ],
-        env = {"SHELLCHECK_OPTS": "--severity=warning"},
-        test = "//bazel/sh:checkout.sh",
-        tools = [
-            "actionlint",
-            "pyflakes",
-            "shellcheck",
-            "source_tree_git",
+        env = {"ACTIONLINT_IMAGE": "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"},
+        tags = [
+            "no-sandbox",
+            "requires-network",
         ],
     )

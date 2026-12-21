@@ -157,13 +157,14 @@ follows, reading again on a later pass if the read fails. A resumed daemon-launc
 which unregisters every Slack topic an earlier session registered, keeps the role's by the same
 rule.
 
-A role name is read as the listener reads a claim's. Each topic must be one the notification
-stream stores and no subject private to one session, no longer than the listener's 4,032 bytes,
-with a wildcard only as a whole token and `>` only as the last one, a rule stricter than the
-listener's own; a value that is not such an object, two keys the listener reads as one role (the
-same key twice included) or a topic refused this way refuses the whole variable: no role follows
-any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is refused, so no role follows a topic
-it names: <why>`, and each session start says the same. Unset, no role follows anything.
+A role name is read as the listener reads a claim's. If both spellings of a role are configured,
+their topics are combined. Each topic must be one the notification stream stores and no subject
+private to one session, no longer than the listener's 4,032 bytes, with a wildcard only as a whole
+token and `>` only as the last one, a rule stricter than the listener's own. A value that is not
+such an object, a repeated role name after trimming whitespace, or a topic refused this way refuses
+the whole variable: no role follows any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is
+refused, so no role follows a topic it names: <why>`, and each session start says the same. Unset,
+no role follows anything.
 
 `envoy_list()` shows the union of the local subscriptions and the listener's persisted interest
 registry. Each reported interest identifies whether it is `live`, `registry`, or `both`, so
@@ -523,18 +524,25 @@ message sent.
 When a compaction summarizes the message an answers message followed, or the branch moves away
 from it, that answers message leaves the request and is no longer compared. When none is left,
 the next read with a list or the failure line adds its text after the last message. While Oh My
-Pi compacts the session, a request carries none of the answers messages sent: its read's list or
-failure line goes after its last message and is not recorded. So a request made while a
+Pi compacts the session, a main-loop request carries none of the answers messages sent: its read's
+list or failure line goes after its last message and is not recorded. So a request made while a
 speculative compaction runs in the background changes bytes from the first answers message sent
 on, which is a known limit. On Anthropic, Oh My Pi puts no cache anchor on a message the
 extension adds, so every byte before the answers message that a change adds, the answers
 messages sent before it included, is in the cached prefix of the request before it.
 
-Oh My Pi also builds requests that are not turns of the conversation from it; those carry the
-skill but no answers message, and record none: a side turn (a Dispatch BTW, the stop-time
-self-check, `/btw`), whose last message stays its question and which waits on no read; the
-handoff, whose last message stays the handoff prompt and which waits on no read either; and a
-remote compaction's request, which ends where the compaction cuts the conversation. Two others
+Oh My Pi also builds requests that are not turns of the conversation from it. A side turn (a
+Dispatch BTW, the stop-time self-check, `/btw`, the subagent progress probe) and the handoff go out
+over the conversation the main loop sent, so each repeats the answers messages of the main loop's
+last request, as that request sent them, and the provider reads those bytes from its cache. The
+extension keeps each session's last main-loop decision in memory for this, whichever copy of it
+made the decision, and leaves out a list that holds a message a later Stop withdrew. Neither
+request reads, adds an answers message or records one: a side turn's last message stays its
+question, and the handoff's stays the handoff prompt. A side turn or handoff that comes before
+any main-loop request of the process, as right after a restart, carries no answers message: the
+session file alone cannot prove what a main-loop request held back from a list. A remote
+compaction's request carries the skill but no answers message, records none, and ends where the
+compaction cuts the conversation. Two others
 that the extension cannot tell from a turn, Oh My Pi's LLM-request dump and Codex live steering,
 can add and record a list after their own last message, and so can a request the host never
 sends (a stop or an abort after the extension ran). The next request then carries that list
@@ -635,17 +643,24 @@ bun run build
 ```
 
 The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi
-binary and, for those that start a session on NATS, `LEGION_TEST_NATS_URL` names a NATS server; on
-GitHub Actions they never skip:
+binary and, for those that start a session on NATS, `LEGION_TEST_NATS_URL` names a NATS server; the
+tmux place test's row in a pane (`extensions/tmux-place-omp.test.ts`) also needs `LEGION_TEST_TMUX`,
+the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an older tmux in the
+old form). It resolves a bare command name on the caller's PATH, or a relative path against the
+caller's working directory, before it links that absolute path into the session's PATH. On GitHub
+Actions they never skip. The two package scripts run them as CI does, each in a process of its
+own, under the one `--timeout 266000` and the row-deadline preload:
 
 ```sh
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun test ./extensions/*-omp.test.ts
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:answers-omp
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:delivery-omp
 ```
 
 `bazel test //packages/pi-envoy:bun_test_answers_omp //packages/pi-envoy:bun_test_delivery_omp`
-needs neither variable: each lane runs the pinned Oh My Pi as the declared `omp` tool, and the
-delivery lane starts a NATS server of its own (the `nats` service) and runs the pinned tmux (the
-`tmux` tool) for its tmux place. The `omp` tool is built for x86_64 alone, so Bazel skips both
+needs none of the three variables: each lane runs the pinned Oh My Pi as the declared `omp` tool,
+and the delivery lane starts a NATS server of its own (the `nats` service) and runs the pinned tmux
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`) for its tmux place. Bazel declares the `omp` tool
+for linux x86_64 alone (the pinned release's only Linux archive is linux-x64), so Bazel skips both
 lanes on another machine.
 
 ## Published package
@@ -664,11 +679,13 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and ten skills staged from the repository's `skills/` at `dist/skills`.
+`dist/THIRD_PARTY_NOTICES`, and eleven skills staged from the repository's `skills/` at `dist/skills`.
 `using-dispatch` explains the work record, `asking-well` covers questions for a person, and
 `dispatch-writing-specs` covers specs and plans.
 The injected `dispatch-first` routes sessions to those skills.
 `envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
+`spec-statement-review` is read only by a reviewer of a change request of The Spec, before its
+approval request.
 The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
 one copy of each rubric reaches both harnesses.
 The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
@@ -698,6 +715,33 @@ the release makes is what records the release, with this release's changelog ent
 GitHub release notes.
 Packing with the committed source manifest is refused by the prepack, because such a tarball would
 point OMP at an extension file it does not contain.
+
+The bundle loads on two hosts: the Oh My Pi fork the repository pins (`.omp-pin`) and upstream Oh
+My Pi, which a person's own install may run. Each host serves an extension its own modules for
+`@oh-my-pi/*`, and refuses to load the whole extension when the bundle statically imports a name its
+module lacks. Upstream also resolves a dynamic `import()` of an `@oh-my-pi/pi-tui/` subpath while it
+loads the extension, and refuses the extension when it does not serve that subpath; any other
+dynamic import rejects only when it runs. So neither a namespace import nor a dynamic import makes it
+safe to use something only one host has: the code checks at run time that what it got is there,
+and a pi-tui subpath it imports must be one upstream serves.
+
+`scripts/host-exports.json` records what upstream Oh My Pi serves, with the source tag and binary it
+was read from: it is the one host no CI binary loads. The fork is held by the `*-omp` suites, which
+load the extension in the binary `.omp-pin` names. The pack check (`scripts/pack-check.sh`, the
+`//packages/pi-envoy:pack` target) runs `scripts/host-imports.ts` on the packed bundle, which fails
+on a static import of a name or module the record does not serve and on a dynamic import of a
+pi-tui subpath it lacks. To record upstream, run the probe extension under its binary, from this
+directory:
+
+```sh
+HOST_EXPORTS_OUT=<file> HOME=<empty dir> <omp> --no-extensions -e scripts/host-exports-probe.ts -p probe
+```
+
+The probe writes the file while the host loads it; with an empty `HOME` the run then exits 1 with
+"No default model selected". It imports only the pi-tui subpaths the bundle imports, since upstream
+would refuse the probe too for one it does not serve; a subpath the bundle comes to import joins
+the probe first. Replace the host's `modules` with the file's lists and its `recorded` with the
+binary they came from.
 
 ## The `dispatch` command
 

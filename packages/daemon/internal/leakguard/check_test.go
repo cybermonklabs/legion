@@ -960,8 +960,11 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh"))
 	})
 	t.Run("a git read of the push's records", func(t *testing.T) {
+		// The read of the clone's promisor remotes, before the shared check, finds none (exit 1,
+		// no key matches), so the push is read after the check, as in a clone that is not partial.
 		guard := gitFirst(t, `case " $* " in
 *" ls-remote "*) exit 0 ;;
+*" config "*) exit 1 ;;
 esac
 exec sleep 86400
 `)

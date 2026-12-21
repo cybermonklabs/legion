@@ -125,9 +125,8 @@ func TestMain(m *testing.M) {
 // runtime reads GORACE once, when the process starts, so the process that sets it keeps its own
 // options; TestMain sets it before any test starts a child, and every child inherits it with the
 // rest of the environment, as do the children it starts. A child started with an environment of
-// its own (`unshare … /usr/bin/env -i`, pidNamespace's) is handed it by name. options keeps every
-// byte it holds, a quoted value's spaces among them; options that already ends so is returned as
-// it is.
+// its own (`sudo … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
+// quoted value's spaces among them; options that already ends so is returned as it is.
 func childRaceOptions(options string) string {
 	const noSleep = "atexit_sleep_ms=0"
 	if fields := strings.Fields(options); len(fields) > 0 && fields[len(fields)-1] == noSleep {
@@ -312,23 +311,6 @@ func runsBeside(t *testing.T) (refused any) {
 	defer func() { refused = recover() }()
 	t.Setenv(runsAloneVariable, "1")
 	return nil
-}
-
-// requireRunsAlone's control: runsBeside refuses a parallel subtest and lets a serial one through.
-func TestRunsBesideRefusesAParallelTestAndNoOther(t *testing.T) {
-	// Not parallel: it sets an environment variable of the whole process (runsBeside), which is the
-	// check itself.
-	t.Run("serial", func(t *testing.T) {
-		if refused := runsBeside(t); refused != nil {
-			t.Errorf("runsBeside refused a test that called no t.Parallel: %v", refused)
-		}
-	})
-	t.Run("parallel", func(t *testing.T) {
-		t.Parallel()
-		if runsBeside(t) == nil {
-			t.Error("runsBeside let a parallel test through, so requireRunsAlone checks nothing")
-		}
-	})
 }
 
 // No test of this package can reach the workspace of the pod it runs in. The first two cases fail

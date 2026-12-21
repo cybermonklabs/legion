@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:export_data.bzl", "go_export_data")
 
 go_library(
     name = "claudebridge",
@@ -21,6 +20,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/tlstimeout",
@@ -33,6 +33,7 @@ go_test(
     name = "claudebridge_test",
     srcs = [
         "background_result_test.go",
+        "bounds_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
         "claudeout_test.go",
@@ -47,26 +48,20 @@ go_test(
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        ":claudebridge_export_data",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":claudebridge"],
-    env = {
-        "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :claudebridge_export_data)",
-    },  # keep
-    # Its clock-waits test type-checks this package's source against the compiled types
-    # claudebridge_export_data holds (testtypes.CompiledDependencies), and its fake Claude Code is a
-    # copy of the test binary. So it runs no go command and reads no server a job runs: it runs in
-    # the sandbox under block-network and its passes are cached.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
-        "block-network",
+        "no-sandbox",
+        "requires-network",
         "x86_64",
     ],  # keep
-    tools = ["source_tree"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
@@ -78,13 +73,4 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],
-)
-
-# The compiled types of this package's library and of everything it imports, which the clock-waits
-# test type-checks this package's source against (testtypes.CompiledDependencies).
-# keep
-go_export_data(
-    name = "claudebridge_export_data",
-    testonly = True,
-    deps = [":claudebridge"],
 )

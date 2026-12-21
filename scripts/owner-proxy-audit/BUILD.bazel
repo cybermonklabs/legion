@@ -38,7 +38,6 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
-    tools = ["node"],
 )
 
 # Job test-arm64: the owner-proxy audit's typecheck (`bunx tsc --noEmit -p
@@ -55,7 +54,6 @@ bun_script_test(
     ],
     data = _DATA + glob(["**/*.test.ts"]),
     directory = "",
-    tools = ["node"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

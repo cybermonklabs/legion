@@ -107,7 +107,9 @@ testResult events are the targets the leg ran; its canonical command line, which
 settings each --config expands to (`--@@rules_go+//go/config:race=true`), says the tags and race
 those Go targets ran under, with each target's own gotags and race. The tests each target holds
 are read from the head's graph, as --from-graph reads them (`bazel query` of those labels and of
-the inner tests in their data).
+the inner tests in their data). A pull request's run also keeps its gate's record (add
+`-p 'ci-gate-*'` to the download): one whose gate decided that it tests nothing started no leg and
+lists nothing, with the line that says why (leg_selection.py).
 
 --from-graph: the head's list from its graph, in one query: `bazel query
 --output=streamed_jsonproto 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'`
@@ -438,31 +440,19 @@ class Checkout:
         return self._declarations[directory]
 
     def bazelrc(self):
-        """{config: [options]} of the root's .bazelrc, with each file it imports
-        (`import %workspace%/<path>`) read in the import's place, '' for the lines of no config;
-        build, test and common lines alike, since a test command reads all three. A checkout with
-        no .bazelrc has no configuration; an imported file that is missing fails the list, since
-        its configurations would be lost."""
+        """{config: [options]} of the root's .bazelrc, '' for the lines of no config; build,
+        test and common lines alike, since a test command reads all three."""
         if self._rc is None:
             rc = {}
-
-            def read(path):
+            path = self.root / ".bazelrc"
+            if path.is_file():
                 for line in path.read_text().splitlines():
                     words = shlex.split(line, comments=True)
                     if not words:
                         continue
-                    if words[0] == "import" and len(words) == 2 and words[1].startswith("%workspace%/"):
-                        imported = self.root / words[1][len("%workspace%/"):]
-                        if not imported.is_file():
-                            raise Failed(f"{path} imports {imported}, which is not a file of the checkout")
-                        read(imported)
-                        continue
                     command, _, config = words[0].partition(":")
                     if command in ("build", "test", "common"):
                         rc.setdefault(config, []).extend(words[1:])
-
-            if (self.root / ".bazelrc").is_file():
-                read(self.root / ".bazelrc")
             self._rc = rc
         return self._rc
 
@@ -1447,7 +1437,7 @@ def from_bep(directory, run_id, checkout, units_file):
         print(f"coverage-list: {older}", file=sys.stderr)
     # A pull request's run whose gate decided that it tests nothing ran no leg: it covers nothing,
     # which is what it means, not a partial sample (leg_selection.gate_decision).
-    if not started and leg_selection.gate_decision(directory, run_id) not in (None, "test"):
+    if not started and leg_selection.gate_decision(directory, run_id) not in (None, *leg_selection.GATE_TESTED):
         return Listing()
     legs = []
     for where, leg in bep_legs(directory, units, started):

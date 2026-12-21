@@ -2,13 +2,14 @@
 
 dispatch_build_test: one scenario as a test of its own. A scenario runs some tests of one Go
 package, compiled with a build tag (twobuild, basebuild), against earlier builds of Dispatch: the
-previous release, the first-rollout build, the base release, the keyed-write rollback build, the
-rank-first build or this tree's own. Each build is either a Bazel output the target holds (a label:
-dispatch_release_build's or dispatch_tree_build's directory), which the test reads from its
-runfiles, or one the test prepares itself from git history
-(packages/envoy/scripts/dispatch-build-prepare.sh), which takes the checkout and so the tag
-no-sandbox. Four scenarios ran on one go_test under four flag sets in CI's dispatch-two-builds job,
-which one target cannot carry; each is a target of this macro, and several share one inner test.
+previous release, a build dispatch-build-pins.txt pins by its commit (the first-rollout build, the
+base release, the keyed-write rollback build, the rank-first build) or this tree's own. Each build
+is either a Bazel output the target holds (a label: dispatch_release_build's or
+dispatch_tree_build's directory), which the test reads from its runfiles, or one the test prepares
+itself from git history (packages/envoy/scripts/dispatch-build-prepare.sh), which takes the
+checkout and so the tag no-sandbox. Four scenarios ran on one go_test under four flag sets in CI's
+dispatch-two-builds job, which one target cannot carry; each is a target of this macro, and
+several share one inner test.
 
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which names each held build by
 its runfiles path and prepares each other build into a directory of the test's own under
@@ -44,7 +45,7 @@ holding it, and nothing of it is cached between them, while an action's output i
 inputs and served from the remote cache. Measured on one build pod: a repository rule that runs a
 command ran again in a second output base with a warm disk cache, where the same command as an
 action was a cache hit; this fetch is 2.7 GB and 247 s cold, 30 s warm. As a repository rule every
-CI leg that reaches these tests would pay that for each release they hold, also when every
+CI leg that reaches these tests would pay that for each of the three releases, also when every
 test is a cache hit. What the fetch-phase rule protects, that each download is pinned, holds here:
 the commit is its own sha, the install runs `bun install --frozen-lockfile`, and every module zip
 kept is pinned by an h1: line of that commit's go.sum (bazel/tools/go-module-pinned.sh).
@@ -133,8 +134,9 @@ def dispatch_build_test(
         label, or a pair of a label of a directory and a path in it. The runner exports each as
         its absolute path in the runfiles.
       args: the inner's arguments after the filter.
-      env_inherit: variables the tests read from the leg, beyond the two the preparation reads
-        (DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
+      env_inherit: variables the tests read from the leg, beyond the ones the preparation of a
+        build from git history reads (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and
+        TWO_BUILDS_PREVIOUS for the previous release).
       services: the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
       **kwargs: passed to sh_test (timeout, size and env among them).
@@ -187,6 +189,8 @@ def dispatch_build_test(
 
     inherited = list(env_inherit)
     if prepared:
+        if "LEGION_BASE_SHA" not in inherited:
+            inherited.append("LEGION_BASE_SHA")
         inherited += ["DISPATCH_BUILD_CACHE", "TWO_BUILDS_PREVIOUS"]
 
     # The public test holds every file its inner holds, as bazel/test-inventory.sh holds a wrapper

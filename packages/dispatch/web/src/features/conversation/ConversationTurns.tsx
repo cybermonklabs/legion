@@ -1,12 +1,13 @@
 import type { MutationKey } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo } from "react";
 
-import type { Artifact } from "../../api/types";
+import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { AskCard } from "../inbox/AskCard";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
 import {
   CommentTurn,
+  type IssueDocumentAddress,
   MessageTurn,
   type QuoteReply,
   TargetedMessageTurn,
@@ -41,17 +42,17 @@ export interface ConversationActions {
  *  composer's draft lives - the issue, the tab's send name, the phone layout that moves a
  *  comment's reply into its thread - is handed each card on its own (`ConversationTurnProps`), so
  *  none of this decides it. Each value changes only by the reader's own act or the issue's: a
- *  send, the issue closing, its artifacts changing, another person signing in (which mounts the
- *  shell afresh). The rows of the parties the tab's deliveries are aimed at, whose read settles
- *  after the tab mounts, are no value here but the tab's store's (`tab-values.ts`), with the
- *  reader's unread boundary, so a change of either draws again only the parts that read it
+ *  send, the issue closing, a document of it added or moved, another person signing in (which
+ *  mounts the shell afresh). The rows of the parties the tab's deliveries are aimed at, whose read
+ *  settles after the tab mounts, are no value here but the tab's store's (`tab-values.ts`), with
+ *  the reader's unread boundary, so a change of either draws again only the parts that read it
  *  (`useTabAgents`, `useUnread`), not every card. */
 export interface TurnShared {
   readonly actions: ConversationActions;
   /** The docked composer, or one beneath its send name, has a send out: every Reply holds. */
   readonly composerSending: boolean;
   readonly isClosed: boolean;
-  readonly issueArtifacts: ReadonlyMap<string, Artifact>;
+  readonly issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
   readonly viewerLogin: string;
 }
 
@@ -265,7 +266,10 @@ export function DrawnTurns({
     if (kept !== undefined) return kept;
     const element = (
       <HeldUntilNear cards={cards} first={index < FIRST_CARDS} id={item.id} key={item.id}>
-        <ConversationTurn {...turnProps(item)} />
+        {/* The first card's byline is the tab's first screen (`lib/first-load.ts`). */}
+        <TurnFirstScreen.Provider value={index === 0 ? "issue-panel-content" : undefined}>
+          <ConversationTurn {...turnProps(item)} />
+        </TurnFirstScreen.Provider>
       </HeldUntilNear>
     );
     elements.set(item.id, element);

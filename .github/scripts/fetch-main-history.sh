@@ -5,9 +5,8 @@
 #
 # It is the one fetch of history a CI job makes. actions/checkout leaves the run's tree one commit
 # deep, with its files; every job of .github/workflows/ci.yaml that reads history (targets,
-# pr-title on a merge group, quality, and each leg of test-arm64, test-x86_64 and test-browser)
-# runs this script as its step "Fetch HEAD's and main's history, without their files" right after
-# the checkout.
+# pr-title, and each leg of test-arm64, test-x86_64 and test-browser) runs this script as its step
+# "Fetch HEAD's and main's history, without their files" right after the checkout.
 # Its readers then fetch nothing: edited-migrations-base.sh and ci-leg.sh's validate refuse a
 # shallow checkout rather than fetch, and the two-build wrappers resolve the previous release
 # (`--previous-release`) from main's history and the tags. The shallow checkout is unshallowed, and

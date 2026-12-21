@@ -151,6 +151,14 @@ class Expressions(unittest.TestCase):
             with self.assertRaises(Refused):
                 evaluator.evaluate(expression)
 
+    def test_repository_variables_read_as_given_or_unset(self):
+        self.assertEqual(Evaluator({}).evaluate("vars.QUALITY_REPORT"), "")
+        self.assertTrue(Evaluator({}).evaluate("vars.QUALITY_REPORT != 'off'"))
+        given = Evaluator({"vars": {"QUALITY_REPORT": "off"}})
+        self.assertEqual(given.evaluate("vars.quality_report"), "off")
+        self.assertFalse(given.evaluate("vars.QUALITY_REPORT != 'off'"))
+        self.assertEqual(given.evaluate("vars.OTHER"), "")
+
     def test_matrix_and_cache_switch_values(self):
         evaluator = Evaluator({"matrix": {"job": "lint", "leg": 2}})
         self.assertEqual(interpolate("${{ matrix.job }}-${{ matrix.leg }}", evaluator), "lint-2")
@@ -255,14 +263,14 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
     def test_ci_concurrency_by_event_and_broken_copy_controls(self):
         self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), (f"ci-42-{HEAD_SHA}", True))
         # A pull request's runs group by head, so a newer head's run never waits on an older head's,
-        # and a run of the hold's labeled or unlabeled event joins its head's group as `-held`. Any
-        # other label's run has a group of its own and cancels nothing: it starts no job.
+        # and a run of any label's labeled or unlabeled event joins its head's group, the hold's
+        # too, and cancels the older run there, which did the same work.
         self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, head_sha=NEW_SHA),
                          (f"ci-42-{NEW_SHA}", True))
         self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label=HELD),
-                         (f"ci-42-{HEAD_SHA}-held", True))
-        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label="priority"),
-                         ("ci-42-label-46000000001", False))
+                         (f"ci-42-{HEAD_SHA}", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label="ci-refresh"),
+                         (f"ci-42-{HEAD_SHA}", True))
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))
         for sha in (OLD_SHA, NEW_SHA):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha),
@@ -296,14 +304,16 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                               inputs={"two-builds-previous": NEW_SHA}), (f"ci-{ref}-{NEW_SHA}", True))
 
         # Negative broken-copy controls against real ci.yaml concurrency expressions.
-        other_label_joins_head = mutate_ci(("format('label-{0}', github.run_id)", "github.event.pull_request.head.sha"))
-        self.assertEqual(eval_concurrency(other_label_joins_head, "pull_request", pr_number=42, label="priority")[0],
-                         f"ci-42-{HEAD_SHA}")
-        other_label_cancels = mutate_ci((
-            "github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != "
-            "'merge-window:held') || github.event_name == 'workflow_dispatch'",
-            "github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'"))
-        self.assertIs(eval_concurrency(other_label_cancels, "pull_request", pr_number=42, label="priority")[1], True)
+        # A group of the pull request's number alone would put every head in one group.
+        number_only = mutate_ci(("format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && "
+                                 "format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha)",
+                                 "github.event.pull_request.number"))
+        self.assertEqual(eval_concurrency(number_only, "pull_request", pr_number=42, head_sha=NEW_SHA)[0], "ci-42")
+        # A pull request's run that did not cancel the older run of its head would leave two runs
+        # of the same work running.
+        no_cancel = mutate_ci(("cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'",
+                               "cancel-in-progress: ${{ github.event_name == 'workflow_dispatch'"))
+        self.assertIs(eval_concurrency(no_cancel, "pull_request", pr_number=42, label="ci-refresh")[1], False)
         no_prev = mutate_ci(("${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}", ""))
         self.assertEqual(eval_concurrency(no_prev, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                           inputs={"two-builds-previous": NEW_SHA}),
@@ -335,38 +345,41 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertTrue(ran, (event, kwargs))
             self.assertEqual(set(env), {"MIGRATION_BASE"}, (event, kwargs))
             self.assertEqual(env["MIGRATION_BASE"], migration_base, (event, kwargs))
-        # Selection, changelog and the legs read targets' base.txt. The report uses the same base
-        # writer in its own job, quality, so no selection dependency delays it and neither job
-        # chooses a base.
+        # The changelog warning and the legs (through the ci-targets artifact, which holds this
+        # directory) read targets' base.txt. The report uses the same base writer in pr-title, so
+        # no selection dependency delays it and neither job chooses a base.
         names = [step.get("name") for step in targets_steps(CI_DOC)]
         base_at = names.index(BASE_STEP)
         step = targets_steps(CI_DOC)[base_at]
         self.assertIn('> "$RUNNER_TEMP/ci-targets/base.txt"', step["run"])
-        for reader in ("Select each leg's tests from the graph", "Warn about added changelog fragments"):
-            self.assertGreater(names.index(reader), base_at, reader)
-            self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", targets_steps(CI_DOC)[names.index(reader)]["run"], reader)
+        reader = "Warn about added changelog fragments"
+        self.assertGreater(names.index(reader), base_at, reader)
+        self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", targets_steps(CI_DOC)[names.index(reader)]["run"], reader)
+        upload = targets_steps(CI_DOC)[names.index("Keep the selection for the legs and ci-ok")]
+        self.assertGreater(names.index("Keep the selection for the legs and ci-ok"), base_at)
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/ci-targets")
         self.assertLess(names.index("Refuse a run no route admits"), base_at)
         self.assertNotIn("pull_request.base.sha", CI_TEXT)
         self.assertNotIn("merge_group.base_sha", CI_TEXT)
-        report_steps = CI_DOC["jobs"]["quality"]["steps"]
+        report_steps = CI_DOC["jobs"]["pr-title"]["steps"]
         report_base = next(step for step in report_steps if "edited-migrations-base.sh" in str(step.get("run", "")))
         report = next(step for step in report_steps if "quality/quality report" in str(step.get("run", "")))
         self.assertLess(report_steps.index(report_base), report_steps.index(report))
         self.assertIn('.github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/base.txt"', report_base["run"])
         self.assertIn('BASE=$(cat "$RUNNER_TEMP/base.txt")', report["run"])
         for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
-            evaluator = Evaluator(make_context(CI_DOC, event))
-            self.assertEqual(runs(CI_DOC["jobs"]["quality"], evaluator, "quality") and
-                             runs(report_base, evaluator, "quality base"), event == "pull_request")
+            self.assertEqual(runs(report_base, Evaluator(make_context(CI_DOC, event)), "quality base"),
+                             event == "pull_request")
         # Broken copy: a base step skipped on a dispatch would leave the dispatch's legs no base.
         skipped = mutate_ci((f"      - name: {BASE_STEP}\n", f"      - name: {BASE_STEP}\n        if: github.event_name != 'workflow_dispatch'\n"))
         self.assertFalse(base_step_env(skipped, "workflow_dispatch", ref="refs/heads/main")[0])
 
         # Every job that reads history runs the one history step after its checkout and before
-        # the reader: the base writer in targets, pr-title's text check, which reads a merge
-        # group's range, the report's base writer in quality, and `ci-leg.sh validate` in each test
-        # job, which reads the base in the leg's own checkout. The scripts refuse a shallow
-        # repository, so a job that lost this step would fail rather than fetch history of its own.
+        # the reader: the base writer in targets, the text check and the report's base writer in
+        # pr-title, the graph checks in build's leg 1 on a pull request, and `ci-leg.sh validate`
+        # in each test job, which reads the base in the leg's own checkout. The scripts refuse a
+        # shallow repository, so a job that lost this step would fail rather than fetch history of
+        # its own.
         def step_index(steps, matches, what):
             found = [at for at, step in enumerate(steps) if matches(step)]
             self.assertEqual(len(found), 1, f"{what}: {len(found)} steps match")
@@ -378,16 +391,13 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         def runs_text(text):
             return lambda step: text in str(step.get("run", ""))
 
-        # A test job checks out the targets job's checkout, which it downloads and unpacks; the
-        # other jobs run actions/checkout.
         def uses_checkout(step):
-            return (str(step.get("uses", "")).startswith("actions/checkout@")
-                    or step.get("name") == "Check out this run's commit from the targets job's checkout")
+            return str(step.get("uses", "")).startswith("actions/checkout@")
 
         history_readers = {
             "targets": [runs_text("edited-migrations-base.sh")],
-            "pr-title": [runs_text("pr-title-check.sh")],
-            "quality": [runs_text("edited-migrations-base.sh")],
+            "pr-title": [runs_text("pr-title-check.sh"), runs_text("edited-migrations-base.sh")],
+            "build": [runs_text("graph-checks.sh")],
             "test-arm64": [runs_text("ci-leg.sh validate")],
             "test-x86_64": [runs_text("ci-leg.sh validate")],
             "test-browser": [runs_text("ci-leg.sh validate")],
@@ -585,8 +595,7 @@ class StagingVerdictNames(unittest.TestCase):
         renamed = mutate_ci(("'private-names' || github.event_name == 'schedule'", "'private-names (push)' || github.event_name == 'schedule'"))
         self.assertNotEqual(self.bot(), self.named(renamed))
         # pr-title run on the push: the bot would then read a pull request's title check on no pull request.
-        on_push = mutate_ci(("    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push' && "
-                             "!(github.event.label.name && github.event.label.name != 'merge-window:held')\n", ""))
+        on_push = mutate_ci(("    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'\n", ""))
         self.assertIn("pr-title", self.named(on_push))
 
 

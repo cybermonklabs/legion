@@ -7,6 +7,8 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -226,21 +228,28 @@ type daemonInventory struct {
 	// runfiles, which hold no module (testcheckout).
 	root string
 	// packages is each package of the module that no exemption covers (exemptBoundaryPackage),
-	// in the order `go list ./...` lists them (testtypes.ModulePackages, which runs no go
-	// command).
+	// in the go command's order.
 	packages []daemonPackage
-	// lookup opens the compiler's types of each package the module's packages and the planted
-	// files import (testtypes.CompiledDependencies of the module): under Bazel the files the
-	// target's go_export_data names (fault_export_data), under go test what the go command's build
-	// of the module left.
+	// lookup opens the compiler's types of each package those packages import and of each
+	// package a planted file imports (plantedImports), from the build cache
+	// (testtypes.CompiledDependencies). It names no package of the module that nothing imports,
+	// cmd/legion and the test helpers among them, since no check reads their own types and the
+	// go command would build each of them for nothing.
 	lookup importer.Lookup
 }
 
 // daemonPackage is one package of the daemon module, by its import path and its directory.
 type daemonPackage struct{ path, dir string }
 
-// daemonInventoryOnce lists the daemon module and opens the compiled types of what it imports
-// once for the test binary: both inventory tests read it.
+// plantedImports is each package a planted file of the inventory tests imports, which the lookup
+// holds beside the module's own imports.
+var plantedImports = []string{
+	"errors", "fmt", "io/fs", "log", "os", "path/filepath", "strconv", "syscall",
+	pgconnPath, unixPath, daemonModule + "/internal/claim", faultPath,
+}
+
+// daemonInventoryOnce lists the daemon module and builds the export data of what it imports once
+// for the test binary: both inventory tests read it.
 var daemonInventoryOnce = sync.OnceValues(listDaemonInventory)
 
 func listDaemonInventory() (daemonInventory, error) {
@@ -249,17 +258,35 @@ func listDaemonInventory() (daemonInventory, error) {
 		return daemonInventory{}, err
 	}
 	inv := daemonInventory{root: filepath.Join(dir, "..", "..")}
-	listed, err := testtypes.ModulePackages(daemonModule, inv.root)
+	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}", "./...")
+	cmd.Dir = inv.root
+	out, err := cmd.Output()
 	if err != nil {
+		if e, ok := err.(*exec.ExitError); ok {
+			return daemonInventory{}, fmt.Errorf("list daemon packages: %v: %s", err, e.Stderr)
+		}
 		return daemonInventory{}, fmt.Errorf("list daemon packages: %w", err)
 	}
-	for _, listed := range listed {
-		if exemptBoundaryPackage(listed.Path) {
+	imports := map[string]bool{}
+	for _, path := range plantedImports {
+		imports[path] = true
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			return daemonInventory{}, fmt.Errorf("go list returned no directory for %q", line)
+		}
+		if exemptBoundaryPackage(fields[0]) {
 			continue
 		}
-		inv.packages = append(inv.packages, daemonPackage{path: listed.Path, dir: listed.Dir})
+		inv.packages = append(inv.packages, daemonPackage{path: fields[0], dir: fields[1]})
+		for _, path := range strings.Fields(fields[2]) {
+			if path != "C" {
+				imports[path] = true
+			}
+		}
 	}
-	inv.lookup, err = testtypes.CompiledDependencies("../../...")
+	inv.lookup, err = testtypes.CompiledDependencies(slices.Sorted(maps.Keys(imports))...)
 	return inv, err
 }
 

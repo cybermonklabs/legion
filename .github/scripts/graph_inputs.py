@@ -23,9 +23,8 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  change to it starts no test, whatever reads it. An entry is a glob
                                  over directories, where ** matches any number of them.
   pin-inputs                     .bazelversion is an input of every test target, and .bun-version
-                                 of every Bun test target; .bazelrc's option lines, those of the
-                                 bazel/rc/ files it imports among them, widen pull-request
-                                 selection when changed. Each shell-only pin
+                                 of every Bun test target; .bazelrc's option lines enter the runtime
+                                 identity and widen pull-request selection when changed. Each shell-only pin
                                  named by an executed file is an input of some test target; bazel-diff's
                                  answer for a change to go.work's go
                                  line (bazel/testdata/f1/go-work-go-line.txt) names the tests its
@@ -336,6 +335,9 @@ class Instead:
 
 
 LEFT_TO = {targets.SHARED_IMAGE_TAG: "the image leg's prepare", targets.AUDIT_TAG: str(GRAPH_CHECKS)}
+# A test tagged ci-excluded needs a server no CI configuration starts, so by design no CI unit runs
+# it: a person runs it by hand (.github/ci-notes/ci-job-targets.md). It and the inners only it
+# holds are accounted for, not unplaced.
 
 
 def every_test_target_placed():
@@ -357,13 +359,15 @@ def every_test_target_placed():
                     collectors[label].add(name)
     instead = Instead(rules)
     # A graph check and an image build run no Bazel test, so no test they hold runs.
-    run, unrun, images = set(), {}, []
+    run, unrun, images, excluded = set(), {}, [], set()
     for name in tests - held - set(collectors):
         reason = targets.left_out(rules.values(name, "tags"), "full", event="schedule")
         if reason is None:
             run.add(name)
         elif reason == targets.SHARED_IMAGE_TAG:
             images.append(name)
+        elif reason == targets.CI_EXCLUDED_TAG:
+            excluded.add(name)
         elif reason == targets.AUDIT_TAG:
             why = instead.audit_unrun(name)
             if why is not None:
@@ -388,6 +392,13 @@ def every_test_target_placed():
         if not found:
             break
         run |= found
+        waiting -= found
+    # The inners that only ci-excluded tests hold, through any chain of holders, run with them.
+    while waiting:
+        found = {name for name in waiting if holders.get(name, set()) & excluded}
+        if not found:
+            break
+        excluded |= found
         waiting -= found
     for name in waiting:
         if name in collectors:

@@ -2,10 +2,11 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
 # Job test-arm64: the session message-wait script's test (`bun test --timeout 200000
 # scripts/sessions` from the root). The suite creates a session-store database on the server
-# LEGION_TEST_PG_DSN names, which its postgres_bun service starts (Bun's SQL client refuses the
-# postgres service's verifier), refuses without one, and spawns message-wait.ts. Both import node:
-# builtins and bun alone, so the job installs nothing and this target runs with no install: a
-# change to bun.lock or a manifest does not reach it.
+# LEGION_TEST_PG_DSN names, the target's postgres_bun service, a Postgres of its own, refuses
+# without one, and spawns message-wait.ts. It runs in the sandbox under block-network and reads no
+# server a job runs, so Bazel reuses its pass. Both import node: builtins and bun alone, so the
+# job installs nothing and this target runs with no install: a change to bun.lock or a manifest
+# does not reach it.
 #
 # --timeout is the command's one guard
 # (docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md): a hang guard
@@ -49,7 +50,6 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
-    tools = ["node"],
 )
 
 # Job test-arm64: the session message-wait script's typecheck (`bunx tsc --noEmit -p
@@ -66,7 +66,6 @@ bun_script_test(
     ],
     data = glob(["**"]),
     directory = "",
-    tools = ["node"],
 )
 
 # The archive reader and the bucket stand-in imported by pi-legion's rebuild and its tests.

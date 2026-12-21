@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  The workspace read before a pod's replacement, an idle release, a left pod's close or a pause
+  check no longer names the default branch's own history as unpushed work after a fetch with a
+  depth in the pod's clone, such as a role's `git fetch --depth=1 origin main`. Such a fetch writes
+  the branch's new tip into `.git/shallow`, and jj records that tip with no parent and keeps that
+  record after Git fetches the history again, so every older commit of the branch read as one no
+  remote branch reaches and the pod was kept past its release. Where jj lists work, the read now
+  leaves out each listed commit that a remote branch, a tag or a merged head reaches in Git, which
+  reads each commit's own parents. On a shallow clone whose Git lacks part of the history origin's
+  refs reach, a read that still lists work fails and names `git fetch --unshallow origin`, so the
+  pod is kept as for any read that could not be made.
+time: 2026-12-20T00:33:15Z
+custom:
+    Issue: workspace-read-shallow-index

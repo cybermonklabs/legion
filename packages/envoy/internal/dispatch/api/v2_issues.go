@@ -42,9 +42,10 @@ var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: a
 // stepRecordText is what a step route's description says of the record it answers.
 const stepRecordText = "attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
-	"variant it drew there, and start_commit, end_commit and fix_check the commits the run's task's head was at " +
-	"when it started and when it ended and the block id of the CI check a fix run fixes, each null where the run " +
-	"holds none"
+	"variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at " +
+	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
+	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
+	"where the run holds none"
 
 // The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
 // one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).
@@ -139,6 +140,12 @@ func stepWriteRefusals() []apicode.Refusal {
 		undeclaredKeyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
 		stepOfAnotherIssueRefusal, stepWriterRefusal,
 	}
+}
+
+// attestationWriteRefusals are the refusals of the attestation write (requireIssueDaemon,
+// putIssueAttestation): a value outside its form under a step write's code, and its writer.
+func attestationWriteRefusals() []apicode.Refusal {
+	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
 }
 
 // issuePinnedAuthority is the authority of GET /api/v2/issues's pinned=true (authorities_v2.go):
@@ -741,7 +748,7 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	s.createIssueFrom(w, r, v2Body[createIssueInput](r))
+	s.createIssueFrom(w, r, v2Body[createIssueInput](r), nil)
 }
 
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
@@ -1145,7 +1152,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, trees)
+	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1374,9 +1381,11 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := v2Body[stepRecordInput](r)
+	body := v2Body[stepWriteInput](r)
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
-		return putChangesNothing(body, stepHeld(body, stored), noSetterRecorded, "")
+		held := body
+		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		return putChangesNothing(body, held, noSetterRecorded, "")
 	})
 }
 
@@ -1384,7 +1393,11 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 // member sent leaves out, or sends null or "", states nothing (stepRecordInput), and stands as
 // sent, and so does its actor, which is no field of the record. answers sent, [] included, stands
 // as the record's answers, null where the record holds none, since [] states a run whose agent
-// made no call.
+// made no call. A body that states either half of the pull request stands as the record's pair,
+// both null where the record holds none, since the two are one value (stepRecordInput.write). The
+// step write's end_commit is no member of the shared body: its no-op rule asks only of the daemon's
+// write, which takes no end_commit (putIssueStepFrom), so it stands as sent there, and a person's
+// write never takes the rule (writeIssueStep).
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
 	held := sent
 	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)
@@ -1411,6 +1424,12 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 				answers[index] = stepAnswerInput(answer)
 			}
 			held.Answers = &answers
+		}
+	}
+	if deref(sent.Repo) != "" || sent.PullRequest != nil {
+		held.Repo, held.PullRequest = nil, nil
+		if stored.PullRequest != nil {
+			held.Repo, held.PullRequest = &stored.PullRequest.Repo, &stored.PullRequest.Number
 		}
 	}
 	return held

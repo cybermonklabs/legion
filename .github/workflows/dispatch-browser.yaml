@@ -46,8 +46,6 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-          # The legs' data build links its Go repositories from the fill's repo contents cache.
-          repo-contents: 'true'
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - &publish_install
         name: Publish the declared Bun checkout install
@@ -60,6 +58,8 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
+      # The step builds runtime-inputs itself, as setup-bazel does only in a job with the remote
+      # cache: the nightly's jobs and a fork's have none, and their shards run all the same.
       - name: Declare the browser runtime inputs
         id: browser-inputs
         env:
@@ -68,13 +68,13 @@ jobs:
         run: |
           bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
           runtime_inputs="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
-          "$runtime_inputs" browser full >> "$GITHUB_ENV"
+          "$runtime_inputs" browser >> "$GITHUB_ENV"
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         timeout-minutes: 34
-        run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}" full
+        run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}"
       - name: Restore the shard's test outputs
         if: always()
-        run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" full "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
+        run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -226,22 +226,23 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
   multiprocess:
     runs-on: ubuntu-24.04
-    timeout-minutes: 33 # 10 min plus 135 + 140 + 32 + 296 s = 20 min 3 s.
+    timeout-minutes: 33
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
-      # why: .github/ci-notes/dispatch-browser.md#previous-release
-      - name: Build the legs' data and the previous release with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data //packages/envoy/scripts:dispatch_previous_release
+      # why: .github/ci-notes/dispatch-browser.md#one-install
+      - *publish_install
+      # why: .github/ci-notes/dispatch-browser.md#multiprocess-budget
+      - name: Build the browser target's data and tools with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_multiprocess
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         timeout-minutes: 10
         run: >-
-          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=LC_ALL --test_env=LANG
+          bazel test --config=ci --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_multiprocess
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - name: Find the target's test outputs
