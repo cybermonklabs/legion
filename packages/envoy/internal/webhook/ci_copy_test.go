@@ -153,10 +153,10 @@ func serveSigned(handler http.Handler, event, delivery string, body []byte, targ
 // notifications.github.<owner>.<repo>.ci.<event>.<action> (a status's state in place of the
 // action), with GitHub's body byte for byte as its payload, under the delivery's key and that
 // subject as its message id, which no envelope the route normalizes from the delivery carries.
-// Beside it the stream holds once each the envelopes contracts.GithubEnvelopes gives the delivery,
-// payload for payload, and nothing else; a reader of GitHub's lane but the CI copies
-// (contracts.GithubFiltersWithoutCI) is handed those envelopes and no copy; and the CI lane holds
-// each workflow_job and workflow_run once, as before. A pull request opened is no CI delivery and
+// Beside it the stream holds the ordinary normalized envelopes and any authorized readiness
+// invalidation, once each. A reader of GitHub's lane but the CI copies (contracts.GithubFiltersWithoutCI)
+// receives these envelopes but not the raw copy. The CI lane still holds each workflow_job and
+// workflow_run once. A pull request opened is no CI delivery and
 // has no copy.
 func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 	t.Parallel()

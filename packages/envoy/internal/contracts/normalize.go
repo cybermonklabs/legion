@@ -46,7 +46,7 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
-// webhook. Only that route calls it; the ordinary GitHub event normalizer leaves these kinds out.
+// webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
 		return Envelope{}, false

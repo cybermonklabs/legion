@@ -228,6 +228,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	}
 	changed := false
 	for _, h := range found {
+		invalidate := kind != "push"
 		if kind == "review" {
 			if sha != "" && h.head != sha {
 				continue // the delivery describes a different pull request head
@@ -275,9 +276,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				if s.SHA != h.head {
 					checks = h.o.MergeChecks
 				}
-				if !s.requiredBy(h.o.Rules) || s.answeredBy(checks) {
+				if !s.requiredBy(h.o.Rules) {
 					continue
 				}
+				// A later replica can regress even if the answer we hold already
+				// reflects this event. Keep the watermark without masking that answer.
+				invalidate = !s.answeredBy(checks)
 			}
 			at := slices.IndexFunc(h.f.Statuses, func(h windowReadinessStatus) bool {
 				return h.SHA == s.SHA && h.Context == s.Context && h.App == s.App
@@ -293,7 +297,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				}
 				h.f.Statuses[at] = s
 			}
-			if h.o != nil {
+			if h.o != nil && invalidate {
 				if s.SHA == h.head {
 					h.o.HeadChecks = nil
 				} else {
@@ -311,11 +315,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 		}
 		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3, github_readiness_fence = $4,
-			github_readiness_invalidated_at = case when $5 then github_readiness_invalidated_at else clock_timestamp() end
-			where repo = $1 and number = $2`, source.repo, h.number, h.o, h.f, kind == "push"); err != nil {
+			github_readiness_invalidated_at = case when $5 then clock_timestamp() else github_readiness_invalidated_at end
+			where repo = $1 and number = $2`, source.repo, h.number, h.o, h.f, invalidate); err != nil {
 			return err
 		}
-		changed = true
+		changed = changed || invalidate || kind == "push"
 	}
 	if !changed {
 		return nil
