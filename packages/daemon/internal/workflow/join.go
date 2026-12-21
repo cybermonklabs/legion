@@ -238,7 +238,7 @@ func (j joinedStep) passed() bool {
 // reportNamed is each input the report on row, the report of the step at place of task, named
 // failed: the tasks the report itself named (row.FailedTasks), where the row keeps them, none for
 // a report that named none; and where the row keeps no record of them (nil: a row with no report,
-// or one a release before 20261220120907 wrote), the failure evidence of its run's entry (run) and
+// or one a release before 20261221115904 wrote), the failure evidence of its run's entry (run) and
 // task's join attempt (failedInputs), as that release read it. Fail evidence a report that keeps its
 // list did not name is GitHub's: the workflow core writes it where a request for changes made the
 // report fail (core/workflow/attest.go:757-794), and it names no failure of the report.

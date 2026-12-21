@@ -9,10 +9,14 @@ body: |-
     pull request or a linked one, records no defect and decides nothing for such a task: the reviewer
     is told once that the verdict of its completion decides. Before, a request for changes there was
     read as the failure, a pass waited on GitHub, a fail beside an approval was refused
-    `FAILED_TASKS_NEED_REJECTION`, and the step's agent was told nothing. Each fail of one task's
-    work at one head on main, from any step, run or attester, is now one defect (the defect's new
-    `failure_key`, migration `20261220120907`, which keeps that fail's key); a later head of the task
-    on main is a new defect. A reviewer's verdict on work not on main changes nothing yet, and a
+    `FAILED_TASKS_NEED_REJECTION`, and the step's agent was told nothing. The engine's GitHub review
+    events follow the same rule: an approval passes such a step only after the reviewer's completion,
+    a completed review is decided by its report whatever GitHub's round shows, and a legacy join reads
+    its reviewer's report. Each fail of one task's work at one head on main, from any step, run or
+    attester, is now one defect (the defect's new `failure_key`); a later head of the task on main is
+    a new defect. A phases row now keeps the failed tasks its accepted report named (`failed_tasks`),
+    so failure evidence GitHub supplied is never taken for the report's. Both columns come with
+    migration `20261221115904`. A reviewer's verdict on work not on main changes nothing yet, and a
     reviewer's pass that names failed tasks is refused `FAILED_TASKS_NEED_FAILURE`, as a tester's is.
 time: 2026-12-20T13:44:55Z
 custom:
