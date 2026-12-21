@@ -52,13 +52,11 @@ func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
 	}
 }
 
-// Columns names, for each table whose rows decide the project label of an item's row of
-// search_items (store.searchItemSources), the columns that decide it: the project of an issue or a
-// document, the issue or the document a comment, an ask or a message hangs on, and a project's or
-// an issue's key.
+// Columns names immutable ownership columns. Search uses them to find an item's project,
+// and historical session answers also use an artifact's session to identify conversation files.
 var Columns = map[string][]string{
 	"issues":    {"project_key", "key"},
-	"artifacts": {"project_key"},
+	"artifacts": {"project_key", "session_id"},
 	"comments":  {"issue_key", "artifact_id"},
 	"asks":      {"issue_key", "artifact_id", "block_artifact_id"},
 	"messages":  {"issue_key"},
