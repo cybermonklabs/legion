@@ -62,15 +62,58 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 	})
 }
 
-// A missing place of the failed phase is an error: every failed step has a place to return to,
-// an earlier step of the type implementation or the step itself (Walk.returnTarget). This direct
+// A failed step with no step of the type implementation before it runs again itself, at its own
+// place, as one return of its task (R7): in `critic linter implementer` the linter at step 2
+// fails, and the critic at step 1, of the type review, cannot take the work back, so the linter
+// is started again at step 2, the issue stays at step with no hold, and the task's pass rises by
+// one. The critic itself, at step 1, has no step before it at all, so the table holds no row of its
+// fail, and its fail runs it again the same way. The run predates task attestations, so neither
+// step attests its own task, which would let the task go on instead
+// (TestAFailedStepThatAttestsItsOwnTaskWithNoImplementationBeforeItGoesOn).
+func TestAStepWithNoImplementationBeforeItRunsAgainAtItsPlace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		at   int
+		role claim.Role
+	}{{"the linter at step 2", 2, "linter"}, {"the critic at step 1", 1, "critic"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := deploymentEngine()
+			root := stepRoot(t, pool, phase.Step)
+			seedStepsAt(t, pool, root.Key, root.Generation, tc.at, map[string]string{"critic": "review", "linter": "testing"}, "critic", "linter", "implementer")
+			before := taskOf(t, pool, engine, root.Key).Counts
+
+			move(t, pool, engine, root.Key, TriggerStepFailed, record.TaskPlace{}, record.PhaseRow{})
+
+			task := taskOf(t, pool, engine, root.Key)
+			if task.State != record.TaskRunning || task.Place != stepPlace(tc.at) || task.Counts.Pass != before.Pass+1 {
+				t.Fatalf("task a of %s = %s at %+v with counts %+v (before %+v), want running at step %d with its pass raised by one",
+					root.Key, task.State, task.Place, task.Counts, before, tc.at)
+			}
+			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Step || issue.Hold != nil {
+				t.Fatalf("%s stands in %s with hold %+v, want step with no hold", root.Key, issue.Phase, issue.Hold)
+			}
+			if starts := roleStartsOf(t, pool, root.Key, tc.role); len(starts) != 1 || starts[0].Phase != phase.Step {
+				t.Fatalf("the starts of the %s = %+v, want one, of step", tc.role, starts)
+			}
+			if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 0 {
+				t.Fatalf("the implementer's starts = %+v, want none: no step before the %s takes the work", starts, tc.role)
+			}
+		})
+	}
+}
+
+// A missing place of the failed phase is an error: every failed step has somewhere to go, an
+// earlier step of the type implementation, the step itself, or the next step for a step that
+// attests its own task (Walk.returnTarget, transitionReporting). This direct
 // input exercises returnOf's guard without an inconsistent seed.
 func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 	t.Parallel()
 	steps := []record.PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}}
 	w := Walk{Stored: true, Task: "a", Steps: steps, Line: record.Line(steps, true), Merges: true}
-	if _, _, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{}); err == nil {
-		t.Fatal("the return of a missing testing place took no error, want one")
+	if _, unreturned, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{}); err == nil || unreturned {
+		t.Fatalf("the return of a missing testing place = unreturned %t, %v; want an error, and no step read as one no step can take the work of", unreturned, err)
 	}
 }
 

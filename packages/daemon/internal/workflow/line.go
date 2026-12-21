@@ -725,10 +725,10 @@ func failsIn(p phase.Phase, trigger TriggerKind) bool {
 // returnTarget is the place the failed step of w's task standing at at returns the work to when
 // the completion names none: the first step before it whose recorded type is implementation
 // (record.PlanStep.Type), as that step's place. ok is false where no step before it has that type:
-// the task then stops (stopUnreturned). A step of a role the deployment defines may stand before
-// its task's implementer, a task with no step of the type implementation, which needs other tasks
-// and whose steps read the pull request Legion opens for it, has none, and a stored type that no
-// plan gives may stand anywhere; each reaches that answer.
+// the step then goes on or runs again itself (transitionReporting, R7). A step of a role the
+// deployment defines may stand before its task's implementer, a task with no step of the type
+// implementation, which needs other tasks and whose steps read the pull request Legion opens for
+// it, has none, and a stored type that no plan gives may stand anywhere; each reaches that answer.
 func (w Walk) returnTarget(at record.TaskPlace) (record.TaskPlace, bool) {
 	if at.Kind != record.PlaceStep || at.Position < 1 || at.Position > len(w.Steps) {
 		return record.TaskPlace{}, false
@@ -744,7 +744,7 @@ func (w Walk) returnTarget(at record.TaskPlace) (record.TaskPlace, bool) {
 // returnsUnnamed says whether trigger is the fail of the step of w's stored task that stands in
 // from, whose report names no step to return to (target the zero place): its work returns to the
 // step its plan reads from the steps' recorded types (returnOf). A step with no step before it has
-// no row of its fail in the table at all, and its task stops the same way.
+// no row of its fail in the table at all, and is read the same way.
 func (w Walk) returnsUnnamed(from phase.Phase, trigger TriggerKind, target record.TaskPlace) bool {
 	return w.Stored && returnsWork(trigger) && target == (record.TaskPlace{}) && failsIn(from, trigger)
 }
@@ -752,11 +752,12 @@ func (w Walk) returnsUnnamed(from phase.Phase, trigger TriggerKind, target recor
 // returnOf is the row the failed step of w's task, of the issue keyed key, standing in from moves
 // by on trigger when its completion names no step to return to (returnsUnnamed): the return of its
 // work to the step its plan reads from the steps' recorded types (returnTarget), at that step's
-// place, or stops, where no step before it can take the work and the task stops instead
-// (stopUnreturned). A task that stands at no place of from (Walk.placeIn), and a line that holds
-// no row of the return, are errors: the first would otherwise stop the task as though no step
-// before it could take the work. A run with no plan rows, and every other move, keeps row, whose
-// target for a failed step is implementing, as today's line's.
+// place. Its bool is true where no step before it can take the work: the caller then lets the
+// task go on or runs the step again itself (transitionReporting, R7). A task that stands at no
+// place of from (Walk.placeIn), and a line that holds no row of the return, are errors: the first
+// would otherwise read the step as one that no step before it can take the work of. A run with no
+// plan rows, and every other move, keeps row, whose target for a failed step is implementing, as
+// today's line's.
 func (w Walk) returnOf(key string, from phase.Phase, trigger TriggerKind, target record.TaskPlace, row Row, snapshot Snapshot) (Row, bool, error) {
 	if !w.returnsUnnamed(from, trigger, target) {
 		return row, false, nil
@@ -774,6 +775,20 @@ func (w Walk) returnOf(key string, from phase.Phase, trigger TriggerKind, target
 		return Row{}, false, fmt.Errorf("return the work of %s from %+v to %+v: its line %v holds no such return", key, at, to, w.Line)
 	}
 	return returned, false, nil
+}
+
+// attestsOwnTask says whether the step of w's task that stands in from attests its own task (R24):
+// a step of the type testing or review that is not the owner's acceptance (record.AttestingStep),
+// of a task with a step of the type implementation, in a run whose completion rules are task
+// attestations (Walk.TaskAttestations, the run's one mode flag). Where no implementation step
+// comes before such a step, its fail returns nothing and the task goes on (R7).
+func (w Walk) attestsOwnTask(from phase.Phase) bool {
+	if !w.Stored || !w.TaskAttestations || !slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return step.Type == plan.TypeImplementation }) {
+		return false
+	}
+	at, placed := w.placeIn(from)
+	step, ok := record.StepAt(w.Steps, at)
+	return placed && ok && record.AttestingStep(step)
 }
 
 // returnAct is what names a step to go back to: a failed step's report (failReport) or a move back
