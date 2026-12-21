@@ -79,6 +79,8 @@ var phaseDrains = map[string]phaseDrain{
 		how: "the evaluator journals and decides each row at least every 5 minutes (mergewindow.PassInterval)"},
 	"search coverage counts": {bound: 2 * time.Minute,
 		how: "a fold takes every delta row every 10 s (embedqueue's coverage fold)"},
+	"kept backlink counts": {bound: 5 * time.Minute,
+		how: "the worker of every process, woken at each commit that marks, takes up to 1,000 pending changes or 10 marked asks a unit, before any fill, and waits as long as each unit took (refs.KeptCounts)"},
 	"maintenance sweep": {bound: 5 * time.Minute,
 		how: "the sweep runs every minute (api.MaintenanceSweepInterval) and a spent DPoP proof's record is owed about two minutes after it"},
 	"delivery intakes": {bound: 5 * time.Minute,

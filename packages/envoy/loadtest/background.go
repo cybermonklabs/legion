@@ -282,6 +282,20 @@ var backgroundLoops = []backgroundLoopDef{
 			"rows through their triggers (embedqueue/counts.go), which no fold can give back",
 	},
 	{
+		name: "kept backlink counts", unit: "marked asks and pending changes", tables: []string{"backlink_marks", "backlink_pending"},
+		// refs.KeptCounts' marks, by ask as its recount reads them, and its pending changes.
+		count: `select (select count(distinct target_id) from backlink_marks where target_kind = 'ask') + (select count(*) from backlink_pending)`,
+		class: classPhase, why: "step 1 waits for the worker to turn every pending change into marks and count every marked ask " +
+			"again; step 3's writes that link to an ask or a part of one, or change a block, a node or a document the count reads, " +
+			"mark asks or queue changes through the marking triggers (migrations 20261221015401 to 20261221015412). It is not " +
+			"re-marked: a raise would need asks whose stored count is current, which only the storage identity the server's own " +
+			"SQL reads tells (refs' keptCountStorage), and every count the copy holds from the clone is another storage's",
+		uncounted: "the asks its fill owes a first count under this build's definition and the copy's storage identity " +
+			"(internal/dispatch/refs/kept_counts_worker.go's fillNext): every ask from the copy's first boot, since a restore gives " +
+			"each table another oid, and every ask again after each everything pending change, on which the worker raises the " +
+			"epoch; step 1 drains none of them, and step 3 feeds them only through such a change",
+	},
+	{
 		name: "maintenance sweep", unit: "rows", tables: []string{"dpop_proofs", "meaning_vectors_owner_repairs"},
 		count: `select (select count(*) from meaning_vectors_owner_repairs) + (select count(*) from dpop_proofs where expires_at <= now())`,
 		class: classPhase, why: "step 1 waits for a pass to sweep them; step 3's embedding writes queue meaning vector owner " +
@@ -348,7 +362,7 @@ var backgroundOutLoops = []backgroundOut{
 	{"GitHub snippet evictions", "drops this process's hot copies of a repository's snippets when its invalidation generation moves (internal/dispatch/api/server.go:955-959); per-process memory"},
 	{"sign-in discovery", "a boot pass with retries that reads the sign-in issuer's discovery (cmd/dispatch/startup_services.go:37-40)"},
 	{"service token discovery", "a boot pass with retries that reads the service token issuers (cmd/dispatch/startup_service_tokens.go:5-9)"},
-	{"ClickHouse migrations", "applies the event store's ClickHouse migrations once, where ClickHouse is configured, retrying until they apply (cmd/dispatch/startup_late_background.go:63-72)"},
+	{"ClickHouse migrations", "applies the event store's ClickHouse migrations once, where ClickHouse is configured, retrying until they apply (cmd/dispatch/startup_late_background.go:69-78)"},
 	{"search index build", "builds the search indexes the boot did not build and stops once every one is built (cmd/dispatch/startup_store_loops.go:108-112)"},
 	{"index retirement", "drops the indexes the release retires once the process serves, trying again each minute until none stands, and then stops (cmd/dispatch/startup_store_loops.go:113-119, internal/dispatch/api/index_retirement.go:20-33): only a release that retires an index owes it work"},
 	{"meaning vector index build", "builds each project's meaning vector partition and indexes once (internal/dispatch/api/meaning_vectors_indexes.go:13-34): only a new project owes it a build"},

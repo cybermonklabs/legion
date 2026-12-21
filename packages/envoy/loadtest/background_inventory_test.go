@@ -96,6 +96,7 @@ var serverStartLoops = map[string]string{
 	"startLateBackgroundLoops: background.RunCheckStates":                "check states settler",
 	"startLateBackgroundLoops: legionfacts.Run":                          "Legion facts",
 	"startLateBackgroundLoops: api.RunMaintenanceSweep":                  "maintenance sweep",
+	"startLateBackgroundLoops: refs.KeptCounts.Run":                      "kept backlink counts",
 	"startLateBackgroundLoops: telemetry.Run":                            "ClickHouse migrations",
 }
 

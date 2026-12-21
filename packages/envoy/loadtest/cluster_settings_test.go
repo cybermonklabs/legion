@@ -1050,6 +1050,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_RATE_READING_BEFORE_RESET":          {"", whyTest},
 	"DISPATCH_TEST_RECONCILE_AT_START":                 {"", whyTest},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":                {"", whyTest},
+	"DISPATCH_TEST_ROOM_QUERY_DEADLINE":                {"", whyTest},
 	"DISPATCH_TEST_ROSTER_UNCACHED":                    {"", whyTest},
 	"DISPATCH_TEST_ROUTE_DELAY":                        {"", whyTest},
 	"DISPATCH_TEST_ROUTE_ROSTER_TTL":                   {"", whyTest},
