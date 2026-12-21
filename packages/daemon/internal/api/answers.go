@@ -676,6 +676,7 @@ var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldDispatchBlocker), Since: heldContract},
 	{Value: string(record.HeldLabelOff), Since: heldContract},
 	{Value: string(record.HeldRootAwaitingPerson), Since: heldContract},
+	{Value: "task_stopped", Since: OwnerPlanContract},
 	{Value: string(record.HeldTreeClosed), Since: heldContract},
 	{Value: string(record.HeldTreeParked), Since: heldContract},
 	{Value: string(record.HeldUnclassified), Since: heldContract},
@@ -685,6 +686,7 @@ var heldReasons = []EnumeratedValue{
 var holdReasons = []EnumeratedValue{
 	{Value: string(record.HoldForChildren), Since: OwnerPlanContract},
 	{Value: string(record.HoldEscalated), Since: ServingFloor},
+	{Value: "task-stopped", Since: OwnerPlanContract},
 }
 
 // claimViewStates is every value of a claim view's `state`, in the order a launch reaches them.

@@ -31,7 +31,7 @@ type IssueClose struct {
 // the run it closed is over (the root no longer lingers at its generation, and the issue is no
 // child that left the workflow done), a start that will start the issue was written, or the tree's
 // cleanup is reserved, which deletes the Sandbox this close would; a wait while one of the close's
-// role stops (an end_session, a step_stop or an issue close) is unfinished or a
+// role stops (an end_session or an issue close) is unfinished or a
 // stored claim of the issue may still hold a process. The close deletes the issue's Sandbox once
 // its pod is gone, which costs a claim of the issue nothing it still holds: the role Secrets go
 // with it and the issue's next launch writes its own, and no session lives there — an issue pod's
@@ -129,9 +129,7 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 //
 // It answers false with no error for a reserved cleanup, which deletes the Sandbox the caller
 // would and so finishes the caller without acting, and a wait error for each of the other two,
-// which the caller is retried on. Both read the same `end_session`, `step_stop` and `issue_close`
-// ops, so each waits on the issue's role stops, and on the stop of a stopped task's step
-// (workflow's stopTask).
+// which the caller is retried on.
 func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what string, row int64, generation uint64) (bool, error) {
 	var reserved bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from tree_lifecycles
@@ -144,7 +142,7 @@ func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what 
 	var stopping bool
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from outbox where issue = $1 and id < $2 and kind = 'supervise'
-		and payload->>'op' in ('end_session', 'step_stop', 'issue_close') and (payload->>'generation')::bigint = $3)`,
+		and payload->>'op' in ('end_session', 'issue_close') and (payload->>'generation')::bigint = $3)`,
 		issue, row, generation).Scan(&stopping); err != nil {
 		return false, err
 	}

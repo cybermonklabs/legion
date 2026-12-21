@@ -3390,13 +3390,6 @@ func PlanStaleGeneration(issue string, given, now uint64) *Refusal {
 		"the plan was given for generation %d of %s, and %s is on generation %d now. Give the plan again. This plan changed nothing.", given, issue, issue, now)}
 }
 
-// TaskStaleGeneration is the 409 TASK_STALE_GENERATION refusal of a stop of a task of issue asked
-// at generation given, where issue is on generation now: the route read the issue before its
-// generation moved, so the stop names a task of a run that is over, and a task of the new run has
-// the same id where its plan gives it one.
-func TaskStaleGeneration(issue string, given, now uint64) *Refusal {
-	return staleGeneration("TASK_STALE_GENERATION", "the stop", issue, given, now, "Ask for the stop again if the task of this run must stop. This stop changed nothing.")
-}
 
 // staleGeneration is the 409 refusal code of request, an architect's request on issue that its
 // route read at generation given, where issue is on generation now (ArchitectRequest's

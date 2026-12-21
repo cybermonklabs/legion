@@ -12,10 +12,7 @@ import (
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
 // claim; "end_session" ends its session, keeping it, and leaves the claim queued
-// (supervise.RequestEnd); "step_stop" ends the session of the step a stopped task ran in the same
-// way, and is its own op because the stopped task's issue stays in the workflow, held, until a
-// later version of its plan starts the task again (workflow's stopTask); "tree_close" is the
-// tree's
+// (supervise.RequestEnd); "tree_close" is the tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
