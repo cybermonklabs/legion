@@ -1431,6 +1431,60 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 		unpaired("the reply's reads where the case names no nested answer", judge(false, reads...))
 	})
 
+	t.Run("nested-aged-retry", func(t *testing.T) {
+		const role, holder, name, retry = "r4-rule-role", "r4-rule-holder", "window:d27-rnk-pref", "rnk_pref_retry"
+		target := "role:" + role
+		sent := identifierSentRequest{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/messages", Path: "/api/v1/issues/IDRF-1/messages",
+			ContentType: "application/json", Body: []byte(`{"body":"rule","target":"` + target + `"}`), Credential: credPersonCookie}
+		subjects := func(kind string) []string {
+			return []string{"notifications.dispatch.issue.IDRF-1." + kind, "notifications.dispatch.issue.IDRF.IDRF-1." + kind}
+		}
+		// The window holds the create's message.created and the aged Retry's receipt.
+		events := []r4TableRow{
+			wtobTestEvent(8, "message.created", map[string]any{"id": "m-1"}, subjects("message.created")...),
+			wtobTestEvent(9, "message.delivery", map[string]any{"message_id": "m-1", "attempt": json.Number("1")}, subjects("message.delivery")...),
+		}
+		const value = `{"known":true,"items":[{"kind":"role","id":"` + role + `","state":"attempted","session_id":"` + holder + `","attempts":[{"item_id":"m-1","target":"role:` +
+			role + `","session_id":"` + holder + `","state":"pending","kept":false,"attempt":1,"delivery":"aside"}]}],"event_ids":[8]}`
+		side := func(n int, reads ...string) r4Observation {
+			body := `{"id":"m-1"}` + "\n"
+			if n == 1 {
+				body = recipients(`{"id":"m-1"`, value)
+			}
+			answer := r4WB1RuleAnswer(n, sent, http.StatusCreated, body, events...)
+			answer.RequestEffects.Tables["messages"] = []r4TableRow{wtobFxRow("id=m-1", "added", nil, map[string]any{"id": "m-1"})}
+			calls := make([]map[string]any, len(reads))
+			for i, subject := range reads {
+				calls[i] = wtobTestRead(subject)
+			}
+			answer.RequestEffects.Calls["listener"] = calls
+			answer.RequestEffects.Probes["listener_requests"] = int64(len(calls))
+			return r4WB1RuleSide(n, map[string]identifierObservedAnswer{name: answer})
+		}
+		judge := func(nested bool, reads ...string) identifierComparisonResult {
+			planned, predicted := r4NativeMessagePlanFor("m-1", target, holder, r4NativeListenerReasonRoleAttempt(true))
+			predictions := map[string]identifierWToBPrediction{name: predicted, retry: r4NativeListenerReasonAgedRetry("m-1", target, holder)}
+			var nest map[string][]string
+			if nested {
+				nest = map[string][]string{name: {retry}}
+			}
+			cfg := r4NativeListenerReasonWindowsWToB(r4ComparisonConfig{}, map[string][]identifierWToBPlannedAttempt{name: planned}, predictions, nest)
+			return r4WB1RuleJudge(t, r4WToBForCase("r4/listener-reason/recognized-prefixes-and-opaque", cfg), name, side(0), side(1, reads...))
+		}
+		reads := append(subjects("message.created"), subjects("message.delivery")...)
+		r4WB1RuleExpect(t, "the create's reads and the nested Retry's receipt reads", true, judge(true, reads...))
+		unpaired := func(what string, res identifierComparisonResult) {
+			t.Helper()
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool {
+				return strings.Contains(d, "listener-calls-right") && strings.Contains(d, "pairs with no call of the left side")
+			}) {
+				t.Errorf("%s must fail naming the unpaired read: %v", what, res.Differences)
+			}
+		}
+		unpaired("a third read of the Retry's receipt subject", judge(true, append(slices.Clone(reads), subjects("message.delivery")[0])...))
+		unpaired("the Retry's reads where the window names no nested answer", judge(false, reads...))
+	})
+
 	t.Run("role-targets", func(t *testing.T) {
 		const role, holder = "r4-rule-role", "r4-rule-holder"
 		post := func(kind string) identifierSentRequest {
@@ -1543,7 +1597,7 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 				identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"})
 		})
 		windows := func(_ *testing.T, _, b r4NativeAttemptSet) r4ComparisonConfig {
-			return r4NativeListenerReasonWindowsWToB(r4ComparisonConfig{}, b.plans, b.predicted)
+			return r4NativeListenerReasonWindowsWToB(r4ComparisonConfig{}, b.plans, b.predicted, b.nested)
 		}
 		for name, roleNotKept := range map[string]bool{"d27-rnk-pref": true, "d27-rnk-bare": true, "d27-ms": false} {
 			t.Run(name, func(t *testing.T) {
