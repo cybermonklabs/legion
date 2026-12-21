@@ -5,7 +5,21 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
-import { controlFailure, driverTest, script } from "./approved-version-news-fixture";
+import {
+  a4,
+  answers,
+  controlFailure,
+  driverTest,
+  failed,
+  fullPlan,
+  off,
+  passed,
+  plan,
+  retired,
+  runLine,
+  runsOf,
+  script,
+} from "./approved-version-news-fixture";
 import {
   expectNoMissingHelpers,
   nameMissingHelpers,
@@ -13,7 +27,8 @@ import {
   scriptFunctions,
 } from "./script-functions";
 
-// The control reads driver output shaped like the real run's.
+// The verdict checks read output in the driver's format. A run that never reaches its assertion
+// cannot make the base control bite or satisfy a required head run.
 
 const assignment = scriptAssignments(script);
 const fn = scriptFunctions(script);
@@ -32,7 +47,7 @@ function proofLog(lines: string[] | null): string {
   return path;
 }
 
-/** Runs BODY with the settings and functions used by the part-one control. */
+/** Runs BODY with the script's control and plan helpers, starting with a full run's plan. */
 function controls(body: string) {
   const result = Bun.spawnSync([
     "bash",
@@ -44,7 +59,19 @@ ${fail}
 ${assignment("control_step")}
 ${assignment("control_setup_checks")}
 ${assignment("control_failure")}
+${assignment("part_two_minutes")}
+${assignment("part_two_setup_minutes")}
+${assignment("head_only")}
+${fn("head_only_why")}
 ${fn("control_verdict")}
+${fn("plan_words")}
+${fn("plan_step")}
+${fn("plan_runs")}
+${fn("check_plan")}
+${fn("part_two_deadline")}
+${fn("pick_said")}
+${fn("part_two_step")}
+check=plan full_plan=${quoted(fullPlan)} part_two_plan=${quoted(fullPlan)} pick_step='' pick_arm='' pick_runs=''
 ${body}`,
   ]);
   const out = result.stdout.toString();
@@ -163,6 +190,132 @@ describe("part one's negative control", () => {
     expect(control.said).toStartWith(
       `no control: the base run failed at ${a2} after 3 of its checks`
     );
+  });
+});
+
+/** TEXT as one single-quoted word of bash. */
+const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+// The driver's plan of a pick of the head arm.
+const headPlan = plan(
+  [
+    ["a4", a4, "head"],
+    ["off", off, "head"],
+    ["answers", answers, "head"],
+  ],
+  3
+);
+const setupFailed =
+  "SETUP: the reviewer of AS1-2 did not end its start turn within the run's bound";
+const harnessFailed = "HARNESS: the harness failed; its log is above";
+
+/** part_two_step over the lines LINES of the step named WORD on the last line, after PICK, the
+ * plan and the pick the script's plan check and arguments check leave ("" for a full run's): the
+ * step's part of the last line, the head runs that missed, and the notes it printed. */
+function partTwoStep(word: string, lines: string[], pick = "") {
+  const proof = proofLog([`=== RUN   TestRealSessionsTellAndAnswerANewVersionLive`, ...lines]);
+  const run = controls(`${pick}
+part_two_step ${JSON.stringify(proof)} ${word}
+printf 'said=%s\\nmissed=%s\\n' "$step_said" "$head_missed"`);
+  expect(run.err).toBe("");
+  const said = /^said=(.*)$/m.exec(run.out)?.[1];
+  const missed = /^missed=(.*)$/m.exec(run.out)?.[1];
+  return { said, missed, notes: run.out };
+}
+
+describe("part two's count of each arm", () => {
+  test("does not count a base run that stopped at its setup, and does not bite on it", () => {
+    const step = partTwoStep("off", [
+      ...runsOf(off, "head", passed, passed, passed),
+      runLine(off, "base", 1, passed),
+      runLine(off, "base", 2, passed),
+      runLine(off, "base", 3, setupFailed),
+    ]);
+    expect(step.said).toBe(
+      "off head 3/3, base 2/2 with 1 not counted (no control: the base arm passed every run that reached its assertion)"
+    );
+    expect(step.missed).toBe("");
+    expect(step.notes).toContain(`   not counted: ${runLine(off, "base", 3, setupFailed)}\n`);
+  });
+
+  test("is no control when every base run stopped before its assertion", () => {
+    const step = partTwoStep("off", [
+      ...runsOf(off, "head", passed, passed, passed),
+      runLine(off, "base", 1, setupFailed),
+      runLine(off, "base", 2, setupFailed),
+      runLine(off, "base", 3, harnessFailed),
+    ]);
+    expect(step.said).toBe(
+      "off head 3/3, base 0/0 with 3 not counted (no control: no base run reached its assertion)"
+    );
+  });
+
+  test("names a head run that stopped at its setup, which is no pass", () => {
+    // The driver stops at the first head run that does not pass, so the base arm never runs.
+    const step = partTwoStep("off", [
+      runLine(off, "head", 1, passed),
+      runLine(off, "head", 2, setupFailed),
+    ]);
+    expect(step.said).toBe("off head 1/1 with 1 not counted, base 0/0 (base did not run)");
+    expect(step.missed).toBe(
+      `; off: 2 of 3 head runs ran; ${runLine(off, "head", 2, setupFailed)}`
+    );
+  });
+
+  for (const { step: retiredStep, word, headOnly } of retired) {
+    // A run with no arm picked makes the step in the head arm alone: the last line names the
+    // measurement that retired its base arm, and a base line the driver printed for it is not
+    // counted, so a base FAIL there would not make a control bite that the full run no longer has.
+    test(`counts the head arm of ${word} alone in a full run, and names why its base arm is retired`, () => {
+      const step = partTwoStep(word, [
+        ...runsOf(retiredStep, "head", passed, passed, passed),
+        runLine(retiredStep, "base", 1, failed),
+      ]);
+      expect(step.said).toBe(`${word} head 3/3 ${headOnly}`);
+      expect(step.missed).toBe("");
+      expect(step.notes).not.toContain(`${retiredStep} base:`);
+    });
+
+    test(`still owes every head run of ${word} in a full run`, () => {
+      const step = partTwoStep(word, [
+        runLine(retiredStep, "head", 1, passed),
+        runLine(retiredStep, "head", 2, setupFailed),
+      ]);
+      expect(step.said).toBe(`${word} head 1/1 with 1 not counted ${headOnly}`);
+      expect(step.missed).toBe(
+        `; ${word}: 2 of 3 head runs ran; ${runLine(retiredStep, "head", 2, setupFailed)}`
+      );
+    });
+  }
+});
+
+/** check_plan over the driver's plan of a full run PLAN: its exit status and what it printed on
+ * stderr. */
+function checkPlan(text: string) {
+  const run = controls(`full_plan=${quoted(text)}
+check_plan`);
+  return { code: run.code, err: run.err };
+}
+
+describe("the plan check", () => {
+  test("fails naming off, which a plan makes in the head arm alone with no measurement", () => {
+    expect(checkPlan(headPlan)).toEqual({
+      code: 1,
+      err: "FAIL plan: the driver's plan of a full run makes off in the head arm alone (head), and head_only holds no measurement that retired its base arm\n",
+    });
+  });
+
+  test("fails naming answers, a step of head_only the plan does not make", () => {
+    const text = plan(
+      [
+        ["a4", a4, "head"],
+        ["off", off, "head base"],
+      ],
+      3
+    );
+    expect(checkPlan(text)).toEqual({
+      code: 1,
+      err: "FAIL plan: head_only holds a measurement that retired the base arm of answers, which the driver's plan of a full run does not make\n",
+    });
   });
 });
 
