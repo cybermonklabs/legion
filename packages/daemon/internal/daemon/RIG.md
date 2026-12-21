@@ -338,7 +338,9 @@ against the fake pod runtime, including the clean read after the decline is made
 and Dispatch-comment messages to the live checker and checks that it receives each one without
 moving the saved check or issue. It also checks that two competing looks send no overlapping
 worker-stream prompts, that each sends once under its own look ID, and that the final looks
-and closed-check cleanup run.
+and closed-check cleanup run. Its `done-` cases are open Dispatch children of `running-tree`, so
+that parent starts no phase while they are open (dispatch://INFRA-3320 R9): the rig waits for it to
+stand in `awaiting_children` on them, with no pod or role process, instead of waiting for its pod.
 
 ```sh
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \

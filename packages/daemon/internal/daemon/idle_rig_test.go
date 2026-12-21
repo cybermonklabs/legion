@@ -148,6 +148,9 @@ type idleRigIssue struct {
 // with its implementer's claim queued, its session ended by the daemon, which the boot's start of
 // each open step's owner acts on: the boot itself starts each claim, and that launch is what
 // makes the pod, its launcher and its role process, which can all start before the boot returns.
+// A root that idleRigOptions.Parents gives children is the parent of open Dispatch children, so
+// it starts no phase and runs no role (dispatch://INFRA-3320 R9): the rig waits for it to stand
+// in awaiting_children on them (awaitChildrenWait) instead.
 //
 // plans is what the role process of each issue it names does, by the name the test calls the
 // issue; an issue it does not name, and every issue when plans is nil, runs the default plan. They
@@ -261,6 +264,10 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	}
 	rig.boot()
 	for _, issue := range rig.issues {
+		if children := rig.childrenOf(opts.Parents, issue); len(children) > 0 {
+			rig.awaitChildrenWait(issue, children)
+			continue
+		}
 		rig.launch(issue)
 	}
 	return rig
@@ -767,6 +774,59 @@ func (r *idleWakeRig) launch(issue idleRigIssue) {
 	idleRigEventually(r.t, "the pod of "+issue.key+" running its role, registered and ready", func() bool {
 		return idleRigWorking(r.api.claim(token)) && r.agents.role(issue.key, string(issue.role)).Registered > 0
 	})
+}
+
+// childrenOf is every rig issue that parents seeds as a child of parent, in the order the rig
+// seeded them. Each is an open Dispatch child: the rig places every issue in_progress (seed).
+func (r *idleWakeRig) childrenOf(parents map[string]string, parent idleRigIssue) []idleRigIssue {
+	var children []idleRigIssue
+	for _, issue := range r.issues {
+		if name, child := parents[issue.name]; child && name == parent.name {
+			children = append(children, issue)
+		}
+	}
+	return children
+}
+
+// awaitChildrenWait waits until parent, a root whose rig children are open Dispatch children
+// (childrenOf), stands where dispatch://INFRA-3320 R9 puts a parent with an open child: in
+// awaiting_children, its wait naming each of those children, with no role process, pod or Sandbox
+// of its own. A parent starts no phase while a child of it is open (workflow's StopForChildren),
+// so the role launch the rig waits for of every other issue (launch) never comes for it; the
+// workflow's return sends its held start once no child is open, which a test makes happen by
+// closing them. A role of the parent that registers ends the wait at once and fails it.
+func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigIssue) {
+	r.t.Helper()
+	defer func() {
+		if r.t.Failed() {
+			r.t.Log(r.diagnose())
+		}
+	}()
+	keys := make([]string, 0, len(children))
+	for _, child := range children {
+		keys = append(keys, child.key)
+	}
+	var read *record.Issue
+	idleRigEventually(r.t, "the parent "+parent.key+" standing in awaiting_children on its open children "+strings.Join(keys, ", ")+", or a role of it registering", func() bool {
+		if r.agents.role(parent.key, string(parent.role)).Registered > 0 {
+			return true
+		}
+		read = readIssue(r.t, r.pool, parent.key)
+		return read.Phase == phase.AwaitingChildren && read.ChildrenWait != nil
+	})
+	if seen := r.agents.role(parent.key, string(parent.role)); seen.Registered > 0 {
+		r.t.Fatalf("the parent %s ran its %s (%d registrations, session %q) while its children %v are open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
+			parent.key, parent.role, seen.Registered, seen.Session, keys)
+	}
+	for _, key := range keys {
+		if !slices.Contains(read.ChildrenWait.Children, key) {
+			r.t.Fatalf("the parent %s waits in awaiting_children on the children %v, want each of its open children %v", parent.key, read.ChildrenWait.Children, keys)
+		}
+	}
+	if r.kube.pod(parent.pod) || r.kube.sandbox(parent.pod) != nil {
+		r.t.Fatalf("the parent %s waits in awaiting_children on %v and has a pod (%t) or a Sandbox (%t): no role of a waiting parent works (dispatch://INFRA-3320 R9)",
+			parent.key, keys, r.kube.pod(parent.pod), r.kube.sandbox(parent.pod) != nil)
+	}
 }
 
 // diagnose is what a failure of the rig prints: the launchers' own log and the last of the
