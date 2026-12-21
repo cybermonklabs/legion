@@ -182,7 +182,9 @@ needs to read back what it wrote: rows and evidence sorted and unique by key (`S
 (a) the failure stands: no refusal, the report's key applied, its row holding its verdict, record and report and the
 mark of the failure recorded as defects (`mainFailureRecorded`), and the fail of each attested named task in the
 evidence (`FailEvidenceKept`);
-(b) each named task has exactly one defect recorded, of the report's role, at its commit, holding the report's words,
+(b) each named task has exactly one defect recorded, of the report's role, at the head `defectHead` gives (the report's
+commit, or, where the report names none, which the contract lets a tester's and a reviewer's completion do, the head
+of that task's work on main the state records, `onMainHead`: a defect names a full commit ID), holding the report's words,
 whose source is the step's run: its entry where `entryRun` finds a run of the step, and otherwise entry 0, the defect
 marked `noRun` and its words saying no run of the step was open (`Witnesses/MergedFailureEvidence`'s
 `missing_source_run_taken`);
@@ -208,7 +210,7 @@ def MergedFailureStands (s : State) (e : Event) (out : State × List Effect) : P
     (∀ id ∈ reportedFailureNames s r,
       (out.2.filter fun f => f.kind == EffectRecordDefect && f.defect.task == id).length = 1 ∧
       ∀ f ∈ out.2, f.kind = EffectRecordDefect → f.defect.task = id →
-        f.defect.role = r.role ∧ f.defect.head = r.commit ∧ f.defect.sourceTask = T.id ∧
+        f.defect.role = r.role ∧ f.defect.head = defectHead r.commit (taskOf s.tasks id).1 ∧ f.defect.sourceTask = T.id ∧
         f.defect.sourcePlace = T.«at» ∧ f.defect.sourceAttempt = T.joinAttempt ∧
         f.defect.noRun = !(entryRun s.runs T.id T.«at» r.role).2 ∧
         f.defect.sourceEntry =

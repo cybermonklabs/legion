@@ -363,6 +363,30 @@ theorem stepTaken_reads (hc : Case.current s r = true) :
     rw [ha] at h
     exact h
 
+/-- The state a failing report's failure is read on keeps the head of each task's work on main (`onMainHead`): the
+read writes only the reporting task's joined head and inputs. -/
+theorem takenSt_heads (hc : Case.current s r = true) (hst : (Case.stands s r == StepPhase) = false ∨ s.attests = true) :
+    (takenSt s t r).s.tasks.map onMainHead = s.tasks.map onMainHead := by
+  cases ha : s.attests
+  · have hst' : (Case.stands s r == StepPhase) = false := by
+      rcases hst with h | h
+      · exact h
+      · rw [ha] at h; exact absurd h (by decide)
+    rw [takenSt_off ha hst']
+  · obtain ⟨ev, hE⟩ := takenSt_state (t := t) hc ha
+    rw [hE]
+    exact joinedTasks_map _ (fun _ _ _ => rfl)
+
+theorem stepTaken_heads (hc : Case.current s r = true) :
+    (stepTaken s t r).s.tasks.map onMainHead = s.tasks.map onMainHead := by
+  cases ha : s.attests
+  · rw [stepTaken_off ha hc]
+  · have e : (stepTaken s t r).s.tasks = (takenSt s t r).s.tasks := by
+      unfold stepTaken
+      split <;> rfl
+    rw [e]
+    exact takenSt_heads (t := t) hc (Or.inr ha)
+
 /-- What `recordMergedDefects` answers: whether the failure it reads names only work on main. -/
 theorem recordMergedDefects_fst (st : Stepping) (T : Task) (row : Row) (r : Report) :
     (recordMergedDefects st T row r).1 = onMainFailure st.s (namedFailed st.s T row) := by

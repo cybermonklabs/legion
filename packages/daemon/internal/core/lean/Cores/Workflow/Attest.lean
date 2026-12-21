@@ -66,6 +66,20 @@ returns it, so holding it at its gate for an attestation that can change nothing
 def onMain (t : Task) : Bool :=
   onMainByOwnPullRequest t || t.passedHeadOnMain
 
+/-- Go's `onMainHead`: the head of `t`'s work on main as the state records it: its own pull request's head where that
+pull request merged as the issue's work (`onMainByOwnPullRequest`), else its passed head where the base of its branch
+holds it (`passedHeadOnMain`), and `""` where its work is not on main. -/
+def onMainHead (t : Task) : String :=
+  if onMainByOwnPullRequest t then t.pullHead else if t.passedHeadOnMain then t.passedHead else ""
+
+/-- Go's `defectHead`: the head a defect of the work on main of `failed` records (`recordDefect`): the commit the
+failing completion reported, or, where it reported none, the head of `failed`'s work on main the record holds
+(`onMainHead`). The contract lets a tester's and a reviewer's completion name no commit, and a defect names a full
+commit ID (the defects table's check), which the record holds for work on main (INFRA-6532 t-g1-f3, F3Check's
+finding 1). -/
+def defectHead (reported : String) (failed : Task) : String :=
+  if reported == "" then onMainHead failed else reported
+
 /-- A task whose own pull request merged to main is on main. -/
 theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain t = true := by
   unfold onMain
@@ -498,7 +512,8 @@ def recordMergedDefects (st : Stepping) (t : Task) (row : Row) (r : Report) : Bo
   let merged := onMainFailure st.s named
   let key := if merged then r.key else ""
   let ids := named.filter fun id => onMain (taskOf st.s.tasks id).1
-  let st := ids.foldl (fun st id => recordDefect st t id r.role r.commit row.summary row.record key merged) st
+  let st := ids.foldl (fun st id =>
+    recordDefect st t id r.role (defectHead r.commit (taskOf st.s.tasks id).1) row.summary row.record key merged) st
   let st := if merged then
     -- The row the report wrote, with any head a step wrote after it (`reviewedHead`), gets the marker.
     let row := rowAt st.s.rows row.task row.place row.role

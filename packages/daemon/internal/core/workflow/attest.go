@@ -204,6 +204,32 @@ func onMain(t Task) bool {
 	return onMainByOwnPullRequest(t) || t.PassedHeadOnMain
 }
 
+// onMainHead is the head of t's work on main as the state records it: its own pull request's head
+// where that pull request merged as the issue's work (onMainByOwnPullRequest), else its passed head
+// where the base of its branch holds it (PassedHeadOnMain), and "" where its work is not on main.
+func onMainHead(t Task) string {
+	switch {
+	case onMainByOwnPullRequest(t):
+		return t.PullHead
+	case t.PassedHeadOnMain:
+		return t.PassedHead
+	}
+	return ""
+}
+
+// defectHead is the head a defect of the work on main of failed records (recordDefect): the commit
+// the failing completion reported, or, where it reported none, the head of failed's work on main the
+// record holds (onMainHead). The contract lets a tester's and a reviewer's completion name no
+// commit, and a defect names a full commit ID (the defects table's check), which the record holds
+// for work on main: GitHub's head of the merged pull request, or a passed head the base's ancestry
+// read answered only for a full commit ID.
+func defectHead(reported string, failed Task) string {
+	if reported != "" {
+		return reported
+	}
+	return onMainHead(failed)
+}
+
 // revocable says whether a failure sends input t back to its last implementation step: its steps
 // passed and its work is not on main (onMain: a merge into another issue's branch leaves it
 // revocable).
@@ -318,7 +344,7 @@ func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
 	}
 	for _, id := range named {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
-			st.recordDefect(t, id, r.Role, r.Commit, row.Summary, row.Record, key, merged)
+			st.recordDefect(t, id, r.Role, defectHead(r.Commit, input), row.Summary, row.Record, key, merged)
 		}
 	}
 	if merged {

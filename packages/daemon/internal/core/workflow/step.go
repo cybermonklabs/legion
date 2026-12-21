@@ -372,7 +372,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		// names only work on main is (recordMergedDefects), so no settle rejoins t for it.
 		row := rowAt(st.s.Rows, t.ID, t.At, worked.Role)
 		entry, ran := entryRun(st.s.Runs, t.ID, t.At, worked.Role)
-		st.recordDefect(t, t.ID, worked.Role, carried.Head, carried.Summary, worked.Record, row.ReportKey, true)
+		st.recordDefect(t, t.ID, worked.Role, defectHead(carried.Head, t), carried.Summary, worked.Record, row.ReportKey, true)
 		row.MainFailureRecorded, row.MainFailureNoRun = true, !ran
 		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
 		st.s.Rows = putRow(st.s.Rows, row)

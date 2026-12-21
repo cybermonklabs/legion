@@ -187,6 +187,19 @@ theorem baseSt_reads (hc : Case.current s r = true) :
     exact takenSt_reads hc (Or.inl hst)
   · exact stepTaken_reads hc
 
+/-- The state a failing report's failure is read on keeps the head of each task's work on main (`onMainHead`), which
+a defect of a report that names no commit holds (`defectHead`). -/
+theorem baseSt_heads (hc : Case.current s r = true) :
+    (baseSt s t r).s.tasks.map onMainHead = s.tasks.map onMainHead := by
+  unfold baseSt
+  split
+  · rename_i hV
+    have hst : (Case.stands s r == StepPhase) = false := by
+      have : Case.stands s r = Reviewing := by simpa using hV
+      rw [this]; decide
+    exact takenSt_heads hc (Or.inl hst)
+  · exact stepTaken_heads hc
+
 theorem baseSt_frame (h : Prem s r) :
     (baseSt s t r).s.runs = s.runs ∧ (baseSt s t r).s.issue = s.issue ∧ (baseSt s t r).effects = closes s r ∧
     (baseSt s t r).s.rows = takenRows s t r := by
@@ -380,7 +393,8 @@ theorem mem_same {A B : List Effect} (h : Same A B) {f : Effect} (hf : f ∈ A) 
 /-- What a recorded defect of `defectEffects` holds. -/
 theorem mem_defectEffects {x : State} {T : Task} {row : Row} {r : Report} {k : String} {b : Bool}
     {ids : List String} {g : Effect} (hg : g ∈ defectEffects x T row r k b ids) :
-    g.kind = EffectRecordDefect ∧ g.defect.task ∈ ids ∧ g.defect.role = r.role ∧ g.defect.head = r.commit ∧
+    g.kind = EffectRecordDefect ∧ g.defect.task ∈ ids ∧ g.defect.role = r.role ∧
+      g.defect.head = defectHead r.commit (taskOf x.tasks g.defect.task).1 ∧
       g.defect.sourceTask = T.id ∧ g.defect.sourcePlace = T.«at» ∧ g.defect.sourceAttempt = T.joinAttempt ∧
       g.defect.noRun = !(entryRun x.runs T.id T.«at» r.role).2 ∧
       g.defect.sourceEntry = (entryRun x.runs T.id T.«at» r.role).1.entry ∧
@@ -469,7 +483,7 @@ theorem defect_count (h : Prem s r) {id : String} (hid : id ∈ reportedFailureN
       ({ (default : Effect) with
         kind := EffectRecordDefect
         defect := {
-          task := id', role := r.role, head := r.commit,
+          task := id', role := r.role, head := defectHead r.commit (taskOf (baseSt s t r).s.tasks id').1,
           why := mergedDefectWords (baseSt s t r).s.issue (Case.task s r).id (Case.task s r).«at» r.role id'
             (completedRow s t r).summary (completedRow s t r).record
             !(entryRun (baseSt s t r).s.runs (Case.task s r).id (Case.task s r).«at» r.role).2,
@@ -483,12 +497,13 @@ theorem defect_count (h : Prem s r) {id : String} (hid : id ∈ reportedFailureN
   rw [hp, ← List.count_eq_length_filter]
   exact List.nodup_iff_count_of_mem.1 (names_nodup (s := s) (r := r)) id hid
 
-/-- (b): every recorded defect of a named task holds the report's role, commit and words, and its step's run. -/
+/-- (b): every recorded defect of a named task holds the report's role, the head `defectHead` gives (the report's
+commit, or where it names none the head of that task's work on main), its words, and its step's run. -/
 theorem defect_fields (h : Prem s r) {id : String} {f : Effect}
     (hf : f ∈ (settleAttestations (MergedFailureReads.preSettle s t r)).effects) (hk : f.kind = EffectRecordDefect)
     (ht : f.defect.task = id) :
     let T := Case.task s r
-    f.defect.role = r.role ∧ f.defect.head = r.commit ∧ f.defect.sourceTask = T.id ∧
+    f.defect.role = r.role ∧ f.defect.head = defectHead r.commit (taskOf s.tasks id).1 ∧ f.defect.sourceTask = T.id ∧
       f.defect.sourcePlace = T.«at» ∧ f.defect.sourceAttempt = T.joinAttempt ∧
       f.defect.noRun = !(entryRun s.runs T.id T.«at» r.role).2 ∧
       f.defect.sourceEntry =
@@ -510,6 +525,12 @@ theorem defect_fields (h : Prem s r) {id : String} {f : Effect}
       rw [ed] at ht
       rw [hr] at d6 d7 d8
       rw [hi, c1, c2, ht] at d8
+      rw [ht] at d2
+      have hh : defectHead r.commit (taskOf (baseSt s t r).s.tasks id).1 = defectHead r.commit (taskOf s.tasks id).1 := by
+        obtain ⟨-, -, a3, -⟩ := baseSt_reads (t := t) h.current
+        unfold defectHead
+        rw [taskOf_map onMainHead a3 (baseSt_heads (t := t) h.current) id]
+      rw [hh] at d2
       refine ⟨d1, d2, d3, d4, d5, d6, ?_, d8⟩
       rw [d7]
       cases hran : (entryRun s.runs T.id T.«at» r.role).2

@@ -1154,7 +1154,8 @@ def mergedOf (s : State) (t : Core.Time) (r : Report) : Bool :=
   if (Case.stands s r == Reviewing) = true then (reviewSt s t r).1 else (testFailSt s t r).1
 
 /-- The defects `recordDefect` emits from the state `x` for the tasks `ids` that step `T.at` of `T` failed: one each,
-holding the report's role, commit, summary and record, the source run of the finding (entry 0 and `noRun` where the
+holding the report's role, the head `defectHead` gives (the report's commit, or where it names none the head of that
+task's work on main), the report's summary and record, the source run of the finding (entry 0 and `noRun` where the
 step has no run), the report's key `key` where every named task is on main (`allOnMain`), and that fact. -/
 def defectEffects (x : State) (T : Task) (row : Row) (r : Report) (key : String) (allOnMain : Bool)
     (ids : List String) : List Effect :=
@@ -1162,7 +1163,7 @@ def defectEffects (x : State) (T : Task) (row : Row) (r : Report) (key : String)
     { (default : Effect) with
       kind := EffectRecordDefect
       defect := {
-        task := id, role := r.role, head := r.commit,
+        task := id, role := r.role, head := defectHead r.commit (taskOf x.tasks id).1,
         why := mergedDefectWords x.issue T.id T.«at» r.role id row.summary row.record
           !(entryRun x.runs T.id T.«at» r.role).2,
         sourceTask := T.id, sourcePlace := T.«at», sourceEntry := (entryRun x.runs T.id T.«at» r.role).1.entry,
@@ -2790,7 +2791,8 @@ theorem emitAll_append (st : Stepping) (a b : List Effect) : emitAll st (a ++ b)
 /-- The defects `recordMergedDefects` records are emitted one after another. -/
 theorem defectFold_emitAll (T : Task) (row : Row) (r : Report) (k : String) (b : Bool) :
     ∀ (ids : List String) (st : Stepping),
-    ids.foldl (fun st id => recordDefect st T id r.role r.commit row.summary row.record k b) st =
+    ids.foldl (fun st id =>
+      recordDefect st T id r.role (defectHead r.commit (taskOf st.s.tasks id).1) row.summary row.record k b) st =
       emitAll st (defectEffects st.s T row r k b ids)
   | [], _ => rfl
   | id :: ids, st => by

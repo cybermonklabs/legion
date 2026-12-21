@@ -243,7 +243,7 @@ the join attempt of the failure), so no settle rejoins it for that failure. -/
 def ownMarked (st : Stepping) (T : Task) (c : Handoff) (worked : StepRecord) : Stepping :=
   let row := rowAt st.s.rows T.id T.«at» worked.role
   let er := entryRun st.s.runs T.id T.«at» worked.role
-  let st := recordDefect st T T.id worked.role c.head c.summary worked.record row.reportKey true
+  let st := recordDefect st T T.id worked.role (defectHead c.head T) c.summary worked.record row.reportKey true
   { st with s.rows := putRow st.s.rows { row with
       mainFailureRecorded := true, mainFailureNoRun := !er.2, mainFailureEntry := er.1.entry,
       mainFailureAttempt := T.joinAttempt } }
