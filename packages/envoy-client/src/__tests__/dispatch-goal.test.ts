@@ -261,14 +261,16 @@ test("goal-measures sends the requested window and filters and prints only its J
     "--issue",
     ISSUE,
     "--project",
-    "DSP"
+    "DSP",
+    "--project",
+    "OTHER"
   );
   expect(result.code, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual(MEASURES);
   expect(requests).toEqual([
     {
       method: "GET",
-      path: `${MEASURES_PATH}?from=2026-01-01T00%3A00%3A00Z&to=2026-01-02T00%3A00%3A00Z&issue=DSP-1&project=DSP`,
+      path: `${MEASURES_PATH}?from=2026-01-01T00%3A00%3A00Z&to=2026-01-02T00%3A00%3A00Z&issue=DSP-1&project=DSP&project=OTHER`,
       key: null,
       contentType: null,
       body: "",

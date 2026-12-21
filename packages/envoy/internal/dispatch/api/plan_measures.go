@@ -12,10 +12,10 @@ import (
 )
 
 type goalMeasuresQuery struct {
-	From    string  `query:"from" required:"true"`
-	To      string  `query:"to" required:"true"`
-	Issue   *string `query:"issue"`
-	Project *string `query:"project"`
+	From    string   `query:"from" required:"true"`
+	To      string   `query:"to" required:"true"`
+	Issue   *string  `query:"issue"`
+	Project []string `query:"project"`
 }
 
 type goalMeasureItem struct {
@@ -89,7 +89,8 @@ with seen_projects as (
     select p.key from projects p where ` + access.ProjectClause("p.key", "$5") + `
 ), seen_issues as (
     select i.key from issues i join seen_projects p on p.key = i.project_key
-    where ($3::text is null or i.key = $3) and ($4::text is null or i.project_key = $4)
+    where ($3::text is null or i.key = $3)
+      and (coalesce(cardinality($4::text[]), 0) = 0 or i.project_key = any($4))
 ), item_changes as (
     select i.issue_key as issue, h.item_id, h.revision, h.changed_at, h.item, previous.item as previous
     from plan_owner_item_history h
@@ -173,7 +174,13 @@ with seen_projects as (
 )
 select $3::text is null or exists (
     select from issues i join seen_projects p on p.key = i.project_key where i.key = $3
-), $4::text is null or exists (select from seen_projects p where p.key = $4),
+), (
+    select requested.key
+    from unnest($4::text[]) with ordinality as requested(key, position)
+    left join seen_projects p on p.key = requested.key
+    where p.key is null
+    order by requested.position limit 1
+),
 json_build_object(
     'removals', coalesce((select json_agg(r order by r.removed_at, r.item_id) from removals r), '[]'),
     'late_waits', coalesce((select json_agg(w order by w.woke_at, w.event_id) from late_waits w), '[]'),
@@ -203,11 +210,12 @@ func (s *server) getGoalMeasures(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be later than from")
 		return
 	}
-	var issueSeen, projectSeen bool
+	var issueSeen bool
+	var missingProject *string
 	var report json.RawMessage
 	err = s.deps.Store.Pool.QueryRow(r.Context(), goalMeasuresStatement,
 		from.ceilToMicrosecond(), to.ceilToMicrosecond(), query.Issue, query.Project,
-		access.VisibilityArgument(viewer), s.clock().Now()).Scan(&issueSeen, &projectSeen, &report)
+		access.VisibilityArgument(viewer), s.clock().Now()).Scan(&issueSeen, &missingProject, &report)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -216,8 +224,8 @@ func (s *server) getGoalMeasures(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", *query.Issue))
 		return
 	}
-	if !projectSeen {
-		s.writeHandlerError(w, r, errorf(apicode.ProjectNotFound, "no project %s", *query.Project))
+	if missingProject != nil {
+		s.writeHandlerError(w, r, errorf(apicode.ProjectNotFound, "no project %s", *missingProject))
 		return
 	}
 	WriteJSON(w, http.StatusOK, report)

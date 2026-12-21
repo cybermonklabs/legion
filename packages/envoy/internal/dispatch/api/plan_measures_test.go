@@ -80,6 +80,17 @@ func TestGoalMeasuresUsesTheCallersVisibilityOnAllSixLists(t *testing.T) {
 	read(rig.send(t, namingToken, http.MethodGet, path(url.Values{"project": {privateTestProject}}), nil), "credential that lists the private project", wantPrivate)
 	read(dispatchRequest(t, rig.handler, http.MethodGet, path(nil), nil, "bob"), "non-member's wide read", wantPublic)
 	read(rig.send(t, scopedToken, http.MethodGet, path(nil), nil), "owner's token that does not list the private project", wantPublic)
+	both := path(url.Values{"project": {brokerTestProject, privateTestProject}})
+	combined := readGoalMeasureEvidence(t, rig.asPerson(t, http.MethodGet, both, nil))
+	for name, rows := range combined {
+		if len(rows) != 2 || rows[0].Issue == rows[1].Issue ||
+			(rows[0].Issue != public && rows[0].Issue != private) ||
+			(rows[1].Issue != public && rows[1].Issue != private) {
+			t.Fatalf("%s for both projects = %+v, want one row per project", name, rows)
+		}
+	}
+	assertRankRouteRefusal(t, dispatchRequest(t, rig.handler, http.MethodGet, both, nil, "bob"), http.StatusNotFound, "PROJECT_NOT_FOUND")
+	assertRankRouteRefusal(t, rig.send(t, scopedToken, http.MethodGet, both, nil), http.StatusNotFound, "PROJECT_NOT_FOUND")
 	for _, tc := range []struct {
 		key, hidden, missing, code string
 	}{

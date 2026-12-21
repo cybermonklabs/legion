@@ -2942,7 +2942,7 @@ export const dispatchToolSpecs = [
     example: { from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" },
     description:
       "Read six lists of goal and owner-item history as JSON: removals, late waits, unconfirmed drops, hand-offs, early local ends and items open at a goal's end. " +
-      "Give a UTC window. You can limit the read to an issue, a project, or both. The report lists only issues you can read.",
+      "Give a UTC window. You can limit the read to an issue, one or more projects, or both. The report lists only issues you can read.",
     arguments: (z) => ({
       from: z.string({ min: 1 }).describe("Inclusive start as an RFC3339 UTC timestamp."),
       to: z.string({ min: 1 }).describe("Exclusive end as an RFC3339 UTC timestamp, after from."),
@@ -2951,8 +2951,8 @@ export const dispatchToolSpecs = [
         .describe("Limit the report to this issue key, such as DSP-1.")
         .optional(),
       project: z
-        .string({ min: 1 })
-        .describe("Limit the report to this project key, such as DSP.")
+        .array(z.string({ min: 1 }))
+        .describe("Project keys to include, such as DSP or INFRA. Omit to read all visible projects.")
         .optional(),
     }),
     strict: true,
