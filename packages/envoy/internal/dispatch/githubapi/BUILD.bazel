@@ -31,7 +31,10 @@ go_test(
         "proxy_upstream_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # The proxy's name tests drive every row of refs' name table (proxyNameCases).
+        "//packages/envoy/internal/dispatch/refs:reads_contracts",  # keep
+    ],
     embed = [":githubapi"],
     # TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer records its hold in
     # github_rate_limits on the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
