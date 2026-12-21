@@ -66,7 +66,6 @@ func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*superv
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     contract,
 		PluginRelaunchable: relaunchable,
-		Started:            time.Now(),
 	}
 	t.Cleanup(sup.stop)
 	return sup, rt

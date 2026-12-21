@@ -283,6 +283,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [step-records-read.sh](docs/step-records-read.md)
 
+## [v-controller.sh](docs/v-controller.md)
+
 ## [plan-ratings.sh](docs/plan-ratings.md)
 
 ### [What each check catches](docs/plan-ratings.md#what-each-check-catches)

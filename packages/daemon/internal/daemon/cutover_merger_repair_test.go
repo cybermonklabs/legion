@@ -70,8 +70,7 @@ const (
 )
 
 // cutoverOldContract is the plugin contract the claims legion-v19.57.3 left record: one this
-// daemon does not speak. An idle claim on it is relaunched by nothing until its next task
-// (supervise.RelaunchesWithoutATask), and any relaunch of it installs this daemon's plugin.
+// daemon does not speak. A session with no task stays on its recorded contract.
 const cutoverOldContract = 68
 
 // cutoverStoredSeq is the Dispatch sequence each issue of the old record stores. liveDispatch's
