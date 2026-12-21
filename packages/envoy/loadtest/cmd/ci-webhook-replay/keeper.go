@@ -36,6 +36,18 @@ func keeper(args []string) error {
 	return nil
 }
 
+// errKeeperUnknown is keeper's answer where it cannot judge the keeper: its info cannot be read, or
+// names no filter. The command then exits 2, as the rig's UNKNOWN does (exitCode).
+var errKeeperUnknown = errors.New("keeper: cannot judge the keeper")
+
+// exitCode is the command's exit code for err: 0 for none, 2 for errKeeperUnknown, 1 for any other.
+func exitCode(err error) int {
+	if err != nil {
+		return 1
+	}
+	return 0
+}
+
 // keeperFilters is the filter subjects of a consumer's info, its filter_subjects and its
 // filter_subject, the empty ones left out.
 func keeperFilters(info []byte) ([]string, error) {
