@@ -157,7 +157,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			gotReq = req
 			mu.Unlock()
 			if !commitid.Valid(req.Base) {
-				http.Error(w, "base is not a full commit id", http.StatusBadRequest)
+				http.Error(w, "base is not a whole commit id", http.StatusBadRequest)
 				return
 			}
 			if len(req.Pairs) != 1 {

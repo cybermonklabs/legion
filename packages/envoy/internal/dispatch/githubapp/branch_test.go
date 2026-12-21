@@ -111,7 +111,8 @@ func TestBranchOtherFailures(t *testing.T) {
 // A SHA-256 repository names its commits and trees by 64 digits, and each read of the App that
 // holds GitHub's answer to a whole commit takes one: a branch's head (Branch), a ref's commit
 // (Ref), a commit's root tree (CommitTree) and parent (GitCommit), a check run's head (CheckRun)
-// and the commit a squash merge made (SquashMergePullRequest).
+// and the commit a squash merge made (SquashMergePullRequest). A ref's commit or a parent of 63
+// digits is still refused.
 func TestTheAppReadsTakeASHA256CommitSHA(t *testing.T) {
 	const (
 		head   = "4a6c0d2b9e8f71356b0a2c4e6f8d1a3b5c7e9f0a2b4c6d8e0f1a3b5c7d9e1f23"
@@ -124,8 +125,12 @@ func TestTheAppReadsTakeASHA256CommitSHA(t *testing.T) {
 			fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, head)
 		case "/repos/legion/arch/commits/main":
 			fmt.Fprint(w, head)
+		case "/repos/legion/arch/commits/short":
+			fmt.Fprint(w, head[:63])
 		case "/repos/legion/arch/git/commits/" + head:
 			fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}]}`, head, tree, parent)
+		case "/repos/legion/arch/git/commits/" + parent:
+			fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}]}`, parent, tree, head[:63])
 		case "/repos/legion/arch/check-runs/7":
 			fmt.Fprintf(w, `{"id":7,"name":"ci","head_sha":%q,"app":{"id":15368}}`, head)
 		case "/repos/legion/arch/pulls/9/merge":
@@ -159,5 +164,11 @@ func TestTheAppReadsTakeASHA256CommitSHA(t *testing.T) {
 		if got, err := read.read(); err != nil || got != read.want {
 			t.Errorf("%s at a SHA-256 repository = %q, %v; want %s", read.name, got, err, read.want)
 		}
+	}
+	if sha, err := client.Ref(ctx, "ghs_installation", "legion", "arch", "short"); err == nil {
+		t.Errorf("Ref of a 63-digit answer = %q, want an error", sha)
+	}
+	if commit, err := client.GitCommit(ctx, "ghs_installation", "legion", "arch", parent); err == nil {
+		t.Errorf("GitCommit of a commit whose parent has 63 digits = %+v, want an error", commit)
 	}
 }

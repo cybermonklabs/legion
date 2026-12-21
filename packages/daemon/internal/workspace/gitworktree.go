@@ -25,7 +25,7 @@ const gitWorktreeLockReason = "legion workspace: its directory may be invisible 
 // rootHeadRef is the unborn ref jj's own colocated `workspace add` writes to HEAD when a
 // workspace's working copy has no real parent yet (verified against jj 0.46.0-sami): its `@-` is
 // jj's root commit, every workspace's history's end, whose id is all zeros in the clone's object
-// format (commitid.IsZero) and which has no git tree, since it isn't a real git commit (`git
+// format (commitid.Zero) and which has no git tree, since it isn't a real git commit (`git
 // cat-file` reports no such object), so `git read-tree` on it fails ("failed to unpack tree object
 // HEAD"). jj writes this ref and an empty index for exactly that case, which restoreGitWorktree
 // matches instead of failing to restore a workspace that has never had a git-visible commit.
@@ -511,7 +511,7 @@ func restoreGitWorktree(ctx context.Context, run Runner, workspace Workspace, lo
 		return fmt.Errorf("restore git worktree %s: %w", target, err)
 	}
 	headContent, readTreeArg, where := head, "HEAD", "at "+head
-	if commitid.IsZero(head) {
+	if commitid.Zero(head) {
 		headContent, readTreeArg, where = rootHeadRef, "--empty", "fresh, with no real commit yet"
 	}
 	readTree := []string{"git", "--git-dir=" + tmp, "--work-tree=" + dir, "read-tree", readTreeArg}

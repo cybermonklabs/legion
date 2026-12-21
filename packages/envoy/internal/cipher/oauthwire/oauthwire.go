@@ -532,10 +532,10 @@ type Run struct {
 // ParseCIRun reads run whole, or refuses it naming the claim of the run's GitHub token whose
 // field is not in its form, as "<claim> claim is not <form>": the repository, the ref, the event
 // and the runner environment set; the job_workflow_ref one JobWorkflowPath reads under the
-// repository; the commit and the commit of the job's workflow file each a full lower-case hex
-// commit id; and the run, the attempt and the check run each a positive decimal number that a
-// signed 64-bit integer holds, written as GitHub writes them: no sign and no leading zero, so one
-// number has one spelling.
+// repository; the commit and the commit of the job's workflow file each a whole commit id
+// (commitid.Valid); and the run, the attempt and the check run each a positive decimal number
+// that a signed 64-bit integer holds, written as GitHub writes them: no sign and no leading zero,
+// so one number has one spelling.
 func ParseCIRun(run CIRun) (Run, error) {
 	for _, field := range []struct{ claim, value string }{
 		{"repository", run.Repository}, {"ref", run.Ref}, {"event_name", run.EventName},
@@ -551,7 +551,7 @@ func ParseCIRun(run CIRun) (Run, error) {
 	}
 	for _, field := range []struct{ claim, value string }{{"sha", run.SHA}, {"job_workflow_sha", run.JobWorkflowSHA}} {
 		if !commitid.Valid(field.value) {
-			return Run{}, fmt.Errorf("%s claim is not a full lower-case hex commit id", field.claim)
+			return Run{}, fmt.Errorf("%s claim is not %s", field.claim, commitid.Words)
 		}
 	}
 	read := Run{
@@ -782,11 +782,13 @@ type Introspection struct {
 	// again, or until a refresh confirms them with Google: Google refused their Dispatch sign-in,
 	// or no refresh has confirmed them for 24 hours. The broker's introspection writes it, from
 	// its hold gate (internal/cipher/hold), for an active token naming a person, as `person` or,
-	// for a machine login's own token, as its operator. The Envoy listener reads it
+	// for a machine login's own token, as its operator, and for a machine's token traded under a
+	// person's session name with the key of that person's enrollment, which names no person, for
+	// that person. The Envoy listener reads it
 	// (ciphertoken.Caller.Held) after its own checks and refuses the token 401 MEMBERSHIP_HELD;
 	// Dispatch will refuse it the same way once it reads it, and does not yet.
 	// A held token is still active: a hold revokes nothing, and the token works again once the
-	// hold ends. It is false for a token naming no person.
+	// hold ends. It is false for every other token naming no person.
 	Held bool `json:"held,omitempty"`
 	// NotHeldUntil is when the broker's answer that the person this token names is not held stops
 	// being good, in seconds since the epoch, rounded down: the deadline an IAP deployment's

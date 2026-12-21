@@ -328,11 +328,11 @@ func parseRepo(repo string) (string, error) {
 	return repo, nil
 }
 
-// parseCommit answers sha when it is a full commit SHA, and an error naming field when it is not.
+// parseCommit answers sha when it is a whole commit id, and an error naming field when it is not.
 // Every git argument the worker builds from a commit comes from its answer.
 func parseCommit(field, sha string) (string, error) {
 	if !shaRule.MatchString(sha) {
-		return "", fmt.Errorf("%s is not a full lowercase hex commit id", field)
+		return "", fmt.Errorf("%s is not a whole commit id (%s)", field, commitid.Words)
 	}
 	return sha, nil
 }

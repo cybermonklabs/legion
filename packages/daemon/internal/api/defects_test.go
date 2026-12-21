@@ -411,6 +411,7 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		{"no head", defectText, "", "", "DEFECT_HEAD_REQUIRED"},
 		{"a short head", defectText, "4d2f6a0", "", "DEFECT_HEAD_REQUIRED"},
 		{"an uppercase head", defectText, strings.ToUpper(defectHead), "", "DEFECT_HEAD_REQUIRED"},
+		{"a head of 63 digits", defectText, strings.Repeat("a", 63), "", "DEFECT_HEAD_REQUIRED"},
 		{"a check that runs onto a line of its own", defectText, defectHead, "c-done\n## Closed", "DEFECT_CHECK_INVALID"},
 		{"a check holding a carriage return, which Dispatch reads as a line of its own", defectText, defectHead, "c-done\r## Closed", "DEFECT_CHECK_INVALID"},
 		{"a check longer than a block id", defectText, defectHead, strings.Repeat("c", dispatchbody.MaxBlockIDBytes+1), "DEFECT_CHECK_INVALID"},

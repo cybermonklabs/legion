@@ -149,7 +149,7 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 		return displaymodel.Deploy{}, false, err
 	}
 	if !deployProgram.MatchString(input.Program) || !commitid.Valid(input.Commit) {
-		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be a full lowercase hex commit id")
+		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
 	}
 	if input.Generation != nil && !validDeployGeneration(*input.Generation) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "generation must be an integer of 1 or more")

@@ -261,7 +261,7 @@ func approvalSetAside(pr PullRequest, reviewed string) bool {
 // it replaced, its new head not arrived yet; a deletion of the branch names no code.
 func codeOnItsWay(pr PullRequest) bool {
 	return slices.ContainsFunc(pr.Pushes, func(p Push) bool {
-		return !commitid.IsZero(p.SHA) && (p.Before == "" || p.Before == pr.Head)
+		return !commitid.Zero(p.SHA) && (p.Before == "" || p.Before == pr.Head)
 	})
 }
 

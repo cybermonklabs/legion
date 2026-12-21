@@ -9,6 +9,7 @@
 // library writes (packages/envoy/internal/cipher/oauth/testdata) holds it to what the broker
 // sends.
 
+import { COMMIT_ID_RULE_WORDS } from "@legion/contracts/commit-id";
 import { POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS } from "./wire";
 
 /**
@@ -47,9 +48,10 @@ const WORKFLOW_REF = "[A-Za-z0-9_./@-]{1,400}";
  *  the policy joins them, with ", ". */
 const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
-/** The forms a CI run's claims must have (Go's `ciRunClaims`, each claim's `form`). */
-const CLAIM_FORM =
-  "(?:a full lower-case hex commit id|a positive decimal number a signed 64-bit integer holds)";
+/** The forms a CI run's claims must have (Go's `ciRunClaims`, each claim's `form`): a released
+ * broker's 40-digit commit, today's commit of either length (envoy's commitid.Words), and a
+ * number. */
+const CLAIM_FORM = `(?:40 lowercase hex digits|${escapeRegExp(COMMIT_ID_RULE_WORDS)}|a positive decimal number a signed 64-bit integer holds)`;
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
 const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;

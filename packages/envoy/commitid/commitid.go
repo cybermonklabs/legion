@@ -1,7 +1,11 @@
-// Package commitid is the form of a commit id in each object format Legion works, generated from
-// packages/contracts/src/commit-id.ts (commitid_generated.go), and the functions that read an id
-// by it. It sits at the Envoy module's root so the daemon and tools/, other Go modules, can import
-// it too.
+// Package commitid is the one rule a whole commit id is held to, in each object format Legion
+// works, generated from packages/contracts/src/commit-id.ts (commitid_generated.go), and the
+// functions that read an id by it. A repository has one object format, and GitHub names its
+// commits, trees and merge bases in it, so every reader that takes a commit from GitHub, git or a
+// caller takes an id of any format and no other. The tools a client calls refuse by the same
+// table's COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS, and the SQL checks on the columns that store
+// a commit are held to Valid by their store's check registry. It sits at the Envoy module's root so
+// the daemon and tools/, other Go modules, can import it too.
 package commitid
 
 import (
@@ -100,9 +104,9 @@ func Valid(id string) bool {
 	return ok
 }
 
-// IsZero reports whether id is the id of no commit in its format, every digit 0, as GitHub writes
-// a deleted ref and jj its root commit.
-func IsZero(id string) bool {
+// Zero reports whether id is the id of no commit in its format, every digit 0: GitHub's `before` of
+// a push that created a branch and `after` of one that deleted it, and jj's root commit.
+func Zero(id string) bool {
 	return Valid(id) && strings.TrimLeft(id, "0") == ""
 }
 

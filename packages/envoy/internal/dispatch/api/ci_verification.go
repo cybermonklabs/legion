@@ -64,7 +64,7 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 	// the key (decode_v2.go, queryField.required).
 	if err != nil || !text.IsIssueKey(query.Issue) || query.Number < 1 || !commitid.Valid(query.SHA) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
-			"issue, owner, repo, number and sha must name an issue, a GitHub repository, a positive pull-request number and the full lowercase hex commit id of a head"))
+			"issue, owner, repo, number and sha must name an issue, a GitHub repository, a positive pull-request number and a head commit of "+commitid.Words))
 		return
 	}
 	// One answer for a hidden issue, an issue of another repository and a head with no record, so

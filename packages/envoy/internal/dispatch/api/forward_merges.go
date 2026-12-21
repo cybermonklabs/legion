@@ -48,7 +48,7 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[forwardMergesQuery](r)
 	if strings.TrimSpace(query.Base) == "" || !commitid.Valid(query.From) || !commitid.Valid(query.To) {
-		writeError(w, r, apicode.InvalidQuery, "base must name a branch and from and to must each name a full lowercase hex commit id")
+		writeError(w, r, apicode.InvalidQuery, "base must name a branch and from and to must each name a commit of "+commitid.Words)
 		return
 	}
 	answer := forwardMergesResponse{From: query.From, To: query.To}

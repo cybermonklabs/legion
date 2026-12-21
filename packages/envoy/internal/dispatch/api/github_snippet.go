@@ -46,7 +46,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -126,8 +125,8 @@ type gitHubSnippetAnswer struct {
 
 // gitHubSnippetLines is the lines of one file at one commit.
 type gitHubSnippetLines struct {
-	// Commit is the commit the lines are read at, a full lower-case hex commit id: the link's own
-	// commit, or the one its branch or tag named when the snippet was read.
+	// Commit is the commit the lines are read at, a whole commit id in lower case (commitid.Valid):
+	// the link's own commit, or the one its branch or tag named when the snippet was read.
 	Commit string `json:"commit"`
 	// Path is the file's path in the repository: what the blob names after its ref.
 	Path string `json:"path"`
@@ -380,13 +379,10 @@ func gitHubSnippetFileKey(owner, name, commit, path string) string {
 	return owner + "/" + name + "@" + commit + ":" + path
 }
 
-// gitHubCommitForm is a whole commit id of a format commitid's table holds, in either case: a
-// link may write its commit in upper case.
-var gitHubCommitForm = regexp.MustCompile("(?i)" + commitid.Pattern)
-
-// gitHubCommitRef reports whether ref is a whole commit id, which names its commit with no read.
+// gitHubCommitRef reports whether ref is a whole commit id in either case of its letters, which
+// names its commit with no read: a link may write its commit in upper case.
 func gitHubCommitRef(ref string) bool {
-	return gitHubCommitForm.MatchString(ref)
+	return commitid.Valid(strings.ToLower(ref))
 }
 
 // read is the file blob, whose /-separated names are segments, names in owner/name, through

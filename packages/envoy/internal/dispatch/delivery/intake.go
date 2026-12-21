@@ -1111,7 +1111,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
 	switch payload["action"] {
 	case "synchronize":
-		if given := payload["before"]; commitid.Valid(given) && !commitid.IsZero(given) {
+		if given := payload["before"]; commitid.Valid(given) && !commitid.Zero(given) {
 			return given, false
 		}
 	case "reopened":

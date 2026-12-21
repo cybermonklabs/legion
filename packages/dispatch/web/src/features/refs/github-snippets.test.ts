@@ -337,7 +337,7 @@ test("lines at a commit are drawn again an hour later while their authority rema
   expect(route).toHaveBeenCalledTimes(1);
 });
 
-test("a link at a 64-digit commit reads as a commit", async () => {
+test("a link at a SHA-256 repository's commit, 64 hex digits in either case, reads as a commit, whose lines are drawn again an hour later as a SHA-1 commit's are", async () => {
   setGitHubSnippetReader("sha256-commit-lines-reader");
   const start = Date.now();
   setSystemTime(start);

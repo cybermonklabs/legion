@@ -1149,7 +1149,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[issueChecksV2Query](r)
 	if query.At != noCommitNamed && !commitid.Valid(query.At) {
-		writeError(w, r, apicode.InvalidQuery, "at must be a full lowercase hex commit id")
+		writeError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
@@ -1330,12 +1330,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	plan, err := workflowstore.NewestPlan(r.Context(), s.deps.Store.Pool, key)
+	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	return issueStepTasks(key, plan, steps).Tasks, true
+	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
 }
 
 // listIssueStepsV2 answers GET /api/v2/issues/{key}/steps: one page of the runs GET

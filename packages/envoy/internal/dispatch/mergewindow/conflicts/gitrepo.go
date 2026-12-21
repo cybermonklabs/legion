@@ -121,7 +121,8 @@ var keepFetchedRefs = 1024
 // none. statsMu guards gitStats, passes and baseMoves, what the repository did for Stats. format
 // is the clone's object format, which every comparison repository takes too: zero until the first
 // fetch reads it from a clone made before or takes it from the commit that makes the clone
-// (create), and never changed after, so a reader that holds fetch once reads it with no lock.
+// (create). create writes it under fetch, before any comparison reads it, and under objects too
+// where it replaces an empty clone for a commit of the other format.
 type repository struct {
 	fetch            sync.Mutex
 	objects          sync.RWMutex
@@ -546,38 +547,56 @@ func (r *repository) holdsFormatOf(shas []string) error {
 // renames it into place, so a setup that stops part of the way leaves no clone; a directory with
 // no HEAD is no clone and is replaced, and what the repository kept of it, its known commits, its
 // kept results and its base, goes with it. The clone's remote lives in no file: every git call
-// names it (execute). The clone's object format is the one r holds; before r holds one, it is the
-// format of a clone made before, read from it, or else the format of commit, the first commit the
-// request that makes the clone names, which a caller has held to commitid.Pattern. With no format
-// known and no commit, it makes no clone and answers an error. Callers hold fetch.
+// names it (execute). The clone's object format is that of commit, the first commit the request
+// that makes the clone names, which a caller has held to commitid.Pattern; with no commit, it is
+// the one r holds, read from a clone made before where r holds none. With no format known and no
+// commit, it makes no clone and answers an error. Callers hold fetch.
+//
+// An empty clone of another format than commit's, which a request whose commits the origin lacks
+// made, is replaced too, since git fetches into no repository of another format: under the objects
+// lock, which callers take after fetch as moveBase does, so no question reads it, and with the
+// pooled comparison repositories, made in its format. A clone that holds objects is kept, and the
+// commit is refused (holdsFormatOf): a request of the wrong format must not wipe the clone's
+// commits and kept results.
 func (r *repository) create(ctx context.Context, commit string) error {
 	if err := r.makeDirs(); err != nil {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); err == nil {
-		if r.format != (commitid.Format{}) {
+		if r.format == (commitid.Format{}) {
+			out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "rev-parse", "--show-object-format")
+			if err != nil {
+				return fmt.Errorf("read the object format of the clone of %s: %w", r.name, err)
+			}
+			format, ok := commitid.FormatNamed(strings.TrimSpace(string(out)))
+			if !ok {
+				return fmt.Errorf("the clone of %s is in the object format %q, which no commit id of commitid names", r.name, strings.TrimSpace(string(out)))
+			}
+			r.format = format
+		}
+		if named, ok := commitid.FormatOf(commit); !ok || named == r.format {
 			return nil
 		}
-		out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "rev-parse", "--show-object-format")
-		if err != nil {
-			return fmt.Errorf("read the object format of the clone of %s: %w", r.name, err)
+		if held, err := r.holdsObjects(ctx); err != nil || held {
+			return err
 		}
-		format, ok := commitid.FormatNamed(strings.TrimSpace(string(out)))
-		if !ok {
-			return fmt.Errorf("the clone of %s is in the object format %q, which no commit id of commitid names", r.name, strings.TrimSpace(string(out)))
+		r.objects.Lock()
+		defer r.objects.Unlock()
+		r.compMu.Lock()
+		for _, dir := range r.compPool {
+			_ = os.RemoveAll(dir)
 		}
-		r.format = format
-		return nil
+		r.compPool = nil
+		r.compMu.Unlock()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	format := r.format
+	format, ok := commitid.FormatOf(commit)
+	if !ok {
+		format = r.format
+	}
 	if format == (commitid.Format{}) {
-		named, ok := commitid.FormatOf(commit)
-		if !ok {
-			return fmt.Errorf("no commit names the object format of a clone of %s", r.name)
-		}
-		format = named
+		return fmt.Errorf("no commit names the object format of a clone of %s", r.name)
 	}
 	clear(r.haveCommits)
 	r.landings.clear()
@@ -606,6 +625,20 @@ func (r *repository) create(ctx context.Context, commit string) error {
 	}
 	r.format = format
 	return nil
+}
+
+// holdsObjects answers whether the clone holds an object, loose or packed (git count-objects).
+func (r *repository) holdsObjects(ctx context.Context) (bool, error) {
+	out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "count-objects", "-v")
+	if err != nil {
+		return false, fmt.Errorf("count the clone's objects: %w", err)
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if name, value, ok := strings.Cut(line, ": "); ok && (name == "count" || name == "in-pack") && value != "0" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // worked counts one fetch, comparison or forward-merge answer, and starts a maintenance pass after

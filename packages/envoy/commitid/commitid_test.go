@@ -26,9 +26,13 @@ func TestValidTakesEachFormatsFullIDAndNothingElse(t *testing.T) {
 		{"41 digits", strings.Repeat("a", 41), false},
 		{"63 digits", strings.Repeat("a", 63), false},
 		{"65 digits", strings.Repeat("a", 65), false},
-		{"upper case", strings.ToUpper(sha1ID), false},
+		{"104 digits", strings.Repeat("a", 104), false},
+		{"upper case of 40", strings.ToUpper(sha1ID), false},
+		{"upper case of 64", strings.ToUpper(sha256ID), false},
 		{"a g", "g" + sha1ID[1:], false},
-		{"a trailing newline", sha256ID + "\n", false},
+		{"40 digits and a trailing newline", sha1ID + "\n", false},
+		{"64 digits and a trailing newline", sha256ID + "\n", false},
+		{"a leading newline and 40 digits", "\n" + sha1ID, false},
 		{"the empty string", "", false},
 	} {
 		if got := Valid(row.id); got != row.want {
@@ -84,7 +88,7 @@ func TestFormatNamedReadsGitsWord(t *testing.T) {
 	}
 }
 
-func TestIsZeroIsNoCommitInEitherFormat(t *testing.T) {
+func TestZeroIsNoCommitInEitherFormat(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
@@ -95,10 +99,11 @@ func TestIsZeroIsNoCommitInEitherFormat(t *testing.T) {
 		{"64 zeros", strings.Repeat("0", 64), true},
 		{"39 zeros", strings.Repeat("0", 39), false},
 		{"64 zeros with one 1", strings.Repeat("0", 63) + "1", false},
+		{"a 40-digit commit", sha1ID, false},
 		{"the empty string", "", false},
 	} {
-		if got := IsZero(row.id); got != row.want {
-			t.Errorf("IsZero of %s = %v, want %v", row.name, got, row.want)
+		if got := Zero(row.id); got != row.want {
+			t.Errorf("Zero of %s = %v, want %v", row.name, got, row.want)
 		}
 	}
 }

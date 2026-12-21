@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `dispatch_deploy` takes the commit of a SHA-256 repository, 64 lower-case hex digits, as it takes
-  one of 40: its check of `commit` is `COMMIT_ID`. Its refusal, and the descriptions of
-  `dispatch_deploy`, `dispatch_result` and `dispatch_results` that said a commit has 40 characters,
-  now name a full commit id.
-time: 2026-12-18T22:15:00Z
-custom:
-  Issue: INFRA-9239

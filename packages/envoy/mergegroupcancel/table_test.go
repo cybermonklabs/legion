@@ -186,9 +186,8 @@ func TestTypedInputsKeepBashParity(t *testing.T) {
 }
 
 // A SHA-256 repository's queue branch ends in a 64-digit parent and its replacement's title names
-// a 64-digit head, which only this implementation reads (decide.go's header), so these cases sit
-// outside the shared table. A parent longer than the longest id names no queue branch, and a
-// head that is no full id names no replacement.
+// a 64-digit head. A parent longer than the longest id names no queue branch, and a head that is
+// no full id names no replacement.
 func TestAQueueBranchAndAReplacementOfA64DigitIDAreRead(t *testing.T) {
 	created := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {

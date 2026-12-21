@@ -12,6 +12,7 @@ import {
   type ClaimCapability,
   executePhaseOp,
   legionToolDescription,
+  NOT_CURRENT_STEP_INSTRUCTION,
   PHASE_OP_SENTENCES,
   PHASE_OPS,
   PhaseOpArguments,
@@ -439,6 +440,25 @@ test("the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction 
   expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
   const clause = description.slice(opens, description.indexOf("), ", opens));
   expect(clause).toEndWith(RUN_SUPERSEDED_INSTRUCTION);
+});
+
+// The daemon refuses a completion that is not of its task's own current run at the step the task
+// stands at HANDOFF_NOT_CURRENT_STEP and ends that refusal with an instruction of its own
+// (`NotCurrentStepInstruction` in packages/daemon/internal/core/workflow/words.go), which its golden
+// test (TestNotCurrentStepInstructionGolden) writes to `not-current-step.json`: this case holds the
+// tool's constant to the daemon's, and the description to ending that code's clause with it.
+test("the description ends HANDOFF_NOT_CURRENT_STEP's clause with the instruction the daemon's refusal ends with", () => {
+  const { code, instruction } = daemonFixture("not-current-step.json") as {
+    readonly code: string;
+    readonly instruction: string;
+  };
+  expect(code).toBe("HANDOFF_NOT_CURRENT_STEP");
+  expect(NOT_CURRENT_STEP_INSTRUCTION).toBe(instruction);
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf(`${code} (`);
+  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("), ", opens));
+  expect(clause).toEndWith(NOT_CURRENT_STEP_INSTRUCTION);
 });
 
 // The daemon refuses an implementer's completion whose open pull request stands at another head
@@ -2197,9 +2217,10 @@ const DEFECT_REPORT = {
 const reportWithout = (field: keyof typeof DEFECT_REPORT): Record<string, unknown> =>
   Object.fromEntries(Object.entries(DEFECT_REPORT).filter(([name]) => name !== field));
 
-/** The refusal of a head that is not a full commit id in lower-case hex. */
+/** The refusal of a head that is no whole commit id, in the contracts' words for the rule
+ * (COMMIT_ID_RULE_WORDS), written out here so the test reads the words a role sees. */
 const HEAD_REFUSAL =
-  "report_defect's head is the full lower-case commit id the pull request's head stood at when you saw the defect";
+  "report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: 40 lowercase hex characters, or 64 for a SHA-256 repository";
 
 // The daemon takes a defect only with its issue, its text and the head it was seen at
 // (DEFECT_TEXT_REQUIRED, DEFECT_HEAD_REQUIRED), so the tool refuses a call that leaves one out, or

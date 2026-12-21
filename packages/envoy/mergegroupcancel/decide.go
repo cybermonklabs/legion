@@ -2,11 +2,6 @@
 // force-cancel. It reads no clock or external state and changes none of its inputs.
 // The header of .github/scripts/merge-group-cancels.sh explains the shared rules;
 // .github/merge-group-cancels.cases.json holds both implementations to one table.
-// The two differ past 40 digits: this one reads a queue branch's parent and a
-// replacement's head in each object format commitid holds, since Dispatch's server
-// reads the queue of each repository it serves, and the bash copy, which runs only
-// in this repository's SHA-1 CI, reads 40. So the shared table holds no longer id,
-// and table_test.go holds the 64-digit cases.
 package mergegroupcancel
 
 import (

@@ -230,6 +230,8 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			// it is the base push every other branch's deletion is.
 			{name: "the deletion of the linked pull request's head branch", file: "push.json", fields: onBranch(linkedHead, map[string]string{"after": strings.Repeat("0", 40)}),
 				want: BasePush{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: strings.Repeat("0", 40)}},
+			{name: "a SHA-256 repository's deletion of the linked pull request's head branch", file: "push.json", fields: onBranch(linkedHead, map[string]string{"after": strings.Repeat("0", 64)}),
+				want: BasePush{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: strings.Repeat("0", 64)}},
 			{name: "a push of a branch no link heads", file: "push.json", fields: onBranch("main", nil),
 				want: BasePush{Repo: "acme/deploy", Branch: "main", Before: "before-captured", After: "head-captured"}},
 			{name: "a fork's pull request on legion/ACME-5768", file: "pr-opened.json", fields: map[string]string{"repo": "acme/widgets",

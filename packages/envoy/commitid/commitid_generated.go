@@ -16,6 +16,10 @@ const Pattern = "^(?:[0-9a-f]{64}|[0-9a-f]{40})$"
 // longest format's. Generated from COMMIT_ID_PREFIX_HEX.
 const PrefixHex = "[0-9a-f]{7,64}"
 
+// Words is the form as a person reads it, the one spelling every refusal and route description
+// names. Generated from COMMIT_ID_RULE_WORDS.
+const Words = "40 lowercase hex characters, or 64 for a SHA-256 repository"
+
 // formats is each object format Legion works, longest first. Generated from COMMIT_ID_FORMATS.
 var formats = []Format{
 	{name: "sha256", hexLength: 64, emptyTree: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"},

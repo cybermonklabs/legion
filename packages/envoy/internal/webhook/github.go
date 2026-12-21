@@ -419,7 +419,7 @@ func githubDeliveryContext(event string, body map[string]any) (head, parent stri
 		head = get("sha")
 	case "push":
 		head = get("after")
-		if commitid.IsZero(head) {
+		if commitid.Zero(head) {
 			head = ""
 		}
 	}

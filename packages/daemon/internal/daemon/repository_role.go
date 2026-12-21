@@ -119,8 +119,8 @@ const roleFileRecheckWait = 3 * time.Second
 // roleBranchHead is what the daemon holds of the commit a branch a launch read stands at, from the
 // branch's first read on: commit is the commit the branch stands at as a read of its head or a push
 // that followed one last named it, "" for none, and at is when that was; newest is the commit the
-// newest push applied to the branch left it at, "" before any (no commit, commitid.IsZero, for a
-// deletion), and heard when it came; past holds the commits the roleBranchPushMemory latest
+// newest push applied to the branch left it at, "" before any (GitHub's zero commit, commitid.Zero,
+// for a deletion), and heard when it came; past holds the commits the roleBranchPushMemory latest
 // pushes heard moved the branch from, oldest first, so a push redelivered after later ones, which
 // moved the branch to one of them, is never taken as the newest. Since a read of the head is
 // learned only where it names newest, or roleFileHeadTrust after heard (trusts), neither a read
@@ -205,7 +205,7 @@ func (r *repositoryRoles) pushed(repo, branch, before, after string) {
 	if !held {
 		return
 	}
-	follows := head.commit != "" && before == head.commit && !commitid.IsZero(after)
+	follows := head.commit != "" && before == head.commit && !commitid.Zero(after)
 	switch {
 	case head.commit != "" && after == head.commit:
 	case follows:
@@ -213,12 +213,12 @@ func (r *repositoryRoles) pushed(repo, branch, before, after string) {
 	default:
 		head.commit = ""
 	}
-	newer := follows || commitid.IsZero(after) || (head.newest != "" && before == head.newest) ||
+	newer := follows || commitid.Zero(after) || (head.newest != "" && before == head.newest) ||
 		(after != head.newest && !slices.Contains(head.past, after))
 	if newer {
 		head.newest, head.heard = after, r.now()
 	}
-	if !commitid.IsZero(before) && !slices.Contains(head.past, before) {
+	if !commitid.Zero(before) && !slices.Contains(head.past, before) {
 		head.past = append(head.past, before)
 		if len(head.past) > roleBranchPushMemory {
 			head.past = head.past[1:]

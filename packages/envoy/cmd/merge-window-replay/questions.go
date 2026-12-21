@@ -84,17 +84,17 @@ func loadQuestions(path, repoFlag string) (neededSet, int64, error) {
 
 	for i, b := range needed.Bases {
 		if !commitid.Valid(b.Base) {
-			return neededSet{}, 0, fmt.Errorf("bases[%d].base is not a full lowercase hex commit id", i)
+			return neededSet{}, 0, fmt.Errorf("bases[%d].base is not a whole commit id", i)
 		}
 		for j, q := range b.Questions {
 			if !commitid.Valid(q.Head) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].head is not a full lowercase hex commit id", i, j)
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].head is not a whole commit id", i, j)
 			}
 			if !commitid.Valid(q.Protected) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].protected is not a full lowercase hex commit id", i, j)
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].protected is not a whole commit id", i, j)
 			}
 			if q.Below != "" && !commitid.Valid(q.Below) {
-				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].below is not a full lowercase hex commit id", i, j)
+				return neededSet{}, 0, fmt.Errorf("bases[%d].questions[%d].below is not a whole commit id", i, j)
 			}
 		}
 	}

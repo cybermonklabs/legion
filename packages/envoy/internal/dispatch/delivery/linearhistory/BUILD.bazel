@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "linearhistory",
@@ -10,4 +10,10 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/store",
     ],
+)
+
+go_test(
+    name = "linearhistory_test",
+    srcs = ["linearhistory_test.go"],
+    embed = [":linearhistory"],
 )

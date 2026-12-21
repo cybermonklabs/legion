@@ -25,3 +25,16 @@ export const COMMIT_ID = new RegExp(`^${COMMIT_ID_HEX}$`);
 
 /** A commit id or a prefix of one: 7 digits, Git's shortest abbreviation, up to the longest id. */
 export const COMMIT_ID_PREFIX_HEX = `[0-9a-f]{7,${Math.max(...COMMIT_ID_FORMATS.map(({ hexLength }) => hexLength))}}`;
+
+/**
+ * The commit-id form in words, which a refusal and a route description give: the shortest
+ * format's length first, then each longer one with the format that names its objects so.
+ */
+export const COMMIT_ID_RULE_WORDS = [...COMMIT_ID_FORMATS]
+  .sort((a, b) => a.hexLength - b.hexLength)
+  .map(({ name, hexLength }, i) =>
+    i === 0
+      ? `${hexLength} lowercase hex characters`
+      : `or ${hexLength} for a ${name.replace(/^sha/, "SHA-")} repository`
+  )
+  .join(", ");

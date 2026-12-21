@@ -267,7 +267,7 @@ func headCommit() (string, error) {
 	}
 	commit := strings.TrimSpace(string(out))
 	if !commitid.Valid(commit) {
-		return "", fmt.Errorf("git rev-parse HEAD printed %q, not a full lowercase hex commit id", commit)
+		return "", fmt.Errorf("git rev-parse HEAD printed %q, not a commit of "+commitid.Words, commit)
 	}
 	return commit, nil
 }

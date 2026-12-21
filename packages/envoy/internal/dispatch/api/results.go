@@ -764,7 +764,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	at := r.URL.Query().Get("at")
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
-			"at must be a full lowercase hex commit id")
+			"at must be a commit of "+commitid.Words)
 		return
 	}
 	issueKey := r.PathValue("key")
@@ -889,7 +889,7 @@ func (input checkResultInput) refusal() error {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
 	}
 	if !commitid.Valid(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the full lowercase hex commit id the check ran at")
+		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
 	}
 	for _, count := range []struct {
 		name  string

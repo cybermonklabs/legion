@@ -76,7 +76,8 @@ _SUITE_GO = [
 # replay files; bun_test_controller_p0; and bun_test_external, the file that needs the runner's
 # Docker. `test:score` is bun_test_score. Each lane's `before` holds the script to those two
 # `bun run`s, so a command the script gains fails here rather than running in no target; then it
-# commits its copy (below).
+# commits its copy (below). `test:main`'s skills' guard runs in bun_test_skills_guard, a plain
+# `bun test` of that one file with no --parallel worker.
 _LANES_BEFORE = same_test_script(
     "packages/pi-legion",
     "bun run test:main && bun run test:score",
@@ -89,11 +90,14 @@ _EXTERNAL_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
+# The skills' guard (`bun test src/skills-guard.test.ts`). bun_test_skills_guard runs it, and no
+# other lane's copy holds it.
+_GUARD_TESTS = ["src/skills-guard.test.ts"]
+
 # The replay tests, which read the builds of the commits production Dispatch served
 # (:served_parsers). bun_test_replay runs them.
 _REPLAY_TESTS = [
     "scripts/skill-scenarios/captured-asks.test.ts",
-    "scripts/skill-scenarios/replay-write-contracts.test.ts",
     "scripts/skill-scenarios/replay-writes.test.ts",
 ]
 
@@ -109,11 +113,12 @@ _GO_TESTS = glob(
     "extensions/controller-start-omp-records.test.ts",
 ]
 
-# The test files of `test:main` that run no Go: the plugin's units and its panes on the real Oh My
-# Pi against stand-in daemons, the pack and the forward count. bun_test_plugin runs them.
+# The test files of `test:main` that run no Go, but the skills' guard: the plugin's units and its
+# panes on the real Oh My Pi against stand-in daemons, the pack and the forward count.
+# bun_test_plugin runs them.
 _PLUGIN_TESTS = glob(
     ["**/*.test.ts"],
-    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS,
+    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS + _GUARD_TESTS,
 )
 
 # What every lane reads beside its test files: the plugin's pack and its sources, with every
@@ -523,8 +528,8 @@ bun_script_test(
 # guard: no --parallel worker).
 bun_test(
     name = "bun_test_skills_guard",
-    srcs = ["src/skills-guard.test.ts"],
-    bun_args = ["src/skills-guard.test.ts"],
+    srcs = _GUARD_TESTS,
+    bun_args = _GUARD_TESTS,
     data = _PACK_DATA + _GUARD_DATA,
     script = None,
 )
