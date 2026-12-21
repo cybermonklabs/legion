@@ -49,7 +49,9 @@ static_binaries(
 # Go file of each directory it reads, and its storeExitCalls walks the secretstore tree's test
 # support too, packages/envoy/cmd/cipher-refgen), the modules they import and the files they name
 # as sources, and each SKILL.md (generators/legion-skills.ts). The remote cache holds the build, so
-# a run whose inputs did not change builds nothing.
+# a run whose inputs did not change builds nothing. memory: the action's processes held 2,236 MB
+# at once, summed RSS sampled every 2 s on x86_64 in a build pod while it alone ran (INFRA-6469),
+# with a tenth more.
 bun_output(
     name = "build",
     srcs = glob(
@@ -78,6 +80,7 @@ bun_output(
         "bash",
         "docs/site/scripts/bazel-build.sh",
     ],
+    memory = 2500,
     tools = [":reference_binaries"],
 )
 

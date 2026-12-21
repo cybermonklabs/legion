@@ -448,18 +448,22 @@ def bun_script_test(
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, **kwargs)
 
-# The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
-# Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc
-# run holds gigabytes, which Bazel would not count. A resource_set callback must be a top-level
-# function, so each value has its own; bun_build's memory attribute takes only these values.
+# The memory a bun_build or bun_output action reserves from Bazel's local resources, by its memory
+# attribute: Bazel reserves 250 MB for an action that names none, and a script such as a Vite build,
+# a tsc run or an Astro build holds gigabytes, which Bazel would not count. A resource_set callback
+# must be a top-level function, so each value has its own; the memory attributes take only these.
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}
+
+def _bun_build_memory_2500(_os, _inputs_size):
+    return {"cpu": 1, "memory": 2500}
 
 def _bun_build_memory_5600(_os, _inputs_size):
     return {"cpu": 1, "memory": 5600}
 
 _BUN_BUILD_MEMORY = {
     2300: _bun_build_memory_2300,
+    2500: _bun_build_memory_2500,
     5600: _bun_build_memory_5600,
 }
 
@@ -556,6 +560,7 @@ def _bun_output_impl(ctx):
         },
         mnemonic = "BunOutput",
         progress_message = "Building %%{label} (%s)" % " ".join(ctx.attr.command),
+        resource_set = _BUN_BUILD_MEMORY.get(ctx.attr.memory),
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 
@@ -571,10 +576,15 @@ bun_output = rule(
             mandatory = True,
             doc = "The command, run from the copy's root; the output directory is its last argument.",
         ),
+        "memory": attr.int(
+            default = 0,
+            values = [0] + sorted(_BUN_BUILD_MEMORY.keys()),
+            doc = "The MB of memory the command holds at its peak, reserved from Bazel's local resources; 0 for Bazel's 250 MB.",
+        ),
         "tools": attr.label_list(
             allow_files = True,
             cfg = "exec",
-            doc = "Programs the command runs, each one executable file, put first on its PATH under its own name: a tool of this repository's pins (//bazel/tools:jq) in place of the host's.",
+            doc = "Programs the command runs, each one executable file or one directory of them (a static_binaries target), put first on its PATH under its own name: a tool of this repository's pins (//bazel/tools:jq) in place of the host's.",
         ),
         "_output": attr.label(default = "//bazel/bun:output.sh", executable = True, cfg = "exec", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
