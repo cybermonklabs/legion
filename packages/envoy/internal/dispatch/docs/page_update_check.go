@@ -38,23 +38,6 @@ func isGuardedLanding(origin any) bool {
 	return landing
 }
 
-// pageApply is what pageApplies holds for a page's origin while its apply runs: the schema version
-// its page was admitted at (schemaPage.version), which the page apply check holds against the
-// room's required version.
-type pageApply struct {
-	admitted int
-}
-
-// admittedOf is the version origin's page was admitted at, and whether origin is a page's apply
-// now inside onPeerUpdate.
-func (s *Service) admittedOf(origin any) (int, bool) {
-	value, page := s.pageApplies.Load(origin)
-	if !page {
-		return 0, false
-	}
-	return value.(pageApply).admitted, true
-}
-
 // readFloorWriteTimeout bounds the page apply check's store of a document's read floor
 // (raiseReadFloor): the wait for a rooms-pool connection and the statement together, since the
 // check runs on whatever goroutine applies the frame, under the room's write lock, and has no
@@ -84,7 +67,6 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc, rendering *
 		fragment:   fragment,
 		room:       rendering,
 		holds:      rendering.sizeHolds,
-		admittedOf: s.admittedOf,
 		raiseFloor: func(version int) error { return s.raiseReadFloor(room, version) },
 		judged:     s.pageCheckJudged,
 	}.check)
@@ -327,22 +309,9 @@ func (r *pageUpdateRefusal) Error() string {
 }
 
 // roomFacts is what the page apply check reads of the room under the document's write lock, which
-// the room's commit note keeps (roomRendering): the room's required version, and whether it holds
-// a content shape.
+// the room's commit note keeps (roomRendering): whether it holds a content shape.
 type roomFacts interface {
-	requiredVersion() int
 	holdsShape(pmdoc.Element) bool
-}
-
-// staleFrameRefusal is the page apply check's refusal of a frame from a page admitted at admitted,
-// below required, the room's required version: the page cannot represent everything the room
-// holds, so nothing it sends may apply. onPeerUpdate revokes its admission and closes it.
-type staleFrameRefusal struct {
-	admitted, required int
-}
-
-func (r staleFrameRefusal) Error() string {
-	return fmt.Sprintf("a page admitted at schema version %d sent a document update, and the document's read version is %d", r.admitted, r.required)
 }
 
 // floorWriteFailure is the page apply check's refusal of a page's frame that introduces a content
@@ -371,41 +340,33 @@ type pageCheck struct {
 	fragment   *crdt.YXmlFragment
 	room       roomFacts
 	holds      *heldSizes
-	admittedOf func(origin any) (int, bool)
 	raiseFloor func(version int) error
 	judged     func(crdt.InsertedItem)
 }
 
-// check judges one apply, in this order: a drain of the ordinary pending queue passes; a page
-// admitted below the room's required version is refused whatever it sends (staleFrameRefusal),
-// which a guarded landing, having no page, skips; every inserted item the schema never admits is
-// refused, and so is a content shape this build does not create into a room that holds none
-// (pmdoc.AdmitsChildHolding), and a count outside a `minutes` attribute's bound that holds does
-// not name; and an apply that inserts a content shape the room does not hold stores the document's
-// read floor at that shape's read version before it commits, or is refused: a page's with
-// floorWriteFailure, a guarded landing's with a plain error, on which ygo keeps its structs guarded
-// for a later try rather than dropping them as it drops a refusal's items.
+// check judges one apply, in this order: a drain of the ordinary pending queue passes; every
+// inserted item the schema never admits is refused, and so is a content shape this build does not
+// create into a room that holds none (pmdoc.AdmitsChildHolding), and a count outside a `minutes`
+// attribute's bound that holds does not name; and an apply that inserts a content shape the room
+// does not hold stores the document's read floor at that shape's read version before it commits,
+// or is refused: a page's with floorWriteFailure, a guarded landing's with a plain error, on which
+// ygo keeps its structs guarded for a later try rather than dropping them as it drops a refusal's
+// items.
 func (c pageCheck) check(origin any, view *crdt.ApplyView) error {
 	if view.Drained() {
 		// An ordinary drain contains only legacy or already durable, unjudged bytes. Guarded
 		// content lands in a separate transaction, whose view is not a drain.
 		return nil
 	}
-	admitted, page := c.admittedOf(origin)
-	if page {
-		if required := c.room.requiredVersion(); admitted < required {
-			return staleFrameRefusal{admitted: admitted, required: required}
-		}
-	}
 	introduced, err := c.membership(view)
 	if err != nil || introduced == 0 || c.raiseFloor == nil {
 		return err
 	}
 	if err := c.raiseFloor(introduced); err != nil {
-		if page {
-			return floorWriteFailure{since: introduced, err: err}
+		if isGuardedLanding(origin) {
+			return fmt.Errorf("store the document's read floor at %d before a guarded landing that introduces its content: %w", introduced, err)
 		}
-		return fmt.Errorf("store the document's read floor at %d before a guarded landing that introduces its content: %w", introduced, err)
+		return floorWriteFailure{since: introduced, err: err}
 	}
 	return nil
 }
@@ -689,16 +650,13 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 		listResident(&scratchSizes, doc, holds)
 	}
 	doc.SetJudgedOrigins(isGuardedLanding)
-	doc.SetApplyCheck(pageCheck{fragment: fragment, room: facts, holds: holds, admittedOf: func(any) (int, bool) { return 0, false }}.check)
+	doc.SetApplyCheck(pageCheck{fragment: fragment, room: facts, holds: holds}.check)
 	return doc.ApplyGuardedUpdateV1(guarded)
 }
 
 // scratchFacts is the roomFacts of a document no room holds: the content shapes its tree holds,
 // read once before the guarded bytes land, and none for a tree that does not read, as a room
-// counts a block that does not read. A scratch judges guarded landings alone, which no page sent,
-// so the check never reads its required version.
+// counts a block that does not read.
 type scratchFacts []pmdoc.Element
-
-func (f scratchFacts) requiredVersion() int { return 0 }
 
 func (f scratchFacts) holdsShape(e pmdoc.Element) bool { return slices.Contains(f, e) }

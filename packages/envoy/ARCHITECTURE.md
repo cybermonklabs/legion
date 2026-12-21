@@ -34,8 +34,7 @@ The three share one module, which pins their dependency versions, and one image;
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
 - A typed block's wider content rule (`content_versions`) is read from its own `since`, and no build creates it while its `creatable_since` is null.
-  Each document's read floor is stored before the first write that puts such content in it commits, and never falls; every process refuses a page admitted below it.
-  Until its room holds that write, a page admitted before the write committed can delete the block the content lands in.
+  Each document's read floor is stored before the first write that puts such content in it commits, and never falls.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.

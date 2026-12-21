@@ -372,8 +372,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The socket's admission lives on a context of its own: the answer to the Hocuspocus
 	// token this socket sends is that admission and no other's (authorizeSchemaVersion), since two
 	// sockets of one room can present one token, and cancelling that context with errSchemaRevoked
-	// or errStaleAdmission is how a re-check or a raise of the room's read version closes the
-	// socket (RunSchemaAdmission, revokeBelow). That cancel, a schema switch's
+	// is how a re-check closes the socket (RunSchemaAdmission). That cancel, a schema switch's
 	// (CloseDocumentSockets), or the request's own end (the API ends a socket whose credential has
 	// ended) ends the socket on its connection before it returns: nothing more of the room goes
 	// out but an admitted frame's remaining payload and any close frame; no message the page
@@ -381,13 +380,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	connection := &connectionState{caller: caller, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
-	// The admission is registered with what its page presents before the admission below reads the
-	// document, so a commit that raises the room's read version after that read revokes it
-	// (revokeBelow).
-	query := r.URL.Query()
-	connection.admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
-	connection.admission.page = schemaPageOf(query)
-	s.schemaAdmissions.admit(connection.admission)
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
 		s.releaseRoom(room)
@@ -403,18 +395,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.afterSocketIssueRead(room)
 	}
 	switches := s.schemaSwitches.Load()
-	withdraw, documentSince, err := s.admitDocument(ctx, room, connection.admission.page.version)
-	if err == nil {
-		defer withdraw()
-	}
-	if s.refuseStaleAdmission(w, r, ctx) {
-		return
-	}
-	var below belowReadVersion
-	if errors.As(err, &below) {
-		s.refuseBelowReadVersion(w, r, room, caller.Actor, below)
-		return
-	}
+	withdraw, documentSince, err := s.admitDocument(ctx, room)
 	if errors.Is(err, ErrDocNewerContent) {
 		s.refuseNewerContent(w, r, room, err)
 		return
@@ -427,7 +408,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	s.schemaAdmissions.read(connection.admission, documentSince)
+	defer withdraw()
+	connection.admission.documentSince = documentSince
 	ctx = context.WithValue(ctx, connectionContextKey{}, connection)
 	if s.afterSocketAdmitted != nil {
 		s.afterSocketAdmitted(room)
@@ -454,50 +436,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.refuseRetired(w, r, room) {
 		return
 	}
-	// A raise of the room's read version since the admission read the document revoked this
-	// socket: it is closed with that cause's code here, and one revoked from here to ygo's
-	// authorization is served by ygo, which closes it with the same code (authorize).
-	if s.refuseStaleAdmission(w, r, ctx) {
-		return
-	}
 	// The awareness clients the socket's peer may announce are bounded before ygo reads its
 	// frames (awareness_limit.go), and the socket's end is kept on the same connection, in both
 	// directions (socket_end.go).
 	s.srv.ServeHTTP(&awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end}, r.WithContext(ctx))
-}
-
-// refuseStaleAdmission closes a socket whose admission a raise of the document's read version
-// revoked (revokeBelow) before ygo serves it, with that cause's code, DOC_ADMISSION_REVOKED, on
-// which the provider reconnects, and answers whether it closed it. ygo's authorization would
-// answer such a socket 401 before the upgrade, since its read of the live server processes runs on
-// the socket's ended context, and a browser reads no status of a refused upgrade.
-func (s *Service) refuseStaleAdmission(w http.ResponseWriter, r *http.Request, ctx context.Context) bool {
-	if !errors.Is(context.Cause(ctx), errStaleAdmission) {
-		return false
-	}
-	closeRefusedSocket(w, r, contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason, s.srv.CloseFrameTimeout)
-	return true
-}
-
-// belowReadVersion is admitDocument's refusal of a page whose schema version is below the
-// document's read version: content, the highest since among the content shapes the tree it read
-// holds, or floor, the document's stored read floor, whichever is higher.
-type belowReadVersion struct {
-	page, content, floor int
-}
-
-func (b belowReadVersion) Error() string {
-	return fmt.Sprintf("a page reading schema version %d is below the document's read version: its content shapes are read from %d and its stored read floor is %d", b.page, b.content, b.floor)
-}
-
-// refuseBelowReadVersion completes the upgrade only to close it with documentNewerContentCloseCode,
-// as refuseNewerContent does, before anything of the document is sent, and logs the refusal once,
-// apart from refuseNewerContent's line, so a run records which of the two refused the page. The
-// connection has no id before authorize, so the line names none.
-func (s *Service) refuseBelowReadVersion(w http.ResponseWriter, r *http.Request, room string, actor model.Actor, below belowReadVersion) {
-	s.log().Info("dispatch: refuse a page below the document's read version",
-		"room", room, "actor", actor, "schema_version", below.page, "content_since", below.content, "read_floor", below.floor)
-	closeRefusedSocket(w, r, documentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, s.srv.CloseFrameTimeout)
 }
 
 // refuseRetired refuses a socket to room 409 DOCUMENT_RETIRED while the document is retired
@@ -610,39 +552,28 @@ func (c *processHeaderConn) Write(p []byte) (int, error) {
 	return written, err
 }
 
-// admitDocument decides whether a socket whose page reads schema version page may join room's
-// document, and reports the document's own schema since (pmdoc.DocumentSince), which is what the
-// page's admission is judged against (schemaFleet.admits). A browser editor normalizes a tree it
-// cannot represent and writes the result back, so no connection - a first one, or a provider's
-// reconnect - joins a room outside the Proof schema until it is replaced from markdown, nor one
-// holding an element this build does not know, which a newer build wrote. An ask holding blocks off
-// its content rule is inside the schema: the editor keeps such an ask rather than normalizing it
-// away, and settlement marks it `invalid`. The server decides it for every client at once, by the
-// same document and rendering `/text` answers with (readDocument), so a socket is refused exactly
-// when that read is ErrDocOutsideSchema or ErrDocNewerContent.
-//
-// Nor does a page join below the document's read version (belowReadVersion): the highest since
-// among the content shapes the tree holds (pmdoc.ContentSince), or the document's stored read floor
-// (ReadFloor, one primary-key read, also for a resident room), whichever is higher. An editor
-// that cannot build a shape deletes it, and a page that held one, even read-only, could carry it in
-// a later sync to a process whose room lags; the floor, which only rises, also refuses a page that
-// another process refused for that shape on a process whose room has not received it, resident or
-// loaded from the store, and one whose document has held the shape and lost it since. A floor that
-// cannot be read refuses the socket with an error that is neither, which ServeHTTP answers 503.
-// Below any other newer element the page is admitted, read-only (schemaFleet.admits).
+// admitDocument decides whether a socket may join room's document, and reports the document's own
+// schema since (pmdoc.DocumentSince), which is what the page's admission is judged against
+// (schemaFleet.admits). A browser editor normalizes a tree it cannot represent and writes the
+// result back, so no connection - a first one, or a provider's reconnect - joins a room outside
+// the Proof schema until it is replaced from markdown, nor one holding an element this build does
+// not know, which a newer build wrote. An ask holding blocks off its content rule is inside the
+// schema: the editor keeps such an ask rather than normalizing it away, and settlement marks it
+// `invalid`. The server decides it for every client at once, by the same document and rendering
+// `/text` answers with (readDocument), so a socket is refused exactly when that read is
+// ErrDocOutsideSchema or ErrDocNewerContent.
 //
 // A resident room's commit note has classified every commit, under the document's lock, as that
-// read renders it, and recorded the verdict (residentVerdict) and the room's required version
-// (roomRendering.requiredVersion), which are taken as they stand: a room it found inside the schema
-// renders nothing here, one it found outside is refused without a read, and the document's since is
-// at least that required version. Only a room with no verdict - not resident, or one whose note
-// failed - is rendered here. The tree is read either way, since the document's since is read off it
-// and no rendering records it; for a resident room that read holds the room's own document and
-// makes no query of the stored history (heldTree). A cold socket offers the state it read, and what
-// it rendered of it, to the room's load (offerPreload), and withdraw is what the socket's end runs
-// to take that offer back.
-func (s *Service) admitDocument(ctx context.Context, room string, page int) (withdraw func(), documentSince int, err error) {
-	verdict, resident, err := s.residentVerdict(ctx, room)
+// read renders it, and recorded the verdict (residentVerdict), which is taken as it stands: a
+// room it found inside the schema renders nothing here, and one it found outside is refused
+// without a read. Only a room with no verdict - not resident, or one whose note failed - is
+// rendered here. The tree is read either way, since the document's since is
+// read off it and no rendering records it; for a resident room that read holds the room's own
+// document and makes no query of the stored history (heldTree). A cold socket offers the state it
+// read, and what it rendered of it, to the room's load (offerPreload), and withdraw is what the
+// socket's end runs to take that offer back.
+func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
+	verdict, err := s.residentVerdict(ctx, room)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -665,17 +596,6 @@ func (s *Service) admitDocument(ctx context.Context, room string, page int) (wit
 		return nil, 0, err
 	}
 	documentSince = pmdoc.DocumentSince(tree)
-	if resident != nil {
-		documentSince = max(documentSince, resident.requiredVersion())
-	}
-	content := pmdoc.ContentSince(tree)
-	floor, err := s.persistence.ReadFloor(ctx, room)
-	if err != nil {
-		return nil, 0, err
-	}
-	if page < max(content, floor) {
-		return nil, 0, belowReadVersion{page: page, content: content, floor: floor}
-	}
 	if loaded == nil {
 		return func() {}, documentSince, nil
 	}
@@ -741,13 +661,10 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 // read-only; a request no admission read the issue for is refused, as is a socket to a failed
 // room.
 //
-// It decides the admission ServeHTTP registered on the socket's context (schemaAdmissions.decide),
-// so a re-check can close the socket again; the answer to the socket's token is that same
-// admission (authorizeSchemaVersion), so a token message never makes writable the socket of a
-// caller that is no person. A socket a raise of the document's read version revoked since
-// ServeHTTP's last look (revokeBelow) cannot read the live processes on its ended context; it is
-// not refused for that, which ygo would answer 401, but authorized read-only, and ygo then closes
-// it with its cause's code, DOC_ADMISSION_REVOKED.
+// It decides the admission ServeHTTP put on the socket's context and records it with the service,
+// so a re-check can close the socket again (schemaAdmissions); the answer to the socket's token
+// is that same admission (authorizeSchemaVersion), so a token message never makes writable the
+// socket of a caller that is no person.
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
 	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
 	if connection == nil {
@@ -755,10 +672,13 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	}
 	room := socketRoom(r)
 	fleet, err := readSchemaFleet(r.Context(), s.queryFrom(r.Context()))
-	if err != nil && !errors.Is(context.Cause(r.Context()), errStaleAdmission) {
+	if err != nil {
 		s.log().Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", err)
 		return websocket.ConnectionConfig{}, false
 	}
+	query := r.URL.Query()
+	key := schemaAdmissionKey{room: room, token: query.Get("schema_version")}
+	page := schemaPageOf(query)
 	state := s.lockState(room)
 	if state.failed != nil {
 		s.unlockState(room, state)
@@ -767,13 +687,15 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	state.recordIssueLocked(connection.issue)
 	open := connection.issue.open && !state.closed
 	admission := connection.admission
-	writable := connection.caller.Actor.Kind == "user" && err == nil && open && fleet.admits(admission.page, admission.documentSince)
+	admission.key = key
+	admission.page = page
+	admission.writable = connection.caller.Actor.Kind == "user" && open && fleet.admits(admission.page, admission.documentSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
-	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, writable)
+	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, admission.writable)
 	s.unlockState(room, state)
-	s.schemaAdmissions.decide(admission, writable, connection.id)
+	s.schemaAdmissions.admit(admission)
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its
 	// load finishes (awarenessRelay.RoomActivated), and the connection registered above is what

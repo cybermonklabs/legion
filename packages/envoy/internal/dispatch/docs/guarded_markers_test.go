@@ -20,7 +20,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1349,16 +1348,15 @@ func trustedIn(t *testing.T, update []byte, want crdt.ContentIDs) bool {
 	return crdt.ExcludeIDSet(want.Inserts, got.Inserts).IsEmpty()
 }
 
-// A page admitted writable at 19 sends an insert into a paragraph another page added, which parks
-// for that missing predecessor; a commit then puts a list into the requirement, which revokes the
-// page at 19; and a page at 20 supplies the predecessor, whose guarded landing commits the parked
-// insert. A guarded landing has no page to hold to the room's required version, so the stale page's
-// edit of what it saw lands: the requirement, its text and its list stay, and the parked insert is
-// in the room.
+// A page admitted writable before a commit puts a list into the requirement sends an insert into a
+// paragraph another page added, which parks for that missing predecessor; the commit then puts the
+// list in; and another page supplies the predecessor, whose guarded landing commits the parked
+// insert. The edit the first page made of what it saw lands: the requirement, its text and its list
+// stay, and the parked insert is in the room.
 func TestAStalePagesParkedStructLandsAfterTheWideningWithoutLoss(t *testing.T) {
 	t.Parallel()
 	s, room, serverURL, _ := gateRoom(t, pageCheckSeed, slog.LevelWarn, nil)
-	stale := dialPageAt(t, serverURL, room, belowList, true)
+	stale := dialPageAt(t, serverURL, room, listVersion, true)
 	requireAdmitted(t, stale, true)
 	current := dialPageAt(t, serverURL, room, listVersion, true)
 	requireAdmitted(t, current, true)
@@ -1377,24 +1375,20 @@ func TestAStalePagesParkedStructLandsAfterTheWideningWithoutLoss(t *testing.T) {
 		t.Fatal("the other page's paragraph is not the document's last block")
 	}
 	text := firstPageText(t, last)
-	parked := docspeer.Transact(parkedWriter, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Parked by the page at 19. ", nil) })
+	parked := docspeer.Transact(parkedWriter, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Parked before the list. ", nil) })
 	stale.sendSync(ygsync.EncodeUpdate(parked))
 	stale.readUntil("the room's answer to the parked insert", func() bool { return len(stale.statuses) == 3 })
 	if stale.statuses[2] != 1 || s.srv.GetDoc(room).PendingStats().Guarded == 0 {
 		t.Fatalf("the insert into a paragraph the room lacks was answered %v and parks nothing", stale.statuses)
 	}
-	if err := commitListInRoom(s, room, "requirement", "Listed after the page at 19 parked its insert."); err != nil {
+	if err := commitListInRoom(s, room, "requirement", "Listed after the first page parked its insert."); err != nil {
 		t.Fatalf("commit the list: %v", err)
-	}
-	if answered := stale.barrier("the page at 19's barrier after the list"); answered ||
-		!closedWith(stale, contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason) {
-		t.Errorf("the page at %d was answered %t and ended with %v after the list, want it closed with %d", belowList, answered, stale.ended, contracts.DocumentAdmissionRevokedCloseCode)
 	}
 	current.sendSync(ygsync.EncodeUpdate(predecessor))
 	requireAdmitted(t, current, true)
 	live := s.srv.GetDoc(room)
 	requireRequirementWithItsList(t, "the room", copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 859))
 	if !pageHolds(t, live, parked) {
-		t.Fatal("the room does not hold the parked insert of the page at 19 once its predecessor landed")
+		t.Fatal("the room does not hold the first page's parked insert once its predecessor landed")
 	}
 }

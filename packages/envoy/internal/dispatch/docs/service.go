@@ -215,13 +215,13 @@ type Deps struct {
 // earlier is still the stored one. DocumentStamp names the stored state a read of the document
 // meets now, DocumentStamps each of several documents' in one batch, and LoadDocument is that
 // state decoded once with the stamp it was read under, which a read of a document no room holds
-// caches its rendering by (coldRead). ReadFloor is the document's read floor, the lowest schema
-// version a page must read at to be served the document, 0 for one with none; RaiseReadFloor
-// raises it on the rooms pool, as the page apply check does before a frame that introduces a
-// content shape commits, and RaiseReadFloorTx in a durable writer's transaction, through write, so
-// it commits or rolls back with that write; neither ever lowers it. compactRoom is the compaction
-// every path Dispatch compacts a document on runs (a room's close, the compaction queue, the
-// compaction sweep), under the tail rule; Compact, ygo's, is the keep-N rule only.
+// caches its rendering by (coldRead). ReadFloor is the document's read floor, the highest read
+// version among the content shapes a write has put in the document, 0 for one with none;
+// RaiseReadFloor raises it on the rooms pool, as the page apply check does before a frame that
+// introduces a content shape commits, and RaiseReadFloorTx in a durable writer's transaction,
+// through write, so it commits or rolls back with that write; neither ever lowers it. compactRoom
+// is the compaction every path Dispatch compacts a document on runs (a room's close, the compaction
+// queue, the compaction sweep), under the tail rule; Compact, ygo's, is the keep-N rule only.
 // pgVersioned is the PgVersioned the store is or wraps, which New hands the Service's
 // per-process values: its process id (Service.ProcessID), which every content-changing write's
 // announcement names (announceDocumentHead), and its note of each append and load
@@ -551,11 +551,6 @@ type Service struct {
 	// closes it (holdDocumentSocket). Nil outside tests; tests run a switch there, the gap the
 	// count of switches covers (schemaSwitches).
 	afterSocketAdmitted func(room string)
-	// beforePeerApply runs in onPeerUpdate once a page's frame has passed the refusal of a closed
-	// socket and before its apply takes the document's write lock. Nil outside tests; tests use it
-	// to know a frame is past that refusal while a commit that raises the room's required version
-	// holds the lock.
-	beforePeerApply func(room string)
 	// afterSocketPreload runs in a cold document socket's admission (ServeHTTP) once it has offered
 	// the durable state it loaded to the room's load (offerPreload), and before it hands the socket
 	// to ygo. Nil outside tests; tests use it to hold two cold sockets of one room until both have

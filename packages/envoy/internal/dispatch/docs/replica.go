@@ -114,22 +114,14 @@ type roomRendering struct {
 	// rendering is not nil.
 	verdict atomic.Int32
 
-	// sinceCounts counts the room's blocks by their since and shapeCounts by each content shape
-	// they hold (roomBlock.since, shapes): a count that reaches zero is deleted, so each is a fold
-	// over blocks. required is the highest since with a count, floored at the empty document's
-	// since: the version a page must read at to represent all of the room, which a socket's
-	// admission reads without the lock. The note keeps them under the document's write lock
-	// (countTouched, rebuildFacts), and the load first (keepRendering). factsUnknown is set by a
-	// note that panicked, which leaves required at least this build's version; while it is set the
-	// room holds no shape (holdsShape), its content since is this build's version (contentSince),
-	// and each commit renders whole, which counts them again. revoke closes the room's sockets
-	// admitted below a version the note raised (Service.revokeBelow), set by the load before it
-	// arms the note; nil for a rendering state no load made.
-	sinceCounts  map[int]int32
+	// shapeCounts counts the room's blocks by each content shape they hold (roomBlock.shapes): a
+	// count that reaches zero is deleted, so it is a fold over blocks. The note keeps it under the
+	// document's write lock (countTouched, rebuildFacts), and the load first (keepRendering).
+	// factsUnknown is set by a note that panicked; while it is set the room holds no shape
+	// (holdsShape), its content since is this build's version (contentSince), and each commit
+	// renders whole, which counts them again.
 	shapeCounts  map[pmdoc.Element]int32
 	factsUnknown bool
-	required     atomic.Int64
-	revoke       func(required, contentSince int)
 
 	// paths is the service's count of the way each rendering was had (renderPathCounts), hooks
 	// its test hooks (commitHooks), and logger its logger (Service.logger), which keepRendering
@@ -179,15 +171,14 @@ func (s *Service) residentRendering(ctx context.Context, room string) (*crdt.Doc
 	return live, s.renderingOf(live), nil
 }
 
-// residentVerdict is the schemaVerdict the room's last commit, or its load, recorded, with the
-// rendering state it read it from. A room without a resident rendering state, including a stale
-// room, has verdictUnknown and none.
-func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdict, *roomRendering, error) {
+// residentVerdict is the schemaVerdict the room's last commit, or its load, recorded. A room
+// without a resident rendering state, including a stale room, has verdictUnknown.
+func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdict, error) {
 	_, rendering, err := s.residentRendering(ctx, room)
 	if err != nil || rendering == nil {
-		return verdictUnknown, nil, err
+		return verdictUnknown, err
 	}
-	return schemaVerdict(rendering.verdict.Load()), rendering, nil
+	return schemaVerdict(rendering.verdict.Load()), nil
 }
 
 // layoutRendering is the markdown, layout and block offsets of one immutable rendering of a
@@ -384,14 +375,12 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 // roomBlock is one top-level child of the room's fragment as the rendering state records it: the
 // child (an element, or a text, which no document inside the schema holds at its top level), its
 // block id ("" for none), the non-empty credited block ids its tree holds (each ask, decision
-// and reading, as pmdoc.WalkCreditedBlocks reads them and askBlockIDs collects them), and its facts:
-// its since and the content shapes it holds (pmdoc.BlockFacts), since 0 for a block the room has
-// not counted yet.
+// and reading, as pmdoc.WalkCreditedBlocks reads them and askBlockIDs collects them), and the
+// content shapes it holds (pmdoc.BlockFacts), none for a block the room has not counted yet.
 type roomBlock struct {
 	node   crdt.SharedType
 	id     string
 	asks   []string
-	since  int
 	shapes []pmdoc.Element
 }
 
@@ -475,22 +464,18 @@ type commitHooks struct {
 // changed anything under the fragment, the fragment generation of the resident read, clearing its
 // entry, rendering and flight; classifies the commit (roomRendering) through view's reads
 // alone; brings the rendering state, the room's facts among it, to the state the commit left;
-// offers the resident read this commit's rendering at the generation it moved to; closes every
-// socket of the room admitted below a required version or content since the commit raised
-// (revoke), before ygo logs the commit, so the commit's fan-out reaches no such socket; and
-// answers the commit's commitNote.
+// offers the resident read this commit's rendering at the generation it moved to; and answers the
+// commit's commitNote.
 //
 // A panic in it is its own to answer (ygo would raise it to the committing caller once the lock is
 // released): the commit counts as a content change with no ask blocks known and an unknown
 // verdict, and the room drops its rendering, so the commits after it render whole until one
-// renders; and the room's facts are unknown until a whole render counts them again, its required
-// version at least this build's, which holds back only pages below this build.
+// renders; and the room's facts are unknown until a whole render counts them again.
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	r.seq++
 	note := &commitNote{seq: r.seq}
 	moved := false
 	fragment := r.fragment
-	required, content := r.requiredVersion(), r.contentSince()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			if !moved {
@@ -500,14 +485,10 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.verdict.Store(int32(verdictUnknown))
 			r.blocks = appendChildBlocks(nil, view, fragment)
 			r.factsUnknown = true
-			r.required.Store(int64(max(r.requiredVersion(), pmdoc.SchemaVersion())))
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
 		r.scratch.clear()
-		if raised, held := r.requiredVersion(), r.contentSince(); r.revoke != nil && (raised > required || held > content) {
-			r.revoke(raised, held)
-		}
 		r.noted(note)
 		value = note
 	}()

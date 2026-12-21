@@ -6,8 +6,8 @@ package docs
 // and each commit the room makes (an update log of its own on the room's document, commitStream),
 // both set up by wrapping the service's load hook, so they are in place the moment each load
 // returns and before ygo hands the room to anyone. The assertions that need a seam of the commit
-// notes find it by reflection (headMethod); the room's facts, which the document's read version
-// rests on, are read directly (factsFoldError).
+// notes find it by reflection (headMethod); the room's facts, which the page apply check reads,
+// are read directly (factsFoldError).
 
 import (
 	"bytes"
@@ -33,7 +33,6 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1927,9 +1926,6 @@ func liveCommitRows() []liveCommitRow {
 		{name: "a relay that leaves a block this build cannot read", run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
-			room.server = newTestServer(t, room.service)
-			stale := dialPageAt(t, room.server.URL, room.artifactID, belowList, true)
-			requireAdmitted(t, stale, true)
 			from, touchesFrom := room.marks(t)
 			live := room.live(t)
 			unknown := pageChild("", "unknown_element_for_page_check")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 858))
@@ -1938,19 +1934,7 @@ func liveCommitRows() []liveCommitRow {
 			}
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
-				touched: [][]touchedJSON{{{ID: "", Kind: "inserted"}}},
-				head: func(t *testing.T) {
-					t.Run("the room requires this build's version, which holds back a page below it", func(t *testing.T) {
-						if required := room.service.renderingOf(live).requiredVersion(); required != pmdoc.SchemaVersion() {
-							t.Errorf("the room's required version is %d, want this build's %d", required, pmdoc.SchemaVersion())
-						}
-						if answered := stale.barrier("the page at 19's barrier after the relay"); answered ||
-							!closedWith(stale, contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason) {
-							t.Errorf("the page at %d's frame was answered %t and its socket ended with %v, want it refused and closed with %d",
-								belowList, answered, stale.ended, contracts.DocumentAdmissionRevokedCloseCode)
-						}
-					})
-				}}
+				touched: [][]touchedJSON{{{ID: "", Kind: "inserted"}}}}
 		}},
 		{name: "InjectEmptiedTaskForTest", exercises: []string{"Service.InjectEmptiedTaskForTest"}, run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
@@ -3642,12 +3626,11 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 	}
 }
 
-// A room whose commit note fails holds back every page below this build until a whole render
-// counts its facts again: the panic leaves the required version and the content since at this
-// build's version and the room holding no shape it knows, so a frame that then inserts a list this
-// process creates stores the read floor before it applies, as an introduction does. That commit
-// renders whole, and a published write after it takes the note's taken path with the facts known
-// and a fold of the room's blocks.
+// A room whose commit note fails knows its facts again only once a whole render counts them: the
+// panic leaves the content since at this build's version and the room holding no shape it knows,
+// so a frame that then inserts a list this process creates stores the read floor before it
+// applies, as an introduction does. That commit renders whole, and a published write after it
+// takes the note's taken path with the facts known and a fold of the room's blocks.
 func TestARoomWhoseCommitNoteFailedFailsClosed(t *testing.T) {
 	// Not parallel: the page's list is one this process creates (stageCreation), which is the whole
 	// process's.
@@ -3669,14 +3652,14 @@ func TestARoomWhoseCommitNoteFailedFailsClosed(t *testing.T) {
 	if p.statuses[2] != 1 || !strings.Contains(logs.Lines("dispatch: the room's commit note failed"), "room="+room) {
 		t.Fatalf("the typing whose note failed was answered %v, and the note's failure logged %q", p.statuses, logs.Lines("dispatch: the room's commit note failed"))
 	}
-	var required, contentSince int
+	var contentSince int
 	var holdsList, unknown bool
 	live.View(func(*crdt.ApplyView) {
-		required, contentSince, holdsList, unknown = rendering.requiredVersion(), rendering.contentSince(), rendering.holdsShape(widenedShape("requirement")), rendering.factsUnknown
+		contentSince, holdsList, unknown = rendering.contentSince(), rendering.holdsShape(widenedShape("requirement")), rendering.factsUnknown
 	})
-	if !unknown || required != pmdoc.SchemaVersion() || contentSince != pmdoc.SchemaVersion() || holdsList {
-		t.Fatalf("after the note's failure the room's facts are unknown %t, its required version %d, its content since %d and it holds a list %t; want true, %d, %d and false",
-			unknown, required, contentSince, holdsList, pmdoc.SchemaVersion(), pmdoc.SchemaVersion())
+	if !unknown || contentSince != pmdoc.SchemaVersion() || holdsList {
+		t.Fatalf("after the note's failure the room's facts are unknown %t, its content since %d and it holds a list %t; want true, %d and false",
+			unknown, contentSince, holdsList, pmdoc.SchemaVersion())
 	}
 	stageCreation(t)
 	seen := floorAtTheListsNote(t, s, room)

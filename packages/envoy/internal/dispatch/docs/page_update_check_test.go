@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"math"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,7 +20,6 @@ import (
 	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
-	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -281,8 +279,13 @@ func pageRefusalMessages(t *testing.T, lines []string) (pairs [][2]uint64, state
 	return
 }
 
+// A page update that inserts what the schema never admits at its place has no effect, nor does one
+// that introduces a content shape this build reads but does not create (list-in-requirement,
+// heading-in-check, list-inside-a-new-requirement), which the row proves on a build that creates
+// no shape (useUncreatableShapes).
 func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the manifest is the whole process's.
+	useUncreatableShapes(t)
 	for _, row := range pageRefusalRows() {
 		t.Run(row.name, func(t *testing.T) {
 			s, room, page, other, logs := pageCheckRoom(t, row.seed)
@@ -396,8 +399,7 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 		})
 	}
 	// The rule follows the document as it stands: once its one list is deleted, a new list is
-	// creation again, which this build refuses, and the stored read floor, which never falls, still
-	// refuses a page at 19.
+	// creation again, which this build refuses.
 	t.Run("a list into a document that held one and deleted it", func(t *testing.T) {
 		s, room, serverURL, _ := gateRoom(t, listSeed, slog.LevelWarn, nil)
 		// The list's introduction stored the document's read floor, as a creator build's write does.
@@ -420,7 +422,6 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 		if findElement(copyPageDocument(t, crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil), 843).GetXmlFragment(fragmentName), "bullet_list") != nil {
 			t.Fatal("the room holds the new list")
 		}
-		requireRefusedBelow(t, serverURL, room, belowList, "a page at 19 once the list is deleted")
 	})
 }
 
@@ -577,9 +578,10 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 		{name: "replaced attribute value", kind: "urgency", seed: ":::ask{#ask}\nQuestion?\n:::\n", transient: true},
 		// A live refused urgency must still reach CheckAttribute.
 		{name: "live attribute value", kind: "urgency", seed: ":::ask{#ask}\nQuestion?\n:::\n"},
-		// A list inserted and then deleted arrives as a real, deleted type, not ContentDeleted.
+		// An element no schema admits, inserted and then deleted, arrives as a real, deleted type,
+		// not ContentDeleted.
 		{name: "deleted child", kind: "child", transient: true},
-		// The same list, left live, must still be refused inside the requirement.
+		// The same element, left live, must still be refused inside the requirement.
 		{name: "live child", kind: "child"},
 		// A removed undeclared attribute arrives as a real value, with no live attribute to judge.
 		{name: "removed undeclared attribute", kind: "undeclared", transient: true},
@@ -607,7 +609,7 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 				case "urgency":
 					element.SetAttributeValue(tx, "urgency", "urgent")
 				case "child":
-					element.InsertElement(tx, element.Len(), crdt.NewYXmlElement("bullet_list"))
+					element.InsertElement(tx, element.Len(), crdt.NewYXmlElement("unknown_element_for_page_check"))
 				case "undeclared":
 					element.SetAttributeValue(tx, "undeclared", true)
 				case "undeclared NaN":
@@ -1071,73 +1073,6 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 	}
 }
 
-// Every path into a live room that leaves it holding a widened block raises the room's required
-// version to that block's read version, judged or not: the page's Update and SyncStep2 and the
-// guarded landing, which apply here because this process creates the list (pmdoc.CreateStagedForTest),
-// a catch-up batch, a published live write, Server.Inject, and the room's load of a stored history
-// that holds the list. The room's commit note counts what every commit leaves, whatever its origin,
-// and the load counts what it loaded.
-func TestEveryRemoteApplyOfARoomRaisesItsRequiredVersion(t *testing.T) {
-	// Not parallel: the judged paths make this process create what its manifest stages
-	// (pmdoc.CreateStagedForTest), which is the whole process's.
-	for _, path := range []string{"page Update", "page SyncStep2", "guarded landing", "catch-up batch", "published live write", "Server.Inject", "load"} {
-		t.Run(path, func(t *testing.T) {
-			s, room, page, _, _ := pageCheckRoom(t, "")
-			if required, _, _ := roomFactsOf(t, s, room); required >= listVersion {
-				t.Fatalf("the room's required version is %d before the list, want below %d", required, listVersion)
-			}
-			live := s.srv.GetDoc(room)
-			u := listInto("requirement", "Listed.")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 839))
-			switch path {
-			case "page Update", "page SyncStep2":
-				stageCreation(t)
-				message := ygsync.EncodeUpdate(u)
-				if path == "page SyncStep2" {
-					message = encodeSyncStep2Update(u)
-				}
-				page.sendSync(message)
-				page.readUntil("the room's answer to the page's list", func() bool { return len(page.statuses) == 2 })
-				if page.statuses[1] != 1 {
-					t.Fatalf("the page's list was answered %v", page.statuses)
-				}
-			case "guarded landing":
-				stageCreation(t)
-				if e := live.ApplyGuardedUpdateV1(u); e != nil {
-					t.Fatal(e)
-				}
-			case "catch-up batch":
-				_, open, e := s.applyRemoteBatch(room, live, u, nil)
-				if e != nil || !open {
-					t.Fatalf("catch-up batch: open=%t err=%v", open, e)
-				}
-			case "published live write":
-				stageCreation(t)
-				insertListOp(t, s, room, "requirement", "Listed.")
-			case "Server.Inject":
-				if e := s.srv.Inject(context.Background(), cluster.Inbound{Room: room, Kind: cluster.KindSync, Data: u}); e != nil {
-					t.Fatal(e)
-				}
-			case "load":
-				if e := s.Evict(context.Background(), room); e != nil {
-					t.Fatal(e)
-				}
-				appendUpdates(t, s.persistence.pgVersioned(), room, u)
-				if e := s.warmLiveDocument(context.Background(), room); e != nil {
-					t.Fatalf("load the stored document: %v", e)
-				}
-			}
-			if path != "published live write" && !pageHolds(t, s.srv.GetDoc(room), u) {
-				t.Fatalf("%s did not apply the list to the room", path)
-			}
-			required, contentSince, holdsList := roomFactsOf(t, s, room)
-			if required != listVersion || contentSince != listVersion || !holdsList {
-				t.Fatalf("after %s the room's required version is %d, its content since %d and it holds the list %t, want %d, %d and true",
-					path, required, contentSince, holdsList, listVersion, listVersion)
-			}
-		})
-	}
-}
-
 func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
 	t.Parallel()
 	verdicts := map[string]struct {
@@ -1174,7 +1109,7 @@ func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
 			}
 			live := copyPageDocument(t, before[0].update, 814)
 			fragment := live.GetXmlFragment(fragmentName)
-			live.SetApplyCheck(pageCheck{fragment: fragment, room: stubRoom{}, admittedOf: func(any) (int, bool) { return 0, false }}.check)
+			live.SetApplyCheck(pageCheck{fragment: fragment, room: stubRoom{}}.check)
 			e := crdt.ApplyUpdateV1(live, after[len(after)-1].update, "page")
 			if errors.Is(e, crdt.ErrApplyCheck) != verdict.refuse {
 				t.Fatalf("%s: apply=%v, want refusal=%t", verdict.why, e, verdict.refuse)
@@ -1293,8 +1228,11 @@ func pageFrameStatus(t *testing.T, doc *crdt.Doc, frame pageFrame) (uint64, bool
 // page a's deletion, and applies unjudged after it, so each subtest forces one order through the
 // check's seam. A page's own update reaches it from the room only where the apply drained
 // something, so page a applies its deletion to its own document, as a browser holds its own edit.
+// Page b's list is refused because this build creates no list in a requirement
+// (useUncreatableShapes).
 func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the manifest is the whole process's.
+	useUncreatableShapes(t)
 	t.Run("judged while the deletion waits", func(t *testing.T) {
 		held, release := make(chan struct{}), make(chan struct{})
 		hold, releaseJudgement := sync.OnceFunc(func() { close(held) }), sync.OnceFunc(func() { close(release) })
@@ -1458,7 +1396,7 @@ func TestTheCheckJudgesOnlyWhatTheUpdateInserts(t *testing.T) {
 			})
 			live := copyPageDocument(t, state, 822)
 			count := 0
-			live.SetApplyCheck(pageCheck{fragment: live.GetXmlFragment(fragmentName), room: stubRoom{}, admittedOf: func(any) (int, bool) { return 0, false },
+			live.SetApplyCheck(pageCheck{fragment: live.GetXmlFragment(fragmentName), room: stubRoom{},
 				judged: func(crdt.InsertedItem) { count++ }}.check)
 			if e := crdt.ApplyUpdateV1(live, u, "page"); e != nil {
 				t.Fatal(e)
@@ -1470,18 +1408,17 @@ func TestTheCheckJudgesOnlyWhatTheUpdateInserts(t *testing.T) {
 	}
 }
 
-// The page apply check on a bare document: a frame of a page admitted below the room's required
-// version is refused whatever it does (staleFrameRefusal), and a page at that version applies; a
-// list into a requirement, which only the wider rule the shipped manifest declares admits, is
-// refused while the room holds no such shape and this build creates none (step 3), and applies
-// where the room holds one; a heading under a check, the same. A shape this process creates
-// (pmdoc.CreateStagedForTest) into a room that holds none applies once its read floor is stored,
-// before the check returns (step 4), and a floor that cannot be stored refuses the page's frame
-// (floorWriteFailure) and, for a guarded landing, answers a plain error, so ygo keeps its structs
-// guarded.
-func TestTheCheckRefusesAStalePageAndAnUncreatableShape(t *testing.T) {
-	// Not parallel: some rows make this process create what its manifest stages
-	// (pmdoc.CreateStagedForTest), which is the whole process's.
+// The page apply check on a bare document, of a build that reads the widened shapes and creates
+// none (useUncreatableShapes): a list into a requirement, which only the wider rule the manifest
+// declares admits, is refused while the room holds no such shape, and applies where the room holds
+// one; a heading under a check, the same. A shape this process creates (pmdoc.CreateStagedForTest)
+// into a room that holds none applies once its read floor is stored, before the check returns, and
+// a floor that cannot be stored refuses the page's frame (floorWriteFailure) and, for a guarded
+// landing, answers a plain error, so ygo keeps its structs guarded.
+func TestTheCheckRefusesAnUncreatableShape(t *testing.T) {
+	// Not parallel: the manifest and the rows that make this process create what it stages
+	// (pmdoc.CreateStagedForTest) are the whole process's.
+	useUncreatableShapes(t)
 	seed, err := pmdoc.Parse(pageCheckSeed)
 	if err != nil {
 		t.Fatal(err)
@@ -1490,33 +1427,25 @@ func TestTheCheckRefusesAStalePageAndAnUncreatableShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	typing := func(t *testing.T, doc *crdt.Doc) []byte {
-		text := firstPageText(t, elementOfType(t, doc.GetXmlFragment(fragmentName), "requirement"))
-		return docspeer.Transact(doc, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Typed ", nil) })
-	}
 	held := func(typ string) map[pmdoc.Element]bool { return map[pmdoc.Element]bool{widenedShape(typ): true} }
 	errFloor := errors.New("the read floor's store is down")
 	for _, row := range []struct {
 		name       string
 		change     func(*testing.T, *crdt.Doc) []byte
-		admitted   int
 		landing    bool
 		room       stubRoom
 		create     bool
 		floorErr   error
-		stale      bool
 		refused    bool
 		floorWrite bool
 		floor      int
 	}{
-		{name: "a page admitted below the required version", change: typing, admitted: belowList, room: stubRoom{required: listVersion}, stale: true},
-		{name: "a page admitted at the required version", change: typing, admitted: listVersion, room: stubRoom{required: listVersion}},
-		{name: "a list into a requirement while the room holds none", change: pageChild("requirement", "bullet_list"), admitted: listVersion, refused: true},
-		{name: "a list into a requirement while the room holds one", change: pageChild("requirement", "bullet_list"), admitted: listVersion, room: stubRoom{held: held("requirement")}},
-		{name: "a heading under a check while the room holds none", change: pageChild("check", "heading"), admitted: listVersion, refused: true},
-		{name: "a heading under a check while the room holds a requirement's", change: pageChild("check", "heading"), admitted: listVersion, room: stubRoom{held: held("requirement")}, refused: true},
-		{name: "a list this process creates into a room that holds none", change: pageChild("requirement", "bullet_list"), admitted: listVersion, create: true, floor: listVersion},
-		{name: "a list this process creates whose floor cannot be stored", change: pageChild("requirement", "bullet_list"), admitted: listVersion, create: true, floorErr: errFloor, floorWrite: true, floor: listVersion},
+		{name: "a list into a requirement while the room holds none", change: pageChild("requirement", "bullet_list"), refused: true},
+		{name: "a list into a requirement while the room holds one", change: pageChild("requirement", "bullet_list"), room: stubRoom{held: held("requirement")}},
+		{name: "a heading under a check while the room holds none", change: pageChild("check", "heading"), refused: true},
+		{name: "a heading under a check while the room holds a requirement's", change: pageChild("check", "heading"), room: stubRoom{held: held("requirement")}, refused: true},
+		{name: "a list this process creates into a room that holds none", change: pageChild("requirement", "bullet_list"), create: true, floor: listVersion},
+		{name: "a list this process creates whose floor cannot be stored", change: pageChild("requirement", "bullet_list"), create: true, floorErr: errFloor, floorWrite: true, floor: listVersion},
 		{name: "a guarded landing of a list this process creates whose floor cannot be stored", change: pageChild("requirement", "bullet_list"), landing: true, create: true, floorErr: errFloor, floor: listVersion},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1531,23 +1460,13 @@ func TestTheCheckRefusesAStalePageAndAnUncreatableShape(t *testing.T) {
 				raised = append(raised, version)
 				return row.floorErr
 			}
-			admittedOf := func(origin any) (int, bool) {
-				if row.landing {
-					return 0, false
-				}
-				return row.admitted, origin == "page"
-			}
-			live.SetApplyCheck(pageCheck{fragment: live.GetXmlFragment(fragmentName), room: row.room, admittedOf: admittedOf, raiseFloor: raiseFloor}.check)
+			live.SetApplyCheck(pageCheck{fragment: live.GetXmlFragment(fragmentName), room: row.room, raiseFloor: raiseFloor}.check)
 			var err error
 			if row.landing {
 				live.SetJudgedOrigins(isGuardedLanding)
 				err = live.ApplyGuardedUpdateV1(update)
 			} else {
 				err = crdt.ApplyUpdateV1(live, update, "page")
-			}
-			var stale staleFrameRefusal
-			if errors.As(err, &stale) != row.stale || (row.stale && stale != (staleFrameRefusal{admitted: row.admitted, required: row.room.required})) {
-				t.Errorf("apply = %v, want a stale frame's refusal %t of a page admitted at %d below %d", err, row.stale, row.admitted, row.room.required)
 			}
 			var refused *crdt.RefusedItemsError
 			if errors.As(err, &refused) != row.refused {
@@ -1560,7 +1479,7 @@ func TestTheCheckRefusesAStalePageAndAnUncreatableShape(t *testing.T) {
 			if want := row.floor != 0; (len(raised) == 1 && raised[0] == row.floor) != want || len(raised) > 1 {
 				t.Errorf("the check raised the read floor to %v, want %d", raised, row.floor)
 			}
-			applies := !row.stale && !row.refused && row.floorErr == nil
+			applies := !row.refused && row.floorErr == nil
 			if (err == nil) != (applies || row.landing) {
 				t.Errorf("apply = %v, want it applied %t", err, applies)
 			}
@@ -1574,75 +1493,6 @@ func TestTheCheckRefusesAStalePageAndAnUncreatableShape(t *testing.T) {
 	}
 }
 
-// staleFrameRun is what runStaleFrameAcrossWidening leaves: the service, the room, the page
-// admitted writable at 19 whose deletion of the requirement waited for the document's lock, a page
-// at 20 on the room, and the service's log lines at INFO and above.
-type staleFrameRun struct {
-	s              *Service
-	room           string
-	stale, current *statusFramePage
-	logs           *storetest.LockedLog
-}
-
-// runStaleFrameAcrossWidening has a page admitted writable at 19 send a frame that deletes the
-// document's paragraph-only requirement while a commit that puts a list into that requirement holds
-// the document's write lock, its note held at beforeCommitClass: the frame passes the refusal of a
-// closed socket (beforePeerApply) before that commit's note revokes the page, so its apply takes
-// the lock only after the commit, against the required version the commit raised. It returns once
-// the commit has returned and the stale page's socket has ended or answered a barrier after the
-// frame.
-func runStaleFrameAcrossWidening(t *testing.T) staleFrameRun {
-	t.Helper()
-	var framing atomic.Bool
-	reached := make(chan struct{}, 1)
-	s, room, serverURL, logs := gateRoom(t, pageCheckSeed, slog.LevelInfo, func(service *Service) {
-		service.beforePeerApply = func(string) {
-			if framing.CompareAndSwap(true, false) {
-				reached <- struct{}{}
-			}
-		}
-	})
-	stale := dialPageAt(t, serverURL, room, belowList, true)
-	requireAdmitted(t, stale, true)
-	current := dialPageAt(t, serverURL, room, listVersion, true)
-	requireAdmitted(t, current, true)
-	waitForLandedAppends(t, s, room)
-	var holding atomic.Bool
-	held, release := make(chan struct{}), make(chan struct{})
-	releaseNote := sync.OnceFunc(func() { close(release) })
-	hook := func(string) {
-		if holding.CompareAndSwap(true, false) {
-			close(held)
-			<-release
-		}
-	}
-	s.commitHooks.beforeCommitClass.Store(&hook)
-	// Registered after the room's service, so it runs before the service shuts down, and a failure
-	// leaves no commit of the room held in the note.
-	testcleanup.Add(t, releaseNote)
-	holding.Store(true)
-	committed := make(chan error, 1)
-	go func() { committed <- commitListInRoom(s, room, "requirement", "Listed while a stale frame waits.") }()
-	testwait.Receive(t, "the list's commit to hold the document's lock in its note", held)
-	fragment := stale.doc.GetXmlFragment(fragmentName)
-	requirement := elementOfType(t, fragment, "requirement")
-	at := -1
-	for index, node := range fragment.Children() {
-		if node == requirement {
-			at = index
-		}
-	}
-	framing.Store(true)
-	stale.sendSync(ygsync.EncodeUpdate(docspeer.Transact(stale.doc, func(tx *crdt.Transaction) { fragment.Delete(tx, at, 1) })))
-	testwait.Receive(t, "the stale page's deletion to pass the refusal of a closed socket", reached)
-	releaseNote()
-	if err := testwait.Receive(t, "the list's commit", committed); err != nil {
-		t.Fatalf("commit the list: %v", err)
-	}
-	stale.barrier("the stale page's barrier after its deletion")
-	return staleFrameRun{s: s, room: room, stale: stale, current: current, logs: logs}
-}
-
 // requireRequirementWithItsList fails t unless doc holds the seed's requirement with its paragraph's
 // text and a list.
 func requireRequirementWithItsList(t *testing.T, what string, doc *crdt.Doc) {
@@ -1653,117 +1503,6 @@ func requireRequirementWithItsList(t *testing.T, what string, doc *crdt.Doc) {
 	}
 	if text := crafted.FirstText(&requirement.YXmlFragment); text == nil || text.ToString() != "Required." || findElement(&requirement.YXmlFragment, "bullet_list") == nil {
 		t.Fatalf("%s holds the requirement without its text or its list", what)
-	}
-}
-
-// A frame of a page admitted writable at 19 that was already past the refusal of a closed socket
-// when a commit put a list into the requirement it deletes is refused when its apply takes the
-// lock, against the required version that commit raised (staleFrameRefusal), and the page is
-// closed with DOC_ADMISSION_REVOKED: the requirement, its text and its list stay in the room and in
-// the stored history, no other page receives the deletion, and the fleet's re-check logs nothing.
-func TestAStaleFrameHeldAcrossTheWideningIsRefusedBeforeAnyEffect(t *testing.T) {
-	t.Parallel()
-	run := runStaleFrameAcrossWidening(t)
-	if !closedWith(run.stale, contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason) {
-		t.Errorf("the stale page ended with %v (statuses %v), want it closed with %d", run.stale.ended, run.stale.statuses, contracts.DocumentAdmissionRevokedCloseCode)
-	}
-	waitForLandedAppends(t, run.s, run.room)
-	requireRequirementWithItsList(t, "the room", copyPageDocument(t, crdt.EncodeStateAsUpdateV1(run.s.srv.GetDoc(run.room), nil), 840))
-	loaded, err := run.s.persistence.Load(context.Background(), run.room)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireRequirementWithItsList(t, "a fresh load of the stored history", copyPageDocument(t, loaded.Update, 841))
-	requireAdmitted(t, run.current, true)
-	requireRequirementWithItsList(t, "the page at 20", run.current.doc)
-	if lines := run.logs.Lines("dispatch: close a writable document socket the live server processes no longer admit"); lines != "" {
-		t.Fatalf("the fleet's re-check closed a socket:\n%s", lines)
-	}
-}
-
-// The refusal of a stale frame is logged once, at WARN, with the room, the connection, the actor,
-// the version the page was admitted at and the room's required version. The frame comes on the
-// context of a socket admitted writable at 19 to a room whose list requires 20, so the stale-frame
-// step answers it. On a live socket the commit that raised the room's version can close the page
-// before its frame applies, which ends the frame with nothing to log
-// (runStaleFrameAcrossWidening), so this row hands the frame to onPeerUpdate itself.
-func TestAStaleFrameRefusalIsLoggedOnceWithItsFields(t *testing.T) {
-	t.Parallel()
-	s, room, _, _, logs := pageCheckRoom(t, listSeed)
-	live := s.srv.GetDoc(room)
-	if required, _, _ := roomFactsOf(t, s, room); required != listVersion {
-		t.Fatalf("the room requires %d, want the list's %d", required, listVersion)
-	}
-	ctx, cancel := context.WithCancelCause(context.Background())
-	testcleanup.Add(t, func() { cancel(nil) })
-	admission := &schemaAdmission{
-		key:      schemaAdmissionKey{room: room, token: strconv.Itoa(belowList)},
-		page:     schemaPageOf(page(belowList, belowList)),
-		writable: true,
-		cancel:   cancel,
-	}
-	s.schemaAdmissions.admit(admission)
-	const connection = 41
-	ctx = context.WithValue(ctx, connectionContextKey{}, &connectionState{room: room, id: connection, caller: SocketCaller{Actor: classifiedAgent}, admission: admission})
-	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 856)
-	text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "requirement"))
-	update := docspeer.Transact(writer, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Typed ", nil) })
-	origin := &pageUpdateCheckPage{name: "a page admitted at 19"}
-	err := s.onPeerUpdate(websocket.PeerUpdateInfo{Room: room, Doc: live, Update: update, Origin: origin, Context: ctx}, func() error {
-		return crdt.ApplyUpdateV1(live, update, origin)
-	})
-	var closed *websocket.PeerClose
-	if !errors.As(err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
-		t.Fatalf("the stale frame was answered %v, want the close %d", err, contracts.DocumentAdmissionRevokedCloseCode)
-	}
-	const line = "dispatch: refuse a document update from a page admitted below the document's read version"
-	lines := logs.Lines(line)
-	if strings.Count(lines, line) != 1 {
-		t.Fatalf("the stale frame's refusal logged %d times:\n%s", strings.Count(lines, line), lines)
-	}
-	for _, field := range []string{"level=WARN", "room=" + room, fmt.Sprintf("connection=%d", connection), "actor=", fmt.Sprintf("admitted=%d", belowList), fmt.Sprintf("required=%d", listVersion)} {
-		if !strings.Contains(lines, field) {
-			t.Fatalf("the stale frame's refusal misses %s: %s", field, lines)
-		}
-	}
-}
-
-// A frame whose context carries no connection has no page version to be admitted at, so it counts
-// as admitted at none: the stale-frame step refuses it in a room that requires any version and
-// closes it with DOC_ADMISSION_REVOKED before it has any effect. Only a direct call, which passes
-// no context, counts as a page of this build.
-func TestAFrameWhoseContextCarriesNoConnectionIsRefusedAsStale(t *testing.T) {
-	t.Parallel()
-	s, room, _, _, _ := pageCheckRoom(t, "")
-	live := s.srv.GetDoc(room)
-	if required, _, _ := roomFactsOf(t, s, room); required == 0 {
-		t.Fatal("the room requires no version, so no frame is stale in it")
-	}
-	for _, row := range []struct {
-		name    string
-		context context.Context
-		client  crdt.ClientID
-		stale   bool
-	}{
-		{name: "a context that carries no connection", context: context.Background(), client: 854, stale: true},
-		{name: "no context", client: 855},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			page := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), row.client)
-			text := firstPageText(t, elementOfType(t, page.GetXmlFragment(fragmentName), "requirement"))
-			update := docspeer.Transact(page, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Typed ", nil) })
-			origin := &pageUpdateCheckPage{name: row.name}
-			err := s.onPeerUpdate(websocket.PeerUpdateInfo{Room: room, Doc: live, Update: update, Origin: origin, Context: row.context}, func() error {
-				return crdt.ApplyUpdateV1(live, update, origin)
-			})
-			var closed *websocket.PeerClose
-			if revoked := errors.As(err, &closed) && closed.Code == contracts.DocumentAdmissionRevokedCloseCode; revoked != row.stale || (!row.stale && err != nil) {
-				t.Errorf("the frame was answered %v, want it closed with %d %t", err, contracts.DocumentAdmissionRevokedCloseCode, row.stale)
-			}
-			if holds := pageHolds(t, live, update); holds == row.stale {
-				t.Errorf("the room holds the frame's typing %t, want %t", holds, !row.stale)
-			}
-		})
 	}
 }
 
@@ -1781,7 +1520,7 @@ func TestThePageUpdateCheckMakesNoQuery(t *testing.T) {
 	service.pageCheckJudged = func(crdt.InsertedItem) { calls++ }
 	service.installPageUpdateCheck("no-query", scratch, &roomRendering{})
 	origin := &struct{ page bool }{true}
-	service.pageApplies.Store(origin, pageApply{admitted: pmdoc.SchemaVersion()})
+	service.pageApplies.Store(origin, struct{}{})
 	before := counter.Count()
 	if err := crdt.ApplyUpdateV1(scratch, update, origin); err != nil {
 		t.Fatal(err)
@@ -1819,8 +1558,11 @@ func TestThePageUpdateCheckMakesNoQuery(t *testing.T) {
 	})
 }
 
+// A page's refused update is logged once with its room, connection and cause; the update is a list
+// into a requirement on a build that creates none (useUncreatableShapes).
 func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the manifest is the whole process's.
+	useUncreatableShapes(t)
 	_, room, page, _, logs := pageCheckRoom(t, "")
 	u := pageChild("requirement", "bullet_list")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 825))
 	page.sendSync(ygsync.EncodeUpdate(u))
@@ -2039,7 +1781,7 @@ func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T)
 				holds.noteCommit(view, fragment)
 				return nil
 			})
-			live.SetApplyCheck(pageCheck{fragment: fragment, room: stubRoom{}, holds: holds, admittedOf: func(any) (int, bool) { return 0, false }}.check)
+			live.SetApplyCheck(pageCheck{fragment: fragment, room: stubRoom{}, holds: holds}.check)
 			writer := copyPageDocument(t, seed, 852)
 			for index, step := range row.steps {
 				update := step.change(t, writer)

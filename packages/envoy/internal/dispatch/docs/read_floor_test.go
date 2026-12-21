@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
@@ -16,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
@@ -65,7 +63,7 @@ var historyReaders = map[string]string{
 	"DocumentStamp":   "the stored state a read of the document meets now",
 	"DocumentStamps":  "DocumentStamp of several documents, in one read-only batch of the rooms pool",
 	"LoadDocument":    "the stored state decoded once, with the stamp it was read under",
-	"ReadFloor":       "the document's read floor, which admission holds a page's version to",
+	"ReadFloor":       "the document's read floor",
 }
 
 // storeHousekeeping is every method of VersionedStore that changes what the store holds of a
@@ -134,11 +132,11 @@ func requireReadFloor(t *testing.T, store VersionedStore, artifactID string, wan
 	}
 }
 
-// A document's read floor never falls: a raise below it leaves it where it stood, so a page below
-// a content shape the document once held stays refused after the shape is gone. One store raises
-// it to below a list's version, to the list's and then below it again; and a raise from a second
-// service, queued behind the first's transaction that raises it to the list's version, lands after
-// that transaction's commit and leaves the greater.
+// A document's read floor never falls: a raise below it leaves it where it stood, also once the
+// content shape that raised it is gone. One store raises it to below a list's version, to the
+// list's and then below it again; and a raise from a second service, queued behind the first's
+// transaction that raises it to the list's version, lands after that transaction's commit and
+// leaves the greater.
 func TestTheReadFloorNeverFalls(t *testing.T) {
 	t.Parallel()
 	t.Run("one store", func(t *testing.T) {
@@ -537,119 +535,16 @@ func TestEveryIntroductionOfAContentShapeStoresTheFloorFirst(t *testing.T) {
 	})
 }
 
-// A page below the document's stored read floor is refused on every process, also on one whose
-// room has not yet received the content shape that raised the floor. The first of two services on
-// one database takes a list from a page of this release, which this process creates, with its
-// store of that update held, so the second's room, resident in one subtest and loaded from the
-// store at the connect in the other, holds no list. A page at 19 connecting to the second service,
-// whose sync carries a deletion of the requirement, is closed with DOC_NEWER_CONTENT before any
-// message, and nothing it sends reaches a room or a stored row; a page at 20 is admitted. Once the
-// hold is released, the store and each service hold the requirement, its text and its list.
-func TestTheStoredReadFloorRefusesAStalePageOnALaggingRoom(t *testing.T) {
-	// Not parallel: the first service's page creates the list (stageCreation), which is the whole
-	// process's.
-	for _, resident := range []bool{true, false} {
-		name := "a room loaded at the connect"
-		if resident {
-			name = "a resident room"
-		}
-		t.Run(name, func(t *testing.T) {
-			stageCreation(t)
-			ctx := context.Background()
-			database := storetest.Open(t)
-			room := createDocument(t, database, pageCheckSeed)
-			tree, err := pmdoc.Parse(pageCheckSeed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			seed, err := encodeDocumentTree(tree)
-			if err != nil {
-				t.Fatal(err)
-			}
-			appendUpdates(t, NewPgVersioned(database), room, seed)
-			first, firstServer := newHeldAppendsService(t, database)
-			second, secondServer := newHeldAppendsService(t, database)
-			if resident {
-				if err := second.warmLiveDocument(ctx, room); err != nil {
-					t.Fatalf("load the second service's room: %v", err)
-				}
-			}
-			writer := dialPageAt(t, firstServer.URL, room, listVersion, true)
-			requireAdmitted(t, writer, true)
-			waitForLandedAppends(t, first, room)
-			if err := first.HoldRoomPersistence(room, 10*time.Minute); err != nil {
-				t.Fatalf("hold the first service's appends: %v", err)
-			}
-			testcleanup.Add(t, func() { _ = first.ReleaseRoomPersistence(room) })
-			list := listInto("requirement", "Listed on the first service.")(t, writer.doc)
-			writer.sendSync(ygsync.EncodeUpdate(list))
-			// The room answers the frame only once its store of it lands, which the hold keeps, so
-			// the row waits for the room to take the list instead.
-			testwait.Until(t, "the first service's room to take the list", func() (bool, bool) {
-				holds := pageHolds(t, first.srv.GetDoc(room), list)
-				return holds, holds
-			})
-			requireReadFloor(t, first.persistence, room, listVersion, "once the first service's page introduced the list")
-			if resident {
-				if findElement(copyPageDocument(t, crdt.EncodeStateAsUpdateV1(second.srv.GetDoc(room), nil), 848).GetXmlFragment(fragmentName), "bullet_list") != nil {
-					t.Fatal("the second service's room holds the list before the hold is released, so it does not lag")
-				}
-			} else {
-				loaded, err := second.persistence.Load(ctx, room)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if second.srv.GetDoc(room) != nil || findElement(copyPageDocument(t, loaded.Update, 849).GetXmlFragment(fragmentName), "bullet_list") != nil {
-					t.Fatal("the second service's room is resident or its store holds the list before the hold is released, so a load at the connect does not lag")
-				}
-			}
-			deleter := copyPageDocument(t, seed, 850)
-			fragment := deleter.GetXmlFragment(fragmentName)
-			requirement := elementOfType(t, fragment, "requirement")
-			at := -1
-			for index, node := range fragment.Children() {
-				if node == requirement {
-					at = index
-				}
-			}
-			deletion := docspeer.Transact(deleter, func(tx *crdt.Transaction) { fragment.Delete(tx, at, 1) })
-			stale := dialStatusFramePage(t, secondServer.URL, room, page(belowList, min(belowList, pmdoc.SchemaCreatable())))
-			stale.doc = deleter
-			// The page sends its token and the deletion as a provider of a page that made it offline
-			// does once its socket opens; a write that fails because the socket has ended is that end.
-			_ = stale.connection.WriteMessage(gws.BinaryMessage, hocuspocusTokenMessage(room, strconv.Itoa(belowList)))
-			_ = stale.connection.WriteMessage(gws.BinaryMessage, hocuspocusSyncMessage(room, ygsync.EncodeUpdate(deletion)))
-			requireNeverServed(t, stale, contracts.DocumentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, "a page at 19 on the lagging service")
-			requireAdmitted(t, dialPageAt(t, secondServer.URL, room, listVersion, true), true)
-			if err := first.ReleaseRoomPersistence(room); err != nil {
-				t.Fatal(err)
-			}
-			waitForLandedAppends(t, first, room)
-			loaded, err := first.persistence.Load(ctx, room)
-			if err != nil {
-				t.Fatal(err)
-			}
-			requireRequirementWithItsList(t, "the stored history once the hold is released", copyPageDocument(t, loaded.Update, 851))
-			for _, service := range []*Service{first, second} {
-				text, err := service.Text(ctx, room)
-				if err != nil || !strings.Contains(text, ":::requirement") || !strings.Contains(text, "Required.") || !strings.Contains(text, "- Listed on the first service.") {
-					t.Fatalf("a service reads the document as %q (%v), want the requirement, its text and its list", text, err)
-				}
-			}
-		})
-	}
-}
-
 // floorStore is a store whose read floor's writes and reads a row fails, holds or counts:
 // RaiseReadFloor fails with raiseErr, or, while hold is set, waits for its context's end after it
-// says so on entered; RaiseReadFloorTx fails with raiseTxErr; ReadFloor fails with readErr; and
-// floorCalls counts every call of the three.
+// says so on entered; RaiseReadFloorTx fails with raiseTxErr; and floorCalls counts every call of
+// RaiseReadFloor, RaiseReadFloorTx and ReadFloor.
 type floorStore struct {
 	VersionedStore
-	raiseErr, raiseTxErr, readErr atomic.Pointer[error]
-	hold                          atomic.Bool
-	entered                       chan struct{}
-	floorCalls                    atomic.Int64
+	raiseErr, raiseTxErr atomic.Pointer[error]
+	hold                 atomic.Bool
+	entered              chan struct{}
+	floorCalls           atomic.Int64
 }
 
 func (s *floorStore) RaiseReadFloor(ctx context.Context, room string, version int) error {
@@ -675,9 +570,6 @@ func (s *floorStore) RaiseReadFloorTx(ctx context.Context, tx pgx.Tx, room strin
 
 func (s *floorStore) ReadFloor(ctx context.Context, room string) (int, error) {
 	s.floorCalls.Add(1)
-	if err := s.readErr.Load(); err != nil {
-		return 0, *err
-	}
 	return s.VersionedStore.ReadFloor(ctx, room)
 }
 
@@ -740,8 +632,7 @@ func requireNoList(t *testing.T, s *Service, room string, other *statusFramePage
 // within readFloorWriteTimeout closes the page the same way and lets go of the room's lock. A
 // guarded landing whose floor write fails keeps its structs guarded and lands, floor first, at the
 // room's next load. A server write whose floor write fails rolls back with its update, an edit and
-// a new document's seed alike. A floor that cannot be read refuses the socket 503 before any
-// message. And the page apply check's floor write runs on the rooms pool.
+// a new document's seed alike. And the page apply check's floor write runs on the rooms pool.
 func TestAFloorWriteThatFailsRefusesTheIntroduction(t *testing.T) {
 	// Not parallel: the pages and writes create the list (stageCreation), which is the whole
 	// process's.
@@ -769,7 +660,7 @@ func TestAFloorWriteThatFailsRefusesTheIntroduction(t *testing.T) {
 		}
 		store.raiseErr.Store(nil)
 		seen := floorAtTheListsNote(t, s, room)
-		again := dialStatusFramePage(t, serverURL, room, page(listVersion, min(listVersion, pmdoc.SchemaCreatable())))
+		again := dialStatusFramePage(t, serverURL, room, page(listVersion, pageCreatable))
 		again.doc = p.doc
 		again.send(hocuspocusTokenMessage(room, strconv.Itoa(listVersion)))
 		again.readUntil("the room's answer to the reconnect's token", func() bool { return again.tokenAnswers == 1 })
@@ -877,17 +768,6 @@ func TestAFloorWriteThatFailsRefusesTheIntroduction(t *testing.T) {
 			t.Fatalf("the refused seed stored %d rows", len(rows))
 		}
 		requireReadFloor(t, s.persistence, fresh, 0, "of the refused seed")
-	})
-	t.Run("a floor that cannot be read", func(t *testing.T) {
-		_, store, _, room, serverURL, _ := floorStoreRoom(t)
-		store.readErr.Store(&storeDown)
-		connection, response, err := dialPage(t, serverURL, room, page(listVersion, min(listVersion, pmdoc.SchemaCreatable())))
-		if err == nil {
-			_ = connection.Close()
-		}
-		if response == nil || response.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("a page connecting while the floor cannot be read got %#v (%v), want 503 before the upgrade", response, err)
-		}
 	})
 	t.Run("on the rooms pool", func(t *testing.T) {
 		s, room, serverURL, _ := gateRoom(t, pageCheckSeed, slog.LevelWarn, nil)

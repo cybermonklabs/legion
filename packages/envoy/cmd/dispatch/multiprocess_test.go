@@ -268,13 +268,6 @@ func (p *dispatchProcess) holdPersistence(t *testing.T, artifactID string, durat
 		fmt.Sprintf(`{"duration":%q}`, duration.String()), http.StatusNoContent)
 }
 
-// releasePersistence ends the process's hold of the document's appends at once, so every append
-// the hold kept waiting is stored now: the hold route takes a duration of 0s as the release.
-func (p *dispatchProcess) releasePersistence(t *testing.T, artifactID string) {
-	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/hold-persistence", `{"duration":"0s"}`, http.StatusNoContent)
-}
-
 // holdPersistenceUntilFlush holds every append of a browser update the process's rooms of the
 // document make until another process's flush query for the document reaches it (the same hook
 // with until_flush), bounded by the test's give-up, or for a binary with no deadline by the

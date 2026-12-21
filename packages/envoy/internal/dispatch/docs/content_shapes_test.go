@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,7 +18,6 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -25,32 +25,22 @@ import (
 
 // widenedShape is the content element of a block of typ whose children break its own rule and keep
 // block+, the wider rule the shipped manifest declares for a requirement, check, plan task and
-// reading, read from listVersion and created by no version.
+// reading, read from listVersion.
 func widenedShape(typ string) pmdoc.Element {
 	return pmdoc.Element{Kind: pmdoc.ContentElement, Block: typ, Name: string(pmdoc.BlockContentBlocks)}
 }
 
-// stubRoom is the room a bare document's page apply check reads (roomFacts): its required version
-// and the content shapes it holds.
+// stubRoom is the room a bare document's page apply check reads (roomFacts): the content shapes it
+// holds.
 type stubRoom struct {
-	required int
-	held     map[pmdoc.Element]bool
+	held map[pmdoc.Element]bool
 }
-
-func (r stubRoom) requiredVersion() int { return r.required }
 
 func (r stubRoom) holdsShape(e pmdoc.Element) bool { return r.held[e] }
 
 // listSeed is pageCheckSeed whose requirement holds a list after its paragraph: a document that
 // holds the requirement's widened shape, as a creator build writes it.
 const listSeed = "Earlier.\n\n:::requirement{#requirement}\nRequired.\n\n- Listed.\n:::\n\n:::check{#check}\nChecked.\n:::\n"
-
-// attributeSeed is a document whose newest element is a check's branches, an attribute read from
-// version 18 and no content shape: a page at 17 reads it only read-only.
-const attributeSeed = "Earlier.\n\n:::check{#check branches=\"main\"}\nChecked.\n:::\n"
-
-// belowAttribute is the version of a page below attributeSeed's branches.
-const belowAttribute = 17
 
 // listInto is an update that puts, after the last child of the first block of type parent, a bullet
 // list of one item whose paragraph reads text: that block's widened shape.
@@ -98,13 +88,18 @@ func gateRoom(t *testing.T, seed string, level slog.Level, configure func(*Servi
 	return s, room, newTestServer(t, s).URL, logs
 }
 
-// dialPageAt opens a page's socket to room presenting schema version version and a creatable
-// version it reads, answers its token as the provider does where token is set (a socket joins
-// read-only, and the token's answer is what makes it writable), and makes the provider's opening
-// (handshake).
+// pageCreatable is the creatable version a page of this release presents, as a page of the release
+// before does: a process of this build admits such a page writable at version 20 and read-only at 19.
+const pageCreatable = 19
+
+// dialPageAt opens a page's socket to room presenting schema version version and creatable version
+// pageCreatable, or version or the process's own creatable version where either is lower (a row
+// under useUncreatableShapes is a build that creates up to 18, whose pages present that), answers
+// its token as the provider does where token is set (a socket joins read-only, and the token's
+// answer is what makes it writable), and makes the provider's opening (handshake).
 func dialPageAt(t *testing.T, serverURL, room string, version int, token bool) *statusFramePage {
 	t.Helper()
-	p := dialStatusFramePage(t, serverURL, room, page(version, min(version, pmdoc.SchemaCreatable())))
+	p := dialStatusFramePage(t, serverURL, room, page(version, min(version, pageCreatable, pmdoc.SchemaCreatable())))
 	if token {
 		p.send(hocuspocusTokenMessage(room, strconv.Itoa(version)))
 		p.readUntil("the room's answer to the page's token", func() bool { return p.tokenAnswers == 1 })
@@ -172,17 +167,6 @@ func roomRenderingOf(t *testing.T, s *Service, room string) *roomRendering {
 	return rendering
 }
 
-// roomFactsOf is what room's resident document holds of its facts, read under the document's lock:
-// its required version, its content since, and whether it holds a requirement's widened shape.
-func roomFactsOf(t *testing.T, s *Service, room string) (required, contentSince int, holdsList bool) {
-	t.Helper()
-	rendering := roomRenderingOf(t, s, room)
-	s.srv.GetDoc(room).View(func(*crdt.ApplyView) {
-		required, contentSince, holdsList = rendering.requiredVersion(), rendering.contentSince(), rendering.holdsShape(widenedShape("requirement"))
-	})
-	return required, contentSince, holdsList
-}
-
 // stageCreation makes this process create what its manifest stages (pmdoc.CreateStagedForTest)
 // until t ends. The setting is the whole process's, so no test that calls it runs in parallel.
 func stageCreation(t *testing.T) {
@@ -190,19 +174,43 @@ func stageCreation(t *testing.T) {
 	testcleanup.Add(t, pmdoc.CreateStagedForTest())
 }
 
-// insertListOp is the edits route's insert of a list into the block whose id is block: a published
-// live write that puts that block's widened shape in it.
-func insertListOp(t *testing.T, s *Service, room, block, text string) {
+// useUncreatableShapes makes the process, until t ends, a build of the shipped manifest whose
+// content_versions entries no version creates (creatable_since null): a build that reads the
+// widened shapes and refuses to create one in a document that holds none, which is what a row
+// about that refusal needs. The manifest is the whole process's, so no test that calls it runs in
+// parallel.
+func useUncreatableShapes(t *testing.T) {
 	t.Helper()
-	ops := []model.EditOp{{Op: "insert", Into: "block:" + block, Markdown: "- " + text}}
-	if _, err := joinedApplyOps(s, room, ops, classifiedAgent, nil); err != nil {
-		t.Fatalf("insert a list into %s through the edits route: %v", block, err)
+	var manifest pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &manifest); err != nil {
+		t.Fatalf("decode the shipped manifest: %v", err)
 	}
+	uncreatable := func(entries map[string]pmdoc.BlockContentVersions) {
+		for rule, entry := range entries {
+			entry.CreatableSince = nil
+			entries[rule] = entry
+		}
+	}
+	for index := range manifest.Nodes {
+		uncreatable(manifest.Nodes[index].ContentVersions)
+	}
+	for index := range manifest.Types {
+		uncreatable(manifest.Types[index].ContentVersions)
+	}
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore, err := pmdoc.UseManifestForTest(encoded)
+	if err != nil {
+		t.Fatalf("install the manifest whose content shapes no version creates: %v", err)
+	}
+	testcleanup.Add(t, restore)
 }
 
 // commitListInRoom puts a list reading text into the first block of type parent of room's resident
 // document, in one commit of the server's own (Server.Apply), which no apply check judges and which
-// stores no read floor: a commit that raises the room's required version wherever it runs.
+// stores no read floor.
 func commitListInRoom(s *Service, room, parent, text string) error {
 	var missing error
 	err := s.srv.Apply(context.Background(), room, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -225,19 +233,14 @@ func commitListInRoom(s *Service, room, parent, text string) error {
 
 // factsFoldError says how r's facts differ from those the room's whole tree gives, read here as the
 // rebuild path reads it (rebuildFacts) and apart from anything the note wrote, "" where they agree:
-// each block's since and content shapes, each count (the number of blocks of that since or holding
-// that shape, none at zero), and the required version, the highest since with a count, floored at
-// the empty document's since. A block's facts are those of its node in the whole tree
-// (pmdoc.ReadUnshared) where that read holds one top-level element for each block; otherwise those
-// of the block read alone (pmdoc.ReadBlockUnsharedForTest) and validated, and for a block that
-// does not read, no shape and this build's version. While the facts are unknown it says only
-// whether the required version is below this build's. The caller holds the document's lock, and
-// may have no view of it, as a commit note's hook has none.
+// each block's content shapes and each count (the number of blocks holding that shape, none at
+// zero). A block's shapes are those of its node in the whole tree (pmdoc.ReadUnshared) where that
+// read holds one top-level element for each block; otherwise those of the block read alone
+// (pmdoc.ReadBlockUnsharedForTest) and validated, and none for a block that does not read. While
+// the facts are unknown it says nothing. The caller holds the document's lock, and may have no view
+// of it, as a commit note's hook has none.
 func factsFoldError(r *roomRendering) string {
 	if r.factsUnknown {
-		if required := r.requiredVersion(); required < pmdoc.SchemaVersion() {
-			return fmt.Sprintf("the facts are unknown and the required version %d is below this build's %d", required, pmdoc.SchemaVersion())
-		}
 		return ""
 	}
 	var nodes []crdt.SharedType
@@ -254,33 +257,24 @@ func factsFoldError(r *roomRendering) string {
 	}
 	whole, err := pmdoc.ReadUnshared(r.fragment)
 	byChild = byChild && err == nil && len(whole.Node().Children) == len(nodes)
-	since, shapes := make(map[int]int32), make(map[pmdoc.Element]int32)
-	required := pmdoc.DocumentSince(emptyDocument)
+	shapes := make(map[pmdoc.Element]int32)
 	for index, node := range nodes {
-		wantSince, wantShapes := pmdoc.SchemaVersion(), []pmdoc.Element(nil)
+		var wantShapes []pmdoc.Element
 		if byChild {
-			wantSince, wantShapes = pmdoc.BlockFacts(whole.Node().Children[index])
+			_, wantShapes = pmdoc.BlockFacts(whole.Node().Children[index])
 		} else if element, ok := node.(*crdt.YXmlElement); ok {
 			if tree, err := pmdoc.ReadBlockUnsharedForTest(element); err == nil {
 				if _, err := pmdoc.ValidateReadDocument(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{tree}}); err == nil {
-					wantSince, wantShapes = pmdoc.BlockFacts(tree)
+					_, wantShapes = pmdoc.BlockFacts(tree)
 				}
 			}
 		}
 		block := r.blocks[index]
-		if block.node != node || block.since != wantSince || !slices.Equal(block.shapes, wantShapes) {
-			return fmt.Sprintf("block %d (%q) holds since %d and shapes %v; its tree gives since %d and shapes %v",
-				index, block.id, block.since, block.shapes, wantSince, wantShapes)
+		if block.node != node || !slices.Equal(block.shapes, wantShapes) {
+			return fmt.Sprintf("block %d (%q) holds shapes %v; its tree gives shapes %v", index, block.id, block.shapes, wantShapes)
 		}
-		since[wantSince]++
-		required = max(required, wantSince)
 		for _, e := range wantShapes {
 			shapes[e]++
-		}
-	}
-	for _, n := range r.sinceCounts {
-		if n == 0 {
-			return fmt.Sprintf("the since counts %v keep a count at zero", r.sinceCounts)
 		}
 	}
 	for _, n := range r.shapeCounts {
@@ -288,9 +282,8 @@ func factsFoldError(r *roomRendering) string {
 			return fmt.Sprintf("the shape counts %v keep a count at zero", r.shapeCounts)
 		}
 	}
-	if !maps.Equal(since, r.sinceCounts) || !maps.Equal(shapes, r.shapeCounts) || int(r.required.Load()) != required {
-		return fmt.Sprintf("the room counts sinces %v, shapes %v and requires %d; its tree gives %v, %v and %d",
-			r.sinceCounts, r.shapeCounts, r.required.Load(), since, shapes, required)
+	if !maps.Equal(shapes, r.shapeCounts) {
+		return fmt.Sprintf("the room counts shapes %v; its tree gives %v", r.shapeCounts, shapes)
 	}
 	return ""
 }
