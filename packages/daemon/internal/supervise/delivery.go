@@ -2168,6 +2168,9 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported bool) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
+	if m.evicted.Load() {
+		return false, ErrEvicted
+	}
 	m.section = "RetireLookTask"
 
 	retire := false
@@ -2703,10 +2706,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		if err := m.Handle(working, ev); err != nil {
 			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
 		}
-		m.mu.Lock()
-		m.goroutines--
-		m.idle.Broadcast()
-		m.mu.Unlock()
+		m.finishGoroutine()
 	}()
 	return nil
 }

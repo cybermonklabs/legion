@@ -83,6 +83,19 @@ const (
 	// Past it, or any other embedder failure, search answers keyword-only and says so (LEGION-549)
 	// rather than making every search wait indefinitely on a degraded embedder.
 	searchEmbedTimeout = 3 * time.Second
+	// searchEmbedWaitReserve is the part of a search's bound that the wait for its query embedding
+	// leaves the page statement (queryEmbedding.collect): a search of the present collects the
+	// embedding in its open transaction, after its read and capped count, and the page statement
+	// runs in that transaction after it. An embedding that has not answered when only this much of
+	// the bound is left is ended, and the search answers by keywords from its read. With
+	// production's 15 s bound the embedding's own 3 s bound (searchEmbedTimeout) ends it first,
+	// so the reserve binds only a bound under about 4.7 s; what holds production's transaction to
+	// its bound is the page statement's timeout after the wait (runMeaningSearch). 1.7 s is the
+	// cold meaning page statement after the candidate walk of #8323, which is not merged yet, on
+	// #8323's recipe fixture at production's 0.687 ms per cold read (dispatch://LINUX-2878); the
+	// statement this code runs reads 14.7 to 17.2 s cold there, which no reserve within the bound
+	// leaves room for, and 0.30 to 0.44 s warm.
+	searchEmbedWaitReserve = 1700 * time.Millisecond
 	// searchMeaningFloor is the lowest cosine similarity a meaning-leg row may score to reach legs
 	// at all: below it, a row is noise, not a weak match, and letting it through would put a row
 	// the query means nothing to on the page, where every row is read as an answer, and give it
@@ -3405,7 +3418,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions != nil {
 		// The flag is read only where it can change the statement, a search naming one project,
 		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
-		filled := parameters.project != "" && s.embeddingProjectKeysFilled(ctx, tx)
+		filled := false
+		if parameters.project != "" {
+			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
+				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			}
+		}
 		statement, shape = meaningStatementAtACut(parameters, filled)
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
@@ -3416,7 +3434,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filtered := parameters.filtered()
 		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := !filtered && parameters.namesProjects() && s.embeddingProjectKeysFilled(ctx, tx)
+		filled := false
+		if !filtered && parameters.namesProjects() {
+			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
+				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			}
+		}
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
 		if several {
 			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
@@ -3448,7 +3471,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	degraded := ""
 	var arguments []any
-	if vector, err := embedding.collect(); err != nil {
+	// The embedding is collected in this open transaction, since the page statement must read the
+	// read's snapshot, so the wait is held to the search's bound less what the page statement needs
+	// (collect, searchEmbedWaitReserve).
+	vector, waited, err := embedding.collect(read.deadline.Add(-searchEmbedWaitReserve))
+	if err != nil {
 		slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
@@ -3456,6 +3483,14 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	} else {
 		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
+	}
+	if waited {
+		// countBM25 bounded the page statement to what the bound left when the count ended; the
+		// wait since spent part of it, so the page statement takes only what is left, and the read,
+		// the wait and the page statement together stay within the one bound.
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
 	}
 	if parameters.versions == nil {
 		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
@@ -3576,7 +3611,8 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // embeddingProjectKeysFilled answers whether store.FillEmbeddingProjectKeys has labelled every
 // embeddings row stored before migration 20261109120000 added project_key: the done of the one
 // row 20261109120100 creates for that pass to record its place in, read on the caller's own
-// transaction, which is the connection the meaning statement is about to run on.
+// transaction, which is the connection the meaning statement is about to run on. It answers an
+// error only where it has left that transaction unusable (below).
 //
 // Read per search, with no cache and no flag taken at boot. During a rolling deploy one process
 // makes the pass and the other skips it (api.RunEmbeddingProjectKeyFill,
@@ -3585,11 +3621,11 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // older way for as long as the release lived. This row is the one answer both of them read,
 // and it costs one read of a one-row table on a connection the search already holds.
 //
-// A read that fails answers false, which serves the joined statement: that one finds a row
-// whether it is labelled or not, so of the two answers it is the one that cannot drop rows
-// from the page, where answering true over a half-labelled table would silently lose every
-// row the pass has not reached. A worse plan is the right price for a complete answer, and the
-// failure is logged rather than swallowed: a progress row this process cannot read is a fact
+// A read that fails inside its savepoint answers false, which serves the joined statement: that
+// one finds a row whether it is labelled or not, so of the two answers it is the one that cannot
+// drop rows from the page, where answering true over a half-labelled table would silently lose
+// every row the pass has not reached. A worse plan is the right price for a complete answer, and
+// the failure is logged rather than swallowed: a progress row this process cannot read is a fact
 // about the deployment, not about this request.
 //
 // The read runs inside a savepoint of its own (embeddingProjectKeysFilledSavepoint) because a
@@ -3602,6 +3638,18 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // inside a transaction. Rolling back to the savepoint leaves the transaction exactly as it was,
 // and releasing it then hands the caller the transaction itself, not a subtransaction of it
 // (endEmbeddingProjectKeysFilledRead).
+//
+// That holds only where the statements that make and end the savepoint succeed. The SAVEPOINT,
+// the ROLLBACK TO and the RELEASE run under the transaction's statement_timeout like its other
+// statements, and on a busy server the bound can end any of them, as an operator's
+// pg_cancel_backend can. A server error in the SAVEPOINT aborts the transaction itself, with no
+// savepoint to roll back to, and one in the ROLLBACK TO or the RELEASE leaves it aborted too;
+// every later statement of it then fails with SQLSTATE 25P02, which no caller reads as the bound.
+// So those failures are not answered false: the error goes back to the caller, which ends its
+// search with it before its statement runs, and the error the caller classifies is the one that
+// left the transaction aborted - the bound's 57014, which a search answers as a timeout and a
+// related-item check as a meaning search that did not answer. Where the read inside the savepoint
+// failed before its end did, both errors go back, the end's first.
 //
 // A missing table is not a binary newer than its database: the boot migrates before it serves
 // (cmd/dispatch/startup_database.go), so a process that serves a search has applied every migration it
@@ -3631,29 +3679,32 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // backends holding it full). This way also keeps the read where both callers already make it,
 // on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
 // places that could drift apart.
-func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool {
-	degraded := func(err error) bool {
-		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
-			"error", err)
-		return false
-	}
+func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
-		return degraded(err)
+		return false, err
+	}
+	// Inside the savepoint, so the rollback to it below restores whatever the transaction had: a
+	// `set local` is undone by a rollback to the savepoint it was made in, exactly as the read's
+	// own failure is.
+	var done bool
+	_, err := tx.Exec(ctx, embeddingProjectKeysFilledLockWait)
+	if err == nil {
+		err = tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
 	}
 	// Ended whether the read answered or failed: it wrote nothing either way, and the rollback
 	// is what hands the transaction back usable when it failed.
-	defer endEmbeddingProjectKeysFilledRead(ctx, tx)
-	// Inside the savepoint, so the rollback restores whatever the transaction had: a `set local`
-	// is undone by a rollback to the savepoint it was made in, exactly as the read's own failure
-	// is.
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledLockWait); err != nil {
-		return degraded(err)
+	if endErr := endEmbeddingProjectKeysFilledRead(ctx, tx); endErr != nil {
+		// The end's error leads: a caller classifies the first *pgconn.PgError of the join
+		// (searchStatementEnded), and the read's own failure ahead of it - its lock bound's
+		// 55P03, say - would hide the bound that ended the end.
+		return false, errors.Join(endErr, err)
 	}
-	var done bool
-	if err := tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
-		return degraded(err)
+	if err != nil {
+		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
+			"error", err)
+		return false, nil
 	}
-	return done
+	return done, nil
 }
 
 // endEmbeddingProjectKeysFilledRead ends the progress read's savepoint on every path the read
@@ -3672,17 +3723,20 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool
 // *asof.RefusedError) before it sends anything, so there the two go in an Exec each. The refusal
 // is the transaction's own answer, not ctx's: whether the end runs one Exec or two follows the
 // transaction the read ran in, so a caller that opened the transaction under one context and
-// passed another here cannot send a cutTx a list it refuses. Any other error from the list leaves
-// the end there: a transaction that cannot end the savepoint fails the caller's next statement,
-// whose error is the one the caller reports.
-func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) {
+// passed another here cannot send a cutTx a list it refuses. It answers any other error, from the
+// list or from either statement sent alone, and sends nothing after it: the savepoint did not
+// end, and embeddingProjectKeysFilled hands that error to its caller, which ends its search with
+// it.
+func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) error {
 	var refused *asof.RefusedError
 	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease); !errors.As(err, &refused) {
-		return
+		return err
 	}
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err == nil {
-		_, _ = tx.Exec(ctx, embeddingProjectKeysFilledRelease)
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err != nil {
+		return err
 	}
+	_, err := tx.Exec(ctx, embeddingProjectKeysFilledRelease)
+	return err
 }
 
 // embeddingProjectKeysFilledSavepoint opens the savepoint the progress read runs in
@@ -3956,24 +4010,48 @@ func readyEmbedding(vector []float32) *queryEmbedding {
 	return &queryEmbedding{vector: vector, recorded: true}
 }
 
-// collect answers the query's vector, or why it has none, once the embedding has answered. For an
-// embedding made beside the read, it records the wait as an embed_wait step, takes the wait out of
-// the open statement step (outsideStatement), so the statement step is the statement's own time,
-// writes the embedding's own step (record), and records it as one the search waited for: its time
-// as embed_us and its failure's reason as the search's fallback reason (noteEmbedding). Its wait is
-// the embedding's own bound (searchEmbedTimeout), or the end of the search's context, which ends
-// the embedding's.
-func (e *queryEmbedding) collect() ([]float32, error) {
+// collect answers the query's vector, or why it has none, once the embedding has answered or
+// deadline has passed, whichever comes first, and whether it waited for it. For an embedding made
+// beside the read, it records the wait as an embed_wait step, takes the wait out of the open
+// statement step (outsideStatement), so the statement step is the statement's own time, writes the
+// embedding's own step (record), and records it as one the search waited for: its time as embed_us
+// and its failure's reason as the search's fallback reason (noteEmbedding). Its wait is the
+// embedding's own bound (searchEmbedTimeout), the end of the search's context, which ends the
+// embedding's, or deadline, past which it ends the embedding: runMeaningSearch waits in its open
+// transaction, so deadline keeps that wait within the search's bound, with room left for the page
+// statement (searchEmbedWaitReserve). An embedding deadline ends answers embed_timeout, as one its
+// own bound ends does, and its embed_wait step ends timed_out.
+func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited bool, err error) {
 	if e.recorded {
-		return e.vector, e.err
+		return e.vector, false, e.err
 	}
 	wait := e.trace.start(searchStepEmbedWait)
-	<-e.done
+	outcome := searchOutcomeOK
+	select {
+	case <-e.done:
+	default:
+		waited = true
+		timer := time.NewTimer(time.Until(deadline))
+		select {
+		case <-e.done:
+		case <-timer.C:
+			e.cancel()
+			<-e.done
+			if e.err != nil && e.reason == searchFallbackEmbedCancelled && e.search.Err() == nil {
+				// The embedding saw its context cancelled (embed_cancelled), but the search lives:
+				// the time it had for the embedding ran out, as its own bound running out does. An
+				// embedder's own error, or the search's context ending, keeps its own reason.
+				outcome, e.reason = searchOutcomeTimedOut, searchFallbackEmbedTimeout
+				e.err = fmt.Errorf("embedding did not answer before %s of the search's bound was left: %w", searchEmbedWaitReserve, e.err)
+			}
+		}
+		timer.Stop()
+	}
 	e.cancel()
-	e.trace.outsideStatement(wait.end(searchOutcomeOK))
+	e.trace.outsideStatement(wait.end(outcome))
 	e.record()
 	e.trace.noteEmbedding(e.us, e.reason)
-	return e.vector, e.err
+	return e.vector, waited, e.err
 }
 
 // unavailable is whether the search collected the embedding and it had failed, so the statement

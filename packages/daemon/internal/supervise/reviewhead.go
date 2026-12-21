@@ -116,10 +116,7 @@ func (m *Machine) raiseReviewRelaunch(head string, turn bool) {
 		} else if err != nil {
 			m.log.Error("supervise: the relaunch at the reviewer's head", "head", head, "error", err)
 		}
-		m.mu.Lock()
-		m.goroutines--
-		m.idle.Broadcast()
-		m.mu.Unlock()
+		m.finishGoroutine()
 	}()
 }
 
@@ -221,6 +218,9 @@ func (m *Machine) ReviewHeadHolds(ctx context.Context) (bool, error) {
 		return false, ErrMachineBusy
 	}
 	defer m.unlock()
+	if m.evicted.Load() {
+		return false, ErrEvicted
+	}
 	m.section = "ReviewHeadHolds"
 	switch m.claim.State {
 	case StateReady, StateIdle, StateWorking:

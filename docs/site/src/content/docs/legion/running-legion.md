@@ -327,7 +327,38 @@ For a next change after a retained merge, with no own pull request and only an e
 the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
 
-The start's read of each open pull request the record holds logs what it recovered. A record owes
+The start's read of each open pull request the record holds logs what it recovered. When the
+record moves an issue to the repository Dispatch now resolves it to, the issue's open pull
+requests in the repository it left stay in the record, and so do those of a record that came to
+carry another repository after they were written. Unless the issue links one of them, no GitHub
+event about it applies to the issue: only its close or its merge is written, to its row alone,
+with no notice and no phase change, and a reopen undoes such a close the same way. The workflow
+engine's readings of a task's pull request, the workflow core, and the API's completion, owed read
+and review do not count such a pull request as the issue's. While such an
+issue is in the workflow, its launches name each of these pull requests as open, and the start
+reads each one once for its close or merge alone; it follows no head and reads no merge state,
+and a close or merge it finds ends its reads. For an issue out of the workflow the start reads
+none of them, and each start writes one INFO line,
+`the start reads no open pull request its issue left on another repository, since the issue is out of the workflow`,
+with their count in `pullRequests`. Nor does it read a pull request whose issue's record names no
+GitHub repository yet, since nothing applies to it until the record names one; it counts those in
+the INFO line
+`the start reads no open pull request whose issue's record names no GitHub repository yet; the first start after the record names one reads them`.
+A record the boot names is read at that start; one the refresher's backfill names later is read
+at the next start.
+When a correction brings the issue back to a repository it worked on before, under either name of
+a configured rename, or the issue links one of these pull requests, each whose close or merge was
+written to the row alone stands open again, and the daemon reads it at once, so the close or
+merge applies through the full path; a return or a link reads each one that stayed open too, so a
+head pushed while the issue was away is followed. That holds however many repositories the issue
+worked on between, and whatever generations a re-admission or a next change cleared meanwhile: a
+clear keeps a row whose close or merge was written alone. The full path judges the end as it
+judges any end from an earlier run: one GitHub made before the issue's current run began records
+nothing, and the row goes, with its clock kept. A close or merge applied in full before the issue
+moved is not applied again. GitHub's reopen of a close applied in full is not written while the
+issue is away;
+a return reads only open pull requests, so the start's read of the issue's task branches finds
+the reopened one. A close GitHub redelivers after the reopen that undid it changes nothing. A record owes
 the start a read where it holds no merge answer the merge-state readers stop at (`unknown`,
 `mergeable` null, an incomplete `blocked`, none read, or one read before its base moved), or where
 a check result of its head would owe a read of GitHub's merge state: its review round waits on
@@ -359,6 +390,22 @@ in none of them, nor does one of a pull request the record holds closed by the t
 a start whose `read` falls short of `listed` read only part of the record and proves nothing, and a
 stretch of starts shows that the start read recovers nothing only where both `recovered` and
 `failed` stay 0.
+
+The start reads nothing before the daemon's GitHub consumer has applied every event the stream
+held when the daemon started: a daemon that was down leaves the events GitHub sent meanwhile on
+the stream, and a read before they apply would log what they bring as recovered. It reads the
+stream's last sequence once, then the consumer once a second, and starts its reads once the
+consumer has acknowledged every message on its subjects up to that sequence: its acknowledged
+position reaches the sequence, nothing on its subjects waits, or the first message waiting is past
+the sequence. A message at or before the sequence that is delivered and still being applied keeps
+it waiting. After 30 minutes it reads anyway and logs the warning
+`start read: the GitHub backlog was not caught up; reading anyway`, with the sequence (`through`),
+the messages still waiting (`pending`) and any error of the read. Each `recovered_by_boot_read`
+line and the `boot_read_summary` line carry `backlog_caught_up`, `true` where the start read after
+the backlog. A recovery with `true` is no event still waiting at the start: an event GitHub never
+delivered or that its redelivery gave up on, an event the daemon itself gave up on at its failure
+limit or could not decode, which it acknowledges, or an event that arrived while the start's read
+of that pull request ran. One with `false` may be an event that was still waiting.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`). Two roles of one App
@@ -1396,22 +1443,24 @@ What each part is for:
   out in one turn, so the queues change the order of a wave and never its rate. An issue's numeric
   priority gives no wake a preference.
 
-  When the controller or operator suspends or stops a waiting launch, its machine keeps the queue
-  and join sequence. It keeps the original join time and turn. A resume, retry or fresh session
+  When the controller or operator suspends or stops a waiting launch, the claim keeps the queue,
+  the original join's boot ID, sequence and time, and its turn counter. A resume, retry or fresh session
   returns its next launch before later joins of that queue. A kept first-queue place survives
   clearing a charged death. A current first-queue reason, including sign-off, promotes a kept
   second-queue place.
   A let-out that wins the race with the suspension or stop spends the place.
 
-  The place is memory-only and ends at the next let-out or ready agent. A daemon restart restores
-  launches in owed-work order instead. The operator's direct retry of a launch that still waits
-  runs immediately, without a paced turn.
+  The claim stores the place until its next let-out, an unpaced launch run or a ready agent, so it
+  survives a daemon restart: after one it returns ahead of places that later boots joined in its
+  queue, and other launches are restored in the order of their owed work. The operator's direct
+  retry of a launch that still waits runs immediately, without a paced turn.
 
   A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
   Count from its join, a later message or sign-off mark, or the return of its kept place. The bound holds
   while it stays there until its let-out. `k` counts first-queue let-outs ahead of it in that
   interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
-  and `turnsWaited` count from the original join.
+  names the original join. `turnsWaited` counts from that join within one daemon boot, or from the
+  kept place's return after a restart.
 
   The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
   sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
@@ -1432,7 +1481,7 @@ What each part is for:
   For a returned kept place, these four fields describe the wait at its return, not its original join.
 
   A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
-  `joinedAt` and `turnsWaited` still describe the original join.
+  `joinedAt` still names the original join; after a daemon restart, `turnsWaited` counts from the return.
 
   A waiting launch an operator runs before its turn names a negative `laterThanDue`.
   A `catch-up` that waited names the same wait fields, its work starting when the outbox publishes it.
@@ -1892,8 +1941,8 @@ rolling back the image. If you must roll back, do it in this order:
    The boot is done when the answer's `claims` array shows the controller as `retired`.
    If the boot is refused, stop and follow the refusal's entry in
    [Troubleshooting](/legion/legion/troubleshooting/).
-2. Stop that daemon: the earlier release must not run beside it for the same project, and while it
-   runs it still holds the claim in memory, so any write of that claim would put the row back.
+2. Stop that daemon before modifying the row: the earlier release must not run beside it for the
+   same project, and a running daemon may reload and write the claim.
 3. `<project>` is your `project` lowercased with every character outside `a-z0-9` dropped
    (`project: LEGION` gives `legion-legion-controller`). Run
    `select token, state from claims where token = 'legion-<project>-controller';`, which must

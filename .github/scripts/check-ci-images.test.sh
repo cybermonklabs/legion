@@ -466,12 +466,15 @@ tar_row() {
 YAML
 }
 
-# tar_stage <root> <digest>: appends to the worker's Dockerfile the stage production copies its
-# /usr/bin/tar from, built on that digest.
+# tar_stage <root> <digest> [<checked base> [<copy stage>]]: appends the two tar stages and
+# the runtime COPY.
 tar_stage() {
   cat >> "$1/packages/daemon/docker/worker.Dockerfile" <<YAML
 FROM $REGISTRY@$2 AS tar
 RUN echo the tar this image builds
+FROM ${3:-tar} AS tar-checked
+FROM $REGISTRY@$BUN_SLIM AS runtime
+COPY --from=${4:-tar-checked} /out/tar /usr/bin/tar
 YAML
 }
 
@@ -927,7 +930,7 @@ LABELS="$BROWSER=$(recipe "$root") $TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_
   run_check package "$root"
 check "the package mode refuses it" "$(is "$status" 1)"
 check "naming the stage, its FROM and the tar-build row's digest" \
-  "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:4: the tar stage, whose /usr/bin/tar production's worker image copies, builds FROM $REGISTRY@$BROWSER, and only the digest of the row built from $TAR_DOCKERFILE may feed it (which pins $TAR_BUILD)")"
+  "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:4: the tar compile stage builds FROM $REGISTRY@$BROWSER, and only the digest of the row built from $TAR_DOCKERFILE may feed it (which pins $TAR_BUILD)")"
 
 root=$(fixture tar-stage-no-row)
 tar_stage "$root" "$NATS"
@@ -953,6 +956,44 @@ LABELS="$BROWSER=$(recipe "$root") $TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_
 check "the package mode refuses a worker Dockerfile with no tar stage" "$(is "$status" 1)"
 check "naming the tar-build row it must build on" \
   "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:1: this Dockerfile names no stage tar, and .github/ci-images.yaml holds the row built from $TAR_DOCKERFILE ($TAR_BUILD)")"
+
+echo "case: rule 12 — tar-checked cannot take a different base"
+root=$(fixture tar-checked-good)
+tar_row "$root" "$TAR_BUILD"
+tar_stage "$root" "$TAR_BUILD"
+LABELS="$TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" run_check package "$root"
+check "the package mode accepts tar-checked on the pinned compile stage" "$(is "$status" 0)"
+
+root=$(fixture tar-checked-other-row)
+tar_row "$root" "$TAR_BUILD"
+browser_row "$root"
+tar_stage "$root" "$TAR_BUILD" "$REGISTRY@$BROWSER"
+run_check tree "$root"
+check "the alternate base is an otherwise valid image pin" "$(is "$status" 0)"
+LABELS="$BROWSER=$(recipe "$root") $TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" \
+  run_check package "$root"
+check "the package mode refuses an alternate base for tar-checked" "$(is "$status" 1)"
+check "the refusal names tar-checked and its actual base" \
+  "$(contains "$out" "the tar-checked stage builds FROM $REGISTRY@$BROWSER; it must build FROM tar")"
+
+root=$(fixture tar-checked-renamed)
+tar_row "$root" "$TAR_BUILD"
+cat >> "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
+FROM $REGISTRY@$TAR_BUILD AS tar
+FROM tar AS tar-checked-renamed
+FROM $REGISTRY@$BUN_SLIM AS runtime
+COPY --from=tar-checked-renamed /out/tar /usr/bin/tar
+YAML
+LABELS="$TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" run_check package "$root"
+check "the package mode refuses a renamed tar-checked stage" "$(is "$status" 1)"
+check "the refusal names the missing stage" "$(contains "$out" 'this Dockerfile names no stage tar-checked')"
+
+root=$(fixture tar-checked-ignored)
+tar_row "$root" "$TAR_BUILD"
+tar_stage "$root" "$TAR_BUILD" tar tar
+LABELS="$TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" run_check package "$root"
+check "the package mode refuses a runtime copy that bypasses tar-checked" "$(is "$status" 1)"
+check "the refusal names the required COPY source" "$(contains "$out" 'runtime must COPY /usr/bin/tar from tar-checked')"
 
 echo "case: the build's prepare step builds the tar-build image on main alone"
 # ci_images.py's build_outputs, which .github/workflows/ci-image-build.yaml's prepare job runs,

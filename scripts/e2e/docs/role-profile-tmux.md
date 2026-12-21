@@ -72,13 +72,8 @@ The clone that each workspace runs contains none of these stand-in files.
 | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` | Explicit overlay and plain files produce the same prompt, skills and tools. |
 | `every-other-source-gives-each-launch-the-same-skills` | Other plugins, repository discovery and harness skills stay visible. |
 | `no-deployment-file-or-setting-names-the-repository-role-files` | Repository files load without a deployment pointer, and a planted pointer is detected. |
-| `legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file` | Repository role tables select shipped skills without importing another guide. |
 | `the-start-text-and-ask-reads-see-what-a-control-holds` | Ordinary Oh My Pi sessions expose the community start text and native `ask` tool that role launches omit. |
 | `a-session-with-pi-legion-removed-offers-no-canonical-agent` | After the daemon roles and ordinary controls stop, native `plugin uninstall` removes pi-legion from the isolated profile and the proof deletes its unpacked target; then a fresh ordinary session in an empty scratch cwd retains pi-envoy, offers `task`, and offers none of the unchanged canonical IDs or descriptions. |
-
-`TestLegionsOwnRoleFilesMapKindsOfIssueToSkills` runs the repository-table check without launching roles.
-It accepts any table heading words and detects missing tables or file pointers on planted copies.
-`TestTheRoleProfileScratchRepositoryHoldsGitsOwnTreesAndBlobs` compares the stand-in's objects with Git's objects for the same files.
 
 Each `--control` removes a behavior that the normal proof requires:
 

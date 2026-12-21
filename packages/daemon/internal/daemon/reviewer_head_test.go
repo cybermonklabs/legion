@@ -107,7 +107,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
@@ -201,7 +201,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	live := liveClaim(1, token, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "CAPTURE-1", "CAPTURE-1", claim.RoleReviewer, supervise.StateIdle
 	live.ReviewLaunchHead, live.ReviewLaunchGeneration = first, live.Generation
-	machine, _, err := sup.Create(ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("re-adopt the reviewer past its step: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsHead(t *testing.T
 			}
 			t.Cleanup(sup.stop)
 			token := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 				Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 			if err != nil {
 				t.Fatalf("create the reviewer's claim: %v", err)
@@ -521,7 +521,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 		// built-in control keeps the earlier-release process with no launch record.
 		live.ReviewLaunchHead, live.ReviewLaunchGeneration = heldLaunchedHead, live.Generation
 	}
-	machine, _, err := sup.Create(ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("create the %s's claim: %v", role, err)
 	}
@@ -625,7 +625,7 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 			live := liveClaim(1, token, sup.deps.PluginContract)
 			live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", tc.claimRole, supervise.StateIdle
 			live.ReviewLaunchHead, live.ReviewLaunchGeneration = launched, live.Generation
-			if _, _, err := sup.Create(ctx, live, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, ctx, live, ""); err != nil {
 				t.Fatalf("create the %s's claim: %v", tc.claimRole, err)
 			}
 			sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
@@ -679,7 +679,7 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	live := liveClaim(1, token, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", claim.RoleReviewer, supervise.StateIdle
 	live.ReviewLaunchHead, live.ReviewLaunchGeneration = launched, live.Generation
-	if _, _, err := sup.Create(ctx, live, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, ctx, live, ""); err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())

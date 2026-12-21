@@ -317,6 +317,62 @@ func TestARegistrationWhoseRoleClaimViewCannotAnswerIsRegisteredWhole(t *testing
 	requireFollowed(t, rig.subscribe(t, consumerRegistration(sessionID, "e", controllerWatchedRun, controllerLockPush)), false)
 }
 
+// A heartbeat takes the unchanged path only while the hold of a controller's default-branch run
+// topics decides as the full registration it repeats decided. A controller whose last full
+// registration kept such a topic, because its role claim view could not answer, loses it at the
+// first heartbeat after the view answers again, which takes the full path. A heartbeat whose
+// role_topics alone changed, to name such a topic as the role's, takes the full path and loses it
+// too. Each heartbeat after that takes the unchanged path, still withholds the topic and names it
+// in its answer, as the full registration did.
+func TestAnUnchangedHeartbeatWithholdsAControllersRunTopicAsTheFullPathDoes(t *testing.T) {
+	t.Parallel()
+	requireWithheld := func(t *testing.T, c *causeCase, s *causeSession, answer subscribeAnswer, withheld bool) {
+		t.Helper()
+		filters := c.a.filters(t, s.id)
+		stored, err := c.a.harness.registry.Get(context.Background(), s.id)
+		if err != nil {
+			t.Fatalf("read the stored interest row of %s: %v", s.id, err)
+		}
+		if slices.Contains(filters, controllerWatchedRun) == withheld || slices.Contains(stored.Topics, controllerWatchedRun) == withheld ||
+			!slices.Contains(filters, controllerLockPush) || !slices.Contains(stored.Topics, controllerLockPush) {
+			t.Fatalf("consumer filters %v and stored topics %v, want %s in both and %s in both %t", filters, stored.Topics, controllerLockPush, controllerWatchedRun, !withheld)
+		}
+		if withheld {
+			requireWarnedOf(t, answer.Warnings, []string{controllerWatchedRun}, controllerLockPush)
+		} else {
+			requireWarnedOf(t, answer.Warnings, nil, controllerWatchedRun, controllerLockPush)
+		}
+	}
+
+	t.Run("the role claim view answers again", func(t *testing.T) {
+		t.Parallel()
+		c := newCauseCase(t, causeRigConfig{})
+		s := newCauseSession(t, "controller_view", controllerWatchedRun, controllerLockPush)
+		claimRoles(t, c.a.harness.registry, s.id, "legion-acme-controller")
+		viewAnswers := refuseRoleClaimView(t, c.a.harness.registry)
+		c.keep(t, s)
+		requireWithheld(t, c, s, c.register(t, s, "a heartbeat while the view still cannot answer", wantUnchangedPath), false)
+
+		viewAnswers()
+		requireWithheld(t, c, s, c.register(t, s, "the first heartbeat once the view answers", wantFullPath), true)
+		requireWithheld(t, c, s, c.register(t, s, "the heartbeat after it", wantUnchangedPath), true)
+	})
+
+	t.Run("role_topics names the topic as the role's", func(t *testing.T) {
+		t.Parallel()
+		c := newCauseCase(t, causeRigConfig{})
+		s := newCauseSession(t, "controller_marks", controllerWatchedRun, controllerLockPush)
+		s.body = s.body.with("role_topics", []string{})
+		claimRoles(t, c.a.harness.registry, s.id, "legion-acme-controller")
+		c.keep(t, s)
+		requireWithheld(t, c, s, c.register(t, s, "a heartbeat whose empty role_topics keeps every topic", wantUnchangedPath), false)
+
+		s.body = s.body.with("role_topics", []string{controllerWatchedRun})
+		requireWithheld(t, c, s, c.register(t, s, "the heartbeat whose role_topics names the topic", wantFullPath), true)
+		requireWithheld(t, c, s, c.register(t, s, "the heartbeat after it", wantUnchangedPath), true)
+	})
+}
+
 // A plugin sends every topic it follows again at each heartbeat. A controller's registration logs
 // no line for a workflow run topic it keeps, and one line for a default-branch run subject it
 // withholds, however often the session registers it; each answer still names that subject.
