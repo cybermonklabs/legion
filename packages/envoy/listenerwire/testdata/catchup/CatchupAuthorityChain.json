@@ -68,7 +68,7 @@
       "type": "CatchupPassRecord",
       "seq": 3,
       "validation": [],
-      "body": "{\"protocol\":3,\"predecessor_seq\":0,\"authority_index_seq\":2,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"}]}",
+      "body": "{\"protocol\":4,\"predecessor_seq\":0,\"authority_index_seq\":2,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":2,\"covered_at\":\"2026-12-21T09:30:00Z\"}",
       "want": {
         "validation": false,
         "names": 0
@@ -79,7 +79,7 @@
       "type": "CatchupPassRecord",
       "seq": 10,
       "validation": [],
-      "body": "{\"protocol\":3,\"predecessor_seq\":9,\"authority_index_seq\":2,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"}]}",
+      "body": "{\"protocol\":4,\"predecessor_seq\":9,\"authority_index_seq\":2,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":8,\"covered_at\":\"2026-12-21T09:30:00Z\"}",
       "want": {
         "validation": false,
         "names": 9
@@ -189,7 +189,7 @@
       "type": "CatchupPassRecord",
       "seq": 10,
       "validation": [],
-      "body": "{\"protocol\":3,\"predecessor_seq\":10,\"authority_index_seq\":2,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"}]}",
+      "body": "{\"protocol\":4,\"predecessor_seq\":10,\"authority_index_seq\":2,\"projects\":[{\"project\":\"INFRA\",\"outcome\":\"succeeded\",\"visibility\":\"public\"}],\"control_stream_id\":\"control-a\",\"notifications_stream_id\":\"notifications-a\",\"covered_seq\":8,\"covered_at\":\"2026-12-21T09:30:00Z\"}",
       "want": null
     },
     {
