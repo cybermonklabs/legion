@@ -148,7 +148,7 @@ No GitHub App credential, CI store credential or other program's setting belongs
 Listen ports must be 1 to 65535; the memory budget must be a positive decimal integer.
 
 Provision `ENVOY_INTAKE_DELIVERIES`, `envoy_intake_bodies` and the `envoy-intake-github` and `envoy-intake-slack` durables before starting it.
-Production topology provisioning creates them from `internal/intake/stores.Declared(3)`; for proof and load-harness clusters, run the provisioning driver from `packages/envoy` with a separate provisioning credential:
+Production provisions them outside the topology table, from `internal/intake/stores.Declared(3)`; for proof and load-harness clusters, run the provisioning driver from `packages/envoy` with a separate provisioning credential:
 `go run ./internal/intake/stores/testdata/provision -url nats://127.0.0.1:4222 -creds provision.seed -copies 3`.
 Startup reads and checks their configuration, logs differences at ERROR and counts them, and refuses missing stores or durables.
 It never creates or updates topology.

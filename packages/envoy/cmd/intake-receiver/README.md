@@ -57,7 +57,7 @@ The session listener still uses the shared body-budget package with its existing
 The receiver's partitions instead enforce their hard shares, including buffer growth.
 
 The provisioning process must create `ENVOY_INTAKE_DELIVERIES`, `envoy_intake_bodies` and the two processor durables before startup.
-Production topology provisioning creates them with the settings declared in `internal/intake/stores.Declared(3)`.
+Production provisions them outside the topology table, with the settings declared in `internal/intake/stores.Declared(3)`.
 For proof and load-harness clusters, run the provisioning driver from `packages/envoy` with a separate provisioning credential:
 
 ```sh
