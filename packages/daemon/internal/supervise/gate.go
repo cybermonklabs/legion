@@ -386,6 +386,10 @@ func (m *Machine) reclaimCredit(credit *RefreshCredit) {
 		return
 	}
 	defer m.unlock()
+	if m.evicted.Load() {
+		credit.giveBack()
+		return
+	}
 	m.section = "reclaimCredit"
 	if m.refreshCredit == credit {
 		if m.laneLaunchOwed() {
