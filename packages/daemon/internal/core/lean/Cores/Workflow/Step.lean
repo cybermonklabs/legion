@@ -1848,7 +1848,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
-  let answeredRound := if phase == Reviewing then (clearRound st ti).1 else 0
+  let priorRound := if phase == Reviewing then clearRound st ti else (0, st)
   -- A step that runs again in place at the merge records its pass and moves nothing, at every phase (LEGION
   -- 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the task as R24 says"): its pass is
   -- `rerunPassed`, never `moveOn`, so the task does not leave its merge while a rerun is owed (16:27Z).
@@ -1878,7 +1878,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := settleRound (clearRound st ti).2 ti row byCompletion «at» carried ended worked
+    st := settleRound priorRound.2 ti row byCompletion «at» carried ended worked
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -1886,7 +1886,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       step := { (default : StepRecord) with
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
-  return finishStep st deferred row pr r.role t.id answeredRound
+  return finishStep st deferred row pr r.role t.id priorRound.1
 where
   settleStep (st : Stepping) : State × List Effect :=
     let st := reconcileTechnicalReads (settleAttestations st) s default

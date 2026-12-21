@@ -374,8 +374,7 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := clearRound st ti
-    st := settleRound st ti row byCompletion «at» carried ended worked
+    st := settleRound (clearRound st ti).2 ti row byCompletion «at» carried ended worked
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -389,7 +388,7 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
 /-- The round obligation a reviewer's completion at `T`'s review answers (S3, `report`'s `answeredRound`): the round
 `T` holds once rule 17 took `r`, at the review's phase; none at any other phase. -/
 def answeredOf (s : State) (t : Core.Time) (r : Report) : Int64 :=
-  if (phaseOf s r == Reviewing) = true then ((takenSt s t r).s.tasks.getD (Case.index s r) default).round else 0
+  if (phaseOf s r == Reviewing) = true then (clearRound (takenSt s t r) (Case.index s r)).1 else 0
 
 /-- What `report` does once rule 17's work on a taken report is done (`afterTaken`), INFRA-3570 S3b (Go `report` at
 ee3ef0f9). Current and not a late review, `report`'s finish (`report.finishStep`): the attestations settle; the
