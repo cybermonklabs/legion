@@ -816,7 +816,6 @@ go_binary(
     name = "dispatch_test_current",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = ["twobuild"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
