@@ -233,7 +233,7 @@ func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope co
 		if err != nil || len(repositories) == 0 {
 			return false, nil, err
 		}
-		return true, func(msg bus.SubjectMessage) bool { return s.repositoryVisible(repositories, msg.Data) }, nil
+		return true, func(msg bus.SubjectMessage) bool { return s.repositoryVisible(repositories, msg.Subject, msg.Data) }, nil
 	}
 	project, _, ok := contracts.SubjectProject(subject)
 	if !ok {
@@ -312,15 +312,15 @@ const (
 	withheldPrototypeKey = "prototype_key"
 )
 
-// repositoryVisible reports whether a stored read keeps a GitHub copy whose stored envelope is
-// data: when repositories, each owner/name, name the repository the event itself names
-// (githubevent.Repository, githubevent.Named). A subject writes a dot in a name as an underscore,
-// so acme/a.b and acme/a_b publish on one subject under one key, and the event, not its subject,
-// decides. A copy it does not keep is counted: not_in_project when the event names no repository
-// or one repositories do not name, ambiguous_key or prototype_key when the event names its payload
-// or repo under a key readers disagree on.
-func (s *Service) repositoryVisible(repositories []string, data []byte) bool {
-	owner, name, named, err := githubevent.Repository(data)
+// repositoryVisible reports whether a stored read keeps a GitHub copy stored on subject whose
+// stored envelope is data: when repositories, each owner/name, name the repository the event itself
+// names (githubevent.Repository, githubevent.Named). A subject writes a dot in a name as an
+// underscore, so acme/a.b and acme/a_b publish on one subject under one key, and the event, not its
+// subject, decides. A copy it does not keep is counted: not_in_project when the event names no
+// repository or one repositories do not name, ambiguous_key or prototype_key when the event names
+// its payload or repository under a key readers disagree on.
+func (s *Service) repositoryVisible(repositories []string, subject string, data []byte) bool {
+	owner, name, named, err := githubevent.Repository(subject, data)
 	reason := withheldNotInProject
 	switch {
 	case errors.Is(err, githubevent.ErrPrototypeKey):
