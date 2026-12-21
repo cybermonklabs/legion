@@ -140,9 +140,9 @@ def phaseNotRestartedWords (role issue : String) (p : Phase) : String :=
   s!"the {role} does not work {issue}'s phase {p}, so nothing restarted it"
 
 /-- Go's `restartsStoppedWords`: the architect's notice that the core owes `o`'s entry no more, the sessions of `o`'s
-claim at that run of the step having ended `limit` times within the hour (`workerLostJudge`). -/
+claim at that run of the step having ended `limit` times, whenever each fell (`workerLostJudge`). -/
 def restartsStoppedWords (issue : String) (o : Owe) (limit : Int64) : String :=
-  s!"the {o.role}'s session of task {o.task} of {issue}, the claim {o.claim} at run {o.entry} of the step at place {o.place}, ended {limit} times within the hour, so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller to retry the claim {o.claim} (legion claims retry) once that is fixed."
+  s!"the {o.role}'s session of task {o.task} of {issue}, the claim {o.claim} at run {o.entry} of the step at place {o.place}, ended {limit} times, so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller to retry the claim {o.claim} (legion claims retry) once that is fixed."
 
 def stepMovedWords (role issue now asked : String) : String :=
   s!"the {role}'s step of {issue} is the claim {now}'s now, not {asked}'s, so nothing restarted it"

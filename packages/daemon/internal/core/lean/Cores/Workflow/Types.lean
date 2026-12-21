@@ -589,8 +589,8 @@ later the sessions core's failed to start): a request between cores, no hold (LE
 structure WorkerLost where
   claim : String
   role : String
-  /-- Go's `Limit`: the deployment's launch_failure_limit, the number of such ends of one run of a step within the hour
-  after which the core owes its entry no more (`workerLostJudge`); 0 bounds nothing. -/
+  /-- Go's `Limit`: the deployment's launch_failure_limit, the number of such ends of one run of a step, whenever each
+  fell, after which the core owes its entry no more (`workerLostJudge`); 0 bounds nothing. -/
   limit : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
@@ -708,8 +708,8 @@ structure PullRequestKey where
 def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
-/-- Tells the architect that the core owes the entry of a step whose worker's sessions ended too often within the hour
-no more (`workerLostJudge`). -/
+/-- Tells the architect that the core owes the entry of a step whose worker's sessions ended launch_failure_limit times
+at that run no more (`workerLostJudge`). -/
 def NoticeRestartsStopped : String := "worker-restarts-stopped"
 
 structure Notice where

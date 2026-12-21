@@ -1224,13 +1224,12 @@ inductive Restart where
 def sameRun (q p : LostWorker) : Bool :=
   q.claim == p.claim && q.task == p.task && q.place == p.place && q.entry == p.entry
 
-/-- Go's `lostWorkerWindow`: the hour within which the points of a lost worker count toward its bound. -/
-def lostWorkerWindow : Core.Time := 60 * 60 * 1000
-
 /-- Go's `lostAtRun`: the number of the points the state keeps of lost workers of `p`'s claim at `p`'s task, place and
-entry, at `p`'s time or within the hour before it. -/
+entry, whenever each fell: the count has no time window, since a worker that never reaches ready fails about hourly,
+its supervisor holding each restart until the oldest of the claim's failed launches is an hour old. A new run of the
+step counts from none. -/
 def lostAtRun (s : State) (p : LostWorker) : Int64 :=
-  Int64.ofNat (s.lostWorkers.filter fun q => sameRun q p && q.«at» ≤ p.«at» && q.«at» > p.«at» - lostWorkerWindow).length
+  Int64.ofNat (s.lostWorkers.filter fun q => sameRun q p).length
 
 /-- Go's `keepLost`: adds the point `p`, where set, to the lost workers the state keeps, numbered after every point the
 state keeps of the same claim at the same task, place and entry (`LostWorker.n`). -/
@@ -1363,8 +1362,8 @@ def lostRun (s : State) (w : WorkerLost) : Option Run := Id.run do
 23:11Z): where its claim's run is the one the step stands on, at a place of that role where the task runs free, and the
 core owes no task for that entry, the entry is owed again to the claim with its open, so the obligation of a task owed
 to a desired worker with no running session stands, told to the issue's architect (INFRA-6532 R7). Each such end is a
-point the core keeps (`State.lostWorkers`): once `w.limit` of them, this one counted, fall within the hour at that
-claim's run, the entry is not owed again, and the architect is told that the restarts stopped. A limit of 0 bounds
+point the core keeps (`State.lostWorkers`): once `w.limit` of them, this one counted, fall at that claim's run,
+whenever each fell, the entry is not owed again, and the architect is told that the restarts stopped. A limit of 0 bounds
 nothing. Nothing else changes: no hold, no new entry, and in a lingering tree or an issue out of the workflow nothing at
 all. -/
 def workerLostJudge (s : State) («at» : Core.Time) (w : WorkerLost) : Restart :=

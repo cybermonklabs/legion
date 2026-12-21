@@ -546,7 +546,7 @@ def lostPoint (t : Core.Time) (w : WorkerLost) (run : Run) : LostWorker :=
   { claim := w.claim, task := run.task, place := run.place, entry := run.entry, «at» := t, n := 1 }
 
 /-- Whether the end of `w`'s session at `t` reaches its bound at `run` (`workerLostJudge`): its limit is set, and the
-points the state keeps of that claim's run within the hour, this one counted, reach it. -/
+points the state keeps of that claim's run, whenever each fell, this one counted, reach it. -/
 def lostAtBound (s : State) (t : Core.Time) (w : WorkerLost) (run : Run) : Bool :=
   w.limit > 0 && lostAtRun s (lostPoint t w run) + 1 ≥ w.limit
 
@@ -574,7 +574,7 @@ def LostWorkerOwed (stepFn : State → Event → State × List Effect) : Prop :=
       f.kind = EffectOpen ∧ f.open.kind = ObligationStep ∧ f.open.owner = s.owner)
 
 /-- G4 at the bound (INFRA-3570 S6): where the lost worker's entry would be owed again, but its ends at that claim's
-run within the hour, this one counted, reach its limit (`lostAtBound`), the step owes nothing new, tells the issue's
+run, this one counted, reach its limit (`lostAtBound`), the step owes nothing new, tells the issue's
 owner (the architect) in its one effect that the restarts stopped, naming the entry and the bound, and keeps the end's
 point. -/
 def LostWorkerStopped (stepFn : State → Event → State × List Effect) : Prop :=
