@@ -24,6 +24,37 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// Refuse unmapped hosts so the test cannot call a live service.
+type localHosts struct {
+	byHost map[string]*url.URL
+	base   http.RoundTripper
+}
+
+func (h localHosts) RoundTrip(request *http.Request) (*http.Response, error) {
+	local, served := h.byHost[request.URL.Host]
+	if !served {
+		return nil, fmt.Errorf("no local server stands in for %s: a test calls no service", request.URL.Host)
+	}
+	routed := request.Clone(request.Context())
+	routed.URL.Scheme, routed.URL.Host = local.Scheme, local.Host
+	return h.base.RoundTrip(routed)
+}
+
+func serveHostsLocally(t *testing.T, byHost map[string]string) {
+	t.Helper()
+	routes := make(map[string]*url.URL, len(byHost))
+	for host, local := range byHost {
+		parsed, err := url.Parse(local)
+		if err != nil {
+			t.Fatalf("parse the local server %q for %s: %v", local, host, err)
+		}
+		routes[host] = parsed
+	}
+	previous := http.DefaultTransport
+	http.DefaultTransport = localHosts{byHost: routes, base: previous}
+	t.Cleanup(func() { http.DefaultTransport = previous })
+}
+
 // The verifier comes from resolveBootConfig, loadEnvoyConfig and actionsTokenVerifier, as in
 // configureRuntime, not a fixture's audience list. Both current origins write through the real
 // route: the first token's write stores the run attempt's one row, and the second's, of the same
@@ -273,7 +304,7 @@ func TestActionsTokenVerifierWithoutCurrentOrigins(t *testing.T) {
 // wait, not after the five seconds a deployment spaces its discovery attempts by. The issuer is a
 // local stand-in.
 func TestActionsTokenVerifierTakesTheDiscoveryRetry(t *testing.T) {
-	// Not parallel: serveHostsLocally replaces http.DefaultClient's transport for discovery.
+	// Not parallel: discovery uses the process-wide default transport.
 	const audience = "https://dispatch.example.test"
 	issuer := oidctest.New(t)
 	issuer.AdvertiseIssuer(oidc.GitHubActionsIssuer)
