@@ -45,6 +45,7 @@ export function createHeldSend({
    *  its host moves the focus to what was sent, so it is not closed. */
   const landed = ({ edit: sentEdit }: SentRequest, answer: unknown) => {
     clearDraft();
+    (document.activeElement as HTMLElement | null)?.blur();
     onSent(answer);
     if (!inline && sentEdit === undefined && !outlined) onClose();
   };
