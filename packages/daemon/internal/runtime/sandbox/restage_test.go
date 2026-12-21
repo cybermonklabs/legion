@@ -514,10 +514,8 @@ func TestAPodWithoutThePrepushListHasNotDrifted(t *testing.T) {
 	}
 }
 
-// repositoryDirectory is a `<owner>/<repo>` gh directory, which a daemon before INFRA-2543 cut
-// one of for each repository of an owner beside the one its role writes to, and which no bundle
-// of this daemon holds: a bundle holds one directory per owner, whose lease names each of the
-// claim's repositories of that owner.
+// repositoryDirectory is a legacy `<owner>/<repo>` gh directory. A bundle built now holds
+// one directory per owner, with an installation-wide lease.
 const repositoryDirectory = "acme/widgets"
 
 // projectARepositoryDirectory makes the pod named name, and the pod template its Sandbox stores,
@@ -588,9 +586,9 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 }
 
 // A pod launched before INFRA-2543 projects a `<owner>/<repo>` gh directory, whose token reaches
-// that one repository, where the owner's directory of a bundle built now holds a lease naming
-// each of the claim's repositories of that owner. That is drift of its own: the pod holds every
-// owner directory the daemon serves, so the lacking-directory reason names nothing, and without
+// that one repository, where the owner's directory now holds an installation-wide lease. That is
+// drift of its own: the pod holds every owner directory the daemon serves, so the
+// lacking-directory reason names nothing, and without
 // this one the pod would keep the repository directory until something else replaced it. Its workers are
 // reachable, so the daemon opens an update round and the relaunch keeps the pod, as it does for
 // an owner directory the pod lacks; the pod the round ends is replaced by one holding owner
@@ -685,13 +683,13 @@ func servedOwnerDirs(t *testing.T, repos []ghrepo.Repository) []string {
 	served := servesOneOf(listed)
 	renames := ghrepo.MustRenames(smokeRename)
 	installed := appauth.NewInstalled()
-	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, appauth.RoleApps{}, claimsOfListed(listed), nil)
+	credential := appauth.GitHubCredential(sourceOf(&namedLeases{}, installedOnServed{repos: listed}), served, renames, installed, nil, appauth.RoleApps{}, nil)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 		if _, err := credential(context.Background(), "", role, recordedSmoke); err != nil {
 			t.Fatalf("the %s's bundle: %v", role, err)
 		}
 	}
-	return appauth.GitHubDirs(served, renames, installed, nil, listed, appauth.Roles, recordedSmoke)
+	return appauth.GitHubDirs(served, renames, installed, nil, appauth.Roles, recordedSmoke)
 }
 
 // A pod created before this change, whose gh volume projects one directory for each owner the
@@ -704,10 +702,7 @@ func servedOwnerDirs(t *testing.T, repos []ghrepo.Repository) []string {
 // the new set can lose a name and never gain one — and in state B, the one state where the two
 // differ, the `from` owner is in the set anyway, as the owner of a repository the project serves
 // under its own name (ownerRuleOwners above answers renamedDirs for both states). The owner
-// directories are the whole of what is compared, here and in the runtime: in state B the bundle
-// also cuts a repository directory under the recorded owner, for the repository it serves beside
-// the one the role writes to, and movedGhDirs runs both sides through ghOwnerDirs, which drops
-// every name holding a slash, so no repository directory is an address a pod can lack.
+// directories are the whole of what is compared, here and in the runtime.
 // movedGhDirs compares one way, naming only what the daemon serves and the pod does not project,
 // so a set that cannot gain an owner name moves no pod: no update round is opened over a gh
 // directory, no issue pod is replaced, and the role's own addresses stay where they are.
