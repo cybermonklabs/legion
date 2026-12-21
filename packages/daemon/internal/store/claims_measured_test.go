@@ -416,10 +416,12 @@ var shownReads = []string{"internal/store Store.ShownClaimsTx 1", "internal/stor
 // ten-times heap of claims held 20,143 pages, as it does at the merge base. At main 7b240592 each
 // reads 13 blocks more (19,339 and 20,180 before), from #7128's column issues.gateway_class_seq,
 // which makes every issues row wider: build Job daemon-go-z9hvh, with that column's alter table
-// taken out of its migration, read 19,339 and 20,180 again.
+// taken out of its migration, read 19,339 and 20,180 again. Each reads 1 block more again from
+// the column issues.design_news_placement (20261221122153_design_news_placement): 19,352 and
+// 20,193 at f60967e0, and 19,353 and 20,194 at 026d046e, which adds that column.
 var shownReadPins = map[string]int64{
-	"internal/store recordedNames 1": 19352,
-	recentClaimIssues:                20193,
+	"internal/store recordedNames 1": 19353,
+	recentClaimIssues:                20194,
 }
 
 // liveReadCalls is a call of each of liveReads and shownReads through st, by its inventory line, on
