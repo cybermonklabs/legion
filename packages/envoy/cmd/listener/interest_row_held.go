@@ -148,7 +148,11 @@ func (m *sessionDelivery) readRebuildRow(ctx context.Context, registry *store.Re
 // re-check reads (recheckHeldRows) under a new generation of its hold (interestRowsHeld.add), and
 // answers rebuildHeld, on which the caller sends no consumer call and starts no pull, so the
 // filter the consumer has stands until the session's next registration writes the row and the
-// filter of it. A read that did not answer is rebuildUnread beside its error.
+// filter of it. A copy of the interest bucket that missed the loss still holds the row, and the
+// unchanged path decides from that copy (registerUnchanged), so the hold sends the next
+// registration to the full path as an unconfirmed filter write does (filterUnconfirmed): wherever
+// the listener that answers the session runs, its next registration writes the row again. A read
+// that did not answer is rebuildUnread beside its error.
 func (m *sessionDelivery) holdForMissingRow(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string) ([]string, uint64, rebuildRead, error) {
 	if gone, err := m.sessionGone(ctx, sessions, sessionID); err != nil {
 		return nil, 0, rebuildUnread, fmt.Errorf("read the record of %s, whose interest row is missing: %w", sessionID, err)
@@ -165,6 +169,7 @@ func (m *sessionDelivery) holdForMissingRow(ctx context.Context, registry *store
 	m.logger.Error(interestRowHeldLine, slog.String("session_id", sessionID), slog.String("writer", writer), slog.String("cause", cause))
 	m.interestRowHeld.Inc([2]string{"writer", writer}, [2]string{"cause", cause})
 	m.rowsHeld.add(sessionID, writer, cause)
+	m.filterUnconfirmed(sessionID)
 	return nil, 0, rebuildHeld, nil
 }
 

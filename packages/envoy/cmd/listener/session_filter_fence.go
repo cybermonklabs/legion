@@ -259,10 +259,10 @@ func filterLeftUnconfirmed(err error) bool {
 }
 
 // filterUnconfirmed is what this listener does where a write of sessionID's consumer filter ends
-// unconfirmed: it marks the session, so the heartbeat this listener answers after it runs the full
-// path, and asks for the rewrite of the session's entry (sessionRewrites), which sends the
-// listener that answers the session, wherever it runs, to the full path through the revision it
-// compares.
+// unconfirmed, or a rebuild of it holds over a missing interest row (holdForMissingRow): it marks
+// the session, so the heartbeat this listener answers after it runs the full path, and asks for
+// the rewrite of the session's entry (sessionRewrites), which sends the listener that answers the
+// session, wherever it runs, to the full path through the revision it compares.
 func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
 	m.registrations.mark(sessionID)
 	m.rewrites.ask(sessionID)
