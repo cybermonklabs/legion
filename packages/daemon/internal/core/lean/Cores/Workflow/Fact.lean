@@ -402,8 +402,13 @@ waits for nothing). The engine's review moves follow Go's `transition`, which ha
 fact (`startWith`, `workflow/effects_starts.go:34-114` at 1f57adef), as `engineMove` leaves its start owed. -/
 def handedOff (s s' : State) : List (String × Int64) := (idleSteps s').filter fun p => p ∉ idleSteps s
 
-/-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
-def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
+/-- Every effect a step mints has an id above 0 (the store's `check (id > 0)` on the effects the runner keeps), and
+every task's start it owes (`owe_task`) is owed at an entry above 0. Each is the wrap of an `Int64`: of the effect
+counter, and of a minted entry, which the core raises one above its role's highest (`enterReady`; Go
+`core/workflow/step.go:472, 477` at S3's head c4ff4dda), so it leaves 0 behind only past Int64's largest. Both are
+unreachable in practice, each 2^63 mints away, and Main's yes of 2026-12-21 names the entry's wrap the same exception
+as the counter's: the progress proof refutes both at an event's end from this premise (`ProgressEntry.Keeps.invAt`). -/
+def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id ∧ (f.kind = EffectOweTask → 0 < f.owe.entry)
 
 /-- The task a ready task's start leaves waiting for the join of its needs: at its first step (place 1), running, its
 step waiting for its join at its next attempt, whose `task_branch` row the start queued (`EngineWrite.readyJoin`). -/

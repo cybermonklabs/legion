@@ -169,12 +169,29 @@ theorem invalid_of_idle {s : State} (hN : (s.tasks.map (·.id)).Nodup) (hrp : Re
     simp only [this, not_false_eq_true, ↓reduceIte]
     simp [Core.EntrySuperseded]
 
+/-- **Site D, a named premise** (pending LEGION, S3 one decider, Go test by CoreDeletions-2; S3OnMain to Main,
+2026-12-20, D): the hand-off of a start at a place its task does not stand at (a rerun's owed start, which the engine's
+busy hand-off sends at `p ≠ t.at` and Go's `awaitAgent` refuses, `agent_wait.go:394` at 1d26d7c0, leaving the owe)
+drops the pair from the exemptions (`pendAfter`), so the task's first stale step there is carried without it. It is
+what EventOK's clause "a SettleStart at a place its task does not stand at is of a start owed or held there" and the
+invariant's part "each exempt pair at a rerun place has its owe or held start" give together. -/
+def HandOffCarried (s : State) (start : Owe) : Prop :=
+  ∀ t ∈ s.tasks, t.id = start.task → t.«at» ≠ start.place → MergeRerunAt t start.place →
+    MergeRerunCarried s t start.place
+
+/-- Site D's named premise at every hand-off a fact's contract admits (`HandOffCarried`; pending LEGION, S3 one decider,
+Go test by CoreDeletions-2). -/
+def SiteD : Prop :=
+  ∀ (e : Event) (s : State) (P : List (String × Int64)), e.kind = EventAwaitAgent → InvAt P s → EventOK s e →
+    HandOffCarried s e.agentStart
+
 /-- **A hand-off keeps the invariant within a fact**, given what the entry of a free start keeps (`enterReady` from
-the wait, the task waiting for nothing) and what the wait of a busy one keeps (`waitAgent`). Where the loop meets a
-valid held start of the task at its place in the generation, nothing changes. Otherwise the task waits for nothing:
-a task waiting for its agent keeps its held start, exempt or not (`Ledger`), which the loop would have met. So the
-free branch's owe of the start that stands carries it, and #10082's free branch, which leaves the task's wait as it
-is, owes it the start of a task waiting for nothing. -/
+the wait, the task waiting for nothing) and what the wait of a busy one keeps (`waitAgent`), and the named premise of
+a refused hand-off (`HandOffCarried`). Where the loop meets a valid held start of the task at its place in the
+generation, nothing changes. Otherwise the task waits for nothing: a task waiting for its agent keeps its held start,
+exempt or not (`Ledger`), which the loop would have met. So the free branch's owe of the start that stands carries
+it, and #10082's free branch, which leaves the task's wait as it is, owes it the start of a task waiting for
+nothing. -/
 theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core.Time} {start : Owe}
     (h : InvAt P s) (hSM : StartMatches s start)
     (hfree : ∀ (ti : Nat) (step : LineStep), ti < s.tasks.length → (s.tasks.getD ti default).id = start.task →
@@ -194,8 +211,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
             (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
               o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id)
           (s.tasks.getD ti default) step start since))
-    (hD : ∀ t ∈ s.tasks, t.id = start.task → t.«at» ≠ start.place → MergeRerunAt t start.place →
-      MergeRerunCarried s t start.place) :
+    (hD : HandOffCarried s start) :
     ∃ st : Stepping, awaitAgent s at_ start = (st.s, st.effects) ∧
       ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place)) st := by
   have hN : (s.tasks.map (·.id)).Nodup := h.1.1.1

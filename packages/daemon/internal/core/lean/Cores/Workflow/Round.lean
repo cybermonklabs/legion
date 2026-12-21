@@ -323,7 +323,10 @@ theorem resetApproval_reads_no (st : Stepping) (ti : Nat) (why : String) (stale 
   split
   · rename_i hg
     simpa using hg
-  · rw [rerunAgain_approval]
+  · dsimp only
+    split
+    · rw [rerunAgain_approval]
+    · rfl
 
 /-- An event of the task's own pull request that `resetBy` names leaves the approval reading no. -/
 theorem resetOn_reads_no (st : Stepping) (ti : Nat) (o : OwnEvent) (h : (resetBy o).isSome = true) :
@@ -628,9 +631,7 @@ theorem resetApproval_owes_rerun : ResetOwesRerun resetApproval := by
   intro st ti why stale newCommit p
   dsimp only
   intro hti hstand hre hyes hp hok hm
-  have hg : (!st.s.pullRequest.approval.yes) = false := by simp [hyes]
-  unfold resetApproval
-  simp only [hg, Bool.false_eq_true, ↓reduceIte]
+  rw [Rows.resetApproval_merging hyes hstand]
   unfold rerunAgain
   simp only [hp, hre, List.contains_nil, Bool.false_and, Bool.not_false, Bool.or_true, ↓reduceIte]
   apply exists_tellMerger

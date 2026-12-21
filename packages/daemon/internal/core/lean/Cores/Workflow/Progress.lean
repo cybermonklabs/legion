@@ -369,6 +369,44 @@ def RerunPlaces (s : State) : Prop :=
 
 instance (s : State) : Decidable (RerunPlaces s) := by unfold RerunPlaces; infer_instance
 
+/-- C1 (S3, Main's decision of 2026-12-21): every start owed is owed at an entry not below that of any run of its task,
+place and role that its role's entries raised (an entry above 0). The core owes a start only at its role's next entry,
+one above the highest of the role (`enterReady`: Go `core/workflow/step.go:472-473, 477` at S3's head c4ff4dda), and it
+first withdraws every start owed to its task at that place and role (`step.go:463`), so the run it puts with that entry
+stands below no start owed; withdrawals and deliveries only remove owes. A run of entry 0 raises no entry and is not
+read, as `OwesApart` and `RunsApart` read only entries above 0: the acceptance's entry puts a run of entry 0 at a place
+no fresh owe guards (`step.go:429-430`). So the run of the highest entry at a place stands only where no start of it is
+owed at that entry or a later one, which `rerunDelivered` reads (Go `core/workflow/approval.go:347-356`: an owe at or
+after the run's entry is a start no run has taken yet). The loaded state has it by the loader premise 'loaded owes are
+fresh' (`ContractL`, `ProgressStated.lean`). -/
+def OwesFresh (s : State) : Prop :=
+  ∀ o ∈ s.owed, ∀ r ∈ s.runs, r.task = o.task → r.place = o.place → r.role = o.role → 0 < r.entry → r.entry ≤ o.entry
+
+instance (s : State) : Decidable (OwesFresh s) := by unfold OwesFresh; infer_instance
+
+/-- One held start per task (S3, Main's decision of 2026-12-21): no two held starts of the issue's generation are of
+one task. The core puts a held start only in `waitAgent`, which withdraws every held start of its task first (Go
+`core/workflow/agent_wait.go:126-139` at S3's head c4ff4dda: `mootAgentTask(t.ID)` at `:127`, the `put` at `:136`);
+the held start of a stale step is held through it too (`holdRerun`, `core/workflow/approval.go:110-117`); every other
+write of the waits removes held starts (`mootAgentWait`, `withdrawAgentWaits`, `supersedeReruns`) or rewrites one in
+place (`setAgentWaitFailure`). The loaded state has it by the loader premise 'one held start per task loads'
+(`ContractL`, `ProgressStated.lean`). -/
+def WaitsOnePerTask (s : State) : Prop :=
+  ((s.agentWaiters.filter fun w => w.generation == s.generation).map (·.task)).Nodup
+
+instance (s : State) : Decidable (WaitsOnePerTask s) := by unfold WaitsOnePerTask; infer_instance
+
+/-- E (S3, Main's decision of 2026-12-21): a task with a stale step still to run again stands at its merge
+(`standing`, which reads the step of a running or passed task). The core joins reruns only to a task standing at its
+merge (`rerunAgain`, from `resetApproval` and `resetOn` under `standing == Merging`: Go `core/workflow/approval.go:311,
+395` at S3's head c4ff4dda), drops the first after its pass (`rerunPassed`, `:228`), and clears them (`clearReruns`,
+`:215`, and the rejoin); the move that takes the merge needs none left (`takesMergeNow`, `core/workflow/step.go:555`).
+The loaded state has it by the loader premise 'loaded reruns stand at the merge' (`ContractL`, `ProgressStated.lean`). -/
+def RerunsAtMerge (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.reruns ≠ [] → standing t = Merging
+
+instance (s : State) : Decidable (RerunsAtMerge s) := by unfold RerunsAtMerge; infer_instance
+
 /-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
 `Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
@@ -418,9 +456,13 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/events.go:126-160`), no held start a merge's (`NoMergeWaits`, kept beside `RunsApart` so the
 contract keeps its shape for the proofs that read its parts by position), and every need naming a task of the plan
 (`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:179, 240`). Since S3 every place a task
-still has to run again at its merge is a step of its line that is no merge (`RerunPlaces`). -/
+still has to run again at its merge is a step of its line that is no merge (`RerunPlaces`), and beside it (S3, Main's
+decision of 2026-12-21; kept in the pair's place so that `OneMerge` keeps its position): every start owed is fresh
+against the runs of its place and role (`OwesFresh`, C1), one held start per task (`WaitsOnePerTask`), and a task with
+reruns stands at its merge (`RerunsAtMerge`, E). -/
 def Contract (s : State) : Prop :=
-  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ (OneMerge s ∧ RerunPlaces s) ∧
+  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧
+    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s) ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 

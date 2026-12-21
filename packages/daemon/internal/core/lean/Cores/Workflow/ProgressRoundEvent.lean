@@ -53,17 +53,6 @@ theorem seenBy_fields (pr : PullRequest) (rv : Review) :
   unfold seenBy
   split <;> exact ⟨rfl, rfl⟩
 
-/-- A frame of record writes: every field `Same` reads by `rfl`, or the pull request's state and merge base kept
-through a consumption (`seenBy_fields`). -/
-macro "round_fr" : tactic => `(tactic| first
-  | exact ProgressEntry.Fr.refl _
-  | (refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
-        ProgressEntry.grows_of_eq rfl rfl⟩ <;>
-     first
-       | rfl
-       | exact (Workflow.ProgressRoundEvent.seenBy_fields _ _).1
-       | exact (Workflow.ProgressRoundEvent.seenBy_fields _ _).2))
-
 /-- The approval set or reset (`startApproval`) writes the approval and why it last reset. -/
 theorem fr_startApproval (st : Stepping) (d : ReviewDecision) (rv : Review) :
     ProgressEntry.Fr st (startApproval st d rv) := by
@@ -95,6 +84,28 @@ theorem fr_decideEach (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecisi
       split
       · exact hb.trans (ProgressEntry.fr_linked _ _)
       · exact hb
+
+/-- A frame of `st` by the review event's record writes (every field `Same` reads by `rfl`, or the pull request's state
+and merge base kept through a consumption, `seenBy_fields`, through the consumption's choice), its choices, and its
+loops over the linked pull requests. -/
+macro "round_fr" : tactic => `(tactic| repeat' (first
+  | exact ProgressEntry.Fr.refl _
+  | with_reducible apply ProgressReport.fr_ite
+  | (with_reducible show ProgressEntry.Fr _ (Prod.fst _)
+     refine Workflow.ProgressRoundEvent.fr_loop ?_ _ _ ?_)
+  | (intro _ _ b hb
+     dsimp only [Id.run]
+     split <;> first | exact hb | exact hb.trans (ProgressEntry.fr_linked _ _))
+  | (refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
+        ProgressEntry.grows_of_eq ?_ ?_⟩ <;>
+     first
+       | rfl
+       | exact (Workflow.ProgressRoundEvent.seenBy_fields _ _).1
+       | exact (Workflow.ProgressRoundEvent.seenBy_fields _ _).2
+       | (split <;> first
+           | rfl
+           | exact (Workflow.ProgressRoundEvent.seenBy_fields _ _).1
+           | exact (Workflow.ProgressRoundEvent.seenBy_fields _ _).2))))
 
 /-! ## The withdrawal of held starts (`withdrawAgentWaits`) -/
 
@@ -240,7 +251,7 @@ theorem grows_supersedeReruns (st : Stepping) (t : Task) : ProgressEntry.Grows s
   obtain ⟨step, ok⟩ := q
   dsimp only
   split
-  · exact hX.trans (grows_mootOwed _ _ _)
+  · exact hX.trans (ProgressEntry.grows_mootOwed _ _ _)
   · exact hX
 
 /-- The withdrawal of the reruns' unrun starts of `T` keeps the invariant with `T` exempt: each owed start it withdraws
@@ -350,9 +361,8 @@ theorem head_le {keep : LineStep → Bool} :
     · rename_i hk
       rw [if_pos hk] at h
       simp only [List.headD_cons]
-      rw [← Rows.ofNat_succ k]
       rcases List.mem_cons.mp h with rfl | h
-      · rw [Rows.ofNat_succ k]; exact Int64.le_refl _
+      · exact Int64.le_refl _
       · obtain ⟨j, hj, rfl, -⟩ := places_mem rest (k + 1) q h
         exact ofNat_le_ofNat (by omega) (by omega)
     · rename_i hk
@@ -384,7 +394,7 @@ theorem stale_steps {s : State} {t : Task} (hN : t.line.length < 2 ^ 62) (testin
       exact Rows.stepAt_place t hj hN
     rw [hst]
     refine ⟨rfl, fun hm => ?_⟩
-    have hmem := mem_places (keep := fun step => step.phase == Merging) t.line 0 j hj (by simp [hm])
+    have hmem := mem_places (keep := fun step => step.phase == Merging) t.line 0 j hj (by exact beq_iff_eq.mpr hm)
     have hle := head_le (keep := fun step => step.phase == Merging) t.line 0 (by omega) _ hmem
     have hle' : mergePlace t ≤ Int64.ofNat (0 + 1 + j) := by
       unfold mergePlace
@@ -455,7 +465,8 @@ theorem putReruns_keeps {Q : List (String × Int64)} {st : Stepping} (h : Progre
   have hc := (invAt_iff.mp hI).1
   have hN := hc.contract.nodup
   refine core_task (u := { st.s.tasks.getD ti default with reruns := J }) hc hi rfl (by same_rfl) rfl rfl rfl
-    (hc.noHolds.2.2.2.2.1 (st.s.tasks.getD ti default) hT) (Ledger.always hc.ledger _ hT) ?_
+    (hc.noHolds.2.2.2.2.1 (st.s.tasks.getD ti default) hT)
+    (by exact Ledger.always hc.ledger (st.s.tasks.getD ti default) hT) ?_
     (fun x hx _ => hx) (Or.inl ⟨hQ, ?_⟩)
     (Or.inr fun p hp => by rw [ProgressReport.stepAt_reruns]; exact hJ p hp)
   · intro o ho hot
@@ -522,7 +533,7 @@ theorem rerunWait_keepsEx {P : List (String × Int64)} {S : Stepping} (h : Progr
       agentWaiters := put (S.s.agentWaiters.filter (·.task != t.id))
         (newWait S { t with «at» := p } (stepAt t p).1 { (default : Owe) with claim, reason } since) waitCmp } := by
     refine core_waiters hc (by same_rfl) (fun w hm => ?_) ?_ ?_ ?_
-    · rcases mem_put_cases hm with hm | rfl
+    · rcases ProgressEntry.mem_put_cases hm with hm | rfl
       · have hm' := (List.mem_filter.mp hm).1
         exact ⟨hc.contract.episodes w hm', hc.noHolds.2.2.2.2.2 w hm', hc.contract.noMergeWaits w hm'⟩
       · exact ⟨h0, rfl, hpm⟩
@@ -534,11 +545,11 @@ theorem rerunWait_keepsEx {P : List (String × Int64)} {S : Stepping} (h : Progr
     · intro u hu p' hp _ hrc
       refine rerunCarried_waiters hrc (fun w hm hW => hkeep w hm fun he =>
         hp (by rw [C5Frames.eq_of_ids_nodup hN hu htm (hW.1.symm.trans he)]; exact hP)) fun w hm _ h2 _ => ?_
-      rcases mem_put_cases hm with hm | rfl
+      rcases ProgressEntry.mem_put_cases hm with hm | rfl
       · exact (List.mem_filter.mp hm).1
       · exact absurd (by rw [C5Frames.eq_of_ids_nodup hN hu htm h2.symm]; exact hP) hp
     · intro w hm
-      rcases mem_put_cases hm with hm | rfl
+      rcases ProgressEntry.mem_put_cases hm with hm | rfl
       · exact Or.inl (List.mem_filter.mp hm).1
       · exact Or.inr hocc
   exact core_same (by same_rfl) hA
@@ -678,45 +689,56 @@ theorem forget_none (q : Stepping) (task : String) (h : ∀ o ∈ q.s.runningAge
       rw [← hfa] at hid
       exact h a ha hid
 
-/-- **Site A, open** (S3OnMain to Main, 2026-12-20, A; pending LEGION's yes to A2, a rerun may run while the task waits at
-its merge and the loader lists its running step, mirrored when its Go lands): a reset's rerun of a task that stands at
+theorem standing_reruns (t : Task) (rr : List Int64) : standing { t with reruns := rr } = standing t := by
+  first
+    | rfl
+    | (unfold standing; rw [ProgressReport.stepAt_reruns])
+
+/-- The places `stale` a reset names are steps of the task's line that are no merge, where its line is bounded
+(`Rows.Contract`; `stale_steps`). -/
+abbrev StaleOf (st : Stepping) (ti : Nat) (stale : List Int64) : Prop :=
+  (st.s.tasks.getD ti default).line.length < 2 ^ 62 → StaleSteps (st.s.tasks.getD ti default) stale
+
+/-- **Site A, open** (S3OnMain to Main, 2026-12-20, A; LEGION's yes to A2, mirrored when its Go lands: a rerun may run
+while the task waits at its merge, and the loader lists its running step): a reset's rerun of a task that stands at
 its merge but is not idle. The rerun's start remembers an occupant of a task waiting for its attestation, or passed,
 and an occupant's task waiting for its join at its merge comes to owe reruns (`Occupants`). -/
 def SiteA : Prop :=
   ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool),
-    ProgressEntry.Keeps P st → ti < st.s.tasks.length →
-    (InvAt P st.s → StaleSteps (st.s.tasks.getD ti default) stale) →
+    ProgressEntry.Keeps P st → ti < st.s.tasks.length → StaleOf st ti stale →
     standing (st.s.tasks.getD ti default) = Merging → ¬ Idle (st.s.tasks.getD ti default) →
     ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit)
 
-/-- **Site C, open** (S3OnMain to Main, 2026-12-20, C; pending the Go fix of `rerunDelivered` against a superseding owe,
-the invariant clause C1 and the named premise C3): the delivered branch of a reset with no new commit, at a task idle
-at its merge. Go 1d26d7c0 compares the entries by equality (`approval.go:343-352`), so a refused start owed above the
-delivered run is withdrawn (`supersedeReruns`) and not owed again. -/
+/-- **Site C, open** (S3OnMain to Main, 2026-12-20, C): the delivered branch of a reset with no new commit, at a task
+idle at its merge. The copy's `rerunDelivered` reads the entries by equality, so a refused start owed above the
+delivered run is withdrawn (`supersedeReruns`) and not owed again. It closes with lane B's mirror of S3's Go c4ff4dda
+(`rerunDelivered` reads an owe at or after the run's entry as undelivered), the invariant clause C1 (an owe's entry is
+at least every raised run of its task, place and role, `S3OnMain.InvClauses`) and the named premise C3 (a task's
+reruns are in line order; pending LEGION, S3 one decider, Go test by CoreDeletions-2). -/
 def SiteC : Prop :=
   ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (why : String) (stale : List Int64),
-    ProgressEntry.Keeps P st → ti < st.s.tasks.length →
-    (InvAt P st.s → StaleSteps (st.s.tasks.getD ti default) stale) →
+    ProgressEntry.Keeps P st → ti < st.s.tasks.length → StaleOf st ti stale →
     standing (st.s.tasks.getD ti default) = Merging → Idle (st.s.tasks.getD ti default) →
     (∃ first, (joinReruns (st.s.tasks.getD ti default) stale).head? = some first ∧
       first ∈ (st.s.tasks.getD ti default).reruns ∧
       rerunDelivered st.s (st.s.tasks.getD ti default) first = true) →
     ProgressEntry.Keeps P (rerunAgain st ti why stale false)
 
-/-- **Site E, open** (reported to S3OnMain 2026-12-21): a reset's rerun of a task off its merge whose reruns hold its
-own place. `supersedeReruns` spares the held start at the task's own place but not the start owed there, so a task
-idle at that place that carries only that owed start (`IdleCarried`) loses it. -/
+/-- **Site E, open** (S3OnMain.RoundEvent to S3OnMain, 2026-12-21): a reset's rerun of a task off its merge whose reruns
+hold its own place. `supersedeReruns` spares the held start at the task's own place but not the start owed there, so a
+task idle at that place that carries only that owed start (`IdleCarried`) loses it. The copy's `resetApproval` runs
+`rerunAgain` off the merge; S3's Go 095e77b9 runs it only at the merge (`S3OnMain.MirrorReset` mirrors that guard), and
+the invariant clause "a task with reruns stands at its merge" (`S3OnMain.InvClauses`) leaves no such task. -/
 def SiteE : Prop :=
   ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool),
     ProgressEntry.Keeps P st → ti < st.s.tasks.length →
-    (InvAt P st.s → StaleSteps (st.s.tasks.getD ti default) stale) →
     standing (st.s.tasks.getD ti default) ≠ Merging →
     (st.s.tasks.getD ti default).«at» ∈ (st.s.tasks.getD ti default).reruns →
     ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit)
 
-/-- **Site B, open, the return** (S3OnMain to Main, 2026-12-20, B; pending LEGION's yes to B2, `returnWork` sets a passed
-task running, mirrored when its Go lands): a request for changes at the merge returns a passed task, which
-`returnWork` leaves passed at its return place (`Ledger`'s `Always`). -/
+/-- **Site B, open, the return** (S3OnMain to Main, 2026-12-20, B; LEGION's yes to B2, mirrored when its Go lands:
+`returnWork` sets a passed task running): a request for changes at the merge returns a passed task, which `returnWork`
+leaves passed at its return place (`Ledger`'s `Always`). -/
 def SiteBReturn : Prop :=
   ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (c : Handoff) (reason : String) (n : Notice)
     (w : StepRecord), ProgressEntry.Keeps P st → ti < st.s.tasks.length →
@@ -739,26 +761,84 @@ def PassKeeps : Prop :=
     standing (st.s.tasks.getD ti default) = Merging →
     ∀ place w, ProgressEntry.Keeps P (rerunPassed st ti place w)
 
-/-- **A reset's rerun keeps the invariant** (`rerunAgain`), but at the open sites A, C and E. The task is written exempt
-at its place: the withdrawal of its reruns' unrun starts (`supersede_keeps`, none at its own place) and the joined
-reruns (`putReruns_keeps`, steps of its line that are no merge: its old reruns and the stale places, `stale_steps`).
-Off its merge nothing starts and the task carries what it did (its owed start at its place, its held start and its
-open run stay). Idle at its merge, the first joined rerun is started at its own place (`rerunStart_keeps`, its running
-agent forgotten first, as `oweRerun` does) and carries the task; with none joined, its merge clause stands without
-reruns, which it had none of. A task whose own start is in progress stays exempt (`rerunStart_keepsEx`). -/
-theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (String × Int64)} {st : Stepping}
+/-- The joined reruns `J` written to a task `T` idle at its merge, its running agent forgotten and the first of them
+started (`oweRerun`): the start's owe or held start carries `T` (`rerunStart_keeps`), or `T`'s own start is in
+progress and it stays exempt (`rerunStart_keepsEx`). The forget comes first, so no occupant names `T` while its reruns
+are written (`putReruns_keeps`). -/
+theorem putStart_keeps {P : List (String × Int64)} {X : Stepping} {T : Task}
+    (hK : ProgressEntry.Keeps ((T.id, T.«at») :: P) X) {ti : Nat} (hi : ti < X.s.tasks.length)
+    (ht : X.s.tasks.getD ti default = T) (hrun : T.state = TaskRunning) (hw : T.wait = "")
+    (hok : (stepAt T T.«at»).2 = true) (hph : phaseAt T = Merging) (hm : standing T = Merging)
+    {J : List Int64} (hJ : StaleSteps T J) {first : Int64} (hh : J.head? = some first)
+    (hic : (T.id, T.«at») ∉ P → IdleCarried X.s T) (why : String) :
+    ProgressEntry.Keeps P (oweRerun { X with s.tasks := putTask X.s.tasks ti { T with reruns := J } } ti why) := by
+  have hfirst : first ∈ J := List.mem_of_mem_head? hh
+  have hps : (stepAt T first).2 = true := (hJ first hfirst).1
+  have hpm : (stepAt T first).1.phase ≠ Merging := (hJ first hfirst).2
+  have ht2 : ({ X with s.tasks := putTask X.s.tasks ti { T with reruns := J } } : Stepping).s.tasks.getD ti default =
+      { T with reruns := J } := ProgressEntry.getD_putTask_self hi _
+  rw [oweRerun_some ht2 hh hps hm why, forget_withTasks]
+  obtain ⟨ra, hra⟩ := forgetRunningAgent_eq X ({ T with reruns := J } : Task).id
+  rw [hra]
+  rcases hK with hb | hI
+  · exact Or.inl (hb.grows ((ProgressEntry.grows_of_eq rfl rfl).trans
+      (grows_withTasks (grows_rerunStart _ _ _ _ _) _)))
+  have hc := (invAt_iff.mp hI).1
+  have hgone : ∀ o ∈ ra, o.task ≠ ({ T with reruns := J } : Task).id := by
+    have := forgetRunningAgent_gone X ({ T with reruns := J } : Task).id hc.contract.parts.2.1 hc.occupants.1
+    rw [hra] at this
+    exact this
+  have K1f : ProgressEntry.Keeps ((T.id, T.«at») :: P) { X with s.runningAgents := ra } := by
+    rw [← hra]; exact forgetRunningAgent_keeps (Or.inr hI) _
+  have K2 := putReruns_keeps K1f hi ht J List.mem_cons_self hJ (Or.inr (Or.inr hgone))
+  rcases K2 with hb2 | hI2
+  · exact Or.inl (hb2.grows (grows_withTasks (grows_rerunStart _ _ _ _ _) _))
+  have hiY : ti < (putTask X.s.tasks ti { T with reruns := J }).length := by simpa [putTask] using hi
+  have htY : (putTask X.s.tasks ti { T with reruns := J }).getD ti default = { T with reruns := J } :=
+    ProgressEntry.getD_putTask_self hi _
+  have hgone' : ∀ o ∈ ({ { X with s.runningAgents := ra } with
+      s.tasks := putTask X.s.tasks ti { T with reruns := J } } : Stepping).s.runningAgents,
+      o.task ≠ ({ T with reruns := J } : Task).id := hgone
+  by_cases hnp : (T.id, T.«at») ∈ P
+  · have K3 := rerunStart_keepsEx (X := { { X with s.runningAgents := ra } with
+        s.tasks := putTask X.s.tasks ti { T with reruns := J } }) hI2 hiY htY hrun hw hok (p := first) hpm
+      List.mem_cons_self (rerunWords { T with reruns := J } why)
+    rw [forget_none _ _ hgone'] at K3
+    exact K3.mono fun x hx => by
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact hnp
+      · exact hx
+  · have K3 := rerunStart_keeps (Q := P) (X := { { X with s.runningAgents := ra } with
+        s.tasks := putTask X.s.tasks ti { T with reruns := J } }) hI2 hiY htY hrun hw hok hph hh hps hpm
+      List.mem_cons_self (hic hnp) (fun x hx hne => by
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact (hne rfl).elim
+        · exact hx) (rerunWords { T with reruns := J } why)
+    rw [forget_none _ _ hgone'] at K3
+    exact K3
+
+/-- **A reset's rerun keeps the invariant** (`rerunAgain`), but at the open sites A and C and at a task off its merge
+whose reruns hold its own place (`hE`). The task is written exempt at its place: the withdrawal of its reruns' unrun
+starts (`supersede_keeps`, none at its own place) and the joined reruns (`putReruns_keeps`, steps of its line that are
+no merge: its old reruns and the stale places, `stale_steps`). Off its merge nothing starts and the task carries what
+it did (its owed start at its place, its held start and its open run stay). Idle at its merge, the first joined rerun
+is started (`putStart_keeps`); with none joined, its merge clause stands without reruns, which it had none of. -/
+theorem rerunAgain_keeps_of (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
     (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (why : String) {stale : List Int64}
-    (hstale : InvAt P st.s → StaleSteps (st.s.tasks.getD ti default) stale) (newCommit : Bool) :
+    (hstale : StaleOf st ti stale) (newCommit : Bool)
+    (hE : standing (st.s.tasks.getD ti default) ≠ Merging →
+      (st.s.tasks.getD ti default).«at» ∈ (st.s.tasks.getD ti default).reruns →
+      ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit)) :
     ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_rerunAgain st ti why stale newCommit))
   have h : ProgressEntry.Keeps P st := Or.inr hI
   have hc := (invAt_iff.mp hI).1
   have hN := hc.contract.nodup
-  have hS := hstale hI
+  have hS := hstale (hc.contract.parts.1.1.2.2 _ (getD_mem hi))
   obtain ⟨T, hTdef⟩ : ∃ T, st.s.tasks.getD ti default = T := ⟨_, rfl⟩
   have hTm : T ∈ st.s.tasks := hTdef ▸ getD_mem hi
-  rw [hTdef] at hS
+  rw [hTdef] at hS hE
   have hJ : StaleSteps T (joinReruns T stale) := fun p hp =>
     (joined_mem hp).elim (hc.contract.rerunPlaces T hTm p) (hS p)
   obtain ⟨f1, f2, f3, f4, f5, f6, f7, f8, fown, fwait⟩ := supersede_fields st T
@@ -842,48 +922,12 @@ theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (Strin
             · exact absurd hR0 h1
           · exact absurd hra (noRerun (t := { T with reruns := joinReruns T stale }) (Or.inr hJ0))
       | some first =>
-        have hfirst : first ∈ joinReruns T stale := List.mem_of_mem_head? hh
-        have hps := (hJ first hfirst).1
-        have hpm := (hJ first hfirst).2
-        rw [oweRerun_some ht2 hh hps hm why, hX2]
-        have eY : forgetRunningAgent { supersedeReruns st T with
-            s.tasks := putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale } } T.id =
-            { { supersedeReruns st T with s.runningAgents := forgetList (supersedeReruns st T).s.runningAgentsKnown
-                (supersedeReruns st T).s.runningAgents T.id } with
-              s.tasks := putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale } } := by
-          rw [forget_withTasks, forget_list]
-        erw [eY]
-        have K1f : ProgressEntry.Keeps ((T.id, T.«at») :: P)
-            { supersedeReruns st T with s.runningAgents := forgetList (supersedeReruns st T).s.runningAgentsKnown
-              (supersedeReruns st T).s.runningAgents T.id } := by
-          rw [← forget_list]; exact forgetRunningAgent_keeps K1 T.id
-        have hgone : ∀ o ∈ forgetList (supersedeReruns st T).s.runningAgentsKnown
-            (supersedeReruns st T).s.runningAgents T.id, o.task ≠ T.id := by
-          have := forgetRunningAgent_gone (supersedeReruns st T) T.id (by rw [f7]; exact hc.contract.parts.2.1)
-            (by rw [f6]; exact hc.occupants.1)
-          rw [forget_list] at this
-          exact this
-        have K2 := putReruns_keeps K1f hi1 ht1 (joinReruns T stale) List.mem_cons_self hJ (Or.inr (Or.inr hgone))
-        rcases K2 with hb2 | hI2
-        · exact Or.inl (hb2.grows (grows_withTasks (grows_rerunStart _ _ _ _ _) _))
-        have hiY : ti < (putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale }).length := by
-          simpa [putTask] using hi1
-        by_cases hnp : (T.id, T.«at») ∈ P
-        · have K3 := rerunStart_keepsEx hI2 hiY (ProgressEntry.getD_putTask_self hi1 _) hrun hw hok hpm
-            List.mem_cons_self (rerunWords { T with reruns := joinReruns T stale } why)
-          rw [forget_none _ _ hgone] at K3
-          exact K3.mono fun x hx => by
-            rcases List.mem_cons.mp hx with rfl | hx
-            · exact hnp
-            · exact hx
-        · have K3 := rerunStart_keeps (Q := P) hI2 hiY (ProgressEntry.getD_putTask_self hi1 _) hrun hw hok hph hh
-            hps hpm List.mem_cons_self (hidle hnp hid hat _ rfl f2 f3 f4) hPQ
-            (rerunWords { T with reruns := joinReruns T stale } why)
-          rw [forget_none _ _ hgone] at K3
-          exact K3
+        rw [hX2]
+        exact putStart_keeps K1 hi1 ht1 hrun hw hok hph hm hJ hh
+          (fun hnp => hidle hnp hid hat (supersedeReruns st T) rfl f2 f3 f4) why
     · exact hA P st ti why stale newCommit h hi hstale (by rw [hTdef]; exact hm) (by rw [hTdef]; exact hid)
   · by_cases hat : T.«at» ∈ T.reruns
-    · exact hE P st ti why stale newCommit h hi hstale (by rw [hTdef]; exact hm) (by rw [hTdef]; exact hat)
+    · exact hE hm hat
     have K1 := supersede_keeps hP1 hTm List.mem_cons_self hat
     have hocc : phaseAt T ≠ Merging ∨ joinReruns T stale = [] ∨
         ∀ o ∈ (supersedeReruns st T).s.runningAgents, o.task ≠ T.id := by
@@ -894,7 +938,7 @@ theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (Strin
         rw [f6] at ho
         obtain ⟨u, hu, huid, hcase⟩ := hc.occupants.2 o ho
         have hu' : u = T := C5Frames.eq_of_ids_nodup hN hu hTm (huid.trans hot)
-        subst hu'
+        rw [hu'] at hcase
         rcases hcase with ⟨hidl, -⟩ | ⟨hs, -⟩
         · exact hrun hidl.1
         · exact hrun hs
@@ -914,7 +958,9 @@ theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (Strin
     obtain ⟨c1, c2, c3, c4, c5, c6, -, -, c9, -⟩ := Ledger.carried hc.ledger T hTm hnp
     have hoff : Idle T → phaseAt T ≠ Merging := fun hidl => phaseAt_off hidl.1 hm
     refine ⟨c1, c2, c3, fun hx => ?_, c5, c6, fun hidl hpm _ => absurd hpm (hoff hidl),
-      fun hidl => hidle hnp hidl hat _ rfl f2 f3 f4, fun hr hwa => ?_, fun p hra => absurd hra.2.1 (hoff hra.1)⟩
+      fun hidl => hidle hnp hidl hat { supersedeReruns st T with
+        s.tasks := putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale } } rfl f2 f3 f4,
+      fun hr hwa => ?_, fun p hra => absurd hra.2.1 (hoff hra.1)⟩
     · show (supersedeReruns st T).s.attests = true
       rw [f8]; exact c4 hx
     · obtain ⟨w, hw, h1, h2, h3, h4, h5, h6⟩ := heldStart_iff.mp (c9 hr hwa)
@@ -923,7 +969,8 @@ theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (Strin
       have hv : invalidAgentWait { (supersedeReruns st T).s with
           tasks := putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale } } w =
           invalidAgentWait st.s w :=
-        ProgressReport.invalidAgentWait_reruns (a := st.s) f3 f5
+        ProgressReport.invalidAgentWait_reruns (a := st.s) (b := { (supersedeReruns st T).s with
+            tasks := putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale } }) f3 f5
           (by
             show (putTask (supersedeReruns st T).s.tasks ti { T with reruns := joinReruns T stale }).map (·.id) =
               st.s.tasks.map (·.id)
@@ -936,38 +983,89 @@ theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (Strin
           (by rw [hti, hTdef]; exact hwa) (by rw [hti, hTdef]; exact h2.symm)
       exact heldStart_iff.mpr ⟨w, fwait w hw fun _ _ => h2, h1, h2, h3.trans f3.symm, h4, hv.trans h5, h6⟩
 
+/-- A reset's rerun at a task that stands at its merge keeps the invariant, but at the open sites A and C. -/
+theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
+    (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (why : String) {stale : List Int64}
+    (hstale : StaleOf st ti stale) (hm : standing (st.s.tasks.getD ti default) = Merging) (newCommit : Bool) :
+    ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit) :=
+  rerunAgain_keeps_of hA hC h hi why hstale newCommit fun hm' => absurd hm hm'
+
+/-- A reset's rerun anywhere keeps the invariant, but at the open sites A, C and E (`resetApproval` of the copy runs it
+off the merge; see `SiteE`). -/
+theorem rerunAgainAny_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (String × Int64)} {st : Stepping}
+    (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (why : String) {stale : List Int64}
+    (hstale : StaleOf st ti stale) (newCommit : Bool) :
+    ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit) :=
+  rerunAgain_keeps_of hA hC h hi why hstale newCommit fun hm hat => hE P st ti why stale newCommit h hi hm hat
+
 /-! ## The reset of the approval and the reset event -/
 
-/-- **A reset event keeps the invariant** (`resetOn`), but at the open sites: the approval reset (`resetApproval`, the
-approval and why it reset written, which the invariant does not read) and the rerun of its stale steps
-(`rerunAgain_keeps`, the stale places steps of the line that are no merge, `stale_steps`), or a new commit's rerun
-where the approval reads no, or nothing. -/
+/-- The approval reset: its answer and why it reset, which the invariant does not read. -/
+theorem fr_resetWhy (st : Stepping) (why : String) :
+    ProgressEntry.Fr st { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } :=
+  ⟨by same_rfl, ProgressEntry.grows_of_eq rfl rfl⟩
+
+theorem keeps_ite {P : List (String × Int64)} {c : Prop} [Decidable c] {a b : Stepping}
+    (ha : c → ProgressEntry.Keeps P a) (hb : ¬ c → ProgressEntry.Keeps P b) :
+    ProgressEntry.Keeps P (if c then a else b) := by
+  split
+  · exact ha ‹c›
+  · exact hb ‹¬ c›
+
+theorem keeps_iteId {P : List (String × Int64)} {c : Prop} [Decidable c] {a b : Id Stepping}
+    (ha : c → ProgressEntry.Keeps P a) (hb : ¬ c → ProgressEntry.Keeps P b) :
+    ProgressEntry.Keeps P (@ite (Id Stepping) c _ a b) :=
+  keeps_ite ha hb
+
+/-- **The approval's reset keeps the invariant** (`resetApproval`), but at the open sites: the approval reads no and
+why it reset is written (`fr_resetWhy`), and the stale steps run again (`rerunAgainAny_keeps`; at the merge alone once
+S3's Go 095e77b9 guard is mirrored, `rerunAgain_keeps`). -/
+theorem resetApproval_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (String × Int64)} {st : Stepping}
+    (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (why : String) {stale : List Int64}
+    (hstale : StaleOf st ti stale) (newCommit : Bool) :
+    ProgressEntry.Keeps P (resetApproval st ti why stale newCommit) := by
+  have hR : ∀ X : Stepping, ProgressEntry.Fr st X → X.s.tasks = st.s.tasks →
+      ProgressEntry.Keeps P (rerunAgain X ti why stale newCommit) := by
+    intro X f hX
+    have hiX : ti < X.s.tasks.length := by rw [hX]; exact hi
+    have hsX : StaleOf X ti stale := by unfold StaleOf; rw [hX]; exact hstale
+    exact rerunAgainAny_keeps hA hC hE (h.fr f) hiX why hsX newCommit
+  unfold resetApproval
+  dsimp only
+  repeat' (first | with_reducible apply keeps_ite | intro _)
+  all_goals first
+    | exact h
+    | exact hR _ (fr_resetWhy _ _) rfl
+    | exact h.fr (fr_resetWhy _ _)
+
+/-- **A reset event keeps the invariant** (`resetOn`), but at the open sites: the approval's reset
+(`resetApproval_keeps`), or a new commit's rerun at the merge where the approval reads no (`rerunAgain_keeps`), or
+nothing. The places a reset makes stale are steps of the task's line that are no merge (`stale_steps`). -/
 theorem resetOn_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (String × Int64)} {st : Stepping}
     (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (x : OwnEvent) :
     ProgressEntry.Keeps P (resetOn st ti x) := by
-  have hst : ∀ (X : Stepping) (testing : Bool), X.s.tasks = st.s.tasks → InvAt P X.s →
-      StaleSteps (X.s.tasks.getD ti default) (stalePlaces st.s (st.s.tasks.getD ti default) testing) := by
-    intro X testing hX hI
-    rw [hX]
-    have hb := (invAt_iff.mp hI).1.contract.parts.1.1.2.2 _ (getD_mem (hX ▸ hi))
-    rw [hX] at hb
-    exact stale_steps hb testing
   unfold resetOn
   split
-  · rename_i why testing _
-    dsimp only
+  · dsimp only
     split
-    · unfold resetApproval
-      split
-      · exact h
-      · exact rerunAgain_keeps hA hC hE (h.fr ⟨by same_rfl, ProgressEntry.grows_of_eq rfl rfl⟩) hi why
-          (hst _ testing rfl) testing
+    · exact resetApproval_keeps hA hC hE h hi _ (fun hb => stale_steps hb _) _
     · split
-      · exact rerunAgain_keeps hA hC hE h hi _ (hst _ true rfl) true
+      · rename_i hcond
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+        exact rerunAgain_keeps hA hC h hi _ (fun hb => stale_steps hb _) hcond.2 _
       · exact h
   · exact h
 
 /-! ## The change of a pull request and the review event -/
+
+/-- The task's own pull request as a change leaves it: the event's, with the fields the core alone writes kept. -/
+theorem fr_ownChange (st : Stepping) (pr : PullRequest) (hs : pr.state = st.s.pullRequest.state)
+    (hb : pr.mergedIntoIssueBase = st.s.pullRequest.mergedIntoIssueBase) :
+    ProgressEntry.Fr st { st with s.pullRequest := { pr with approval := st.s.pullRequest.approval,
+      resetWhy := st.s.pullRequest.resetWhy, mergerTold := st.s.pullRequest.mergerTold,
+      seenAt := st.s.pullRequest.seenAt, seenId := st.s.pullRequest.seenId } } :=
+  ⟨⟨rfl, rfl, rfl, rfl, hs, hb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    ProgressEntry.grows_of_eq rfl rfl⟩
 
 /-- **A change of a pull request keeps the invariant** (`changeOn`): the task's own takes the place of the state's, its
 state and merge base the event's, which the fact's write left as the state holds them (`EventOK`); its approval resets
@@ -978,22 +1076,23 @@ theorem changeOn_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) {P : List (String 
       p.pullRequest.mergedIntoIssueBase = st.s.pullRequest.mergedIntoIssueBase) :
     ProgressEntry.Keeps P (changeOn st ti p) := by
   unfold changeOn
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
+  dsimp only [Id.run, pure, bind]
   split
   · rename_i hown
-    obtain ⟨hs, hb⟩ := hpr hown
-    exact tellMerger_keeps (resetOn_keeps hA hC hE (h.fr (fr_pr _ _ hs hb)) hi _) ti
-  · repeat' split
-    all_goals first
-      | exact h
-      | exact h.fr (ProgressEntry.fr_linked _ _)
+    exact tellMerger_keeps (resetOn_keeps hA hC hE
+      (h.fr (fr_ownChange st p.pullRequest (hpr hown).1 (hpr hown).2)) hi _) ti
+  · repeat' (first | with_reducible apply keeps_iteId | with_reducible apply keeps_ite | intro _ | split)
+    all_goals try (first
+      | (with_reducible exact h)
+      | exact h.fr (ProgressEntry.fr_linked _ _))
 
 /-- **A review event keeps the invariant** (`reviewOn`), but at the open sites: a dismissal takes back decisions (rows
 and linked pull requests) and resets the approval (`resetOn_keeps`); a review consumed or refused writes the pull
 request's consumed marks, a row or a linked pull request; a request for changes after the round resets the approval
 before the merge, tells the reviewer on work on main (`tellRejection`), or leaves the merge's reruns and returns the
 task (`ProgressReport.keeps_rerunReturn`; a passed task, `SiteBReturn`); a decision is written (`decideEach`) and the
-approval set or reset (`startApproval`). -/
+approval set or reset (`startApproval`). Each choice is split first (`keeps_ite`, as `StartAgentRelease.reviewOn_keeps`
+splits them for `AgentInv`); each leaf is the input, a frame of it (`round_fr`), or one of those writes on a frame. -/
 theorem reviewOn_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) (hBr : SiteBReturn) {P : List (String × Int64)}
     {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (rv : Review) :
     ProgressEntry.Keeps P (reviewOn st ti rv) := by
@@ -1014,35 +1113,28 @@ theorem reviewOn_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) (hBr : SiteBReturn
       exact ProgressReport.keeps_rerunReturn (h.fr f) m1 ⟨m2, m3⟩ (fun h0 => absurd h0 (by decide)) c reason n w
     · exact hBr P X ti c reason n w (h.fr f) hiX (by rw [hst]; exact hpass) hstand
   unfold reviewOn
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
-  repeat' split
-  all_goals (try dsimp only [Id.run_pure])
-  all_goals first
+  dsimp only [Id.run, pure, bind]
+  repeat' (first | with_reducible apply keeps_iteId | with_reducible apply keeps_ite | intro _)
+  all_goals try (first
     | (with_reducible exact h)
-    | exact h.fr (by round_fr)
     | (with_reducible show ProgressEntry.Keeps P (resetOn _ _ _)
-       first
-         | exact hR _ (by round_fr) _
-         | exact hR _ (fr_loop (by round_fr) _ _ fun _ _ b hb => by
-             dsimp only [Id.run]
-             split
-             · exact hb.trans (ProgressEntry.fr_linked _ _)
-             · exact hb) _)
+       refine hR _ ?_ _
+       round_fr)
     | (with_reducible show ProgressEntry.Keeps P (tellRejection _ _ _ _)
-       exact h.fr (((by round_fr : ProgressEntry.Fr st _).trans (fr_startApproval _ _ _)).trans
-         (ProgressReport.fr_tellRejection _ _ _ _)))
+       refine h.fr ((ProgressEntry.Fr.trans ?_ (fr_startApproval _ _ _)).trans
+         (ProgressReport.fr_tellRejection _ _ _ _))
+       round_fr)
     | (with_reducible show ProgressEntry.Keeps P (returnWork _ _ _ _ _ _ _)
-       exact hRet _ ((by round_fr : ProgressEntry.Fr st _).trans (fr_startApproval _ _ _)) ‹_› _ _ _ _)
+       refine hRet _ (ProgressEntry.Fr.trans ?_ (fr_startApproval _ _ _)) ‹_› _ _ _ _
+       round_fr)
     | (with_reducible show ProgressEntry.Keeps P (startApproval _ _ _)
-       exact h.fr (((by round_fr : ProgressEntry.Fr st _).trans (fr_decideEach _ _ _ _ _ _ _ _)).trans
-         (fr_startApproval _ _ _)))
+       refine h.fr ((ProgressEntry.Fr.trans ?_ (fr_decideEach _ _ _ _ _ _ _ _)).trans (fr_startApproval _ _ _))
+       round_fr)
     | (with_reducible show ProgressEntry.Keeps P (decideEach _ _ _ _ _ _ _ _)
-       exact h.fr ((by round_fr : ProgressEntry.Fr st _).trans (fr_decideEach _ _ _ _ _ _ _ _)))
-    | exact h.fr (fr_loop (by round_fr) _ _ fun _ _ b hb => by
-        dsimp only [Id.run]
-        split
-        · exact hb.trans (ProgressEntry.fr_linked _ _)
-        · exact hb)
+       refine h.fr (ProgressEntry.Fr.trans ?_ (fr_decideEach _ _ _ _ _ _ _ _))
+       round_fr)
+    | (refine h.fr ?_
+       round_fr))
 
 /-! ## The round after the event -/
 
@@ -1059,40 +1151,38 @@ the open site of a passed task (`SiteBSettle`): where the round stands, a deferr
 round settles (`ProgressReport.settleRound_keeps`: the task runs at its review step or at its merge's review rerun);
 then the end of the round obligation (`endRound`) or the round's wait on GitHub (`waitOnGitHub`). -/
 theorem roundAfter_keeps (hPass : PassKeeps) (hBs : SiteBSettle) {P : List (String × Int64)} {st : Stepping}
-    (h : ProgressEntry.Keeps P st) (ti : Nat) (by_ : String) : ProgressEntry.Keeps P (roundAfter st ti by_) := by
+    (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (by_ : String) :
+    ProgressEntry.Keeps P (roundAfter st ti by_) := by
+  have hT : ∀ y : Stepping, ProgressEntry.Keeps P y →
+      ProgressEntry.Keeps P (if (by_ == CauseMergeState) = true then endRound y ti else waitOnGitHub y ti) := by
+    intro y hy
+    split
+    · exact hy.fr (ProgressReport.fr_endRound _ _)
+    · exact ProgressReport.keeps_waitOnGitHub hy _
   have hS : ∀ Y : Stepping, ProgressEntry.Fr st Y → Y.s.tasks = st.s.tasks →
-      (roundStands (st.s.tasks.getD ti default) && !st.s.lingers) = true →
+      roundStands (st.s.tasks.getD ti default) = true →
       ∀ row b a c n w, ProgressEntry.Keeps P (settleRound Y ti row b a c n w) := by
     intro Y f hYt hrs row b a c n w
-    have hrs' : roundStands (st.s.tasks.getD ti default) = true := ((Bool.and_eq_true _ _).mp hrs).1
-    have hi : ti < st.s.tasks.length := by
-      by_contra hge
-      have hd : st.s.tasks.getD ti default = default := by
-        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hge), Option.getD_none]
-      rw [hd] at hrs'
-      exact absurd hrs' (by decide)
     have hro : ((st.s.tasks.getD ti default).state = TaskRunning ∨
         (st.s.tasks.getD ti default).state = TaskPassed) ∧
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true := by
-      rcases roundStands_standing hrs' with hm | hm
+      rcases roundStands_standing hrs with hm | hm
       · exact standing_running hm (by decide) (by decide) (by decide) (by decide) (by decide)
       · exact standing_running hm (by decide) (by decide) (by decide) (by decide) (by decide)
     have hiY : ti < Y.s.tasks.length := by rw [hYt]; exact hi
     rcases hro.1 with hrun | hpass
     · exact ProgressReport.settleRound_keeps hPass (h.fr f) hiY (by rw [hYt]; exact hrun)
         (by rw [hYt]; exact hro.2) row b a c n w
-    · exact hBs P Y ti row b a c n w (h.fr f) hiY (by rw [hYt]; exact hpass) (by rw [hYt]; exact hrs')
+    · exact hBs P Y ti row b a c n w (h.fr f) hiY (by rw [hYt]; exact hpass) (by rw [hYt]; exact hrs)
   unfold roundAfter
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
-  repeat' split
-  all_goals (try dsimp only [Id.run_pure])
-  all_goals first
-    | exact h.fr (ProgressReport.fr_endRound _ _)
-    | exact ProgressReport.keeps_waitOnGitHub h _
-    | exact (hS _ (ProgressEntry.Fr.refl _) rfl ‹_› _ _ _ _ _ _).fr (ProgressReport.fr_endRound _ _)
-    | exact ProgressReport.keeps_waitOnGitHub (hS _ (ProgressEntry.Fr.refl _) rfl ‹_› _ _ _ _ _ _) _
-    | exact (hS _ (ProgressEntry.fr_rows _ _) rfl ‹_› _ _ _ _ _ _).fr (ProgressReport.fr_endRound _ _)
-    | exact ProgressReport.keeps_waitOnGitHub (hS _ (ProgressEntry.fr_rows _ _) rfl ‹_› _ _ _ _ _ _) _
+  dsimp only [Id.run]
+  split
+  · rename_i hrs
+    have hrs' : roundStands (st.s.tasks.getD ti default) = true := ((Bool.and_eq_true _ _).mp hrs).1
+    split
+    · exact hT _ (hS _ (ProgressEntry.fr_rows _ _) rfl hrs' _ _ _ _ _ _)
+    · exact hT _ (hS _ (ProgressEntry.Fr.refl _) rfl hrs' _ _ _ _ _ _)
+  · exact hT _ h
 
 /-! ## The widened event -/
 
@@ -1114,7 +1204,7 @@ theorem moveOn_implementing_keeps : ∀ (P : List (String × Int64)) (st : Stepp
 (`PassKeeps`) and but at the open sites A, B, C and E: the implementing gate's own event at implementing
 (`ProgressEvents.pullRequestEvent_keeps_of`); else the review (`reviewOn_keeps`) or the change (`changeOn_keeps`;
 the event carries the pull request the fact's write left, `EventOK`), then the round after it (`roundAfter_keeps`),
-which a passed task on main skips. -/
+which a passed task on main skips (as `StartAgentRelease.roundEvent_keeps` splits it). -/
 theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) (hBr : SiteBReturn) (hBs : SiteBSettle)
     (hPass : PassKeeps) {P : List (String × Int64)} {s : State} {at_ : Core.Time} {p : PullRequestEvent}
     (h : InvAt P s)
@@ -1128,33 +1218,42 @@ theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hE : SiteE) (hBr : SiteBRetu
     fun st hst => (hQ _).mpr ⟨st, rfl, hst⟩
   suffices H : Q (roundEvent s at_ p) from (hQ _).mp H
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := at_ } := ProgressEntry.Keeps.start h
-  have hlt : ¬ (!(taskIndex s.tasks p.task).2) = true → (taskIndex s.tasks p.task).1 < s.tasks.length :=
-    fun hn => (C5Frames.taskIndex_found (by simpa using hn)).1
-  have hRv : ∀ i, i < s.tasks.length → ∀ rv,
-      ProgressEntry.Keeps P (reviewOn { s, effects := [], «at» := at_ } i rv) :=
-    fun i hi rv => reviewOn_keeps hA hC hE hBr h0 hi rv
-  have hCh : ∀ i, i < s.tasks.length → ProgressEntry.Keeps P (changeOn { s, effects := [], «at» := at_ } i p) :=
-    fun i hi => changeOn_keeps hA hC hE h0 hi p hpr
   unfold roundEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
-  repeat' split
-  all_goals (try dsimp only [Id.run_pure])
-  all_goals first
-    | (with_reducible show Q (s, [])
-       exact hK _ h0)
-    | (with_reducible show Q (pullRequestEvent _ _ _)
-       exact (hQ _).mpr (ProgressEvents.pullRequestEvent_keeps_of moveOn_implementing_keeps h hpr))
-    | (with_reducible show Q ((roundAfter _ _ _).s, (roundAfter _ _ _).effects)
-       first
-         | exact hK _ (roundAfter_keeps hPass hBs (hRv _ (hlt ‹_›) _) _ _)
-         | exact hK _ (roundAfter_keeps hPass hBs (hCh _ (hlt ‹_›)) _ _))
-    | (with_reducible show Q ((reviewOn _ _ _).s, (reviewOn _ _ _).effects)
-       exact hK _ (hRv _ (hlt ‹_›) _))
-    | (with_reducible show Q ((changeOn _ _ _).s, (changeOn _ _ _).effects)
-       exact hK _ (hCh _ (hlt ‹_›)))
+  split
+  · exact hK _ h0
+  rename_i hfound
+  have hf : (taskIndex s.tasks p.task).2 = true := by
+    cases hb : (taskIndex s.tasks p.task).2
+    · rw [hb] at hfound
+      exact (hfound rfl).elim
+    · rfl
+  have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (C5Frames.taskIndex_found hf).1
+  have hE' : ∀ Y : Stepping, ProgressEntry.Keeps P Y → Y.s.tasks.map (·.id) = s.tasks.map (·.id) →
+      ∀ (by_ : String) (c : Prop) [Decidable c],
+        ProgressEntry.Keeps P (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_) := by
+    intro Y hY hids by_ c _
+    split
+    · exact hY
+    · have hlen := congrArg List.length hids
+      simp only [List.length_map] at hlen
+      exact roundAfter_keeps hPass hBs hY (by rw [hlen]; exact hti) by_
+  split
+  · exact (hQ _).mpr (ProgressEvents.pullRequestEvent_keeps_of moveOn_implementing_keeps h hpr)
+  · refine hK _ (hE' _ ?_ ?_ _ _)
+    · split
+      · exact reviewOn_keeps hA hC hE hBr h0 hti _
+      · exact changeOn_keeps hA hC hE h0 hti p hpr
+    · split
+      · exact reviewOn_ids _ _ _ h.1.1.1 hti
+      · exact changeOn_ids _ _ _
 
-/-- info: 'Workflow.ProgressRoundEvent.rerunAgain_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerunAgain_keeps
+/-- info: 'Workflow.ProgressRoundEvent.putStart_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms putStart_keeps
+/--
+info: 'Workflow.ProgressRoundEvent.rerunAgain_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms rerunAgain_keeps_of
 /-- info: 'Workflow.ProgressRoundEvent.resetOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms resetOn_keeps
 /-- info: 'Workflow.ProgressRoundEvent.changeOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/

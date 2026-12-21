@@ -867,6 +867,7 @@ var progressModProgressEvents = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.ProgressEvents.eventKeeps_delivered",
 	"Workflow.ProgressEvents.awaitAgent_keeps_of",
 	"Workflow.ProgressEvents.endHold_keeps",
+	"Workflow.ProgressEvents.pullRequestEvent_keeps_of",
 	"Workflow.ProgressEvents.eventKeeps_pullRequest_of")
 
 func TestLean_ProgressEvents_eventKeeps_delivered(t *testing.T) {
@@ -879,6 +880,10 @@ func TestLean_ProgressEvents_awaitAgent_keeps_of(t *testing.T) {
 
 func TestLean_ProgressEvents_endHold_keeps(t *testing.T) {
 	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.endHold_keeps")
+}
+
+func TestLean_ProgressEvents_pullRequestEvent_keeps_of(t *testing.T) {
+	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.pullRequestEvent_keeps_of")
 }
 
 func TestLean_ProgressEvents_eventKeeps_pullRequest_of(t *testing.T) {
@@ -1305,6 +1310,43 @@ var progressModProgressReportTaken = leanlink.NewTheorems("../../lean", "Cores.W
 
 func TestLean_ProgressReport_taken_keeps_of(t *testing.T) {
 	progressModProgressReportTaken.Check(t, "Workflow.ProgressReport.taken_keeps_of")
+}
+
+var progressModProgressRoundEvent = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRoundEvent",
+	"Workflow.ProgressRoundEvent.putStart_keeps",
+	"Workflow.ProgressRoundEvent.rerunAgain_keeps_of",
+	"Workflow.ProgressRoundEvent.resetOn_keeps",
+	"Workflow.ProgressRoundEvent.changeOn_keeps",
+	"Workflow.ProgressRoundEvent.reviewOn_keeps",
+	"Workflow.ProgressRoundEvent.roundAfter_keeps",
+	"Workflow.ProgressRoundEvent.roundEvent_keeps")
+
+func TestLean_ProgressRoundEvent_putStart_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.putStart_keeps")
+}
+
+func TestLean_ProgressRoundEvent_rerunAgain_keeps_of(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.rerunAgain_keeps_of")
+}
+
+func TestLean_ProgressRoundEvent_resetOn_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.resetOn_keeps")
+}
+
+func TestLean_ProgressRoundEvent_changeOn_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.changeOn_keeps")
+}
+
+func TestLean_ProgressRoundEvent_reviewOn_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.reviewOn_keeps")
+}
+
+func TestLean_ProgressRoundEvent_roundAfter_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.roundAfter_keeps")
+}
+
+func TestLean_ProgressRoundEvent_roundEvent_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.roundEvent_keeps")
 }
 
 var progressModProgressSelfCovered = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCovered",
