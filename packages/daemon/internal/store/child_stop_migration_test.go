@@ -84,12 +84,12 @@ func TestChildStopMigrationRetiresOnlyTheStoppedDelivery(t *testing.T) {
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		where c.issue = 'LEGION-806' order by c.token`
 	want := []string{
-		"legion:implementer:implementer.jsonl:suspended:daemon:false",
-		"legion:implementer-2:implementer-2.jsonl:suspended:daemon:false",
+		"legion:implementer:implementer.jsonl:working:true",
+		"legion:implementer-2:implementer-2.jsonl:working:true",
 		"legion:implementer-3:implementer-3.jsonl:working:true:delivery",
 		"legion:implementer-4:implementer-4.jsonl:working:true:delivery",
 		"legion:implementer-5:implementer-5.jsonl:working:true:delivery",
-		"legion:implementer-6:implementer-6.jsonl:suspended:daemon:false",
+		"legion:implementer-6:implementer-6.jsonl:working:true",
 		"legion:reviewer:reviewer.jsonl:working:true:delivery",
 		"other:implementer:implementer.jsonl:working:true:delivery",
 	}

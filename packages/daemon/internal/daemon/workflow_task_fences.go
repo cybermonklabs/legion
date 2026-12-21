@@ -119,6 +119,7 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	return stands, nil
 }
 
+// The saved start is the fence because a wait between steps need not leave any delivery behind.
 func (w *workflowRuntime) childWaitHolds(ctx context.Context, c supervise.Claim) (bool, error) {
 	var held bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
