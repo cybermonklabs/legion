@@ -29,6 +29,10 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if hidesDocument(ctx, id) {
+		s.writeHandlerError(w, r, artifactNotFound())
+		return
+	}
 	var first pgx.Batch
 	queueDocumentAskOwner(&first, r, id)
 	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
@@ -59,14 +63,11 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 
 // queueDocumentAskOwner reads the document row, deleted or not, and refuses one that is no
 // project document (refuseNoProjectDocument), as documentOwnerFromRequest refuses it for a read.
-// A document hidden from the request's caller (hidesDocument) is refused as an id no row holds,
-// at the same point of the handler, as loadArtifactRowByID refuses it.
+// Its callers refuse a document hidden from the request's caller (hidesDocument) as an id no row
+// holds before they send this read, so nothing naming it is sent, as loadArtifactRowByID refuses it.
 func queueDocumentAskOwner(b *pgx.Batch, r *http.Request, id string) {
 	b.Queue(artifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
 		artifact, err := scanArtifactOrNotFound(row)
-		if hidesDocument(r.Context(), id) {
-			return artifactNotFound()
-		}
 		if err != nil {
 			return err
 		}
