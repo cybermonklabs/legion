@@ -1836,18 +1836,23 @@ current_prebuilt() {
 }
 
 # rig_program ENV CHECKOUT OUTPUT PACKAGE [locked] prints a supplied current-checkout program,
-# or builds the checkout's own program. A supplied path must already be executable.
+# or builds the checkout's own program. A supplied path must already be executable. It builds
+# ./cmd/dispatch with -tags testhooks, the test server every launcher of one builds, and any other
+# program untagged, as Bazel builds it. The tag comes after `-o OUTPUT`: the stand-in `go` scripts
+# of //packages/pi-legion:bun_test (rig.test.ts) take `build -o` as their first two arguments and
+# write the program to the third.
 rig_program() {
-  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied
+  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied tags=()
   supplied=${!name:-}
+  [ "$pkg" = ./cmd/dispatch ] && tags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
     printf '%s\n' "$supplied"
   else
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -o "$output" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && go build -o "$output" "${tags[@]}" "$pkg") || return 1
     fi
     printf '%s\n' "$output"
   fi
