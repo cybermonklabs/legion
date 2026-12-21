@@ -254,12 +254,10 @@ theorem baseSt_frame (h : Prem s r) :
         rw [if_neg this]
     obtain ⟨t1, t2, t3, t4⟩ := hT
     refine ⟨t1, t2, t3, ?_⟩
-    rw [if_pos hV]
     unfold reviewTaken recordReport
     dsimp only
     rw [t4]
   · rename_i hV
-    rw [if_neg hV]
     cases ha : s.attests
     · rw [stepTaken_off ha hc]
       exact ⟨rfl, rfl, rfl, rfl⟩
