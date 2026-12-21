@@ -88,7 +88,7 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the restart's consumers")}); err != nil {
 		t.Fatal(err)
 	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.Acme.Widgets.>") {
+	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.Acme.Widgets.pr.>") {
 		t.Fatalf("GitHub filters after the restart = %v, want Acme/Widgets heard in GitHub's spelling", filters)
 	}
 	const subject = "notifications.github.Acme.Widgets.pr.42"
