@@ -41,3 +41,36 @@ func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 	}
 	runTheWaysBack(t, conn, 0, 0, "ACME")
 }
+
+func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
+	t.Parallel()
+	const version = 20261221105704
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	execAll(t, st,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		 values ('LEGION-1', 1, 1, 'owner', 'plan-md', 'architect', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+		 values ('LEGION-1', 1, 'a', 1, 'Work', 'waiting'), ('LEGION-1', 1, 'c', 1, 'Check', 'waiting')`,
+		`insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
+		 values ('LEGION-1', 1, 'a', 'c', 1, 2, 3, 'source', 'read', 'pass', '')`)
+	if n, err := st.Migrate(t.Context()); err != nil || n != 1 {
+		t.Fatalf("upgrade applied %d migrations (%v), want the attestation identity migration", n, err)
+	}
+	execAll(t, st,
+		`update plan_tasks set block_id = 'LEGION-1/plan-md#' || task || '@2'`,
+		`insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head,
+		     verdict, report, task_block_id, attester_block_id, step_id)
+		 values ('LEGION-1', 1, 'a', 'c', 1, 1, 0, 'source', 'read', 'fail', '',
+		     'LEGION-1/plan-md#a@2', 'LEGION-1/plan-md#c@2', 'edd9409c-d488-4da1-a3d0-79f99bd689ae')`)
+	execAll(t, st, wayBackOf(t, version, "the release that binds attestations to the registered plan"))
+	if got := rowsAsText(t, st, `select verdict from task_attestations`); len(got) != 1 || got[0] != "fail" {
+		t.Fatalf("rollback read %v, want only the verdict of the current task incarnations", got)
+	}
+	if n, err := st.Migrate(t.Context()); err != nil || n != 1 {
+		t.Fatalf("roll-forward applied %d migrations (%v), want the attestation identity migration", n, err)
+	}
+	if got := rowsAsText(t, st, `select verdict from task_attestations where task_block_id = '' and attester_block_id = '' and step_id = ''`); len(got) != 1 || got[0] != "fail" {
+		t.Fatalf("roll-forward read %v, want the preserved verdict with no invented identity", got)
+	}
+}

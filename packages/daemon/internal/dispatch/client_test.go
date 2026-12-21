@@ -2096,6 +2096,15 @@ func clientWrites() []clientWrite {
 			body: `{"generation":2,"source":"default","tasks":[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"]}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
+			method: "PutAttestation", route: "PUT /api/v1/issues/OTHER-7/attestations/2/a/c/1",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				return client.PutAttestation(ctx, "OTHER-7", AttestationKey{Generation: 2, Task: "a", Attester: "c", Place: 1},
+					AttestationWrite{Step: plan, Entry: 3, Attempt: 1, SourceHead: "1111111111111111111111111111111111111111",
+						ReadHead: "2222222222222222222222222222222222222222", Verdict: "pass"})
+			},
+			body: `{"step":"` + plan + `","entry":3,"attempt":1,"source_head":"1111111111111111111111111111111111111111","read_head":"2222222222222222222222222222222222222222","verdict":"pass","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
 			method: "HandOver", route: "PATCH /api/v1/issues/OTHER-7",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.HandOver(ctx, Issue{Key: "OTHER-7", Status: "in_progress", LastSeq: 7}, "todo")
