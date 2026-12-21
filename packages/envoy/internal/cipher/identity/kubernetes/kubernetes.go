@@ -5,6 +5,7 @@
 package kubernetes
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -207,6 +208,17 @@ type Config struct {
 	// either aside, since the Kubernetes API server takes a token whose audience is its issuer.
 	// Unset, the route accepts the listed audiences alone.
 	PodRegistrationAudience string
+	// PersonPods is the broker's decision of whom a person's pod acts for (identity.Shared, which
+	// WithShared stores): the exchange of a pod no entry lists asks it (personPod). nil exchanges
+	// no person's pod.
+	PersonPods identity.PersonPods
+}
+
+// WithShared is this configuration carrying the broker's decision of whom a person's pod acts
+// for (identity.Shared.PersonPods).
+func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
+	c.PersonPods = shared.PersonPods
+	return c
 }
 
 // Provider is the Kubernetes identity provider of one configuration.
@@ -336,7 +348,11 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	if trade.TokenType != SubjectTokenType {
 		return exchange.Claims{}, fmt.Errorf("kubernetes: the %s token type is not one this provider decides", trade.TokenType)
 	}
-	return p.pod(trade.Subject, trade.Session, trade.Projects)
+	ctx := trade.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return p.pod(ctx, trade.Token, trade.Subject, trade.Session, trade.Projects)
 }
 
 // This provider mints no launcher credential, so it is no identity.LauncherProvider: its trades

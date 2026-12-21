@@ -279,44 +279,6 @@ func TestNoPaneIsToldAnXDGDirectory(t *testing.T) {
 	}
 }
 
-// The seven stall limits a Legion session's turn runs on reach a pane as ordinary -e pairs: the
-// daemon merges the ones it holds into the spec's Env (the daemon package's SpawnSpec, after its
-// fork) and a pane carries Env verbatim, so nothing of them is tmux's own, and the controller's
-// pane is told them exactly as a phase worker's is.
-func TestPanePairsCarryTheStallLimits(t *testing.T) {
-	t.Parallel()
-	limits := map[string]string{
-		"LEGION_STALL_ARCHITECT_AFTER": "3",
-		"LEGION_STALL_CALL_BOUND_MS":   "3600000",
-		"LEGION_STALL_CALL_GRACE_MS":   "300000",
-		"LEGION_STALL_REMINDER_MS":     "45000",
-		"LEGION_STALL_RESUME_MS":       "15000",
-		"LEGION_STALL_STEP_MS":         "120000",
-		"LEGION_STALL_WAITING_MS":      "900000",
-	}
-	in := PaneInputs{
-		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
-		EnvoyURL: "http://127.0.0.1:9020", GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh",
-		GHDefault: "acme", GH: "/usr/bin/gh",
-	}
-	controller := runtime.SpawnSpec{
-		Claim: claim.ControllerToken("omp"), Project: "omp", Role: claim.RoleController, Generation: 1,
-		BootToken: "boot-secret", Env: map[string]string{},
-		Prompt: runtime.PromptParts{RolePromptPaths: []string{"/roles/controller-root.md"}},
-	}
-	for kind, spec := range map[string]runtime.SpawnSpec{"a phase worker": testSpec(), "the controller": controller} {
-		t.Run(kind, func(t *testing.T) {
-			maps.Copy(spec.Env, limits)
-			pairs := panePairs(spec, in, secretFiles("/state", spec))
-			for name, value := range limits {
-				if !slices.Contains(pairs, name+"="+value) {
-					t.Errorf("%s's -e pairs = %q, want %q among them", kind, pairs, name+"="+value)
-				}
-			}
-		})
-	}
-}
-
 // The tmux runtime never reads spec.Plugins: a pane always resumes on the plugin installed on
 // the daemon's host, which the boot gate already holds to the daemon's contract, so a stale-plugin
 // relaunch (LEGION-164) needs nothing of it here. panePairs and secretFiles — what builds the

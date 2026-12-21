@@ -1,0 +1,23 @@
+Cloud Storage anonymous reads captured on 2026-12-02 from 10:36:19 to 10:36:20 UTC.
+Run from this directory; -D - prints the headers and -o saves the body as received.
+
+  b="no-such-bucket-infra7398-$(date +%s)"
+  curl -sS -D - -o bucket-metadata.json "https://storage.googleapis.com/storage/v1/b/$b/o/files%2Fsha256%2Fx"
+  curl -sS -D - -o bucket-media.txt "https://storage.googleapis.com/storage/v1/b/$b/o/files%2Fsha256%2Fx?alt=media"
+  curl -sS -D - -o object-metadata.json "https://storage.googleapis.com/storage/v1/b/gcp-public-data-landsat/o/files%2Fsha256%2Fx"
+  curl -sS -D - -o object-media.txt "https://storage.googleapis.com/storage/v1/b/gcp-public-data-landsat/o/files%2Fsha256%2Fx?alt=media"
+
+The capture used b=no-such-bucket-infra7398-1796207779. Each request returned HTTP/2 404.
+
+bucket-metadata.json
+  Content-Type: application/json; charset=UTF-8
+  Content-Length: 247
+bucket-media.txt
+  Content-Type: text/html; charset=UTF-8
+  Content-Length: 36
+object-metadata.json
+  Content-Type: application/json; charset=UTF-8
+  Content-Length: 283
+object-media.txt
+  Content-Type: text/html; charset=UTF-8
+  Content-Length: 54

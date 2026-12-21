@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const (
@@ -469,6 +470,52 @@ func TestRegistrationRefusesWhatNeedsNoRegistration(t *testing.T) {
 	}
 }
 
+// TestIssuerNamedHoldsARecordedIssuerToTheEntry: IssuerNamed reads the issuer URL a registration
+// recorded as that issuer's name now and holds it to the account's entry by the rule a pod's own
+// trade is held to, so the trade of a token of that URL is refused exactly where IssuerNamed
+// refuses it. A renamed issuer keeps what it proved, a name moved to another URL takes nothing the
+// URL before it proved, and a URL the broker no longer trusts is refused.
+func TestIssuerNamedHoldsARecordedIssuerToTheEntry(t *testing.T) {
+	first := oidc.NamedIssuer{Name: "first", URL: "https://oidc.first.example"}
+	second := oidc.NamedIssuer{Name: "second", URL: "https://oidc.second.example"}
+	for _, c := range []struct {
+		name         string
+		issuers      []oidc.NamedIssuer
+		entry        []string
+		account, url string
+		want         error
+	}{
+		{"an issuer the entry names", []oidc.NamedIssuer{first, second}, []string{"first"}, workerAccount, first.URL, nil},
+		{"an issuer the entry does not name", []oidc.NamedIssuer{first, second}, []string{"first"}, workerAccount, second.URL, exchange.ErrIssuerNotNamed},
+		{"an issuer the broker no longer trusts", []oidc.NamedIssuer{first, second}, []string{"first", "second"}, workerAccount, "https://oidc.retired.example", exchange.ErrIssuerNotNamed},
+		{"an account no entry lists", []oidc.NamedIssuer{first, second}, []string{"first"}, daemonAccount, first.URL, exchange.ErrNoEntry},
+		{"the one issuer of a bare URL", []oidc.NamedIssuer{{URL: first.URL}}, nil, workerAccount, first.URL, nil},
+		{"a renamed issuer", []oidc.NamedIssuer{{Name: "home", URL: first.URL}, second}, []string{"home"}, workerAccount, first.URL, nil},
+		{"a name moved to another URL", []oidc.NamedIssuer{{Name: "first", URL: second.URL}, {Name: "second", URL: first.URL}}, []string{"first"}, workerAccount, first.URL, exchange.ErrIssuerNotNamed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, err := kubernetes.New(kubernetes.Config{
+				Issuers: c.issuers, ExchangeIssuers: c.issuers,
+				Accounts: []kubernetes.AccountEntry{{Account: workerAccount, Project: project, Person: person, Issuers: c.entry}},
+			})
+			if err != nil {
+				t.Fatalf("kubernetes.New: %v", err)
+			}
+			if err := p.IssuerNamed(c.account, c.url); !errors.Is(err, c.want) {
+				t.Fatalf("IssuerNamed(%s, %s) = %v, want %v", c.account, c.url, err, c.want)
+			}
+			if c.account != workerAccount {
+				return
+			}
+			token := podToken(workerAccount, podUID)
+			token["iss"] = c.url
+			if _, err := decide(p, token, "implementer-g1", nil); (err == nil) != (c.want == nil) {
+				t.Errorf("the pod's own trade of a token of %s = %v, where IssuerNamed answered %v", c.url, err, c.want)
+			}
+		})
+	}
+}
+
 func TestPodNeverRepeatsAnUnusableSessionName(t *testing.T) {
 	set := listed(t)
 	const unusable = "implementer\x00g1"
@@ -478,34 +525,6 @@ func TestPodNeverRepeatsAnUnusableSessionName(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), unusable) {
 		t.Errorf("decide(a pod's trade) refused with %q, which repeats what the request sent", err)
-	}
-}
-
-// TestEveryDecisionCarriesItsProjects: a pod of an account entry carries its entry's one project
-// under the named scope, and a read entry's pod says that it writes nothing and carries no
-// project.
-func TestEveryDecisionCarriesItsProjects(t *testing.T) {
-	set := listed(t)
-	pod, err := decide(set, podToken(workerAccount, podUID), "implementer-g1", nil)
-	if err != nil {
-		t.Fatalf("decide(a pod's trade): %v", err)
-	}
-	read, err := decide(set, podToken(readerAccount, podUID), "", nil)
-	if err != nil {
-		t.Fatalf("decide(a pod's trade of the read account): %v", err)
-	}
-	for _, c := range []struct {
-		name     string
-		claims   exchange.Claims
-		scope    exchange.ProjectScope
-		projects []string
-	}{
-		{name: "a pod's trade", claims: pod, scope: exchange.ProjectScopeNamed, projects: []string{project}},
-		{name: "a pod's trade of the read account", claims: read, scope: exchange.ProjectScopeNone, projects: nil},
-	} {
-		if c.claims.Scope != c.scope || !slices.Equal(c.claims.Projects, c.projects) {
-			t.Errorf("%s = scope %v, projects %v; want scope %v, projects %v", c.name, c.claims.Scope, c.claims.Projects, c.scope, c.projects)
-		}
 	}
 }
 

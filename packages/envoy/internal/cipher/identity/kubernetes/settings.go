@@ -21,6 +21,7 @@ var (
 	_ identity.ProviderConfig     = Config{}
 	_ identity.ServingConfig      = Config{}
 	_ identity.PodsServingConfig  = Config{}
+	_ identity.PodAudiencesConfig = Config{}
 	_ identity.MentioningConfig   = Config{}
 	_ identity.NATSAudienceConfig = Config{}
 	_ identity.IssuerNamingConfig = Config{}
@@ -137,13 +138,14 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// as one account. Whitespace-separated <account>=<pod name> pairs, such as
 	// system:serviceaccount:example-ns:example-worker=example-project-controller. The exchange
 	// reads the pod's name from the token's signed claims (kubernetes.io → pod → name), which the
-	// Kubernetes API server binds to the pod's UID and account when it mints the token. The pod
-	// also trades only under a live registration its account's registrar wrote for its UID, bound
-	// to the key the registrar names (oauth's registeredPodSession), so a pod of that name the
-	// registrar never registered, or that pod's token proved with another key, is refused. So the
-	// grant reaches whoever can read that pod's token and key: exec into it, attach to it, an
-	// ephemeral container added to it, or its node; and no other pod of the account. The right to
-	// create a pod of that name with that account in that namespace, or a token of that account
+	// Kubernetes API server binds to the pod's UID and account when it mints the token. The
+	// exchange grants issue-create only when the trade proves the key bound to its live
+	// registration (oauth's registeredPodSession). A registration without a key can still trade
+	// but grants no issue-create. A pod with no live registration or that proves a different key
+	// from the one its registration names cannot trade. The grant reaches whoever can read that
+	// pod's token and key: exec into it, attach to it, an ephemeral container added to it, or
+	// its node; and no other pod of the account. The right to create a pod of that name with
+	// that account in that namespace, or a token of that account
 	// bound to that pod (serviceaccounts/token), gets as far as the registration. Every pod of the
 	// account shares any of these rights given to the account, so none of them may be given to it.
 	// Each listed account must match an entry already in BROKER_EXCHANGE_ACCOUNTS that
@@ -301,6 +303,17 @@ func (c Config) PodsServed(setting string) error {
 		return fmt.Errorf("%s needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its registrars log in with and its pods' tokens are verified against", setting)
 	}
 	return fmt.Errorf("%s needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its accounts log in with", setting)
+}
+
+// PodAudiences is every audience this provider takes a pod's token for, each once: Audiences
+// (BROKER_K8S_OIDC_AUDIENCE), then ExchangeAudience (BROKER_EXCHANGE_K8S_AUDIENCE) where it is set
+// and not among them.
+func (c Config) PodAudiences() []string {
+	audiences := slices.Clone(c.Audiences)
+	if c.ExchangeAudience != "" && !slices.Contains(audiences, c.ExchangeAudience) {
+		audiences = append(audiences, c.ExchangeAudience)
+	}
+	return audiences
 }
 
 // Mentions is every place this provider's settings name account: its exchange entry, with the

@@ -31,9 +31,10 @@ export interface Deadline {
  * kill (measured on Bun 1.4.4), so the declared guard is the length Bun enforces and the one these
  * waits must end before. A package that declares none takes the command line's last `--timeout=<ms>`
  * or `--timeout <ms>`, else Bun's default. This matters most under `bun test --parallel`, whose
- * worker command line carries `--timeout=5000` whether or not the person set one (measured on Bun
- * 1.4.4): without the declared guard that 5000 ms, not the preload's `setDefaultTimeout`, would set
- * these waits' deadline.
+ * worker command line carries the parent's `--timeout`, and `--timeout=5000` when the parent sets
+ * none (measured on Bun 1.4.4: a parent's `--timeout=150000` reaches its workers as is): without
+ * the declared guard, that worker value, not the preload's `setDefaultTimeout`, would set these
+ * waits' deadline.
  */
 export function runnerFrom(args: readonly string[], declaredGuardMs?: number): Runner {
   const inBunTest = args.slice(1).find((arg) => !arg.startsWith("-")) === "test";

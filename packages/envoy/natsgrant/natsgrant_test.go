@@ -68,14 +68,42 @@ func requireSet(t *testing.T, want set, got natsgrant.Permissions, name string) 
 
 // withStateBuckets is want with the listener state bucket's subjects for machineID
 // (natsgrant.ListenerState) and the last-seen bucket's (natsgrant.LastSeen) where listenerGrant
-// puts them, just before the interest bucket's purge. The fixture was written before those
-// buckets joined the grant, and is never regenerated.
+// puts them, just before the interest bucket's purge, and with the merge-state bucket's KV calls
+// where bus.ListenerBuckets puts that bucket, between the CI state and spent-proof buckets. The
+// fixture was written before those buckets joined the grant, and is never regenerated.
 func withStateBuckets(t *testing.T, want set, machineID string) set {
 	t.Helper()
-	at := slices.Index(want.Publish, interestPurge)
+	dpop := slices.Index(want.Publish, "$JS.API.STREAM.INFO.KV_envoy_dpop_proofs")
+	require.NotEqual(t, -1, dpop, "the fixture's publish list holds no spent-proof bucket")
+	publish := slices.Insert(slices.Clone(want.Publish), dpop,
+		"$JS.API.STREAM.INFO.KV_envoy_merge_state",
+		"$JS.API.STREAM.CREATE.KV_envoy_merge_state",
+		"$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
+		"$JS.API.DIRECT.GET.KV_envoy_merge_state.>",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_merge_state",
+		"$KV.envoy_merge_state.>",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_merge_state.>",
+		"$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.>",
+		"$JS.FC.KV_envoy_merge_state.>",
+	)
+	at := slices.Index(publish, interestPurge)
 	require.NotEqual(t, -1, at, "the fixture's publish list holds no %s", interestPurge)
-	want.Publish = slices.Concat(want.Publish[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(), want.Publish[at:])
+	want.Publish = slices.Concat(publish[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(), publish[at:])
 	return want
+}
+
+// mergeStatePurge is the listener's retirement of a merge-state record's earlier generations, which
+// Listener puts just before the session consumers' calls and no other set holds.
+const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
+
+// withMergeStatePurge is a listener set of the fixture with mergeStatePurge before its first
+// session-consumer call.
+func withMergeStatePurge(t *testing.T, listener set) set {
+	t.Helper()
+	at := slices.Index(listener.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*")
+	require.NotEqual(t, -1, at, "the fixture's listener set holds no session-consumer calls")
+	listener.Publish = slices.Insert(slices.Clone(listener.Publish), at, mergeStatePurge)
+	return listener
 }
 
 // knownSessionPurge and streamNames are the entries every set built on listenerGrant has gained
@@ -117,15 +145,8 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
-// Every set this package builds is, element for element and in order, the set infra/core built at
-// the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
-// are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
-// names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
-// listenerGrant, the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added
-// to the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
-// list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
-// naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them.
-// Every row compares the full list.
+// The fixture pins the order rendered into each hub's authorization, since a change to that text
+// can replace a VM hub. Each intentional difference must be explicit in the expected set.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -135,10 +156,10 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 			want set
 			got  natsgrant.Permissions
 		}{
-			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id)},
-			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id)},
+			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
+			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
 			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
-			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
+			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
 			requireSet(t, sinceMergeBase(t, pair.want, name), pair.got, name)
@@ -148,6 +169,42 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
 	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
+}
+
+// Only a listener retires merge-state records, so only the listener sets hold the purge of that
+// bucket's stream: not Host or Dispatch, whose users write the bucket too, and not Edge, which
+// mounts no GitHub webhook route.
+func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
+	for name, grant := range map[string]natsgrant.Permissions{
+		"Listener":            natsgrant.Listener("m"),
+		"ListenerHost":        natsgrant.ListenerHost("m"),
+		"WebhookListener":     natsgrant.WebhookListener("m"),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost("m"),
+	} {
+		require.Contains(t, grant.Publish, mergeStatePurge, "%s", name)
+	}
+	for name, grant := range map[string]natsgrant.Permissions{
+		"Host":     natsgrant.Host("m"),
+		"Dispatch": natsgrant.Dispatch("m"),
+		"Edge":     edge(t, "m", "PRIV"),
+	} {
+		require.NotContains(t, grant.Publish, mergeStatePurge, "%s", name)
+		require.Contains(t, grant.Publish, "$KV.envoy_merge_state.>", "%s writes the merge-state bucket", name)
+	}
+}
+
+// withoutStreamConfiguration is host, a Host set of the merge-base fixture with the state buckets'
+// subjects, less every stream's create and update ($JS.API.STREAM.CREATE.<stream> and
+// $JS.API.STREAM.UPDATE.<stream>), which Host no longer holds: the listener grant's of the
+// notification stream and of each bucket. It must hold some, so a set the removal does not reach
+// fails here rather than compare unchanged.
+func withoutStreamConfiguration(t *testing.T, host set) set {
+	t.Helper()
+	publish := slices.DeleteFunc(slices.Clone(host.Publish), func(entry string) bool {
+		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.")
+	})
+	require.Less(t, len(publish), len(host.Publish), "the fixture's Host set holds no stream's create or update to take off")
+	return set{Publish: publish, Subscribe: host.Subscribe}
 }
 
 // withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
@@ -179,6 +236,28 @@ func withSelectionBucket(s set) set {
 	s.Publish = append(slices.Clone(s.Publish),
 		"$JS.API.STREAM.MSG.GET."+stream,
 		"$KV."+consumernames.SessionBucket+".>",
+	)
+	return s
+}
+
+// withHandOver is s, a listener set, with what a relay's hand-over and the fixed mode's claimed
+// repair need: the consumer pause and reset right after the session consumers' pull
+// (CONSUMER.MSG.NEXT), and the repair claims' four calls on their own bucket appended, as Listener
+// appends them after the selection bucket's: the bucket's info and create, with no update, the
+// leader read and the writes.
+func withHandOver(t *testing.T, s set) set {
+	t.Helper()
+	pull := slices.Index(s.Publish, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*")
+	require.NotEqual(t, -1, pull, "the fixture's listener set holds no session consumers' pull")
+	publish := slices.Insert(slices.Clone(s.Publish), pull+1,
+		"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+		"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
+	)
+	s.Publish = append(publish,
+		"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
+		"$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+		"$KV.envoy_consumer_repairs.>",
 	)
 	return s
 }
@@ -849,6 +928,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
 		// The topology service's prefix is under the root from its start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
+		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
@@ -941,7 +1021,8 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
 // create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
 // the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
-// all of which Listener holds and the edge's grant never does.
+// and no purge of the merge-state bucket, all of which Listener holds and the edge's grant never
+// does.
 // In place of the write of every key of the selection bucket, it holds a
 // session's record (a key of one token) and its own durable's record. In subscribe: its own
 // machine's inbox prefix in place of every reply inbox, every session's relay subject and its own
@@ -956,9 +1037,9 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
 			require.Equal(t, "notifications.>", listener.Publish[0])
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
-				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry)
+				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || entry == mergeStatePurge
 			})
-			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, and the listener state and last-seen buckets' calls", id)
+			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-2, "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls, the merge-state purge and the repairs bucket's create", id)
 			selection := slices.Index(kept, "$KV.envoy_session_consumers.>")
 			require.NotEqual(t, -1, selection, "Listener(%q) writes every key of the selection bucket", id)
 			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)
@@ -1105,26 +1186,35 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 }
 
 // Every session's last-seen record is in a bucket of its own, and every set built on
-// listenerGrant holds the same rights on it: its stream's info, create and update, and a direct
-// get and a write of `seen.*`, every session's whichever machine registered it (LastSeen). It
-// holds no other call of that bucket, and no `seen.` key of the listener state bucket, whose calls
-// (ListenerState) are the machine's own lease, hand-back marks and ledger alone.
+// listenerGrant holds the same rights on it: its stream's info, and a direct get and a write of
+// `seen.*`, every session's whichever machine registered it (LastSeen), and every set but Host
+// its stream's create and update too, which Host holds for no stream. It holds no other call of
+// that bucket, and no `seen.` key of the listener state bucket, whose calls (ListenerState) are
+// the machine's own lease, hand-back marks and ledger alone.
 func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	require.Len(t, natsgrant.LastSeen(), 5)
 	for _, id := range []string{"m", "example-hub"} {
 		require.Len(t, natsgrant.ListenerState(id), 9, "ListenerState(%q)", id)
-		for name, grant := range map[string]natsgrant.Permissions{
-			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id), "Dispatch": natsgrant.Dispatch(id), "Host": natsgrant.Host(id),
+		for name, row := range map[string]struct {
+			grant      natsgrant.Permissions
+			configures bool
+		}{
+			"Listener":     {natsgrant.Listener(id), true},
+			"ListenerHost": {natsgrant.ListenerHost(id), true},
+			"Dispatch":     {natsgrant.Dispatch(id), true},
+			"Host":         {natsgrant.Host(id), false},
 		} {
+			grant := row.grant
 			for _, subject := range []string{
 				"$JS.API.STREAM.INFO.KV_envoy_last_seen",
-				"$JS.API.STREAM.CREATE.KV_envoy_last_seen",
-				"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
 				"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a",
 				"$KV.envoy_last_seen.seen.ses_a",
 				"$KV.envoy_last_seen.seen.=0123456789abcdef0123456789abcdef",
 			} {
 				require.True(t, admits(grant.Publish, subject), "%s(%q) does not publish %s", name, id, subject)
+			}
+			for _, subject := range []string{"$JS.API.STREAM.CREATE.KV_envoy_last_seen", "$JS.API.STREAM.UPDATE.KV_envoy_last_seen"} {
+				require.Equal(t, row.configures, admits(grant.Publish, subject), "whether %s(%q) publishes %s", name, id, subject)
 			}
 			for _, subject := range []string{
 				"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.seen.ses_a",
@@ -1242,6 +1332,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Session(ses_a)":      session,
 		"Daemon()":            natsgrant.Daemon(),
 		"Measure()":           natsgrant.Measure(),
+		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
 		"JSRead()":            natsgrant.JSRead(),
 		"ProofFrontier(EX)":   frontier,
 		"StepDown()":          natsgrant.StepDown(),
@@ -1329,6 +1420,19 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 	return found
 }
 
+// listenerStreamOwners are the rows of grantTable built on the listener grant that keep its stream
+// creates and updates, for each machine id grantTable names: Listener, ListenerHost,
+// WebhookListener, WebhookListenerHost and Dispatch. Host and Edge take those calls off.
+func listenerStreamOwners() []string {
+	var names []string
+	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
+		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"} {
+			names = append(names, grant+"("+id+")")
+		}
+	}
+	return names
+}
+
 // A grant that holds the create or the update of a stream outside topology.Declared() can give
 // that stream a configuration whose source is ENVOY_CI_REVISIONS, and read the copies through any
 // read of that stream it holds (the comment on natsgrant.Measure). This indirect read stays open
@@ -1336,12 +1440,13 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 // call (undeclaredStreamChanges), the cut that removes stream creates and updates from serving
 // grants in production and in the grant table. The held operator keeps those calls: after the
 // cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
-// Topology() is walked and holds none, since each
-// of its stream calls names a declared stream. So a grant that gains such a call, or one that
-// loses its last, fails here, naming it. It asserts no read: whether a read through such a source
-// succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API
-// or over the stream token, and an undeclared stream's name, count; a declared stream's create, a
-// stream's info, a consumer's create and an entry a deny covers whole do not.
+// Topology() is walked and holds none, since each of its stream calls names a declared stream, and
+// Host() holds none at all (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that
+// gains such a call, or one that loses its last, fails here, naming it. It asserts no read:
+// whether a read through such a source succeeds is no claim of it. The control is the reader
+// itself: a wildcard over the JetStream API or over the stream token, and an undeclared stream's
+// name, count; a declared stream's create, a stream's info, a consumer's create and an entry a
+// deny covers whole do not.
 func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *testing.T) {
 	var declared []string
 	for _, store := range topology.Declared() {
@@ -1353,10 +1458,8 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	)
 	want := map[string]string{"Operator(held)": kept}
-	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch", "Host"} {
-			want[grant+"("+id+")"] = cut
-		}
+	for _, name := range listenerStreamOwners() {
+		want[name] = cut
 	}
 	grants := grantTable(t)
 	_, walked := grants["Topology()"]
