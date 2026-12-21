@@ -139,6 +139,28 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a daemon run outside the planned acceptance", func(t *testing.T) {
+		t.Parallel()
+		r, h := newAcceptanceGateRig(t, true)
+		head := h.Origin.SHA("p11")
+		daemon := daemonSessionOf("GATE")
+		id := uuid.NewString()
+		putStepOK(t, r.handler, r.issue, id, map[string]any{
+			"actor": daemon, "task": "a", "step": 3, "kind": "step", "role": "acceptance", "generation": 1,
+			"started_at": at(10), "result": "passed", "ended_at": at(15), "repo": r.repo, "pull_request": 70,
+		})
+		putCommitsOK(t, r.handler, "/api/v1", r.issue, id, map[string]any{"actor": daemon, "end_commit": head})
+
+		results, readiness := r.readinessAt(t, head, 70)
+		if !results.AcceptanceRequired || results.AcceptancePassed || readiness.Ready ||
+			readiness.Reason != mergebot.LeftOutIssueAcceptanceNotPassed {
+			t.Fatalf("gate=%+v readiness=%+v; want required acceptance, pass=false, and an acceptance-specific refusal when held",
+				results, readiness)
+		}
+
+		passOwnerAcceptance(t, r, head)
+		requireAcceptanceReadiness(t, r, head, true)
+	})
 }
 
 func TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed(t *testing.T) {
