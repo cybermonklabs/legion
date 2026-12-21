@@ -18,6 +18,17 @@ answered. One list, one bar over it, one place to look.
   <track kind="captions" src="/legion/media/videos/answer-an-ask.vtt" srclang="en" label="English" default>
 </video>
 
+## Phone notifications
+
+In **Settings → Phone notifications**, select **Notify me on this device** and allow notifications when the browser asks.
+The setting is off until you turn it on, and you set it separately on each device.
+On an iPhone or iPad, add Dispatch to the Home Screen and open it from there before turning on notifications.
+
+A notification tells you that a new ask is waiting for you.
+It shows the issue and the start of the question, which can be visible on your lock screen depending on your device settings.
+Tap the notification to open the ask in Dispatch.
+To stop notifications on this device, clear the checkbox in Settings.
+
 ## The two columns
 
 From a window 1280 px wide or wider, the Inbox page is two columns. The left column lists

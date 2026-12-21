@@ -43,6 +43,7 @@ _LANE_PROJECTS = {
     "full": {
         "real": [
             "chromium",
+            "chromium-push",
             "iphone",
             "webkit",
             "webkit-iphone",

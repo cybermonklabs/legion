@@ -1,0 +1,184 @@
+import { createECDH, randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { createServer, request } from "node:http";
+import { fileURLToPath } from "node:url";
+import { test } from "@playwright/test";
+
+import { sessionCookieName } from "./api";
+import { targetedListeners } from "./harness-listeners";
+import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
+import { webDistOf } from "./harness-processes";
+import { type Harness, startHarness } from "./harness-start";
+import { Supervisor, startCheck, startRefusal, watchOutput } from "./local-instance-support";
+import { withDatabase } from "./pg-url";
+import { dropDatabase, sqlAt } from "./psql";
+
+const here = fileURLToPath(new URL("..", import.meta.url));
+const fake = fileURLToPath(new URL("./fake-push.ts", import.meta.url));
+
+interface CookieGate {
+  readonly origin: string;
+  readonly workerLoads: readonly boolean[];
+  forwardTo(port: string): void;
+  stop(): Promise<void>;
+}
+
+async function startCookieGate(): Promise<CookieGate> {
+  let port: string | undefined;
+  const workerLoads: boolean[] = [];
+  const proxy = createServer((incoming, outgoing) => {
+    const path = incoming.url ?? "/";
+    const signedIn =
+      incoming.headers.cookie
+        ?.split(";")
+        .some((cookie) => cookie.trimStart().startsWith(`${sessionCookieName}=`)) === true;
+    if (
+      path === "/sw.js" &&
+      (incoming.headers["service-worker"] === "script" ||
+        incoming.headers["sec-fetch-dest"] === "serviceworker")
+    ) {
+      workerLoads.push(signedIn);
+    }
+    // The dev sign-in route is this fixture's issuer. Dispatch receives no anonymous app request.
+    if (!signedIn && !path.startsWith("/auth/_dev/signin?")) {
+      outgoing.writeHead(302, { location: "/needs-session-cookie" }).end();
+      return;
+    }
+    if (!port) {
+      outgoing.writeHead(503).end();
+      return;
+    }
+    const upstream = request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path,
+        method: incoming.method,
+        headers: incoming.headers,
+      },
+      (answer) => {
+        outgoing.writeHead(answer.statusCode ?? 502, answer.headers);
+        answer.pipe(outgoing);
+      }
+    );
+    upstream.on("error", () => {
+      if (!outgoing.headersSent) outgoing.writeHead(502);
+      outgoing.end();
+    });
+    outgoing.on("close", () => upstream.destroy());
+    incoming.pipe(upstream);
+  });
+  const listening = Promise.withResolvers<void>();
+  proxy.once("error", listening.reject);
+  proxy.listen(0, "127.0.0.1", listening.resolve);
+  await listening.promise;
+  const bound = proxy.address();
+  if (!bound || typeof bound === "string") throw new Error("The cookie gate has no TCP address");
+  return {
+    origin: `http://127.0.0.1:${bound.port}`,
+    workerLoads,
+    forwardTo: (target) => {
+      port = target;
+    },
+    stop: () => {
+      const closed = Promise.withResolvers<void>();
+      proxy.close(() => closed.resolve());
+      proxy.closeAllConnections();
+      return closed.promise;
+    },
+  };
+}
+
+export interface PushRig {
+  readonly origin: string;
+  readonly push: string;
+  readonly database: string;
+  readonly applicationServerKey: string;
+  readonly cookieGate?: CookieGate;
+  restart(webDist: string): Promise<void>;
+}
+
+export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolean }>({
+  requireSessionCookie: [false, { option: true }],
+  rig: [
+    async ({ requireSessionCookie }, use, info) => {
+      const stack = stackValue(process.env, "DATABASE_URL");
+      if (stack === undefined) throw new Error("The stack names no DATABASE_URL");
+      const name = `push_${randomUUID().replaceAll("-", "_")}`;
+      const database = withDatabase(stack, name);
+      const listener = targetedListeners().find((row) => row.key === "dispatch");
+      if (listener === undefined) throw new Error("The push test needs a local Dispatch server");
+      const supervisor = new Supervisor();
+      let server: Harness | undefined;
+      let cookieGate: CookieGate | undefined;
+      await sqlAt(stack, [`create database ${name}`]);
+      try {
+        if (requireSessionCookie) cookieGate = await startCookieGate();
+        await mkdir(info.outputDir, { recursive: true });
+        let pushPort: string | undefined;
+        const watched = watchOutput(
+          supervisor.startPiped("the fake push service", ["bun", fake], here, process.env),
+          info.outputPath("push-service.log"),
+          (line) => {
+            pushPort ??= /^fake push listening on 127\.0\.0\.1:(\d+)$/.exec(line)?.[1];
+          }
+        );
+        const check = startCheck(watched, supervisor, 30_000, (reason) =>
+          startRefusal(watched, `the fake push service ${reason}`)
+        );
+        while (pushPort === undefined)
+          await check("before it reported its port", "report its port");
+        const push = `http://127.0.0.1:${pushPort}`;
+        const vapid = createECDH("prime256v1");
+        const publicKey = vapid.generateKeys();
+        const privateKey = vapid.getPrivateKey();
+        const scalar = Buffer.alloc(32);
+        privateKey.copy(scalar, scalar.length - privateKey.length);
+        const ports = harnessPorts();
+        const env = {
+          ...withoutHarnessPort("dispatch"),
+          DATABASE_URL: database,
+          DISPATCH_E2E_SIGNIN: "",
+          DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: randomUUID(),
+          DISPATCH_E2E_PUSH_VAPID_KEY: scalar.toString("base64url"),
+          DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS: push,
+          ...(cookieGate ? { DISPATCH_E2E_SERVER_URL: cookieGate.origin } : {}),
+          ...(ports.fakeBroker.port ? { FAKE_BROKER_PORT: String(ports.fakeBroker.port) } : {}),
+          ...(ports.fakeEnvoy.port ? { FAKE_ENVOY_PORT: String(ports.fakeEnvoy.port) } : {}),
+          ...(ports.fakeGithub.port ? { FAKE_GITHUB_PORT: String(ports.fakeGithub.port) } : {}),
+          ...(ports.fakeModel.port ? { FAKE_MODEL_PORT: String(ports.fakeModel.port) } : {}),
+        };
+        const start = (webDist: string, port?: string) =>
+          startHarness({
+            env: {
+              ...env,
+              DISPATCH_E2E_SERVER_WEB_DIST: webDist,
+              ...(port === undefined ? {} : { DISPATCH_E2E_PORT: port }),
+            },
+            listeners: [cookieGate ? { ...listener, health: undefined } : listener],
+            logDir: info.outputDir,
+          });
+        server = await start(webDistOf("a"));
+        const port = server.env.DISPATCH_E2E_PORT;
+        cookieGate?.forwardTo(port);
+        await use({
+          origin: cookieGate?.origin ?? `http://127.0.0.1:${port}`,
+          push,
+          database,
+          applicationServerKey: publicKey.toString("base64url"),
+          cookieGate,
+          restart: async (webDist) => {
+            await server?.stop();
+            server = await start(webDist, port);
+          },
+        });
+      } finally {
+        await cookieGate?.stop();
+        await server?.stop();
+        await supervisor.stop();
+        await dropDatabase(stack, name);
+      }
+    },
+    { timeout: 600_000 },
+  ],
+});

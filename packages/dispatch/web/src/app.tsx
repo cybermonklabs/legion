@@ -24,7 +24,7 @@ import {
   useRoutes,
 } from "react-router-dom";
 
-import { api, isNoIdentity, isUnauthorized } from "./api/client";
+import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
@@ -69,6 +69,8 @@ import { continuesExpiredFollowing } from "./features/issue-page/slots/following
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
+import { removePushForLogout } from "./features/push/browser-push";
+import { PushBrowser } from "./features/push/PushBrowser";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
@@ -986,12 +988,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     // read to say. A 401 from something in front of Dispatch, an authenticating proxy among
     // them, says nothing of the session: that sign-out did not go through, and is refused with
     // Retry like any other refusal.
-    write: () =>
-      api
-        .logout()
-        .catch((error: unknown) =>
-          isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
-        ),
+    write: (signingOut) =>
+      (navigator.serviceWorker
+        ? removePushForLogout(signingOut).then(() => api.logout())
+        : api.logout()
+      ).catch((error: unknown) =>
+        isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
+      ),
   });
   // A sign-out's refusal, and the Retry beside it, are the person's it was pressed for, so they go
   // once someone else is signed in: under their name the refusal would say a false thing, and its
@@ -1357,6 +1360,7 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   return (
     <KeymapProvider>
       <AgentRegistryPoller />
+      {navigator.serviceWorker ? <PushBrowser login={login} /> : null}
       <TextAskCard.Provider value={TextAskBlockCard}>
         <AppShell user={user} />
       </TextAskCard.Provider>
@@ -1512,6 +1516,22 @@ export function AuthGate(): ReactNode {
 
   if (whoAmI.isPending) {
     return <ShellSkeleton />;
+  }
+  const identity = signedOut && whoAmI.error instanceof ApiError ? whoAmI.error.body : whoAmI.data;
+  const canonical =
+    identity?.former === true && Array.isArray(identity.origins) ? identity.origins[0] : undefined;
+  if (typeof canonical === "string" && /^https?:\/\//i.test(canonical)) {
+    return (
+      <ShellMessagePage title="Dispatch moved">
+        <p className={`mt-3 ${textSecondaryOnSurface}`}>
+          Open Dispatch at{" "}
+          <a className={`underline ${linkText} ${linkHoverText}`} href={canonical}>
+            {canonical}
+          </a>
+          .
+        </p>
+      </ShellMessagePage>
+    );
   }
   // A definitive auth outcome always wins, even over stale "signed in" data from before a
   // session expired or was revoked — otherwise a revoked user keeps the authenticated shell.

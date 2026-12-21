@@ -366,7 +366,7 @@ case "$lane" in
     lane_grep="--grep=(^|\\s)@pr(\\s|$)"
     ;;
   full)
-    projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
+    projects="--project=chromium --project=chromium-push --project=iphone --project=webkit --project=webkit-iphone
     --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
     --project=chromium-plain-http-sign-out --project=stub --project=stub-phone
     --project=stub-layout"

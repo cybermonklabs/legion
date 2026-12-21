@@ -32,6 +32,7 @@ import { stubSelection } from "./stub/selection";
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
 // assertion fails on loopback by design (e2e/README.md, "The Playwright configuration").
 const plainHttpSpecs = /plain-http-(origin|proxy)\.e2e\.ts$/;
+const pushSpecs = /\/push\.e2e\.ts$/;
 // Matches whole-word title tags so `iphone`, `webkit` and `firefox` run only rows tagged for them
 // without matching longer tokens (e2e/README.md, "The Playwright configuration").
 const phoneTagged = tagged("phone");
@@ -185,6 +186,7 @@ const parallelProjects = [
     name: "chromium",
     testIgnore: [
       plainHttpSpecs,
+      pushSpecs,
       multiprocessSpecs,
       verifiedGithubSpecs,
       clockSpecPattern,
@@ -197,6 +199,12 @@ const parallelProjects = [
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
+  },
+  // Chromium's headless shell cannot show persistent notifications, even with permission granted.
+  {
+    name: "chromium-push",
+    testMatch: pushSpecs,
+    use: { ...devices["Desktop Chrome"], channel: "chromium" },
   },
   {
     name: "iphone",

@@ -9,6 +9,7 @@ import { SignInsSection } from "../credentials/SignInsSection";
 import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { IssuePagePreference } from "../issue-page/IssuePagePreference";
+import { PhoneNotifications } from "../push/PhoneNotifications";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
@@ -41,6 +42,7 @@ function fragmentId(hash: string): string | undefined {
  * 6. Delivery timeline: its heading, its line, and its form (`DeliverySettingsForm`).
  * 7. The issue page (`IssuePagePreference`).
  * 8. Legion daemons (`LegionDaemonsSection`).
+ * 9. Phone notifications (`PhoneNotifications`), where the server sends push.
  *
  * Each section lays out its own rows; none sits beside another. An address that names a section
  * by its `#` part (`/settings#architecture-sources-heading`, which an issue's Components line
@@ -130,6 +132,7 @@ export function SettingsPage(): ReactNode {
         </section>
         <IssuePagePreference />
         <LegionDaemonsSection />
+        <PhoneNotifications />
       </div>
     </section>
   );

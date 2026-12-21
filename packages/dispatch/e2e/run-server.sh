@@ -614,6 +614,10 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
+# Only a row that starts a dedicated push service supplies these. Never take a deployment's key.
+push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
+push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -664,6 +668,10 @@ fi
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
 [ "${#github_link_secret_env[@]}" -eq 0 ] || export "${github_link_secret_env[@]}"
+if [ -n "$push_key" ]; then
+  export DISPATCH_PUSH_VAPID_KEY="$push_key"
+  export DISPATCH_PUSH_ENDPOINT_ORIGINS="$push_origins"
+fi
 if [ -n "$rum_application_id" ]; then
   export DISPATCH_RUM_APPLICATION_ID="$rum_application_id"
   export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"
