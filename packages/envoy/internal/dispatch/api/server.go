@@ -962,15 +962,18 @@ func (s *server) background() Background {
 		PostSystemMessage:         s.postSystemMessage,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		DecideServiceToken:        s.decideServiceToken,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
 	}
 }
 
-// Background is the work a registered server does beside answering its requests, for the process
-// that serves it to drive.
+// Background gives the host router access to the registered server's work and shared middleware.
 type Background struct {
+	// DecideServiceToken applies the registered server's service-account refusal to an API
+	// handler mounted outside its route table. It runs before that handler authenticates a caller.
+	DecideServiceToken func(http.HandlerFunc) http.HandlerFunc
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.

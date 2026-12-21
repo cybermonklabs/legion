@@ -637,7 +637,6 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	githubLinkCompleteRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete))
 	authWhoamiPath.HandleFunc(mux, accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
-	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM))
 	// The proxy's calls to GitHub count under a kind of their own, apart from the API's rows.
 	githubRESTPath.HandleFunc(mux, accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest)))
 	// Each single read a read of several records runs passes the gate the router holds that read
@@ -646,6 +645,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	deps := r.ctx.apiDeps
 	deps.ReferenceReadGate = r.gateAPIV1Member
 	background := api.Register(mux, r.ctx.lifetime, deps)
+	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), background.DecideServiceToken(r.forwardRUM)))
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead

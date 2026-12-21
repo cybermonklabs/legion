@@ -22,6 +22,7 @@ func TestOnlyAListedServiceAccountIsACaller(t *testing.T) {
 		other             = "system:serviceaccount:dispatch:other"
 		personRoute       = "/api/v1/access/person?person=ada@example.com"
 		repositoriesRoute = "/api/v2/access/projects/ACME/repositories"
+		rumRoute          = "/api/v2/rum/forward"
 	)
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "service-token-key")
@@ -42,6 +43,10 @@ func TestOnlyAListedServiceAccountIsACaller(t *testing.T) {
 				return health.ServiceTokens != nil && *health.ServiceTokens
 			})
 			process.createProject(t, "ACME", "Acme")
+			browser := process.send(t, http.MethodPost, rumRoute, "", asUser(dispatchTestLogin))
+			if browser.status != http.StatusServiceUnavailable || browser.code() != "RUM_DISABLED" {
+				t.Fatalf("signed-in POST %s answered %s, want 503 RUM_DISABLED", rumRoute, browser)
+			}
 
 			for _, caller := range []struct {
 				name, subject                    string
@@ -57,7 +62,7 @@ func TestOnlyAListedServiceAccountIsACaller(t *testing.T) {
 				t.Run(caller.name, func(t *testing.T) {
 					token := issuer.Mint(t, key, issuer.Claims(caller.subject, audience))
 					header := http.Header{"Authorization": {"Bearer " + token}}
-					for _, path := range []string{personRoute, repositoriesRoute, "/api/v1/whoami", "/api/v2", "/api/v1/covered-repositories", "/api/v2/covered-repositories", "/ws/live"} {
+					for _, path := range []string{personRoute, repositoriesRoute, "/api/v1/whoami", "/api/v2", "/api/v1/covered-repositories", "/api/v2/covered-repositories", "/ws/live", rumRoute} {
 						t.Run(path, func(t *testing.T) {
 							status, code := http.StatusUnauthorized, "UNAUTHORIZED"
 							switch path {
@@ -69,9 +74,13 @@ func TestOnlyAListedServiceAccountIsACaller(t *testing.T) {
 							if status == http.StatusOK {
 								code = ""
 							}
-							answer := process.send(t, http.MethodGet, path, "", header)
+							method := http.MethodGet
+							if path == rumRoute {
+								method = http.MethodPost
+							}
+							answer := process.send(t, method, path, "", header)
 							if answer.status != status || answer.code() != code {
-								t.Errorf("GET %s answered %s, want %d %s", path, answer, status, code)
+								t.Errorf("%s %s answered %s, want %d %s", method, path, answer, status, code)
 							}
 						})
 					}
