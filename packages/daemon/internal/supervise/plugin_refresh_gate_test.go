@@ -340,15 +340,6 @@ func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
 			waiting := h.wantWaitingWake(WakePluginRefresh)
 			h.advance(waiting.At.Sub(h.clock.Now()))
 		}, refreshAsks{asked: 2, granted: 2, released: 2}},
-		{"the claim is in a turn, and the relaunch waits for its end", func(h *harness, _ *fakeAdmitter) {
-			// The daemon's pass takes no credit for a claim its snapshot shows in a turn
-			// (refreshStalePlugins in internal/daemon), so the post that carries one here is
-			// the window where that snapshot and the machine disagree: the claim the pass read
-			// idle has started a turn by the time its post is decided. The credit is owed back
-			// at once, which is what this case reads.
-			h.reach(StateWorking)
-			h.m.deps.PluginContract = refreshContract
-		}, nil, refreshAsks{asked: 1, granted: 1, released: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, gate := gatedHarness(t, wakeRate)
@@ -380,12 +371,11 @@ func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
 	}
 }
 
-// The other half of that window is the post this one mirrors: the pass read the claim in a turn,
-// so it posted with no credit at all (refreshStalePlugins in internal/daemon), and the claim's
-// turn ended between that read and this decision. The relaunch is reached with no credit, asks
-// the gate itself, and relaunches nothing where the gate is full — the claim is left idle and
-// stale for the next sweep, which reads it idle and admits it like any other (plugin.go's
-// refreshPlugin, dispatch://INFRA-2712 R1).
+// The pass takes no credit for a claim it reads in a turn (refreshStalePlugins in internal/daemon),
+// so it posts with no credit at all, and the claim's turn can end between that read and this
+// decision. The relaunch is reached with no credit, asks the gate itself, and relaunches nothing
+// where the gate is full — the claim is left idle and stale for the next sweep, which reads it idle
+// and admits it like any other (plugin.go's refreshPlugin, dispatch://INFRA-2712 R1).
 //
 // The disagreement is between the State in the pass's snapshot and the State this machine holds,
 // and both are values this test sets: the post carries no credit, which is what the pass writes

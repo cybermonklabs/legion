@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  A build failure whose cause is infrastructure names no member of a merge-bot
+  group. A failed CI test leg's failed-target file now gives each target that
+  failed to build Bazel's failure class and the first line of the failing
+  action's stderr, and marks the class as infrastructure unless it is the
+  action's own error, spawn.NON_ZERO_EXIT: a remote, cache, file-system,
+  sandbox, worker, out-of-memory, timeout or lost-input failure, an internal
+  error, or a class Bazel adds later. The reader makes such a target, or one
+  with no class or log line, an unknown cause, so the group splits rather than
+  a member leaving on it. A member's own compile error still names that member,
+  and the comment on its issue prints the log line. One rule marks the whole
+  file infrastructure, so it names no member, also beside a failed test that
+  one member alone reaches: a Bazel exit other than 0, 1 or 3, which also makes
+  the evidence incomplete, or a target of the verdict whose build failure names
+  no member, also when the file leaves that target out or cuts it to the
+  reader's size limit. ci-ok reads the same file, so in GitHub's merge queue an
+  infrastructure failure that no member reaches now fails ci-ok, and GitHub's
+  merge queue removes the pull request rather than merge it; its author adds it
+  again for another test.
+
+  Migration `20261220151619_merge_bot_staging_left_log` adds the log line to
+  each departure row.
+time: 2026-12-20T15:23:11Z
+custom:
+  Issue: INFRA-7964

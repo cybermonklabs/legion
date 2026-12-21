@@ -60,18 +60,24 @@ import (
 // anything but a release.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	var req claim.ActivityRequest
-	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) {
+		return
+	}
+	if !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "a required field is missing")
 		return
 	}
 	if req.Activity.At.IsZero() {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "activity.at is required")
 		s.refuse(w, r, http.StatusBadRequest, "activity.at is required")
 		return
 	}
 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		s.refuseReportClaim(w, r, req.ClaimToken)
+		reason := s.refuseReportClaim(w, r, req.ClaimToken)
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 		return
 	}
 	stale, err := supervise.StaleRefusesCalls(r.Context(), held, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
@@ -101,6 +107,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 // answered the refusal where it did not or where the write failed.
 func (s *server) storeActivity(w http.ResponseWriter, r *http.Request, generation uint64, req claim.ActivityRequest) bool {
 	if s.claimActivity == nil {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "the daemon has no store to record session activity in")
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
 		return false
 	}
@@ -112,6 +119,7 @@ func (s *server) storeActivity(w http.ResponseWriter, r *http.Request, generatio
 		return false
 	}
 	if !known {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", claim.InvalidSecret.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return false
 	}
@@ -136,6 +144,7 @@ func (s *server) storeStaleActivity(w http.ResponseWriter, r *http.Request, m *s
 	case err == nil:
 		return true
 	case errors.Is(err, claim.InvalidSecret):
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", claim.InvalidSecret.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 	default:
 		s.claimFailure(w, r, "activity", req.ClaimToken, err)

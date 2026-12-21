@@ -20,8 +20,9 @@ related_issues:
 `docs/kubernetes.md` — the operator's remedy for an issue volume near full — was wrong seven
 times across this change's review, and every correction was locally right: each round fixed the
 sentence and left the structure that produced it, a hand-maintained list of paths in prose with
-nothing holding it to the code. What ended it was `reclaim_doc_test.go`, which derives the
-rendered set from the renderer and fails when a path is on neither of the document's two lists.
+nothing holding it to the code. What ended it was `reclaim_doc_test.go`, which derived the
+rendered set from the renderer and failed when a path was on neither of the document's two lists;
+INFRA-9347 deleted that check.
 Everything else below is a habit someone has to keep; this one is mechanical, which is why it is
 the part that outlives the people who learned it. A list in prose rots silently: fence it the
 first time you correct it, not the seventh.

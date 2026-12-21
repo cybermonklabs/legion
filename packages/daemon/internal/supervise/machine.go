@@ -1688,6 +1688,23 @@ type Deps struct {
 	// turn is in another task's working copy holds nothing, and one whose working copy its machine
 	// does not know holds every copy of its issue. nil holds no delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
+	// TakeAdoption takes the one running adoption of the clone the adoption's working copy belongs
+	// to for adoption.Claim and answers true, or names the claim whose send holds it and answers
+	// false: another claim, or adoption.Claim itself where a let-go or a rebuild cleared its send
+	// while that send's adoption still runs. A send that adopts a working copy or starts one at the
+	// issue's branch takes it before it starts (startSend) and gives it back once that work is done,
+	// before its prompt (ReleaseAdoption): the shim's jj commands of every working copy of one clone
+	// wait on one lock of that clone, so two such sends at once each spend their budget waiting on
+	// the other's. A send it refuses is not started and is charged nothing: the task stays pending
+	// for the release's wake, the next sweep or the next hello. The daemon answers it under one lock
+	// (its takeAdoption), and names the clone by the issue in a pod runtime and by the repository on
+	// the tmux runtime (its adoptionClone). nil takes every adoption.
+	TakeAdoption func(adoption AdoptionCopy) (claim.Token, bool)
+	// ReleaseAdoption gives back the adoption TakeAdoption took for adoption.Claim and wakes the
+	// claims whose sends TakeAdoption refused while it was held (IssueTurnEnded), so such a send
+	// goes now. It wakes no claim whose own send failed: that one waits for the next sweep, hello,
+	// turn end or ready, as every failed send does (refused). nil releases nothing.
+	ReleaseAdoption func(adoption AdoptionCopy)
 	// IssueBackgroundWork names a live claim holding the adoption: another claim of the adoption's
 	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsMayRunIn) and
 	// that still works the issue's current run (internal/daemon's claimBackgroundWork); never the
