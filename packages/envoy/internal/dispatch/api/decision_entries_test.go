@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The Decisions read's entries: one entry for each node that holds a
@@ -1011,10 +1012,10 @@ func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
 	}
-	entry, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
-	if err != nil {
-		t.Fatalf("resolve the dispatch command: %v", err)
-	}
+	// The command in this package's tree (testcheckout): under Bazel the declared files the target
+	// copies into a tree of real files, with the install bun_checkout publishes there; under go test
+	// the checkout.
+	entry := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
 	home := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()

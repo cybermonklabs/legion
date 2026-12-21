@@ -13,6 +13,5 @@ go_test(
     srcs = ["execfile_test.go"],
     deadline = 900,  # keep
     embed = [":execfile"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
 )

@@ -41,25 +41,25 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `skills/` (guide): the skills Legion's agents load.
 
-- `scripts/e2e/`: the end-to-end tests; `scripts/e2e/README.md` indexes the document for each one.
+- `scripts/e2e/`: the end-to-end tests; each script and shared helper has a document in `scripts/e2e/docs/`.
 
 - `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
   `tools/moves/README.md` says how to make a move and how to carry a branch.
 
-- `.github/workflows/ci.yaml`: the CI router; its header says how a job joins it.
+- `.github/workflows/ci.yaml`: CI, which runs the Bazel tests a change reaches; its header says how it selects them.
 
 ## Pull requests and merging
 
-- `CONTRIBUTING.md` holds the pull request process: the title, the `priority` label, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
+- `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
 
 ## Conventions
 
-- This repository is public: no name of the private infrastructure it deploys into (a hostname, tailnet machine, account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
-  Use placeholders (`<name>.internal.example`, `<name>.<tailnet>.ts.net`, `example/<service>/<name>`), and make a value a live script needs a required input.
+- This repository is public: no name of the private infrastructure it deploys into (a private internal host, an account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
+  Use placeholders (`<name>.internal.example`, `example/<service>/<name>`), and make a value a live script needs a required input.
 
 - A comment says why, and only where the code cannot show it:
   it never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO.
-  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/`, `docs/superpowers/` and `.github/ci-notes/`, which hold history.
+  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
   A changelog fragment says what changed.
   A commit message says what changed and why.
 
@@ -72,7 +72,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 - Guides and `ARCHITECTURE.md` files keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a file and fixes it.
   Add an item next to the one it belongs with, so two pull requests that edit one guide do not conflict.
 
-- A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes: the `lint` job refuses any `BUILD.bazel` that is not the one Gazelle writes (`docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md`).
+- A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes: `//:gazelle_test` refuses any `BUILD.bazel` that is not the one Gazelle writes (`docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md`).
 
 - Version control is jj (Jujutsu).
 

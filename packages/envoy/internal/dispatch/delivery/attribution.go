@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -303,7 +304,7 @@ func isHostByte(b byte) bool {
 	return isDigitByte(b) || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '.' || b == '-'
 }
 
-func (a *Attributor) attributionInputsFrom(facts attributionFacts) AttributionInputs {
+func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 	return AttributionInputs{
 		TitleKeys:         uniqueKeys(facts.Title, facts.Body),
 		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
@@ -695,8 +696,9 @@ func resolvedCandidatesQuery() string {
 // it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
 // (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
 // (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
-// none by default, and approvalCheck the window's approval check (WithApprovalCheck), none by
-// default.
+// none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
+// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
+// real clock by default.
 type Attributor struct {
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
@@ -704,24 +706,22 @@ type Attributor struct {
 	candidatesQuery    string
 	batchQuery         string
 	resolvedQuery      string
-	linkedQuery        string
 	headQuery          string
 	windowQuery        string
-	headsRead          headsStatement
 	mergeInRead        headsStatement
+	waits              pageClock
 }
 
-// NewAttributor is an Attributor with its statements built.
+// NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
 		candidatesQuery: attributionCandidatesQuery(),
 		batchQuery:      attributionBatchQuery(),
 		resolvedQuery:   resolvedCandidatesQuery(),
-		linkedQuery:     linkedPullRequestsQuery(),
 		headQuery:       headAttributedQuery(),
 		windowQuery:     windowPullRequestsQuery(windowLinkedFrom()),
-		headsRead:       headsAttributedRead(),
 		mergeInRead:     mergeInRead(),
+		waits:           clock.Real(),
 	}
 }
 
@@ -732,6 +732,17 @@ func NewAttributor() *Attributor {
 // same list (cmd/dispatch's main, api.NewDeps). It answers a.
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
+	return a
+}
+
+// WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's
+// clock (ReadCommitPulls, ReadPullRequestHead, RefreshPullRequestHead and FreshPullRequestHead),
+// wait on waits rather than on the real clock NewAttributor gives a. Only a test gives it one, a
+// fake (clocktest.Fake) it moves past each wait, so a results read whose GitHub answers 502 spends
+// its tries rather than their seconds; the waits themselves are held by delivery's own tests
+// (askGitHubPage). waits is a clock, never nil. It answers a.
+func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
+	a.waits = waits
 	return a
 }
 

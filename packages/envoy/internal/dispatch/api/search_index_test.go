@@ -37,7 +37,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	ctx := context.Background()
 	parameters := searchParameters{text: "cached meaning", project: "CACHE", limit: 5, viewer: everyProjectViewer}
 	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), (&fakeEmbedder{}).Identity())
-	tx, err := directServer(deps).beginMeaningScan(ctx, false)
+	tx, err := directServer(deps).beginMeaningScan(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	if restored != "force_generic_plan" {
 		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
 	}
-	keyword, err := directServer(deps).beginSearchRead(ctx, searchKeywordScan, 15*time.Second, true)
+	keyword, err := directServer(deps).beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, 15*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,16 +134,27 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 
 // A large project among small ones must retain the message HNSW walk without the
 // artificial planner switches the one-row index-shape test below needs.
+//
+// The twenty thousand windows of another kind make embeddings_cosine, the graph of every kind's
+// vectors, large enough that the planner walks the message kind's own graph: with them it prices
+// the statement walking the shared graph 10% above the statement walking the message kind's
+// (74,124 against 67,270), and with twelve thousand the plan without the access tests walks the
+// shared graph. What the plan reads of those windows is the size of the shared graph, their kind's
+// share of embeddings and the project each is labelled with (embeddings_project_key_label takes it
+// from its owner), so they are the windows of one long comment of the large project, which the
+// planner prices as it prices a comment for each: twenty thousand comments would add as many rows
+// to comments and search_items, which no read of this statement touches.
 func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	t.Parallel()
 	_, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
+	const commentWindows = 20000
 	// Identical vectors let HNSW pack many row IDs into one graph node; the
 	// shared and partial graphs can then have inverted sizes on different runs.
 	// Give every row a distinct, repeatable vector near the query instead.
 	random := rand.New(rand.NewPCG(8426, 6601))
 	vector := queryVector()
-	vectors := make([]string, 25201)
+	vectors := make([]string, 5201+commentWindows)
 	for index := range vectors {
 		for axis := 1; axis < 64; axis++ {
 			vector[axis] = float32(0.08 * random.NormFloat64())
@@ -152,58 +163,59 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	}
 	identity := (&fakeEmbedder{}).Identity()
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
-		for _, step := range []struct {
-			sql  string
-			args []any
-			want int64
-		}{
-			{`insert into projects (key, name, default_assignee)
-			  select key, key, 'alice' from (
-			    select 'CACHE' as key union all
-			    select 'CACHES' || n from generate_series(1, 100) n
-			  ) p`, nil, 101},
-			{`insert into issues (key, project_key, number, title, created_by, rank)
-			  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
-			  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
-			{`insert into messages (issue_key, author, body)
-			  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
-			  from generate_series(1, 5000) n
-			  union all
-			  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
-			  from projects where key like 'CACHES%'`, nil, 5100},
-			// A subscript of the array parameter walks the array to its element for each row,
-			// which doubled the time the twenty thousand comment vectors took to write.
-			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-			  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
-			         $1, v.embedding::vector, now(), array['b1']
-			  from (select m.*, row_number() over (order by m.issue_key, m.body) as n
-			          from messages m join issues i on i.key = m.issue_key
-			         where i.project_key = 'CACHE' or i.project_key like 'CACHES%') m
-			  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
-			  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
-			{`update embeddings e set embedding = v.embedding::vector, model = $1,
-			         embedded_hash = e.content_hash, embedded_at = now()
-			  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
-			          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
-			  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
-			{`insert into comments (issue_key, author, body)
-			  select 'CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind ' || n
-			  from generate_series(1, 20000) n`, nil, 20000},
-			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-			  select 'comment_block', 'comment/' || c.id || '#b1', c.body, md5(c.body), md5(c.body),
-			         $1, v.embedding::vector, now(), array['b1']
-			  from (select c.*, row_number() over (order by c.body) as n from comments c where c.issue_key = 'CACHE-1') c
-			  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
-			  order by c.body`, []any{identity, vectors[5201:]}, 20000},
-		} {
-			tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
-			if err != nil {
-				t.Fatal(err)
+		withMeaningVectorsFilledAfter(t, ctx, database, func() {
+			for _, step := range []struct {
+				sql  string
+				args []any
+				want int64
+			}{
+				{`insert into projects (key, name, default_assignee)
+				  select key, key, 'alice' from (
+				    select 'CACHE' as key union all
+				    select 'CACHES' || n from generate_series(1, 100) n
+				  ) p`, nil, 101},
+				{`insert into issues (key, project_key, number, title, created_by, rank)
+				  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
+				  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
+				{`insert into messages (issue_key, author, body)
+				  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
+				  from generate_series(1, 5000) n
+				  union all
+				  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
+				  from projects where key like 'CACHES%'`, nil, 5100},
+				// A subscript of the array parameter walks the array to its element for each row,
+				// which doubled the time the twenty thousand comment vectors took to write.
+				{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+				  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
+				         $1, v.embedding::vector, now(), array['b1']
+				  from (select m.*, row_number() over (order by m.issue_key, m.body) as n
+				          from messages m join issues i on i.key = m.issue_key
+				         where i.project_key = 'CACHE' or i.project_key like 'CACHES%') m
+				  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
+				  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
+				{`update embeddings e set embedding = v.embedding::vector, model = $1,
+				         embedded_hash = e.content_hash, embedded_at = now()
+				  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
+				          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
+				  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
+				{`insert into comments (issue_key, author, body)
+				  values ('CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind')`, nil, 1},
+				{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+				  select 'comment_block', 'comment/' || c.id || '#b' || v.n, c.body || ' ' || v.n,
+				         md5(c.body || ' ' || v.n), md5(c.body || ' ' || v.n), $1, v.embedding::vector, now(), array['b' || v.n]
+				  from comments c cross join unnest($2::text[]) with ordinality v(embedding, n)
+				  where c.issue_key = 'CACHE-1'
+				  order by v.n`, []any{identity, vectors[5201:]}, commentWindows},
+			} {
+				tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tag.RowsAffected() != step.want {
+					t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
+				}
 			}
-			if tag.RowsAffected() != step.want {
-				t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
-			}
-		}
+		})
 	})
 	drainThenAnalyze(t, ctx, database, "analyze")
 	var fixture string
@@ -213,8 +225,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	     'max_parallel_workers_per_gather','cpu_tuple_cost','cpu_index_tuple_cost',
 	     'cpu_operator_cost','default_statistics_target','jit')),
 	  'relations', (select jsonb_agg(jsonb_build_object('name', relname, 'pages', relpages, 'tuples', reltuples))
-	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine'::regclass,
-	      'embeddings_cosine_message_block'::regclass)),
+	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine_message_block'::regclass)),
 	  'kind_stats', (select jsonb_build_object('values', most_common_vals::text, 'frequencies', most_common_freqs::text)
 	    from pg_stats where schemaname='public' and tablename='embeddings' and attname='kind')
 	)`).Scan(&fixture); err != nil {
@@ -318,14 +329,65 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 	}
 }
 
+// withMeaningVectorsFilledAfter runs write with the per-row copy of each vector into
+// meaning_vectors paused (migration 20261212052521's meaning_vectors_insert), then copies every
+// vector of embeddings there by the boot's fill (fillMeaningVectors). For each row it copies, the
+// trigger plans each statement of meaning_vectors_sync with that row's values
+// (force_custom_plan), and for a fixture of thousands of vectors that costs more than the rest of
+// the fixture together; the fill copies the same rows two hundred at a time, and leaves
+// meaning_vectors as a deployment's stands once its fill is done. The pause covers inserted rows
+// alone: a vector set by an update still runs its own trigger, and the fill copies it again to no
+// change.
+func withMeaningVectorsFilledAfter(t testing.TB, ctx context.Context, database *store.Store, write func()) {
+	t.Helper()
+	setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert")
+	write()
+	setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert")
+	fillMeaningVectors(t, ctx, database)
+}
+
+// setEmbeddingsTriggers runs action, disable or enable, on each of triggers in one ALTER TABLE of
+// embeddings, failing the test where a trigger is gone.
+func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.Store, action string, triggers ...string) {
+	t.Helper()
+	actions := make([]string, len(triggers))
+	for at, trigger := range triggers {
+		actions[at] = action + " trigger " + trigger
+	}
+	if _, err := database.Pool.Exec(ctx, "alter table public.embeddings "+strings.Join(actions, ", ")); err != nil {
+		t.Fatalf("%s the triggers %s of embeddings: %v", action, strings.Join(triggers, ", "), err)
+	}
+}
+
+// fillMeaningVectors runs the fill of meaning_vectors (store.FillMeaningVectorsBatch, migration
+// 20261212052520's meaning_vectors_fill_batch) over the whole of embeddings, as a deployment's
+// boot runs it, from the first row and unpaused, and stops the test unless it then reads done.
+// A database the migrations made with no vector records that fill done at once, so it is started
+// again here; no other writer is on the database while it runs, so no batch yields to one.
+func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill
+		set kind = '', id = '', done = false, paused = false, requires_backup = false, backup_ref = null`); err != nil {
+		t.Fatalf("start the fill of meaning_vectors from the first row of embeddings: %v", err)
+	}
+	for {
+		batch, err := database.FillMeaningVectorsBatch(ctx)
+		if err != nil {
+			t.Fatalf("fill meaning_vectors: %v", err)
+		}
+		if batch.Done {
+			return
+		}
+	}
+}
+
 // TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan proves each meaning candidate CTE's own
 // shape - `order by embedding <=> $qvec limit $k` against embeddings alone, with no shared window
 // spanning every kind, filtered to the query embedder's identity - is what lets pgvector's planner
 // pick an Index Scan on each issue, ask and message arm's own HNSW index
-// (searchMeaningArmIndexes). The present leaves out the document and comment arms
-// (searchMeaningUnindexedKinds); a search at a cut still walks them, as
-// TestASearchAtACutWalksEachArmThroughTheHNSWIndex checks. This explains the actual BM25 meaning
-// statement over every project with the BM25 read's answer bound after its normal parameters.
+// (searchMeaningArmIndexes). Searches at the present and at a cut leave out the document and
+// comment arms (searchMeaningUnindexedKinds). This explains the actual BM25 meaning statement
+// over every project with the BM25 read's answer bound after its normal parameters.
 // meaningPlanOf also checks that read and the statement's reads of search_items. The scoped
 // shape's plan is TestTheScopedMeaningStatementReadsTheProjectIndex. meaningQueryPlan forces
 // enable_seqscan and enable_sort off: a few rows are cheaper to read whole and sort, confirmed
@@ -381,20 +443,16 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 	}
 }
 
-// searchMeaningArmIndexes is the HNSW index each meaning arm of search orders its candidates by:
-// the document and comment arms, which a search at a cut alone runs (searchMeaningUnindexedKinds),
-// read embeddings_cosine, the shared index that holds most of their vectors, and the issue, ask
-// and message arms each read the index of its own kind's vectors alone (migrations
-// 20261206023335 to 20261206023337), since a kind that holds a small share of the shared graph is
-// sorted exactly rather than walked there at production's counts. Each of
-// those three is partial on the arm's own `kind = '…' and embedding is not null`, so a plan that
-// reads it is the arm's own.
+// searchMeaningArmIndexes is the HNSW index each meaning arm of search orders its
+// candidates by. The issue, ask and message arms each read the index of its own kind's vectors
+// alone (migrations 20261206023335 to 20261206023337), since a kind that holds a small share of
+// the shared graph is sorted exactly rather than walked there at production's counts. Each is
+// partial on the arm's own `kind = '…' and embedding is not null`, so a plan that reads it is the
+// arm's own.
 var searchMeaningArmIndexes = map[string]string{
-	"issue":    "embeddings_cosine_issue",
-	"document": "embeddings_cosine",
-	"comment":  "embeddings_cosine",
-	"ask":      "embeddings_cosine_ask_part",
-	"message":  "embeddings_cosine_message_block",
+	"issue":   "embeddings_cosine_issue",
+	"ask":     "embeddings_cosine_ask_part",
+	"message": "embeddings_cosine_message_block",
 }
 
 // meaningQueryPlan is the plan Postgres builds for the meaning statement of the present over every
@@ -650,7 +708,11 @@ func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, projec
 }
 
 // TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins checks the shared arm generator
-// directly while present-time statements mask comment meaning.
+// directly while present-time statements mask comment meaning. No statement of this build runs
+// the comment arm, and the all-kind graph it walks is retired (store.RetiredIndexes), so no
+// database a test opens holds it: the test builds it again in its own clone, as a rollback's
+// rebuild does, to hold the generator's arm to taking its windows through an index before its
+// joins.
 func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the comment arm's plan", "Body text."
@@ -658,6 +720,7 @@ func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	rebuildRetiredIndexes(t, database)
 	issue := createInteractionIssue(t, handler, "CARM", title, spec)
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "One remark, so the arm has a window to read."}, "alice")
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.8, 3))
@@ -732,11 +795,10 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 	}
 }
 
-// The fixture's few vectors need forced index settings to test the query's shape. The large
-// corpus check uses requireCutWalkPlan with the planner's normal settings as well. The statement
-// is explained with ANALYZE under the meaning scan's settings (explainSearch), so the single-read
-// check reads how often each arm's scan of embeddings ran.
-func TestASearchAtACutWalksEachArmThroughTheHNSWIndex(t *testing.T) {
+// The fixture's few vectors are read whole and sorted unless index scans are forced, so this plan
+// differs from the larger corpus's plan under normal settings below: each must read each arm's
+// embeddings once.
+func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the cut's plan", "Body text."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{issueEmbeddingText(title, spec): angledVector(0.9, 2)}}
@@ -752,7 +814,7 @@ func TestASearchAtACutWalksEachArmThroughTheHNSWIndex(t *testing.T) {
 		searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity())}
 	plan := explainSearch(t, database, statement,
 		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
-	requireCutWalkPlan(t, database, plan, true)
+	requireCutWalkPlan(t, database, plan)
 }
 
 // The corpus at this scale once let a joined test read every window again for each item. Send
@@ -769,7 +831,7 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	cut := asof.CutAt(newest)
 	var literal string
 	if err := database.Pool.QueryRow(t.Context(), `select embedding::text from public.embeddings
-		where kind = 'comment_block' and embedded_at <= $1 order by id limit 1`, cut.Time()).Scan(&literal); err != nil {
+		where kind = 'message_block' and embedded_at <= $1 order by id limit 1`, cut.Time()).Scan(&literal); err != nil {
 		t.Fatal(err)
 	}
 	var vector []float32
@@ -778,18 +840,18 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	}
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: vector}}
 	statements := &statementCounter{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
+	// The test reads the search's answer and plan, not its speed, so the meaning statement's 9 s share
+	// of the bound at a cut is a product bound it does not mean to race: it takes a value past any run.
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: pastTheRun})
 	statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?q="+searchAtCutQuery, cut)
 	plan := explainSearch(t, database, statement, searchMeaningScan, "analyze", "scale-0.01 search", 1)
-	requireCutWalkPlan(t, database, plan, false)
+	requireCutWalkPlan(t, database, plan)
 }
 
-// requireCutWalkPlan counts physical reads rather than a bitmap scan and its index child as
-// two reads. For the large kinds, only streaming nodes may separate the ordered scan from its
-// LIMIT; a sort or join there makes the planner retrieve the whole walk instead. plan is an
-// analyzed plan: the single-read check reads how often each scan ran, which a plan explained
-// without ANALYZE gives as 0 (explaintest.Scan).
-func requireCutWalkPlan(t *testing.T, database *store.Store, plan json.RawMessage, ordered bool) {
+// requireCutWalkPlan fails the test unless each meaning arm of a search at a cut reads embeddings
+// in one physical scan that runs at most once; a bitmap scan and its index child are one read.
+// plan must be analyzed: without ANALYZE each scan's loops are 0, and a repeated read goes unseen.
+func requireCutWalkPlan(t *testing.T, database *store.Store, plan json.RawMessage) {
 	t.Helper()
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
@@ -797,7 +859,7 @@ func requireCutWalkPlan(t *testing.T, database *store.Store, plan json.RawMessag
 	if !found {
 		t.Fatalf("the cut's plan holds no meaning arms:\n%s", explaintest.Outline(t, plan))
 	}
-	for _, kind := range searchIndexedKinds {
+	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		var scans []int
 		for _, at := range arms[searchMeaningArmKinds[kind]] {
 			if tree.physicalScanOf(t, at, "embeddings", catalog) {
@@ -811,27 +873,6 @@ func requireCutWalkPlan(t *testing.T, database *store.Store, plan json.RawMessag
 		scan := tree.nodes[scans[0]]
 		if scan.Loops > 1 {
 			t.Errorf("SINGLE READ: the %s arm's %s runs %.0f times, want at most once", kind, scan, scan.Loops)
-		}
-		if !ordered || (kind != "comment" && kind != "document") {
-			continue
-		}
-		if want := searchMeaningArmIndexes[kind]; scan.Type != "Index Scan" || scan.Index != want {
-			t.Errorf("ORDERED WALK: the %s arm reads embeddings by %s, want %s", kind, scan, want)
-		}
-		limited := false
-		for above := scan.Parent; above >= 0; above = tree.nodes[above].Parent {
-			node := tree.nodes[above]
-			if !slices.Contains([]string{"Subquery Scan", "Limit", "Result"}, node.Type) {
-				t.Errorf("ORDERED WALK: a %s stands between the %s arm's ordered scan and its LIMIT; keep the test a scalar subquery", node.Type, kind)
-				break
-			}
-			if node.Type == "Limit" {
-				limited = true
-				break
-			}
-		}
-		if !limited {
-			t.Errorf("ORDERED WALK: the %s arm has no streaming path from its ordered scan to its LIMIT", kind)
 		}
 	}
 }
@@ -1423,6 +1464,12 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // index holds (searchMeaningConditionTest): for each query the check must find search_items read
 // without its key, so a query that stops writing its operator fails here rather than passing as a
 // plain word does.
+//
+// Each read is planned and checked once. Every statement of a set for one project binds the same
+// BM25 read for documentSearchWord, so that read is checked once for the project, as each operator
+// query's is. The generic plan of a text is one plan whatever values it is executed with, so the
+// keyword text's generic plan is read once for its two project forms, and each form is planned
+// with its own values.
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
@@ -1509,7 +1556,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
 			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its condition test planted unindexed, with values plan", query),
 				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
-					requireSearchItemsReadThroughTheCount(tb, "the control", plan)
+					requireSearchItemsReadByKeyOrWord(tb, "the control", plan)
 				})
 		}
 	}
@@ -1524,6 +1571,12 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		// operatorArguments are the arguments of the meaning statements for each project and
 		// operator query, keyed by both: the statements of one project bind the same BM25 read.
 		operatorArguments := map[[2]string][]any{}
+		// bm25Read is each project whose BM25 read for documentSearchWord has been planned and
+		// checked: every statement of one project binds that one read, so it is checked once, as
+		// each operator query's read is below. genericRead is each text whose generic plan has
+		// been read: the generic plan of a text is one plan whatever values the text is executed
+		// with, so the keyword text's two project forms share it.
+		bm25Read, genericRead := map[string]bool{}, map[string]bool{}
 		run := func(field searchStatementField, form, project string, meaning bool) {
 			name := searchSetStatementName(set, field.name) + form
 			parameters := searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
@@ -1533,13 +1586,34 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			}
 			arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
 			t.Run(name, func(t *testing.T) {
-				read := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
-				requireKeyed(t, name+", its bm25 read", "with values", read, true)
-				requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
+				if !bm25Read[project] {
+					bm25Read[project] = true
+					read, path := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
+					requireKeyed(t, name+", its bm25 read", "with values", read, true)
+					requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds(), path)
+					// The count is a statement of its own, which pgx prepares and a keyword
+					// transaction leaves to plan_cache_mode's default, so both its plans count.
+					count := parameters.bm25Count()
+					engine, err := readSearchEngine(ctx, connection, parameters.text)
+					if err != nil {
+						t.Fatalf("read %q: %v", parameters.text, err)
+					}
+					for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("growing_count_%d_%d", set, number), count,
+						searchBM25CountArguments(parameters, engine)) {
+						requireCountReadsTheGINIndex(t, name+", "+plan.mode+" plan", plan.plan)
+					}
+				}
 				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
-				for _, plan := range searchStatementPlans(t, connection, prepared, field.text, arguments) {
+				var plans []searchStatementPlan
+				if genericRead[field.text] {
+					plans = []searchStatementPlan{{"with values", searchStatementPlanWithValues(t, connection, field.text, arguments)}}
+				} else {
+					genericRead[field.text] = true
+					plans = searchStatementPlans(t, connection, prepared, field.text, arguments)
+				}
+				for _, plan := range plans {
 					tree := requireKeyed(t, name, plan.mode, plan.plan, false)
-					requireSearchItemsReadThroughTheCount(t, name+", "+plan.mode+" plan", plan.plan)
+					requireSearchItemsReadByKeyOrWord(t, name+", "+plan.mode+" plan", plan.plan)
 					if !meaning {
 						continue
 					}
@@ -1564,16 +1638,16 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					mode := fmt.Sprintf("with values for %s", query)
 					arguments, cached := operatorArguments[[2]string{project, query}]
 					if !cached {
-						read := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
+						read, path := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
 						requireKeyed(t, name+", its bm25 read", mode, read, true)
-						requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds())
+						requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds(), path)
 						arguments = presentSearchArguments(t, ctx, fixture.database, operator,
 							searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity()))
 						operatorArguments[[2]string{project, query}] = arguments
 					}
 					plan := searchStatementPlanWithValues(t, connection, field.text, arguments)
 					requireKeyed(t, name, mode, plan, false)
-					requireSearchItemsReadThroughTheCount(t, name+", "+mode+" plan", plan)
+					requireSearchItemsReadByKeyOrWord(t, name+", "+mode+" plan", plan)
 				}
 			})
 			number++

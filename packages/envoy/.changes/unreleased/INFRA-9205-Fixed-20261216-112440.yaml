@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The listener's kept-role sweep no longer skips a role's lane for a whole wake interval when a
+  read it makes under the role's guard finds the main NATS connection down. The bus reads the
+  connection down when a read of its state does not answer within `bus.ConnLockWait` (100 ms),
+  which a loaded machine causes with the connection up, and the read then sends nothing. The
+  sweep's read of the lane head, and the handover's resolution of the role's holder, now let the
+  guard go, wait for the connection, take the guard again and make the read again, as the
+  handover's own read of the lane head already did. Before this, the sweep passed the lane over
+  until its next pass, and the handover of a role nobody claims ended with a WARN that it left the
+  lane to the role's next claim; in both cases that listener raised no wake report for the role in
+  that interval.
+time: 2026-12-16T11:24:40Z
+custom:
+  Issue: INFRA-9205

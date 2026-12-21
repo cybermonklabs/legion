@@ -11,9 +11,10 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
+// buildMockBinary returns the mock MCP server, the program of testdata/mock_mcp_server.
 func buildMockBinary(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "mock_mcp_server", Target: writeMockServer(t.TempDir())})
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "mock_mcp_server", Target: "./testdata/mock_mcp_server"})
 }
 
 func TestManagedServer_StartAndStop(t *testing.T) {

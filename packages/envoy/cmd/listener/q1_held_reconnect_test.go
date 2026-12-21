@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,8 +25,9 @@ const (
 )
 
 // The first registration of each session after a held reconnect of the hub answers 200: a
-// registration made while the hub is cut waits for it, and answers once the hub is back within
-// the registration's budget (sendRequestBudget, 3.5 s from its arrival). This is c-q1's equivalent
+// registration made while the hub is cut waits for it, the hub's return reaches the listener
+// inside the registration's budget (sendRequestBudget, 3.5 s from its arrival), and the relay
+// restart whose read the drop cut off gives its lock up at the drop. This is c-q1's equivalent
 // of the held-reconnect harness #4278 was measured with. That measurement found what held the first
 // registration past its budget at main: two reads in flight at the drop whose replies the drop
 // lost, each waiting out its own deadline. One is the shared stream read (Client.readStreamState),
@@ -37,26 +37,43 @@ const (
 // otherwise.
 //
 // Each run is a listener of its own whose /v1 routes, session consumers and relays reach the hub
-// through a hold (testnats.ReplyHold), with its 32 sessions registered. Each trial forces that
+// through a hold (testnats.ReplyHold), with its 32 sessions registered. Each trial makes that
 // scenario, in this order, and holds another session's relay restart each time:
 //
-//  1. it puts both reads in flight with their replies withheld, and reads each as a fact: the hold
-//     withheld the stream read's reply after answering its flush, so the read waits for that
-//     reply (HeldReplies.Withheld, Flushed), and it withheld the reply to the restart's read while
-//     the restart holds the session's lock;
+//  1. it starts a shared stream read and holds stream-info replies until the hold has withheld one
+//     and forwarded the answer to a flush after it (HeldReplies.Withheld, Flushed), then holds the
+//     reply to the restart's read, and reads as a fact that the hold withheld that reply while the
+//     restart holds the session's lock;
 //  2. it cuts the listener's connections and refuses every reconnect (ReplyHold.Cut), until the
 //     main connection reads down;
-//  3. it sends one registration for each of the 32 sessions, and reads each one in its consumer
+//  3. while the hub is still cut, it reads that the restart's read ended at the drop: the restart
+//     logs it as lost with its connection (sessionRelays.connectionLost), which a read whose own
+//     deadline fired first never is;
+//  4. it sends one registration for each of the 32 sessions, and reads each one in its consumer
 //     call (sessionDelivery.beforeRegister) and unanswered: that call goes on only on the
 //     session-consumer connection, which the hold refuses, so none can answer 200 yet;
-//  4. it restores the hub and reads each registration's answer.
+//  5. it restores the hub, reads when the listener's connections are up again, and reads each
+//     registration's answer.
+//
+// The trial does not establish the stream read's state at the drop: the stream-info reply the hold
+// withheld may be another read of the same stream (the main connection reads it as it ensures the
+// stream after each reconnect), and the trial's own read can go out after the hold has moved to the
+// restart's read and be answered. So it reads nothing of that read's end. A stream read whose reply
+// was lost holds the calls behind it for at most sessionStreamReadOverlap (bus), with or without
+// the drop.
 //
 // The verdict rests on that order and on no time of the test's own: every wait is for a fact,
 // within the test's deadline (testwait). The one span on the real clock is the held reconnect
-// itself, the test's subject: from the cut until the listener's clients connect again, at nats.go's
-// first reconnect attempt after the restore, which a client of one server makes one reconnect wait
-// after its drop (connect.go's ReconnectWait, one second), inside the budget each registration
-// runs from its arrival.
+// itself, the test's subject: from each registration's arrival until both of the listener's
+// connections are up again (awaitConnections), at nats.go's first reconnect attempt after the
+// restore, which a client of one server makes one reconnect wait after its drop (connect.go's
+// ReconnectWait, one second). A trial fails when that span outlasts a registration's budget.
+// Nothing after it is timed: the routes' bounds stay held, as the rig holds them
+// (holdRouteBounds). The work each registration does once the hub is back - its consumer call,
+// its row, entry and known-session writes and its confirm, beside 31 other registrations and the
+// relay restart of every session - runs as fast as the machine lets it, and the listener does not
+// promise that it fits in what the reconnect wait leaves of the budget: where it does not, the
+// registration answers 503 with Retry-After: 1 (writeStoreError) and its client registers again.
 //
 // It prints the count of the 960 first registrations of its 30 trials that answered other than 200
 // once, at its end, in the line c-q1's command reads from column one (so on standard output and
@@ -64,14 +81,12 @@ const (
 //
 // The control is the same test with connWatch.bound returning ctx unchanged
 // (internal/bus/request_lost.go), main's counterpart of the lost-reply fix: the held relay restart
-// then keeps the session's lock until its read's own deadline (relayRestartCallBudget, 5 s), past
-// the budget of that session's registration, which answers 503 at that budget's end, about 3.5 s
-// after the restore (the registrations reach their consumer calls just before it), in every trial;
-// in most trials other sessions' registrations answer 503 as well, another call having held their
-// session's lock for the consumer call's whole budget.
+// then reads on past the drop until its read's own deadline (relayRestartCallBudget, 5 s) and logs
+// that it could not read the session's interests, not that it lost its connection, so the first
+// trial fails at step 3 while the hub is still cut.
 func TestFirstRegistrationsAfterAHeldHubReconnectAnswer200(t *testing.T) {
-	// Not parallel: each registration must answer 200 within sendRequestBudget's 3.5 s of arrival.
-	// That span holds nats.go's one-second reconnect wait.
+	// Not parallel: the held reconnect, nats.go's one-second reconnect wait, must end within
+	// sendRequestBudget's 3.5 s of each registration's arrival.
 	began := time.Now()
 	failed := 0
 	for run := range heldReconnectRuns {
@@ -112,9 +127,8 @@ type heldRegistration struct {
 // their first registrations answered other than 200.
 func heldReconnectRun(t *testing.T, run int) int {
 	rig, hold, _, client := heldReplyListener(t)
-	// The routes are put back on the real clock, which the rig holds: the verdict is whether each
-	// registration answers 200 within its budget (sendRequestBudget), which only the clock ends.
-	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+	// The routes stay on the rig's held clock (holdRouteBounds): the one span the verdict times,
+	// the held reconnect, is timed by the trial on the machine's clock.
 	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -145,19 +159,7 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 	t.Helper()
 	ctx := testwait.Context(t)
 	consumers := l.rig.deps.consumers.consumers
-	// The trial begins with both connections up: the main one as it reads itself, and the
-	// session-consumer one as a stream read answered on it.
-	testwait.Until(t, "the listener's main connection to be up (the last read is whether it was)", func() (bool, bool) {
-		up := l.client.Connected()
-		return up, up
-	})
-	_, err := consumers.StreamID(ctx)
-	for bus.Reconnected(ctx, err) {
-		_, err = consumers.StreamID(ctx)
-	}
-	if err != nil {
-		t.Fatalf("read the stream's identity on the session-consumer connection: %v", err)
-	}
+	l.awaitConnections(t, ctx)
 	// The relays start afresh, as at a listener's start: the trial before's are stopped first, so
 	// the restart whose read the hold keeps is the only one of its session.
 	l.relays.setOwned(false)
@@ -165,9 +167,9 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 		t.Fatal("the session relays still ran at the test's deadline after they gave the durable binding up")
 	}
 
-	// 1. The shared stream read, as a session consumer call makes it (SessionConsumers.StreamID).
-	// It flushes behind its request (bus.Client's requestConfirmed), so it waits for its reply
-	// once the hold has withheld that reply and forwarded the flush's answer.
+	// 1. A shared stream read, as a session consumer call makes it (SessionConsumers.StreamID),
+	// started under a hold of stream-info replies. The reply the hold withholds may be another
+	// read's of the same stream (see the test's doc).
 	stream := l.hold.Hold("$JS.API.STREAM.INFO." + bus.Stream)
 	readCtx, endRead := context.WithCancel(ctx)
 	defer endRead()
@@ -176,17 +178,18 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 		_, err := consumers.StreamID(readCtx)
 		streamRead <- err
 	}()
-	testwait.Receive(t, "the hold to withhold the reply to the shared stream read", stream.Withheld())
-	testwait.Receive(t, "the hold to forward the answer to the shared stream read's flush", stream.Flushed())
-	// The hold holds one prefix at a time, and the server sends the stream read no second reply,
-	// so the hold moves on to held's interest row. The restart reads it by a KV direct get, which
-	// sends no flush behind it: it waits for its reply from the moment the hold withholds it.
+	testwait.Receive(t, "the hold to withhold a stream-info reply", stream.Withheld())
+	testwait.Receive(t, "the hold to forward the answer to a flush after a held stream-info request", stream.Flushed())
+	// The hold holds one prefix at a time, so it moves on to held's interest row. The restart
+	// reads it by a KV direct get, which sends no flush behind it: it waits for its reply from the
+	// moment the hold withholds it.
 	interest := l.hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".$KV." + bus.InterestBucket + "." + held)
 	l.relays.setOwned(true)
 	testwait.Receive(t, "the hold to withhold the reply to the relay restart's read of "+held+"'s interests", interest.Withheld())
 	if users := lockUsers(&l.rig.deps.consumers.locks, held); users != 1 {
 		t.Fatalf("%d callers hold or wait for %s's lock while its relay restart waits for its read's reply, want the restart alone", users, held)
 	}
+	lost, ranOut := l.restartReadEnds(held)
 
 	// 2. The hub is cut, and every reconnect refused until the restore.
 	l.hold.Cut()
@@ -195,11 +198,28 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 		return up, !up
 	})
 
-	// 3. One registration of each session, each read in its consumer call and unanswered.
+	// 3. The restart's read ends at the drop, while the hub is still cut and no reconnect can
+	// answer it. The restart logs its read's end after it gives the session's lock up
+	// (storedFilterFailed).
+	testwait.Until(t, "the relay restart of "+held+" to log the end of its read (the last read is whether it had)", func() (bool, bool) {
+		nowLost, nowRanOut := l.restartReadEnds(held)
+		ended := nowLost > lost || nowRanOut > ranOut
+		return ended, ended
+	})
+	if nowLost, nowRanOut := l.restartReadEnds(held); nowLost == lost || nowRanOut != ranOut {
+		t.Fatalf("the relay restart of %s ended its read other than at the drop: want a new %q line and no new %q line for it in the listener log",
+			held, relayInterestsLost, relayInterestsRanOut)
+	}
+
+	// 4. One registration of each session, each read in its consumer call and unanswered. Each
+	// arrival is read before its request is handed to the route, which takes its budget's start
+	// after it.
 	l.registering.Store(0)
+	arrived := make([]time.Time, len(l.sessions))
 	answers := make([]chan heldRegistration, len(l.sessions))
 	for i, sessionID := range l.sessions {
 		answers[i] = make(chan heldRegistration, 1)
+		arrived[i] = time.Now()
 		go func() {
 			recorder := httptest.NewRecorder()
 			l.rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
@@ -225,9 +245,21 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 		}
 	}
 
-	// 4. The hub is back, and each registration answers.
+	// 5. The hub is back. The held reconnect ends once the listener's connections are up again,
+	// inside the budget of every registration made while the hub was cut, and each registration
+	// answers.
 	restored := time.Now()
 	l.hold.Restore()
+	reconnected := l.awaitConnections(t, ctx)
+	budget := l.rig.deps.registrationBudgetOr()
+	var reconnect time.Duration
+	for i, sessionID := range l.sessions {
+		span := reconnected.Sub(arrived[i])
+		if span > budget {
+			t.Errorf("the listener's connections were up again %s after %s's registration arrived, past its budget of %s", span, sessionID, budget)
+		}
+		reconnect = max(reconnect, span)
+	}
 	failed := 0
 	var last time.Duration
 	for i, sessionID := range l.sessions {
@@ -242,9 +274,45 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 		last = max(last, got[i].at.Sub(restored))
 	}
 	endRead()
-	// Only join the canceled read; the registrations above decide the trial's result.
+	// Only join the canceled read; the trial reads nothing of its end (see the test's doc).
 	_ = testwait.Receive(t, "the shared stream read to return", streamRead)
-	t.Logf("%s's relay restart held: %d of %d registrations answered other than 200, the last %s after the restore",
-		held, failed, len(l.sessions), last)
+	t.Logf("%s's relay restart held: %d of %d registrations answered other than 200; the listener's connections were up again %s after the first registration arrived (budget %s), and the last answer came %s after the restore",
+		held, failed, len(l.sessions), reconnect, budget, last)
 	return failed
+}
+
+// relayInterestsLost and relayInterestsRanOut are the lines a relay restart logs at the end of a
+// read of its session's interests that did not answer (sessionRelays.storedFilter, connectionLost):
+// lost with its connection, and ended by its own deadline.
+const (
+	relayInterestsLost   = "session relay lost its NATS connection to read the session's interests; it restarts at the ack floor once the connection is back"
+	relayInterestsRanOut = "session relay could not read the session's interests; retrying"
+)
+
+// restartReadEnds counts the lines sessionID's relay restarts have logged so far at the end of a
+// read of the session's interests: lost with its connection, and ended by its own deadline.
+func (l *heldReconnectListener) restartReadEnds(sessionID string) (lost, ranOut int) {
+	logs := l.rig.harness.logs.String()
+	where := map[string]any{"session_id": sessionID}
+	return len(linesIn(logs, relayInterestsLost, where)), len(linesIn(logs, relayInterestsRanOut, where))
+}
+
+// awaitConnections waits for both of the listener's connections to be up, the main one as it reads
+// itself and the session-consumer one as a stream read answered on it, and returns when it read
+// them both up.
+func (l *heldReconnectListener) awaitConnections(t *testing.T, ctx context.Context) time.Time {
+	t.Helper()
+	testwait.Until(t, "the listener's main connection to be up (the last read is whether it was)", func() (bool, bool) {
+		up := l.client.Connected()
+		return up, up
+	})
+	consumers := l.rig.deps.consumers.consumers
+	_, err := consumers.StreamID(ctx)
+	for bus.Reconnected(ctx, err) {
+		_, err = consumers.StreamID(ctx)
+	}
+	if err != nil {
+		t.Fatalf("read the stream's identity on the session-consumer connection: %v", err)
+	}
+	return time.Now()
 }

@@ -1,17 +1,19 @@
 /** The browser row reader of ci-ok (e2e/tools/dispatch-browser-target-rows.ts): a complete set of
  *  records passes, and each way the legs' evidence can fall short of the selected targets is a
  *  fault that names its target: a missing record, a duplicate record, a record of an unexpected
- *  label, a missing owed file, and a row the lane's legs did not run exactly once. An input it
+ *  label, a missing owed file, and a row the lane's legs did not run exactly once. A group whose
+ *  run took more than GROUP_SECONDS is a warning that names it. An input it
  *  cannot read ends it with exit 2. Each case lays the evidence down as the test legs upload it,
  *  one directory per leg artifact, in a temporary directory, and reads it with the reader. */
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { rowId } from "../leg-rows";
 import {
   type ExpectedTarget,
+  GROUP_SECONDS,
   parseExpected,
   readRecords,
   readTargetRows,
@@ -34,12 +36,18 @@ const selection = [
   rowId(["", "chromium", "c.e2e.ts", "row c"]),
 ];
 
-/** The outputs a shard target leaves when its leg ran `ran` of the selection. */
-function shardOutputs(lane: string, shard: number, ran: string[]): Record<string, string> {
+/** The outputs a shard target leaves when its leg ran `ran` of the selection in `seconds`. */
+function shardOutputs(
+  lane: string,
+  shard: number,
+  ran: string[],
+  seconds = 120
+): Record<string, string> {
   const leg = `${lane}-shard-${shard}`;
   return {
     [`blob-report/report-${leg}.zip`]: "zip",
     [`rows/${leg}.txt`]: `${ran.length}\n`,
+    [`rows/${leg}.seconds`]: `${seconds}\n`,
     [`rows/${leg}.selection.jsonl`]: `${selection.join("\n")}\n`,
     [`rows/${leg}.ran.jsonl`]: ran.length > 0 ? `${ran.join("\n")}\n` : "",
   };
@@ -95,7 +103,11 @@ const complete: Evidence = {
 
 test("every selected target with one record, its owed files and a lane run once has no fault", () => {
   withEvidence(complete, (dir) => {
-    expect(targetRowFaults(expected, readRecords(dir))).toEqual({ faults: [], lanes: ["full"] });
+    expect(targetRowFaults(expected, readRecords(dir))).toEqual({
+      faults: [],
+      lanes: ["full"],
+      slow: [],
+    });
   });
 });
 
@@ -158,6 +170,33 @@ test("a record's attempts in one leg are one record, not a duplicate", () => {
     const attempt = JSON.stringify({ id: { label: full2, attempt: 2 }, status: "PASSED" });
     writeFileSync(results, `${JSON.stringify({ id: { label: full2, attempt: 1 } })}\n${attempt}\n`);
     expect(targetRowFaults(expected, readRecords(dir)).faults).toEqual([]);
+  });
+});
+
+test("a scheduled run's daily fresh pass of a leg is that leg's run, not a second record", () => {
+  withEvidence(complete, (dir) => {
+    // ci-leg.sh's daily step reruns the leg's daily set from nothing and keeps its evidence
+    // beside the ordinary run's, in the same artifact: fresh/test-results.jsonl and
+    // fresh/testlogs/.
+    for (const leg of ["bazel-bep-test-browser-1", "bazel-bep-test-browser-2"]) {
+      cpSync(join(dir, leg, "ordinary"), join(dir, leg, "fresh"), { recursive: true });
+    }
+    expect(targetRowFaults(expected, readRecords(dir))).toEqual({
+      faults: [],
+      lanes: ["full"],
+      slow: [],
+    });
+  });
+});
+
+test("a leg whose artifact holds a fresh run and no ordinary run gives no record", () => {
+  withEvidence(complete, (dir) => {
+    const leg = join(dir, "bazel-bep-test-browser-2");
+    renameSync(join(leg, "ordinary"), join(leg, "fresh"));
+    const { faults } = targetRowFaults(expected, readRecords(dir));
+    expect(faults).toEqual([
+      `${full2} (lane full, shard 2) left no record in any leg, so nothing shows that it ran`,
+    ]);
   });
 });
 
@@ -229,9 +268,63 @@ test("a lane one of whose legs left no lists is not cross-checked, its missing l
   });
 });
 
+test("a group whose run took more than its bound is named as slow, and one at the bound is not", () => {
+  const late = {
+    ...complete,
+    "bazel-bep-test-browser-2": {
+      [full2]: shardOutputs("full", 2, [selection[1] ?? ""], GROUP_SECONDS + 1),
+    },
+  };
+  withEvidence(late, (dir) => {
+    const { faults, slow } = targetRowFaults(expected, readRecords(dir));
+    expect(faults).toEqual([]);
+    expect(slow).toEqual([
+      `${full2} (lane full, shard 2) took ${GROUP_SECONDS + 1} s, more than the ` +
+        `${GROUP_SECONDS} s a spec group may take: move specs from its list in ` +
+        "packages/dispatch/browser-groups.bzl to a shorter group",
+    ]);
+    const expectedFile = join(dir, "browser-expected.json");
+    writeFileSync(expectedFile, JSON.stringify({ targets: expected }));
+    const read = readTargetRows(["--expected", expectedFile, "--records", dir]);
+    expect(read.status).toBe(0);
+    expect(read.lines[0]).toStartWith(`::warning title=dispatch-browser group time::${full2}`);
+    expect(read.lines[1]).toStartWith("::notice ");
+  });
+  const atBound = {
+    ...complete,
+    "bazel-bep-test-browser-2": {
+      [full2]: shardOutputs("full", 2, [selection[1] ?? ""], GROUP_SECONDS),
+    },
+  };
+  withEvidence(atBound, (dir) => {
+    expect(targetRowFaults(expected, readRecords(dir)).slow).toEqual([]);
+  });
+});
+
+test("seconds that are no whole number, or missing, are a fault that names the group", () => {
+  const outputs = {
+    ...shardOutputs("full", 2, [selection[1] ?? ""]),
+    "rows/full-shard-2.seconds": "\n",
+  };
+  withEvidence({ ...complete, "bazel-bep-test-browser-2": { [full2]: outputs } }, (dir) => {
+    const { faults } = targetRowFaults(expected, readRecords(dir));
+    expect(faults).toHaveLength(1);
+    expect(faults[0]).toContain("wrote the seconds '' in");
+  });
+  const missing = without(
+    shardOutputs("full", 2, [selection[1] ?? ""]),
+    "rows/full-shard-2.seconds"
+  );
+  withEvidence({ ...complete, "bazel-bep-test-browser-2": { [full2]: missing } }, (dir) => {
+    const { faults } = targetRowFaults(expected, readRecords(dir));
+    expect(faults).toHaveLength(1);
+    expect(faults[0]).toContain("owes rows/full-shard-2.seconds");
+  });
+});
+
 test("no selected target and no record is a pass; a record with no selection is not", () => {
   withEvidence({}, (dir) => {
-    expect(targetRowFaults([], readRecords(dir))).toEqual({ faults: [], lanes: [] });
+    expect(targetRowFaults([], readRecords(dir))).toEqual({ faults: [], lanes: [], slow: [] });
   });
   withEvidence(complete, (dir) => {
     expect(targetRowFaults([], readRecords(dir)).faults).toHaveLength(3);

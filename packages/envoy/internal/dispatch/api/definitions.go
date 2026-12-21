@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -192,12 +193,20 @@ type defineSubject struct {
 // holds none of the selections, and a Define of a document, sends none: the definition then names
 // no writer and no question.
 func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
-	deadline := s.clock().Now().Add(s.defineBound())
+	started := s.clock().Now()
+	deadline := started.Add(s.defineBound())
 	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)
 	defer cancel()
 	r = r.WithContext(bounded)
 	person, ok := s.actingPerson(w, r)
 	if !ok {
+		return
+	}
+	// The credential itself, whose projects decide which documents the Define reads
+	// (defineSubject, referenceNames): actingPerson's actor carries none.
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	input := v2Body[defineInput](r)
@@ -218,7 +227,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	where, err := s.defineSubject(ctx, input, person, words)
+	where, err := s.defineSubject(ctx, input, person, caller, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -230,7 +239,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	var held []string
 	if where.askID != nil {
-		own, err := s.definedText(ctx, where, record, person)
+		own, err := s.definedText(ctx, where, record, person, caller)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -241,6 +250,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	// again, so a 5xx it answers is its key's answer (keepKeyedFailure).
 	keepKeyedFailure(ctx)
 	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{})
+	// Every way the Define ends from here logs its one run record: failed, with no words' time,
+	// unless its definition commits.
+	id := uuid.NewString()
+	run := s.modelAidRecord("define", id, defined.Calls)
+	run.Outcome, run.Started = "failed", started
+	defer func() { modelrun.Log(s.log(), run) }()
 	failure := ""
 	var failed *reviewer.ModelError
 	switch {
@@ -255,9 +270,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		definitions = []reviewer.Definition{}
 	}
 	lineFeedDefinitions(definitions)
-	id := uuid.NewString()
 	writer, question := "", ""
-	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer, true) {
+	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
 			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
 			question = ""
@@ -302,12 +316,13 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	finished := s.clock().Now()
 	if _, err := tx.Exec(ctx, `
 		insert into definitions (id, person, ask_id, artifact_id, version, project, words, inputs, definitions,
-			failure, calls, writer, agent_question, question_owed)
-		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), $11, nullif($12, ''), nullif($13, ''), $14)`,
+			failure, calls, writer, agent_question, question_owed, started_at, finished_at)
+		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), $11, nullif($12, ''), nullif($13, ''), $14, $15, $16)`,
 		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs, encodedDefinitions,
-		failure, encodedCalls, writer, question, writer != ""); err != nil {
+		failure, encodedCalls, writer, question, writer != "", started, finished); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -322,6 +337,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if failure == "" {
+		// The meaning shows whole, so its first words and the whole answer are one write.
+		run.Outcome, run.Whole = "defined", finished.Sub(started)
+		run.FirstText = run.Whole
 	}
 	if writer != "" {
 		// The side question reaches the writer session as a frame with no event, which no write's
@@ -632,9 +652,9 @@ func heldWords(own string, words []string) []string {
 // question is the block's as its document holds it), and never the rest of its document. The
 // issue's title is no part of it. Each part is held as it is kept, as it is shown (shownText), and,
 // where it shows a `dispatch://` reference, as the card draws it (referenceNames,
-// drawnReferences), for person, who reads the card: an issue's reference as the issue's key, its
-// title nowhere.
-func (s *server) definedText(ctx context.Context, where defineSubject, record reviewer.Record, person model.Actor) (string, error) {
+// drawnReferences), for person, who reads the card through caller, the request's credential: an
+// issue's reference as the issue's key, its title nowhere.
+func (s *server) definedText(ctx context.Context, where defineSubject, record reviewer.Record, person, caller model.Actor) (string, error) {
 	wording := where.block
 	if wording == nil {
 		wording = &model.TextWording{Body: record.Text.Body, Options: record.Text.Options}
@@ -647,7 +667,7 @@ func (s *server) definedText(ctx context.Context, where defineSubject, record re
 	for index, part := range kept {
 		shown[index] = shownText(part)
 	}
-	names, err := s.referenceNames(ctx, person, shown)
+	names, err := s.referenceNames(ctx, person, caller, shown)
 	if err != nil {
 		return "", err
 	}
@@ -675,12 +695,13 @@ func wordingParts(parts []string, wording model.TextWording) []string {
 // reference to an issue as the issue's key, after the issue's status mark, which has no words, and
 // with its title drawn nowhere; any other as the name the server reads for its target, which the
 // page's batched reference read answers too (referenceTargets, refs.TargetNames,
-// useReferenceLabel). The names are read for person, so a target person may not see is no name. A
+// useReferenceLabel). The names are read for person, so a target person may not see is no name,
+// and a target of a project caller, the request's credential, does not read is none either. A
 // reference with no name keeps the words written: a party's, one the grammar reads as no target
 // (parseRequestRef), one whose target is gone or has no name, and each past the first
 // referenceTargetsMax distinct ones, the most one read names. Texts that show no reference cost
 // no query.
-func (s *server) referenceNames(ctx context.Context, person model.Actor, shown []string) (map[string]string, error) {
+func (s *server) referenceNames(ctx context.Context, person, caller model.Actor, shown []string) (map[string]string, error) {
 	var (
 		written []string
 		parsed  []text.Ref
@@ -701,7 +722,7 @@ func (s *server) referenceNames(ctx context.Context, person model.Actor, shown [
 	if len(written) == 0 {
 		return nil, nil
 	}
-	targets, err := s.referenceTargets(ctx, person, written, nil)
+	targets, err := s.referenceTargets(ctx, caller, person, written, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -796,8 +817,10 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 // document's own, or the one the ask is held in, anchored to or owned by (reviewer.Subject's
 // DocumentID). A document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), naming
 // who deleted it and when, before any model call, so nothing of it is defined and no definition is
-// stored.
-func (s *server) defineSubject(ctx context.Context, input defineInput, person model.Actor, words []string) (defineSubject, error) {
+// stored. A document named by its id whose project caller, the request's credential, does not read
+// now (callerReads) is 404 ARTIFACT_NOT_FOUND before anything else of it is judged, by the rule
+// withinSeenDocument states.
+func (s *server) defineSubject(ctx context.Context, input defineInput, person, caller model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
 		return defineSubject{}, errorf(apicode.DefinitionInput, "name the words' ask in ask_id or their document in document, one of the two")
@@ -869,6 +892,12 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown,
 		&held.Slug, &held.Name, &deletedAt, &deletedBy)
+	if err == nil && project != "" {
+		var reads bool
+		if reads, err = s.callerReads(ctx, caller, project); err == nil && !reads {
+			err = pgx.ErrNoRows
+		}
+	}
 	if err == nil {
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)

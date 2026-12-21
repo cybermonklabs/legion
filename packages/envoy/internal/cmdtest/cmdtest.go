@@ -145,32 +145,70 @@ func (f *prebuiltFlag) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*string)(f))
 }
 
-// prebuiltCommand resolves a declared command and its flag-to-runfile variants. A missing entry
-// is a failure, not permission to build from the host checkout.
+// prebuiltEntry is one command's declared binaries in ENVOY_TEST_BINARIES: the command's name and,
+// for each set of build flags a test asks for, the runfile Bazel built with them.
+type prebuiltEntry struct {
+	Command  string `json:"command"`
+	Binaries []struct {
+		Flags []prebuiltFlag `json:"flags"`
+		Path  string         `json:"path"`
+	} `json:"binaries"`
+}
+
+// prebuiltEntries parses ENVOY_TEST_BINARIES: one command's entry, or a JSON array of entries
+// that names each command at most once.
+func prebuiltEntries(raw string) ([]prebuiltEntry, error) {
+	text := bytes.TrimSpace([]byte(raw))
+	var entries []prebuiltEntry
+	if bytes.HasPrefix(text, []byte("[")) {
+		if err := json.Unmarshal(text, &entries); err != nil {
+			return nil, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
+		}
+	} else {
+		entries = make([]prebuiltEntry, 1)
+		if err := json.Unmarshal(text, &entries[0]); err != nil {
+			return nil, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
+		}
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.Command == "" {
+			return nil, fmt.Errorf("ENVOY_TEST_BINARIES has an entry that names no command")
+		}
+		if seen[entry.Command] {
+			return nil, fmt.Errorf("ENVOY_TEST_BINARIES names command %q more than once", entry.Command)
+		}
+		seen[entry.Command] = true
+	}
+	return entries, nil
+}
+
+// prebuiltCommand resolves a declared command and its flag-to-runfile variants from
+// ENVOY_TEST_BINARIES (prebuiltEntries), by the command's name. A configured manifest with no entry
+// for the name, or no binary for its flags, is a failure, not permission to build from the host
+// checkout. The entry stands for the command whatever its Dir and Target, which only say where the
+// host go finds the package: the test target's BUILD file names the go_binary instead. An
+// environment or an overlay changes how the package is built, which no declared binary records, so
+// either is refused.
 func prebuiltCommand(c Command) (string, bool, error) {
 	raw, configured := os.LookupEnv("ENVOY_TEST_BINARIES")
 	if !configured {
 		return "", false, nil
 	}
-	if c.Dir != "" || c.Target != "" || c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
-		return "", true, fmt.Errorf("declared binary for %q cannot use an explicit directory, target, environment, or overlay", c.Name)
+	if c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
+		return "", true, fmt.Errorf("declared binary for %q cannot use an explicit environment or overlay", c.Name)
 	}
-	var manifest struct {
-		Command  string `json:"command"`
-		Binaries []struct {
-			Flags []prebuiltFlag `json:"flags"`
-			Path  string         `json:"path"`
-		} `json:"binaries"`
+	entries, err := prebuiltEntries(raw)
+	if err != nil {
+		return "", true, err
 	}
-	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
-		return "", true, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
-	}
-	if manifest.Command == "" || c.Name != manifest.Command {
+	at := slices.IndexFunc(entries, func(entry prebuiltEntry) bool { return entry.Command == c.Name })
+	if at < 0 {
 		return "", true, fmt.Errorf("no declared binaries for command %q", c.Name)
 	}
 	var path string
 	found := false
-	for _, binary := range manifest.Binaries {
+	for _, binary := range entries[at].Binaries {
 		if binary.Flags == nil {
 			return "", true, fmt.Errorf("declared binary for %s has no flag list", c.Name)
 		}
@@ -357,7 +395,10 @@ type Process struct {
 }
 
 // Start starts cmd, which failures call name, with its standard output and error captured in
-// Output, and kills it when the test ends if it is still running. It closes every file in
+// Output, and kills it when the test ends if it is still running. A process that leads a process
+// group of its own (procgroup.Leads) ends with what is left in its group, such as a child a killed
+// parent left writing into the test's directories, when it exits and at the test's end, and it ends
+// with the test process however that ends (procgroup.EndWithParent). It closes every file in
 // cmd.ExtraFiles once cmd.Start returns, whether the process started or not (CloseExtraFiles).
 func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 	t.Helper()
@@ -372,19 +413,55 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	exited := make(chan struct{})
 	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
 	cmd.Stdout, cmd.Stderr = process.Output, process.Output
-	err := cmd.Start()
-	CloseExtraFiles(cmd)
-	if err != nil {
-		t.Fatalf("start %s: %v", name, err)
+	// A process that leads a group of its own (procgroup.Leads) ends with that group, whose id is
+	// its pid, which names nothing else until the process is reaped. So the group is killed only
+	// under mu while the leader is not released, and the waiter releases it under mu before its
+	// wait reaps it: on Linux it first holds the exited leader unreaped (procgroup.HoldExit) and
+	// kills the group then, which ends what the leader left in it. Where a wait cannot hold the
+	// leader, the waiter releases it at once. The leader's parent-death signal follows the thread
+	// that started it, so the waiter starts it and keeps that thread until it has reaped it.
+	leads := procgroup.Leads(cmd)
+	if leads {
+		procgroup.EndWithParent(cmd)
 	}
+	var mu sync.Mutex
+	released := !leads
+	started := make(chan error, 1)
 	go func() {
+		if leads {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+		}
+		err := cmd.Start()
+		CloseExtraFiles(cmd)
+		started <- err
+		if err != nil {
+			return
+		}
+		if leads {
+			held := procgroup.HoldExit(cmd.Process.Pid)
+			mu.Lock()
+			released = true
+			if held {
+				procgroup.Kill(cmd.Process.Pid)
+			}
+			mu.Unlock()
+		}
 		_ = cmd.Wait()
 		if afterExit != nil {
 			afterExit()
 		}
 		close(exited)
 	}()
+	if err := <-started; err != nil {
+		t.Fatalf("start %s: %v", name, err)
+	}
 	t.Cleanup(func() {
+		mu.Lock()
+		if !released {
+			procgroup.Kill(cmd.Process.Pid)
+		}
+		mu.Unlock()
 		_ = cmd.Process.Kill()
 		<-exited
 	})

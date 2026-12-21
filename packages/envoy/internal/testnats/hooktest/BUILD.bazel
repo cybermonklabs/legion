@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags odatrace
+
 go_library(
     name = "hooktest",
     srcs = ["doc.go"],
@@ -14,12 +16,13 @@ go_test(
         "hooks_dedupe_test.go",
         "hooks_lameduck_test.go",
         "hooks_mute_test.go",
+        "hooks_read_test.go",
         "hooks_resume_test.go",
         "hooks_signal_test.go",
         "hooks_test.go",
+        "hooks_vote_test.go",
     ],
     embed = [":hooktest"],
-    tags = ["native-envoy-go"],
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs and :forced_order_test_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep

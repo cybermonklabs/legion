@@ -47,7 +47,8 @@ No migration turns a per-claim Sandbox or locator into an issue pod's, and nothi
    Set `controller: operator` and boot the build that ran it once.
    It stops the controller its earlier boot launched, logging `controller: stopping the controller an earlier boot under controller: daemon launched; this
    daemon leaves the controller to its operator`:
-   the stop deletes the claim's Sandbox, and with it the controller's volume and session, and retires the claim, so `legion claims list` shows `legion-<project>-controller` `retired`.
+   The stop deletes the claim's Sandbox, and with it the controller's volume and session, and retires the claim.
+   Read the retired claim by token as described under [Switching back](daemon-launched-controller.md#daemon-launched-controller).
    That removes the controller Sandbox of either earlier layout, the per-claim one and the one owning a `tree` template, both of which the census refuses.
    In the cluster each of these boots is a configuration change of its own through the deploy path.
 

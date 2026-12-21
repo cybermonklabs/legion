@@ -1,10 +1,25 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
+
+# The tests of the host-build path: each runs a copy of this test binary whose BuildCommand runs
+# go build of testdata/hello with the declared go and module proxy, in the tree of the files
+# cmdtest_host_go_test declares (source_tree, testcheckout), which runs them in the sandbox.
+# keep
+HOST_GO = [
+    "TestABuildWithoutMainFailsNamingMain",
+    "TestAFailedBuildFailsEveryTestThatAsksUnderMain",
+    "TestAProcessHoldsTheLockOfItsDirectoryOfBuilds",
+    "TestATestProcessUnderMainBuildsEachCommandOnce",
+    "TestAnotherEnvironmentIsAnotherBuildUnderMain",
+    "TestMainKeepsAnUnlockedDirectoryOfAProcessThatRuns",
+    "TestMainRemovesTheBuildsOfEndedProcesses",
+]
 
 go_library(
     name = "cmdtest",
     srcs = [
         "cmdtest.go",
-        "constexpr.go",
+        "constvalue.go",
         "sweep_other.go",
         "sweep_unix.go",
     ],
@@ -58,16 +73,16 @@ go_test(
     srcs = [
         "build_test.go",
         "cmdtest_test.go",
+        "constvalue_test.go",
         "parallel_rule_test.go",
     ],
+    # The host-build tests run in cmdtest_host_go_test.
+    args = [
+        "-test.skip",
+        anchored(HOST_GO),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":cmdtest"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testwait",
@@ -120,4 +135,28 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The host-build tests (HOST_GO): the declared go and module proxy build testdata/hello in the tree
+# of the files declared here (source_tree, testcheckout), in the sandbox.
+# keep
+go_test_part(
+    name = "cmdtest_host_go_test",
+    of = "cmdtest_test",
+    args = [
+        "-test.run",
+        anchored(HOST_GO),
+    ],
+    data = glob(["testdata/**"]) + [":commands_go_srcs"],
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [":cmdtest"],
 )

@@ -97,7 +97,7 @@ var (
 var (
 	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
 	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
-	HistoryUnanswered     = Condition{"session did not answer with a valid history page"}
+	HistoryUnanswered     = Condition{"session did not answer with a valid history page, on a page read or on a probe without the probe header"}
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
@@ -139,12 +139,17 @@ var (
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
-	// DocumentDeleted is a request that reads or writes a document its delete marked, or that
-	// writes under the name or the slug a deleted document holds.
+	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
+	// marked, or that writes under the name or the slug such a document holds.
 	DocumentDeleted = Condition{"document deleted"}
-	// DocumentNotDeletable is the delete of an issue's primary document, or of a document that
-	// plays a role.
-	DocumentNotDeletable = Condition{"document not deletable"}
+	// ArtifactTouched is the removal of an issue document that holds writing, a later version, an
+	// unsettled edit or anything that names it, or of the spec, a role document or an artifact that
+	// is no document.
+	ArtifactTouched = Condition{"document touched"}
+	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
+	ProjectDocumentRemoved = Condition{"removal of a project document"}
+	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
+	RestoreWithheld = Condition{"restore withheld"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -159,6 +164,11 @@ var (
 	// SpecFormBroken is an approval request, or an approval, of a document a root of The Spec
 	// covers whose text breaks the form of The Spec (refuseSpecForm).
 	SpecFormBroken = Condition{"text breaks the form of The Spec"}
+	// PersonPodDecision is a person's own decision on an ask, an answer, an approval, a decline, a
+	// hand-on to another person or the close of another session's approval request, made under a
+	// person's pod's broker token: an agent in that person's pod, which acts for them but is not
+	// the person deciding (recordAnswer, recordDecline, handAskOn, recordResolution).
+	PersonPodDecision = Condition{"a person's decision on an ask made under a person's pod's token"}
 	// DocumentOpenInRoom is the rebuild of a document a room holds open.
 	DocumentOpenInRoom = Condition{"document open in a room"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
@@ -173,9 +183,6 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
-	// CheckStatesUnpublished is a test handoff whose issue still owes, past the handoff's wait, a
-	// check state its results changed.
-	CheckStatesUnpublished = Condition{"check states unpublished"}
 )
 
 // The conditions of a request body's members.
@@ -284,6 +291,11 @@ var (
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
 	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
+	// while another item's outage is open, and an end of an item whose join has not opened its
+	// issue. Each is answered again by the same write once the other has landed, so its answer
+	// releases the request key rather than being kept for a repeat under it.
+	OutageNotYet = Condition{"outage write the project's state does not take yet"}
 	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
 	// credential but its project's Legion daemon's and a person's.
 	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
@@ -336,8 +348,8 @@ var (
 	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or
 	// one on a first upload of a name, which replaces no version.
 	DocumentPreconditionUnmet = Condition{"document precondition unmet"}
-	// EditLost is an edit, or a suggestion's accept, whose text a concurrent change removed before
-	// it could be versioned.
+	// EditLost is an edit, a suggestion's accept, or a reject whose update reinserted kept text,
+	// whose text a concurrent change removed before it could be versioned.
 	EditLost = Condition{"edit lost to a concurrent change"}
 	// QuoteAmbiguous is a quote an edit or an anchor names that the document holds in several
 	// places, or a quote a reply names that its block holds more than once, with no occurrence.
@@ -499,10 +511,14 @@ var (
 	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
-	RankInvalid           = Condition{"rank invalid"}
-	IssueRouteInvalid     = Condition{"issue route invalid"}
-	AdvancesFilterInvalid = Condition{"advances filter invalid"}
-	ClosedWindowInverted  = Condition{"closed window inverted"}
+	RankInvalid = Condition{"rank invalid"}
+	// RankPlacementContended is a board move refused with nothing applied: one between equal
+	// neighbours while a process of an earlier release serves, or any move whose placement changed
+	// three times under it (apicode.RankContended).
+	RankPlacementContended = Condition{"rank placement contended"}
+	IssueRouteInvalid      = Condition{"issue route invalid"}
+	AdvancesFilterInvalid  = Condition{"advances filter invalid"}
+	ClosedWindowInverted   = Condition{"closed window inverted"}
 	// ClaimHolderMoved is a claim write whose holder changed twice while it ran.
 	ClaimHolderMoved = Condition{"claim holder moved"}
 	// IssueHeldByAnother is a claim or a release the caller may not make over the holder.
@@ -651,6 +667,12 @@ var (
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
+	// GitHub repository, no positive pull-request number or no 40-character lowercase hex commit.
+	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
+	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
+	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
+	CIVerificationNotFound = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
@@ -802,6 +824,9 @@ var (
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
+	// UTC date, YYYY-MM-DD.
+	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -816,6 +841,11 @@ var (
 	// repositories of private projects. The handler decides it from the caller it resolves, by
 	// the api package's provesServiceAlone, before it reads anything.
 	CallerProvesNoService = Condition{"caller proves no service"}
+	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
+	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
+	// decides it from the caller it resolves, by the api package's readsProjectRepositories, before
+	// it reads anything.
+	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -60,9 +59,8 @@ type Config struct {
 	// Steps are the design-gate steps the deployment gates (config.Gates.Steps), in the order a
 	// root's architect takes them. Every hold the gate puts on a tree's work reads the whole list
 	// (classify.DesignGatesOpen), and the empty list gates no step, which is `gates.design: off`.
-	Steps          []record.DesignStep
-	ReviewRoundCap int
-	Linger         time.Duration
+	Steps  []record.DesignStep
+	Linger time.Duration
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
 	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
@@ -93,14 +91,19 @@ type Config struct {
 	Deployment plan.Deployment
 	Clock      func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
-	// it submits is the reviewer's own only when its Legion footer also names the session the
-	// reviewer's claim records (byReviewer), and only then does it decide a round whatever GitHub
-	// gives its bot account (DecidesRound) or answer a round the reviewer left undecided
-	// (reviewersAnswer); while that claim records no session, it waits (RefusedWhileNoSession). A
-	// push by it is recorded as the review App's (record.ClassifiedPush.ByReviewApp). Empty matches
+	// it submits is the reviewer's own only when the daemon's record of submitting it names the
+	// reviewer's claim (byReviewer, record.SubmittedReview), and only then does it decide a round
+	// whatever GitHub gives its bot account (DecidesRound) or answer a round the reviewer left
+	// undecided (reviewersAnswer). A push by it is recorded as the review App's
+	// (record.ClassifiedPush.ByReviewApp). Empty matches
 	// no one. A workflow boot never leaves it empty: it refuses a review App that names no login
 	// (daemon.appLoginsAtBoot).
 	ReviewAppLogin string
+	// CommentReviews is the project's `review_on_github: comment` (config.Project.CommentReviews):
+	// its reviewer submits a COMMENT on GitHub and sends its verdict at its completion, so no
+	// review of the review App decides a round or answers one (DecidesRound, reviewersAnswer), the
+	// reviewer's own included. False lets the reviewer's own review decide its round.
+	CommentReviews bool
 	// Repositories is the daemon's in-memory view of the project's repositories, which the workflow
 	// records an issue's repository and default branch from when it first records the issue.
 	Repositories Repositories
@@ -129,7 +132,7 @@ type Config struct {
 	// (takeLinks), the issue and the whole of its links as written, each of its own repository in
 	// the issue's spelling: the daemon replaces the issue's entries in the intake decoder's index
 	// (intake.Consumers.ReplaceLinks) and hears each linked repository once the transaction has
-	// committed (store.OnCommit, daemon's linksTaken). Nil tells none.
+	// committed (pg.OnCommit, daemon's linksTaken). Nil tells none.
 	LinksTaken func(ctx context.Context, issue string, links []record.PullRequestLink)
 	// FollowIssue is asked, on the commit of a fact whose correction ApplyRepositoryChange did not
 	// write, for a follow of that issue where nothing else asked one: the record's repository
@@ -167,6 +170,12 @@ type Config struct {
 	// push's walk. Each entry says whether its pull request is owed one read rather than a ladder
 	// of reads (BaseRead.Once). Nil asks for none, as ReadMergeState's nil does.
 	ReadBaseMergeStates func(repo, base string, reads []BaseRead)
+	// BasePushed is told, on the commit of each push basePush applies, the repository GitHub sent
+	// it in, its branch and the commits it moved the branch from and to (intake.BasePush.Before
+	// and After), whether or not a pull request sits on the branch: the daemon learns from it the
+	// commit a repository's default branch stands at, which each launch reads that repository's
+	// role file at (the daemon's repositoryRoles.pushed). Nil tells none.
+	BasePushed func(repo, branch, before, after string)
 	// HoldCatchUp is told the outbox row of a catch-up the engine wrote held, once the fact that
 	// wrote it has committed (claimReady, for an intake.ClaimReady the outbox's start row marked
 	// paced): the daemon joins that row to its wake pacing's queue, where it waits its turn with
@@ -269,18 +278,19 @@ type Engine struct {
 	// mark because the backfill could not prove their sign-off (logUnprovedStart), each counted
 	// once its move has committed. The daemon builds one engine at each boot.
 	unprovedStarts atomic.Int64
+	// coreEvents is the door to the workflow core the engine's handlers and its settle of each fact
+	// raise the core's events through, which New builds (CoreDoor).
+	coreEvents CoreEvents
 }
 
 var _ intake.Handler = (*Engine)(nil)
 
-// New constructs a workflow engine, taking the shipped review round cap, production check bound,
-// default steps, deployment and clock for every one of them a caller omits, and the daemon's own
-// slot rule (record.MainRule) where it names none. A deployment it takes is a fresh map of
-// Legion's own roles for each engine, so a role one engine adds reaches no other.
-func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
-	if cfg.ReviewRoundCap <= 0 {
-		cfg.ReviewRoundCap = 3
-	}
+// New constructs a workflow engine, taking the shipped production check bound, default steps,
+// deployment and clock for every one of them a caller omits, and the daemon's own slot rule
+// (record.MainRule) where it names none. A deployment it takes is a fresh map of Legion's own roles
+// for each engine, so a role one engine adds reaches no other. The engine settles its issues
+// through the workflow core core builds over it (CoreDoor).
+func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
 	}
@@ -300,11 +310,17 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	return &Engine{store: store, cfg: cfg, log: log, claimRoles: pods.ClaimRolesOf(cfg.Deployment),
+	e := &Engine{store: store, cfg: cfg, log: log, claimRoles: pods.ClaimRolesOf(cfg.Deployment),
 		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
+	e.coreEvents = core(store, e)
+	return e
 }
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
+
+// Now is the engine's clock, which a runner built over the engine reads (corerun.Clock), so the
+// times the workflow core writes are the engine's.
+func (e *Engine) Now() time.Time { return e.now() }
 
 // SlotRule is the slot rule this engine runs (Config.SlotRule, the daemon's own where its caller
 // named none): the rule the admission pass that shares the engine judges by too, so the slot mark
@@ -377,8 +393,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.dispatchApprovalMoved(ctx, tx, fact)
 	case intake.DispatchAskRestored:
 		return e.dispatchAskRestored(ctx, tx, fact)
-	case intake.HandoffComplete:
-		return e.handoff(ctx, tx, fact)
 	case intake.DispatchCheckState:
 		return e.checkState(ctx, tx, fact)
 	case intake.DefectReport:
@@ -399,7 +413,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		// notice that base moved. The push decodes as this branch's own Push, since the branch is
 		// an issue's (intake's decodePush), so it is a base push of the pull requests on that
 		// branch as well; a branch no pull request is based on finds none.
-		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: fact.Repo, Branch: fact.Branch, After: fact.After})
+		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: fact.Repo, Branch: fact.Branch, Before: fact.Before, After: fact.After})
 		return result, err
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)

@@ -196,6 +196,7 @@ func membersOf(t *testing.T, body []byte) map[string]packedMember {
 // The daemon serves the check's directory alone: the files of leak-check/ at the directory's own
 // paths, with their bytes and modes, and nothing of the rest of the repository nor its prefix.
 func TestThePackHoldsTheDirectoryAlone(t *testing.T) {
+	t.Parallel()
 	files := theCheck(answersItsHelp)
 	body, _, err := PackTarballManifest(bytes.NewReader(leakguardtest.GitHubTarball(t, files)))
 	if err != nil {
@@ -228,6 +229,7 @@ func TestThePackHoldsTheDirectoryAlone(t *testing.T) {
 // missing manifest file is refused rather than hashed as a digest with a gap, and a second copy of
 // one rather than hashed as whichever copy came last.
 func TestThePackRefusesWhatIsNotTheCheck(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		raw  func(t *testing.T) []byte
@@ -336,6 +338,7 @@ func TestThePackRefusesWhatIsNotTheCheck(t *testing.T) {
 // and replaces what the directory held: an install of another tag, and one of the same tag, which
 // is what a restarted launcher finds and installs over.
 func TestTheServedInstallLandsTheCheckAndReplacesWhatWasThere(t *testing.T) {
+	t.Parallel()
 	const newTag = "leak-check-v16"
 	dir := filepath.Join(t.TempDir(), "leak-check")
 
@@ -407,6 +410,7 @@ func TestTheServedInstallLandsTheCheckAndReplacesWhatWasThere(t *testing.T) {
 // with no bit for group or other, though every role must read and run the check. The test sets the
 // process's umask, so it does not run beside another.
 func TestTheInstalledCheckHasNoGroupOrOtherWriteUnderAnyUmask(t *testing.T) {
+	// Not parallel: syscall.Umask, which sets the mode mask of every file the process and its children make while it is set.
 	const deeper = "revert-gate/fixtures/case.txt"
 	members := theCheck(answersItsHelp)
 	members[deeper] = leakguardtest.Member{Body: "a case the revert gate reads\n"}
@@ -451,6 +455,7 @@ func TestTheInstalledCheckHasNoGroupOrOtherWriteUnderAnyUmask(t *testing.T) {
 // absent one absent, and one holding an install with that install — with nothing beside it
 // (refusedInstallLeavesTheDirectoryAsItWas).
 func TestAServedCheckThatDoesNotAnswerLeavesTheDirectoryAsItWas(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		body func(t *testing.T) []byte
@@ -525,12 +530,14 @@ func refusedInstallLeavesTheDirectoryAsItWas(t *testing.T, name string, body []b
 // An install that names no directory is refused before anything is written: the caller names
 // where the check goes.
 func TestAnInstallNamingNoDirectoryIsRefused(t *testing.T) {
-	t.Chdir(t.TempDir())
+	// Not parallel: t.Chdir, which moves the whole process's working directory.
+	working := t.TempDir()
+	t.Chdir(working)
 	_, err := install(t, "", theTag, served(t, wholeCheck(t, answersItsHelp)))
 	if want := "the pod's launcher named no directory to install the check into"; err == nil || err.Error() != want {
 		t.Fatalf("install = %v, want %q", err, want)
 	}
-	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(working); err != nil || len(entries) != 0 {
 		t.Fatalf("the refused install left %v (%v) in the working directory, want nothing", entries, err)
 	}
 }
@@ -539,6 +546,7 @@ func TestAnInstallNamingNoDirectoryIsRefused(t *testing.T) {
 // is written, even for a check that builds none: the caller names a directory only it reaches,
 // and the install never falls back to one of its own choosing.
 func TestAnInstallNamingNoBuildDirectoryIsRefused(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	_, err := InstallServed(bound(t), ServedInstall{Dir: filepath.Join(parent, "leak-check"), Tag: theTag,
 		Body: served(t, wholeCheck(t, answersItsHelp)), Start: procgroup.NoReaper})
@@ -557,6 +565,7 @@ func TestAnInstallNamingNoBuildDirectoryIsRefused(t *testing.T) {
 // TMPDIR, which the test reads as the run ends, before the install removes that directory, and
 // answers its help as the real one does.
 func TestTheHelpRunSeesOnlyPathHomeAndTmpdir(t *testing.T) {
+	// Not parallel: t.Setenv of LEGION_LAUNCHER_TOKEN and GH_TOKEN in the process's environment.
 	t.Setenv("LEGION_LAUNCHER_TOKEN", "a token the check must never see")
 	t.Setenv("GH_TOKEN", "another")
 	printsItsEnvironment := strings.Replace(answersItsHelp, "echo '# Usage:", "env > \"$TMPDIR/help-env\"\necho '# Usage:", 1)
@@ -608,6 +617,7 @@ func TestTheHelpRunSeesOnlyPathHomeAndTmpdir(t *testing.T) {
 // the run's error). The stand-in prints a line, writes its pid and waits; each row ends it its own
 // way.
 func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		end  func(t *testing.T, pid int, cancel context.CancelFunc)
@@ -685,6 +695,7 @@ func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
 // deployment digest (CheckerVar), which is every role of a deployment that runs no shared leak
 // check, nothing is read either, even where there is no install at all.
 func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
+	t.Parallel()
 	installedAt := func(t *testing.T) string {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), "leak-check")
@@ -862,6 +873,7 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 // to the pin would take it for an install, and one that opened the fifo plainly would wait for
 // ever, and fails the row by name before the test binary's deadline (testwait.Receive).
 func TestTheInstalledTagIsReadWithoutFollowingASymlinkOrWaitingOnAFifo(t *testing.T) {
+	t.Parallel()
 	// A role of a deployment that runs a shared leak check, which is told a manifest digest; the
 	// tag file's refusal comes before any digest is compared, so any digest serves.
 	pinned := []string{"PATH=/usr/bin:/bin", TagVariable + "=" + theTag, CheckerVar + "=" + strings.Repeat("5e", 32)}
@@ -940,6 +952,7 @@ func TestTheInstalledTagIsReadWithoutFollowingASymlinkOrWaitingOnAFifo(t *testin
 // time; a fifo or a symlink is planted at the tag's path and at the launcher member's once the
 // install has made its staging directory and before it writes (beforeTheFirstWrite).
 func TestAMemberIsNeverWrittenThroughWhatARoleLeftAtItsPath(t *testing.T) {
+	t.Parallel()
 	t.Run("the staged tag, through the install", func(t *testing.T) {
 		members := theCheck(answersItsHelp)
 		members[tagFile] = leakguardtest.Member{Body: "leak-check-v1\n", Mode: 0o644}
@@ -1005,6 +1018,7 @@ func remove(t *testing.T, path string) {
 // and an install named no starter at all is refused before it writes anything, rather than run the
 // check under a start nobody chose; either leaves nothing behind.
 func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
+	t.Parallel()
 	t.Run("a starter", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "leak-check")
 		var started []*exec.Cmd
@@ -1063,24 +1077,30 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 //
 // The fixtures under testdata/served-check-help/ were captured from the shared check's repository
 // at each tag a deployment pins (`leak-check-v15`, `leak-check-v21`, `leak-check-v33`,
-// `leak-check-v39` and `leak-check-v49`): `leak-check/public-leak-check.sh` and
+// `leak-check-v39`, `leak-check-v49` and `leak-check-v53`): `leak-check/public-leak-check.sh` and
 // `leak-check/public_leak_check.py` beside it were fetched at each tag with
 // `gh api "repos/<shared-check-repo>/contents/leak-check/<file>?ref=<tag>" -H "Accept: application/vnd.github.raw"`,
-// or exported with `git archive <tag> leak-check` (leak-check-v49), and run with
+// or exported with `git archive <tag> leak-check` (leak-check-v49 and leak-check-v53), and run with
 // `env -i PATH="$PATH" HOME=<dir> TMPDIR=<dir> bash ./public-leak-check.sh --help` (exit 1,
 // standard output only), as verifyServed runs it. The runs of leak-check-v39 and leak-check-v49
 // each name, on one line, a machine of the check's owner and a script named after it, which this
 // public repository names nowhere: each fixture writes `example-devbox` for that machine's name in
 // both, and is otherwise the run's standard output byte for byte. leak-check-v49's launcher also
-// names `--build-bytecode-for -- DIR`, so its help is its own. leak-check-v40 has leak-check-v39's
+// names `--build-bytecode-for -- DIR`, so its help is its own. leak-check-v53's launcher names no
+// machine, and its header comments differ from leak-check-v49's, so its help is its own and its
+// fixture is the run's standard output byte for byte. leak-check-v40 has leak-check-v39's
 // public-leak-check.sh byte for byte, and its --help, run the same way, prints leak-check-v39's
 // standard output: the fixture of leak-check-v39 is also its help, so it has no row of its own.
+// leak-check-v54 and leak-check-v55 likewise have leak-check-v53's public-leak-check.sh byte for
+// byte, and the --help of each, exported with `git archive <tag> leak-check` and run the same way,
+// prints leak-check-v53's fixture byte for byte, so neither has a row of its own.
 func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
+	t.Parallel()
 	diagnostics := printsToStderr(
 		"* trace: starting public-leak-check.sh",
 		"> python3 -I public_leak_check.py --help",
 	)
-	for _, tag := range []string{"leak-check-v15", "leak-check-v21", "leak-check-v33", "leak-check-v39", "leak-check-v49"} {
+	for _, tag := range []string{"leak-check-v15", "leak-check-v21", "leak-check-v33", "leak-check-v39", "leak-check-v49", "leak-check-v53"} {
 		t.Run(tag+" on stdout with diagnostics on stderr", func(t *testing.T) {
 			usage, err := os.ReadFile(filepath.Join("testdata", "served-check-help", tag+".stdout"))
 			if err != nil {

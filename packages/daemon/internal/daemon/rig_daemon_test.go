@@ -37,9 +37,10 @@ import (
 // TestRigDaemon is the skill-scenario rig's daemon in a check of its own: the label's whole daemon
 // on the rig of an issue that closes when its checks pass (done_by_checks_rig_test.go), with a real
 // PostgreSQL, a real NATS, a Dispatch of its own and a GitHub stand-in of its own, over the fake
-// runtime. Fake claimants work each task step. It reads no request. CI's daemon-go job runs it
-// with the rest of the package. `label-texts.sh build`
-// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh) runs no case of it.
+// runtime. Fake claimants work each task step. It reads no request. CI runs it in
+// //packages/daemon/internal/daemon:daemon_test, in a test-x86_64 leg of ci.yaml.
+// `label-texts.sh build` (packages/pi-legion/scripts/skill-scenarios/label-texts.sh) runs no case
+// of it.
 // From packages/daemon it runs alone as
 // `go test ./internal/daemon -run '^TestRigDaemon$'`, and each case alone by its name:
 //
@@ -263,8 +264,9 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 	t.Helper()
 	natsURL := workflowNATS(t)
 	// The proof creates the stream the daemon consumes before Dispatch starts.
-	// Dispatch reconciles that stream to its own settings as it starts, and a create of the
-	// test's settings after that is refused as a stream already in use.
+	// startScratchDispatchOn then reconciles it to the listener's settings through
+	// testnatsstream.Provision; creating it with the test's settings after that is refused as a
+	// stream already in use.
 	proof := newLiveProofOn(t, natsURL)
 	standIn := newDoneByChecksGitHub(t)
 	dispatchOptions := scratchDispatchOptions{natsURL: natsURL, github: standIn.url}
@@ -558,7 +560,9 @@ func (r *rigDaemon) passSteps(from, to int) {
 }
 
 // passStep is one passing run of step by its fake claimant, and the wait for the issue to stand
-// in next. Each completion and review that names a commit names the world's head.
+// in next. Each completion and review that names a commit names the world's head. The reviewer's
+// step on a pull request GitHub has merged is the merged round (reviewMerged), since the daemon
+// takes no review of a merged pull request.
 func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	r.t.Helper()
 	switch step {
@@ -569,7 +573,11 @@ func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	case "tester":
 		r.stepOn(claim.RoleTester, "test", testCompletion(r.world.head), next)
 	case "reviewer":
-		r.reviewOf(r.key, r.number, r.world.head, next)
+		if pull, _ := r.standIn.pullRequest(r.number); pull.merged {
+			r.reviewMerged(r.world.head, next)
+		} else {
+			r.reviewOf(r.key, r.number, r.world.head, next)
+		}
 	case "acceptance:owner":
 		r.signOffTo(next)
 	default:

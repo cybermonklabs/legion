@@ -1,7 +1,6 @@
 package githubapp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 )
 
 // CheckRun is one check run as GitHub names it: its id, name, commit and creating App's id.
@@ -64,8 +65,9 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA, AppID: appID}, nil
 }
 
-// CheckRunAnnotationMessages reads every annotation page for a job's check run.
-// Pagination stays on the API origin, under the caller's installation read token.
+// CheckRunAnnotationMessages reads every annotation page for a job's check run, following each
+// next page GitHub's Link names, under the caller's installation read token. An empty page ends
+// the listing.
 func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, repo string, id int64) ([]string, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -73,30 +75,30 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 	if id <= 0 {
 		return nil, errors.New("check run has no positive id")
 	}
-	target := c.base + RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations?per_page=100"
-	scope, authorization := c.TokenScope(token), "Bearer "+token
+	repoFull := owner + "/" + repo
+	path := RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations"
 	var messages []string
-	for target != "" {
-		body, status, header, err := c.doLimited(ctx, scope, http.MethodGet, target, authorization, PollResponseLimit)
-		if err != nil {
-			return nil, err
+	err := c.walkPages(path, pageWalk{perPage: 100}, func(target string, _ int) (*github.Response, bool, error) {
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
+		if err == nil {
+			err = checkRepositoryStatus(status, body, repoFull, target)
 		}
-		if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, target, c.limitNow()); err != nil {
-			return nil, err
+		if err != nil {
+			return nil, false, err
 		}
 		var page []struct {
 			Message string `json:"message"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
+			return nil, false, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
 		}
 		for _, annotation := range page {
 			messages = append(messages, annotation.Message)
 		}
-		target, err = nextLink(header.Get("Link"), c.base)
-		if err != nil {
-			return nil, err
-		}
+		return response, len(page) == 0, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return messages, nil
 }
@@ -172,17 +174,23 @@ func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string
 	return err
 }
 
-// CheckRunsAt lists check runs with name at the exact commit sha.
+// CheckRunsAt lists check runs with name at the exact commit sha, every page GitHub's Link names,
+// and requires a whole listing: one that ends short of the total GitHub counts is an error.
 func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name string) ([]CheckRun, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
+	repoFull := owner + "/" + repo
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/check-runs?check_name=" + url.QueryEscape(name) + "&filter=all"
 	var runs []CheckRun
-	for page := 1; ; page++ {
-		path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/check-runs?check_name=" + url.QueryEscape(name) + "&filter=all&per_page=100&page=" + strconv.Itoa(page)
-		body, _, _, err := c.readConditionalRepositoryJSON(ctx, token, path, owner+"/"+repo, "")
+	total := 0
+	err := c.walkPages(path, pageWalk{perPage: objectsPerPage}, func(target string, _ int) (*github.Response, bool, error) {
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
+		if err == nil {
+			err = checkRepositoryStatus(status, body, repoFull, target)
+		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		var answer struct {
 			Total int `json:"total_count"`
@@ -199,89 +207,22 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 			} `json:"check_runs"`
 		}
 		if err := json.Unmarshal(body, &answer); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, run := range answer.Runs {
 			if run.ID <= 0 || run.HeadSHA != sha || run.Name != name {
-				return nil, fmt.Errorf("check runs at %s: GitHub answered another check or commit", sha)
+				return nil, false, fmt.Errorf("check runs at %s: GitHub answered another check or commit", sha)
 			}
 			runs = append(runs, CheckRun{ID: run.ID, AppID: run.App.ID, Name: run.Name, HeadSHA: run.HeadSHA, ExternalID: run.ExternalID, Status: run.Status, Conclusion: run.Conclusion})
 		}
-		if len(runs) >= answer.Total {
-			return runs, nil
-		}
-		if len(answer.Runs) == 0 {
-			return nil, fmt.Errorf("incomplete check-run listing at %s", sha)
-		}
-	}
-}
-
-// DispatchWorkflow starts the required CI workflow with its durable merge-bot intent.
-func (c *Client) DispatchWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) error {
-	if c == nil {
-		return ErrNoAppKey
-	}
-	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusNoContent,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-intent": intent}})
-	return err
-}
-func (c *Client) DispatchStagingWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) (int64, error) {
-	if c == nil {
-		return 0, ErrNoAppKey
-	}
-	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusOK,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-staging": "true", "merge-bot-intent": intent}, "return_run_details": true})
-	if err != nil {
-		return 0, err
-	}
-	var result struct {
-		RunID int64 `json:"workflow_run_id"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return 0, fmt.Errorf("decode staging workflow dispatch: %w", err)
-	}
-	if result.RunID <= 0 {
-		return 0, errors.New("staging workflow dispatch returned no run ID")
-	}
-	return result.RunID, nil
-}
-
-// CancelWorkflowRun stops an extra run of a durable CI intent. An already-ended run is harmless.
-func (c *Client) CancelWorkflowRun(ctx context.Context, token, owner, repo string, run int64) error {
-	if c == nil {
-		return ErrNoAppKey
-	}
-	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(run, 10)+"/cancel", http.StatusAccepted, nil)
-	var status *StatusError
-	if errors.As(err, &status) && status.Status == http.StatusConflict {
-		return nil
-	}
-	return err
-}
-
-// writeRepositoryJSON sends payload as JSON to path with method under the token's installation
-// scope, and answers the body of GitHub's want answer; a limit GitHub answered is its
-// *RateLimitError, recorded as every REST call's is (request), and any other status an error
-// naming it.
-func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
-	var encoded []byte
-	if payload != nil {
-		var err error
-		encoded, err = json.Marshal(payload)
-		if err != nil {
-			return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
-		}
-	}
-	target := c.base + path
-	body, status, header, err := c.request(ctx, c.TokenScope(token), method, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(encoded), responseLimit)
+		total = answer.Total
+		return response, len(runs) >= total || len(answer.Runs) == 0, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return nil, limited
+	if len(runs) < total {
+		return nil, fmt.Errorf("incomplete check-run listing at %s", sha)
 	}
-	if status != want {
-		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{Status: status, Body: string(body)})
-	}
-	return body, nil
+	return runs, nil
 }

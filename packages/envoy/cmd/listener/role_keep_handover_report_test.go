@@ -87,15 +87,59 @@ func (f *pausedForward) letGo() { f.release.Do(func() { close(f.proceed) }) }
 // releaseSignalClock is a fake clock that says on released when a timeout it made after the row
 // began watching (watch) is released: its maker releases one once the call it bounded has
 // returned. A row that moves the clock past such a timeout waits on released to know that the call
-// has returned before it changes what that call met.
+// has returned before it changes what that call met. It also keeps the deadline of each Sleep in
+// progress on it (sleeping), so a row can move the clock past a handover's pause and past no bound
+// of a call (pausedUntil, awaitPastPauses).
 type releaseSignalClock struct {
 	*clocktest.Fake
 	watching atomic.Bool
 	released chan struct{}
+
+	mu       sync.Mutex
+	sleeping map[time.Time]int
 }
 
 func newReleaseSignalClock() *releaseSignalClock {
-	return &releaseSignalClock{Fake: clocktest.New(time.Now()), released: make(chan struct{}, 1)}
+	return &releaseSignalClock{Fake: clocktest.New(time.Now()), released: make(chan struct{}, 1), sleeping: map[time.Time]int{}}
+}
+
+// Sleep is the fake's, with its deadline kept in sleeping while it waits. A handover's pause
+// before its next pass (handOverKeptLanes) is a Sleep on this clock, and no bound of a read or a
+// walk is: those are timeouts.
+func (c *releaseSignalClock) Sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return c.Fake.Sleep(ctx, d)
+	}
+	at := c.Fake.Now().Add(d)
+	c.mu.Lock()
+	c.sleeping[at]++
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if c.sleeping[at]--; c.sleeping[at] == 0 {
+			delete(c.sleeping, at)
+		}
+		c.mu.Unlock()
+	}()
+	return c.Fake.Sleep(ctx, d)
+}
+
+// pausedUntil is the earliest deadline a Sleep on this clock waits for, before end, once that
+// Sleep's timer is armed, and false while there is none: a move to it before then would land
+// ahead of the timer, which would then be armed a whole pause past the move.
+func (c *releaseSignalClock) pausedUntil(end time.Time) (time.Time, bool) {
+	c.mu.Lock()
+	var earliest time.Time
+	for at := range c.sleeping {
+		if at.Before(end) && (earliest.IsZero() || at.Before(earliest)) {
+			earliest = at
+		}
+	}
+	c.mu.Unlock()
+	if earliest.IsZero() || !slices.ContainsFunc(c.Armed(), earliest.Equal) {
+		return time.Time{}, false
+	}
+	return earliest, true
 }
 
 func (c *releaseSignalClock) watch() { c.watching.Store(true) }
@@ -256,6 +300,32 @@ func (r *reportRig) pausedBeforeItEnded(t *testing.T, ended <-chan struct{}) boo
 		}
 		paused := slices.Contains(r.clk.Armed(), pause)
 		return paused, paused
+	})
+}
+
+// awaitPastPauses receives once from ch, as testwait.Receive does, and meanwhile moves the rig's
+// clock to the end of each pause a handover sleeps in before its window ends
+// (releaseSignalClock.pausedUntil), and past no bound of a read or a walk. The rig's clock moves
+// only by the row, so a pass that failed before what the row waits for - a read of the lane, a
+// resolution of the holder or a walk that did not answer, which a loaded machine makes now and
+// then - pauses until the row moves it, and what the row waits for comes from the pass after that
+// pause: waited for with the clock held, it never comes, and the row waits until the test
+// binary's give-up (job 153462577272, handOverSweptRole/grant_refused, 26 minutes). A row that
+// waits for a pause itself, or for the window's end, moves the clock itself instead.
+func awaitPastPauses[T any](t *testing.T, r *reportRig, what string, ch <-chan T) T {
+	t.Helper()
+	end := r.clk.Now().Add(roleKeepHandoverWindow)
+	return testwait.Until(t, what, func() (T, bool) {
+		select {
+		case value := <-ch:
+			return value, true
+		default:
+		}
+		if at, paused := r.clock.pausedUntil(end); paused {
+			r.clk.Set(at)
+		}
+		var none T
+		return none, false
 	})
 }
 
@@ -508,6 +578,11 @@ func TestAHandoverTheShutdownEndsAfterAWalkTheReconnectFailedLogsNoError(t *test
 	}
 }
 
+// The rows that fail their first pass (lostRead) are the shape job 153462577272 hung in for 26
+// minutes on a loaded runner, handOverSweptRole/grant_refused: a pass that failed before its walk
+// pauses on the rig's clock, which only the row moves, so the forward the row waits for comes
+// only once the row moves the clock past that pause (awaitPastPauses). Waited for with
+// testwait.Receive, those rows wait until the test binary's give-up.
 func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 	t.Parallel()
 	for _, start := range handoverStarts {
@@ -524,12 +599,17 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 			// a forward claim (forwardClaimed) and its forward failed.
 			unconfirmed    bool
 			forwardClaimed bool
+			// lostRead is a handover whose first pass's read of the lane its connection lost, so
+			// that pass pauses (roleKeepDrainRetryPause) and the walk is the next pass's.
+			lostRead bool
 		}{
 			{name: "grant_refused", err: bus.ErrPublishDenied},
+			{name: "grant_refused_after_a_lost_lane_read", err: bus.ErrPublishDenied, lostRead: true},
 			{name: "other_failure", err: errors.New("forward service refused this message")},
 			{name: "reconnecting", err: bus.ErrReconnecting, connection: true},
 			{name: "request_lost", err: bus.ErrRequestLostWithConnection, connection: true},
 			{name: "cancelled", claimWriteHeld: true, quiet: true},
+			{name: "cancelled_after_a_lost_lane_read", claimWriteHeld: true, quiet: true, lostRead: true},
 			{name: "publish_unconfirmed", err: disconnectedPublish("envoy.agent.ses_kept-report-active-walk"), quiet: true},
 			{name: "publish_unconfirmed_while_reconnecting", err: errors.Join(bus.ErrReconnecting, disconnectedPublish("envoy.agent.ses_kept-report-active-walk")), connection: true},
 			{name: "reconnecting_with_cancellation", err: errors.Join(bus.ErrReconnecting, context.Canceled), connection: true},
@@ -552,15 +632,27 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 				if row.forwardClaimed {
 					rig.leaveForwardClaim(t)
 				}
-				if row.claimWriteHeld {
-					rig.relay.arm("PUB "+bus.KeptRoleCursorSubject(rig.role)+" ", 1)
+				// The relay holds one write at a time: the lane read first where the row loses it,
+				// and the walk's claim write once that read is lost, before the clock moves the
+				// handover past its pause to the walk.
+				holdClaimWrite := func() { rig.relay.arm("PUB "+bus.KeptRoleCursorSubject(rig.role)+" ", 1) }
+				if row.lostRead {
+					rig.holdLaneRead()
+				} else if row.claimWriteHeld {
+					holdClaimWrite()
 				}
 				ended, shutdown := start.run(t, rig)
+				if row.lostRead {
+					rig.loseHeldLaneRead(t)
+					if row.claimWriteHeld {
+						holdClaimWrite()
+					}
+				}
 				if row.claimWriteHeld {
-					testwait.Receive(t, "the relay to hold the walk's claim write", rig.relay.swallowed)
+					awaitPastPauses(t, rig, "the relay to hold the walk's claim write", rig.relay.swallowed)
 					shutdown()
 				} else {
-					testwait.Receive(t, "the handover's forward to start before shutdown", held.made)
+					awaitPastPauses(t, rig, "the handover's forward to start before shutdown", held.made)
 					shutdown()
 					held.letGo()
 				}
@@ -732,7 +824,7 @@ func TestAHandoverReportsAWalkThatLeftACopyUnconfirmedThoughTheLaneAnswers(t *te
 	held := newPausedForward(t)
 	rig := newReportRig(t, "kept-report-unconfirmed", held.forward)
 	ended, _ := keepStart.run(t, rig)
-	testwait.Receive(t, "the walk's forward of the copy", held.made)
+	awaitPastPauses(t, rig, "the walk's forward of the copy", held.made)
 	rig.relay.arm("PUB "+bus.KeptRoleCursorSubject(rig.role)+" ", 1)
 	held.letGo()
 	testwait.Receive(t, "the relay to hold the walk's confirm of the copy", rig.relay.swallowed)
@@ -780,7 +872,7 @@ func TestAHandoverReportsAtErrorAFailureThatStillStands(t *testing.T) {
 			holds: true,
 			drive: func(t *testing.T, rig *reportRig, held *pausedForward) {
 				ended, shutdown := keepStart.run(t, rig)
-				testwait.Receive(t, "the walk's forward of the copy", held.made)
+				awaitPastPauses(t, rig, "the walk's forward of the copy", held.made)
 				rig.takeDown(t)
 				shutdown()
 				held.letGo()

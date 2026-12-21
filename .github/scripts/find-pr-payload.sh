@@ -14,8 +14,8 @@
 # lists from the squash commits between main's commit under the group and the group's head (its
 # header says how, and which ranges it refuses). For each of those pull requests, oldest first,
 # the script writes a payload under RUNNER_TEMP in the shape check-pr-text.sh reads,
-# {pull_request: {number, base: {sha}, head: {sha}}, number: <its number>}, the three things that
-# script reads of a payload. A branch that names no pull request is refused before any read, and
+# {pull_request: {number, base: {sha}, head: {sha}}, number: <its number>}, of which that script
+# reads the number and the head sha. A branch that names no pull request is refused before any read, and
 # so is each range merge-group-entries.sh refuses, rather than guessed at, since a group checked
 # against the wrong pull requests would report a `pr-title` about somebody else's text. It reads
 # each pull request once, through GitHub's GraphQL API, whose budget is its own, as

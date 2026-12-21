@@ -233,6 +233,17 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 	return until, s.waited
 }
 
+// distinctApps is each role App that is an App of its own: both, or under
+// github_apps.one_app_for_both_roles the implement App alone, since the review role is that App,
+// and a read of it as the review App would read the one App again (in token mode, run its
+// token_command again).
+func distinctApps(oneApp bool) []appauth.AppRole {
+	if oneApp {
+		return []appauth.AppRole{appauth.Implement}
+	}
+	return appauth.Roles
+}
+
 // appLoginsAtBoot reads each App's bot login under its own JWT (appauth.Logins), which needs no
 // installation, so a daemon serving no repository yet still knows the review App's login, as one
 // attempt run again after a failure GitHub reports as its own trouble (appauth.TransientError) and
@@ -242,24 +253,20 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 // token_command, which may wait on a person's approval of a grant.
 //
 // It returns the review App's login, which the engine reads every push and review against
-// (workflow's byReviewApp): a review by that login decides a round only when its Legion footer
-// names the session the reviewer's claim records (byReviewer) and the pull request's current head
-// (RefusesRound), a push by it is recorded as the review App's, and the daemon reads such a
-// review's whole body and never asks GitHub for its author's write access (reviewBody,
-// reviewerCanWrite). Two Apps keep a review from coming from the account that wrote the change
+// (workflow's byReviewApp): a review by that login decides a round only when the daemon's record
+// of submitting it names the reviewer's claim (byReviewer, record.SubmittedReview) and the pull
+// request's current head (RefusesRound), a push by it is recorded as the review App's, and the
+// daemon never asks GitHub for such a review's author's write access (reviewerCanWrite). Two Apps
+// keep a review from coming from the account that wrote the change
 // (config.GitHubApps), so one login for both roles is refused, unless the file sets
-// github_apps.one_app_for_both_roles (oneAppForBothRoles). That is a test deployment's setting,
-// for the Claude Code test deployment in a Legion pod whose secrets broker serves no review App:
-// under it the one login is taken for both roles, every push and review of the one App is then
-// read as the review App's, and two different logins are refused, naming the setting, since the
-// loader took the file only for one App id. A review App that names no login is refused with or
-// without the setting: an empty login is no one's (byReviewApp), so no review would ever be the
-// reviewer's own.
-func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRoles bool, waits *startWaits, log *slog.Logger) (string, error) {
+// github_apps.one_app_for_both_roles (oneApp): then the review role is the implement App, whose
+// login alone is read (distinctApps) and returned. A login that is empty is refused either way: an
+// empty login is no one's (byReviewApp), so no review would ever be the reviewer's own.
+func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneApp bool, waits *startWaits, log *slog.Logger) (string, error) {
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
 	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {
-		for _, role := range appauth.Roles {
+		for _, role := range distinctApps(oneApp) {
 			if _, read := logins[role]; read {
 				continue
 			}
@@ -276,12 +283,12 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRole
 	}
 	review, implement := logins[appauth.Review], logins[appauth.Implement]
 	switch {
-	case !oneAppForBothRoles && (review == "" || review == implement):
+	case oneApp && implement == "":
+		return "", fmt.Errorf("the implement App names no bot login: github_apps.one_app_for_both_roles runs it in both roles, and the engine tells the reviewer's reviews by its login")
+	case oneApp:
+		return implement, nil
+	case review == "" || review == implement:
 		return "", fmt.Errorf("the review App names bot login %q and the implement App %q; the workflow needs two different Apps", review, implement)
-	case oneAppForBothRoles && review == "":
-		return "", fmt.Errorf("the review App names no bot login (the implement App names %q): github_apps.one_app_for_both_roles takes one login for both roles, never none, since the engine tells the reviewer's reviews by it", implement)
-	case oneAppForBothRoles && review != implement:
-		return "", fmt.Errorf("github_apps.one_app_for_both_roles is true, but the review App names bot login %q and the implement App %q: the setting runs one App in both roles", review, implement)
 	}
 	return review, nil
 }
@@ -293,6 +300,7 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRole
 // (appauth.TransientError), with a pending command spending no attempt (appAttempt): the two Apps
 // share one retry budget, so the boot spends at most the start's retry on GitHub's trouble however the
 // failures fall between them, and an attempt after one App's read answered reads only the other's.
+// Under github_apps.one_app_for_both_roles (oneApp) it reads the implement App alone (distinctApps).
 // GitHub's rate limit on either read spends no attempt either: it is waited out on the start's
 // waits until the time GitHub names (appAttempt), and a read GitHub still refuses for it once
 // those waits have reached the start's end stops the boot, naming the call, the time waited,
@@ -301,31 +309,37 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRole
 // WARN line names it, since a project works in each repository both role Apps reach and an
 // operator may install an App after the daemon is up. The owners each read answers are recorded
 // as the boot's read of that App's installations (appauth.Installed.RecordProof) once both are
-// proved, so every launch's addressing names its App's own owners from the first launch on
-// (plan.appOwners). That read is kept apart from a bundle's: the drift check never compares a pod
-// against it (appauth.GitHubDirs), since no mint has run at boot to say which of those owners a
-// bundle leaves out. Nothing of the boot mints a token for an owner.
-func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installed *appauth.Installed, waits *startWaits, log *slog.Logger) error {
+// proved, the one App's for both roles, so every launch's addressing names its App's own owners
+// from the first launch on (plan.appOwners). That read is kept apart from a bundle's: the drift
+// check never compares a pod against it (appauth.GitHubDirs), since no mint has run at boot to say
+// which of those owners a bundle leaves out. Nothing of the boot mints a token for an owner.
+func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installed *appauth.Installed, oneApp bool, waits *startWaits, log *slog.Logger) error {
 	const call = "GitHub App key proof"
+	read := distinctApps(oneApp)
 	owners := make(map[appauth.AppRole][]string, len(appauth.Roles))
 	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {
-		for _, role := range appauth.Roles {
+		for _, role := range read {
 			if _, proved := owners[role]; proved {
 				continue
 			}
-			read, err := apps.InstalledOwners(ctx, role)
+			answered, err := apps.InstalledOwners(ctx, role)
 			if err != nil {
 				return fmt.Errorf("prove the %s App's key by reading its installations: %w", role, err)
 			}
-			owners[role] = read
+			owners[role] = answered
 		}
 		return nil
 	}))
 	if err != nil {
 		return err
 	}
+	if oneApp {
+		owners[appauth.Review] = owners[appauth.Implement]
+	}
 	for _, role := range appauth.Roles {
 		installed.RecordProof(role, owners[role])
+	}
+	for _, role := range read {
 		if len(owners[role]) == 0 {
 			log.Warn("workflow: a GitHub App is installed on no account, so its role reaches no repository until an account installs it",
 				"app", string(role))

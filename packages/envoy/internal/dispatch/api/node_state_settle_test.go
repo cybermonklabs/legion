@@ -51,8 +51,15 @@ type settleRig struct {
 
 func newSettleRig(t *testing.T) settleRig {
 	t.Helper()
+	return newSettleRigOn(t, testServerOptions{})
+}
+
+// newSettleRigOn is newSettleRig on a server built with options, its OIDC verifier the rig's own.
+func newSettleRigOn(t *testing.T, options testServerOptions) settleRig {
+	t.Helper()
 	issuer := newServiceTokenIssuer(t)
-	rig := settleRig{brokerTokenRig: newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t)}), issuer: issuer}
+	options.oidc = issuer.verifier(t)
+	rig := settleRig{brokerTokenRig: newBrokerTokenRigOn(t, options), issuer: issuer}
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -37,12 +38,10 @@ type Supervisor interface {
 	// reporting true. A claim the daemon already supervises is returned as it is, with false:
 	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
-	// EveryClaimOfProject is every claim the daemon supervises, as its store holds them, read in
-	// one statement: the operator's list asked with no parameter, and nothing else of the routes.
-	EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error)
-	// ClaimsPage is one page of the daemon's claims, at most limit of them whose token sorts
-	// after after in byte order, and whether more follow: the operator's keyset page.
-	ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
+	// ShownClaims is the live claims and retired claims of open or lingering trees.
+	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
+	// ShownClaimsPage is a keyset page of the same claims.
+	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
 	// ClaimOfProject is the daemon's claim of token, and false where the daemon's project holds
 	// none: the operator's request for one token.
 	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
@@ -170,7 +169,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 // (RouteDecisions) for as long as it runs.
 func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *http.Request, decided func(), m *supervise.Machine,
 	ev supervise.RequestRegister) (ended bool, err error) {
-	answered, written, done := m.HandleAnswering(store.ForConcurrentWorker(ctx), ev)
+	answered, written, done := m.HandleAnswering(pg.Worker(ctx, pg.ClassAPI), ev)
 	var answer error
 	select {
 	case err := <-done:
@@ -600,24 +599,31 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // released, so nothing lost here costs anything but a release.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	var req claim.ActivityRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, s.claimSecretCheck) {
+		return
+	}
+	if !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "a required field is missing")
 		return
 	}
 	if req.Activity.At.IsZero() {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "activity.at is required")
 		s.refuse(w, r, http.StatusBadRequest, "activity.at is required")
 		return
 	}
 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		s.refuseReportClaim(w, r, req.ClaimToken)
+		reason := s.refuseReportClaim(w, r, req.ClaimToken)
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 		return
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
 	if s.claimActivity == nil {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "the daemon has no store to record session activity in")
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
 		return
 	}
@@ -629,6 +635,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !known {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", claim.InvalidSecret.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}

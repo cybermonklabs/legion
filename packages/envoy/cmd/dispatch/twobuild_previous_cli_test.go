@@ -183,9 +183,9 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 // beside from what that build does, before this build starts (previousStatesAnswersOnAskNodes). A
 // build from before answers on ask nodes, as a release from before this change is, records a
 // person's answer and states none on the ask's node, so the node holds no answer until a catch-up
-// states it. A build that states them, such as this tree built as the previous build in the merge
-// group's dispatch-two-builds-same, states the answer on the ask's node as it records it, so there
-// is no window and the node holds the answer throughout.
+// states it. A build that states them, such as this tree built as the previous build in
+// dispatch_twobuild_same_test, states the answer on the ask's node as it records it, so there is
+// no window and the node holds the answer throughout.
 //
 // The previous build writes the spec and a person answers its one ask there; the previous build
 // stops and leaves the fleet; through this build an agent changes one word of the spec's prose,

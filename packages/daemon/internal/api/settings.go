@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -21,9 +22,11 @@ import (
 )
 
 // Settings is the daemon's resolved legion.yaml as `GET /legion/v1/state` carries it (contract
-// 35): the values the daemon runs on, defaults included (a file that omits `review_round_cap`
-// answers 3), keyed as the file is. The route is unauthenticated, so the audience is every pod of
-// the deployment and anything else that reaches the daemon's API port; the block therefore leaves
+// 35): the values the daemon runs on, defaults included (a file that omits
+// `worker_boot_timeout_seconds` answers 120), keyed as the file is. The route answers only a
+// credential of the daemon (contract entry 20261130025255), but every registered role's own secret
+// is one, beside the operator's bearer and the read-only bearer Dispatch presents and keeps what it
+// reads with, so the audience is every pod of the project and Dispatch; the block therefore leaves
 // out every credential, every source of one (a secretsd or Secret key, a key command) and every
 // path of a file holding one, and carries only what every pod may already know. Of the strings it
 // carries, the four address keys (`daemon_url`, `envoy_url`, `nats_urls`, `dispatch_url`) ride
@@ -123,9 +126,9 @@ type Settings struct {
 	// three hour keys above are in hours, because the bound is tens of minutes and the file takes
 	// it that way (config's readMinutes).
 	WorkerSilenceMinutes float64 `json:"worker_silence_minutes"`
-	// WorkerBackgroundHours is `worker_background_hours`: the age of a running activity report or
-	// a turn/send hold on working-copy adoption before the daemon notifies the architect.
-	// The notice does not release the hold.
+	// WorkerBackgroundHours is `worker_background_hours`: how long a session may report background
+	// work running in every report since it began, or a turn/send hold on working-copy adoption may
+	// last, before the daemon notifies the architect. The notice does not release the hold.
 	WorkerBackgroundHours float64 `json:"worker_background_hours"`
 	// PodUpdateMaxOpenRounds and PodUpdateRoundsPerMinute are `pod_update_max_open_rounds` and
 	// `pod_update_rounds_per_minute`: how many issues may hold an open update round at once, and
@@ -134,7 +137,6 @@ type Settings struct {
 	// the deployment caps nothing.
 	PodUpdateMaxOpenRounds   *int                    `json:"pod_update_max_open_rounds"`
 	PodUpdateRoundsPerMinute *int                    `json:"pod_update_rounds_per_minute"`
-	ReviewRoundCap           int                     `json:"review_round_cap"`
 	Controller               config.ControllerLaunch `json:"controller"`
 	// ControllerTurnBoundMinutes is `controller_turn_bound_minutes` and
 	// ControllerSessionMaxAgeHours `controller_session_max_age_hours`, decimals as the file takes
@@ -142,9 +144,13 @@ type Settings struct {
 	// its keeper ends the launch, and how old its session may grow before a relaunch the daemon
 	// makes of it starts a fresh one (dispatch://INFRA-2045 R2 and R3). No reader types either
 	// (answers.go's typedSettings), so neither takes a contract number.
-	ControllerTurnBoundMinutes   float64              `json:"controller_turn_bound_minutes"`
-	ControllerSessionMaxAgeHours float64              `json:"controller_session_max_age_hours"`
-	Capabilities                 CapabilitiesSettings `json:"capabilities"`
+	ControllerTurnBoundMinutes   float64 `json:"controller_turn_bound_minutes"`
+	ControllerSessionMaxAgeHours float64 `json:"controller_session_max_age_hours"`
+	// ConsumerNames is `consumer_names`, how the daemon names its durable consumers: `fixed`, the
+	// default, or `fresh` (config.Config.ConsumerNames). `legion state` prints it above the
+	// consumers' lag, since the names those lines carry are logical ones on `fresh`.
+	ConsumerNames consumernames.Mode   `json:"consumer_names"`
+	Capabilities  CapabilitiesSettings `json:"capabilities"`
 	// WorkerBackends is `worker_backends`, the roles that run on a backend other than Oh My Pi by
 	// role, `{}` while the file names none.
 	WorkerBackends map[string]string `json:"worker_backends"`
@@ -186,22 +192,33 @@ type Settings struct {
 	// stand-in is what it reads there. It is a flag of the block's own and the stand-in is a
 	// constant, as PullRequestView.fixAttemptsShown is.
 	maxFixAttemptsShown bool
+	// reviewRoundCapShown is set on the copy the state route serves a caller below the contract
+	// that removed `review_round_cap` from this block (api's withReviewRoundCap, below
+	// noRoundCountContract). Such a reader types `review_round_cap` as a positive integer
+	// (answers.go's typedSettings), and the stand-in is what it reads there, a constant as
+	// maxFixAttemptsShown's is.
+	reviewRoundCapShown bool
 }
 
-// MarshalJSON writes the stand-in on the one body that carries it and leaves the key off every
-// other, as PullRequestView.MarshalJSON writes `fixAttempts`: the key is written by a pointer of
-// the outer value rather than by a field of the block, so no body this contract writes can carry
-// it.
+// MarshalJSON writes the stand-ins on the one body that carries them and leaves the keys off
+// every other, as PullRequestView.MarshalJSON writes `fixAttempts`: each key is written by a
+// pointer of the outer value rather than by a field of the block, so no body this contract writes
+// can carry it.
 func (s Settings) MarshalJSON() ([]byte, error) {
 	type wire Settings
 	type standIn struct {
 		wire
 		MaxFixAttempts *int `json:"max_fix_attempts,omitempty"`
+		ReviewRoundCap *int `json:"review_round_cap,omitempty"`
 	}
 	out := standIn{wire: wire(s)}
 	if s.maxFixAttemptsShown {
 		maxFixAttempts := maxFixAttemptsStandIn
 		out.MaxFixAttempts = &maxFixAttempts
+	}
+	if s.reviewRoundCapShown {
+		reviewRoundCap := reviewRoundCapStandIn
+		out.ReviewRoundCap = &reviewRoundCap
 	}
 	return json.Marshal(out)
 }
@@ -565,8 +582,8 @@ type CapabilitiesSettings struct {
 // HookSettings is one `hooks` entry as the state shows it: the hook's name, the event it stands
 // on, the moves back it selects, how many of them fire it, the roles its words are put in front
 // of, and the path those words are read from. The words themselves are never shown — neither the
-// `prompt` a hook writes inline nor the text of the file `prompt_file` names — because this route
-// authenticates nobody and serves the path of `instructions` rather than its text.
+// `prompt` a hook writes inline nor the text of the file `prompt_file` names — because every registered
+// session reads this route, which serves the path of `instructions` rather than its text.
 type HookSettings struct {
 	Name string `json:"name"`
 	On   string `json:"on"`
@@ -594,9 +611,9 @@ type RoleSettings struct {
 	PromptFile string `json:"prompt_file"`
 }
 
-// SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of an
-// unauthenticated route may read, and no credential, credential source or credential file path
-// (Settings). Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
+// SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of the
+// state route may read (Settings), and no credential, credential source or credential file path.
+// Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
 // URL form rides PluginSourceOf, so no userinfo reaches the wire; `agent_secrets.url` is the one
 // URL that rides as written, which the loader has made safe by refusing userinfo, a path, a query
 // and a fragment on it (internal/config/kubernetes.go, readAgentSecrets). Every slice and map it
@@ -646,10 +663,10 @@ func SettingsOf(cfg config.Config) Settings {
 		WorkerBackgroundHours:                   cfg.WorkerBackground.Hours(),
 		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,
 		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
-		ReviewRoundCap:                          cfg.ReviewRoundCap,
 		Controller:                              cfg.ControllerLaunch,
 		ControllerTurnBoundMinutes:              cfg.ControllerTurnBound.Minutes(),
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
+		ConsumerNames:                           cfg.ConsumerNames,
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),

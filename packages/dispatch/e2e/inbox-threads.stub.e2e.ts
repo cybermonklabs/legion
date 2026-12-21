@@ -80,7 +80,7 @@ const repliesList = stubbed(async () => {
 });
 
 repliesList(
-  "the old Replies address opens the Inbox on its Reply rows, under one Inbox count @pr",
+  "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
   async ({ page, scene }) => {
     // The reading pane picks a Reply row and draws its thread, whose newest reply a second on
     // screen marks read (`useMarkThreadRead`), which would take one of the three unread threads
@@ -131,7 +131,7 @@ repliesList(
 
 const test = stubbed(seedTwelve);
 
-test("the Type filter counts and narrows the one list of asks, approvals, replies and agent messages @pr", async ({
+test("the Type filter counts and narrows the one list of asks, approvals, replies and agent messages", async ({
   page,
   scene,
 }) => {
@@ -230,7 +230,7 @@ const deletedRoot = stubbed(async () => {
 });
 
 deletedRoot(
-  "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone @pr",
+  "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone",
   async ({ page, scene }) => {
     // Below 1280 px with touch on, the title's link is an `inline-flex` touch target, so the
     // deleted line is a flex item of it, which the link's own ellipsis does not reach: the line
@@ -265,7 +265,7 @@ deletedRoot(
     expect(cut.title).toBe(cut.text);
     // And the layout rule's own instrument finds nothing of it cut bare. A breach names its
     // element's text cut to 80 characters, so it is found by the line's opening words.
-    const reading = await page.evaluate(measureLayout);
+    const reading = await page.evaluate(measureLayout, { column: false });
     expect(
       reading.breaches.filter(
         (breach) => breach.kind === "clipped" && breach.text.includes("Deleted by")

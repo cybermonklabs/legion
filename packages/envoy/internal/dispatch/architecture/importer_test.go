@@ -22,11 +22,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -385,6 +387,8 @@ func newGitHubClient(t *testing.T, handler http.Handler) *githubapp.Client {
 
 // newImporterFixture seeds project CORE with an architecture source pointing
 // at the fake GitHub, and returns the importer plus the database. The importer
+// names the delivery intake's hold as the server's does, so its pass skips a
+// synced source only while a test makes that hold live (holdPushIntake). It
 // is closed when the test ends, so a flight a cancelled caller left behind
 // does not outlive the pool it writes to.
 func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store) {
@@ -409,6 +413,7 @@ func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store
 		t.Fatalf("seed source: %v", err)
 	}
 	importer := NewImporter(database, client, events.NewBroker())
+	importer.PushIntakeHold = delivery.PushIntakeHold()
 	// Cleanups run last registered first, and the pool's is storetest.Open's
 	// above, so this one ends the flights before the pool closes under them.
 	t.Cleanup(importer.Close)
@@ -1258,9 +1263,10 @@ func TestSyncRecordsAReResolvedInstallation(t *testing.T) {
 	}
 }
 
-// ListEnabled names every enabled source as its project and repository, ordered by project and
-// then by the order the project's sources were added (not by repository name).
-func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
+// ListDue names every enabled source no sync has succeeded on as its project and repository,
+// ordered by project and then by the order the project's sources were added (not by repository
+// name).
+func TestListDueNamesEveryEnabledSource(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
@@ -1274,9 +1280,9 @@ func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed sources: %v", err)
 	}
-	sources, err := importer.ListEnabled(ctx)
+	sources, err := importer.ListDue(ctx)
 	if err != nil {
-		t.Fatalf("list enabled: %v", err)
+		t.Fatalf("list the sources due an import: %v", err)
 	}
 	want := []EnabledSource{{"CORE", archRepo}, {"CORE", "acme/infra"}, {"OPS", "legion/ops"}}
 	if !reflect.DeepEqual(sources, want) {
@@ -1978,8 +1984,9 @@ func TestACollisionRacedAcrossProcessesFailsOneSourceByName(t *testing.T) {
 		winner, loser = 1, 0
 	}
 	want := `component id "shared" is already a component of CORE from ` + repos[winner]
-	if !strings.Contains(failures[loser].Error(), want) || strings.Contains(failures[loser].Error(), "23505") {
-		t.Fatalf("%s failed with %v, want %q and no primary-key error", repos[loser], failures[loser], want)
+	if err := failures[loser]; !strings.Contains(err.Error(), want) ||
+		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || store.TextNamesSQLState(err.Error(), pgerrcode.UniqueViolation) {
+		t.Fatalf("%s failed with %v, want %q and no primary-key error", repos[loser], err, want)
 	}
 	var lastError *string
 	if err := database.Pool.QueryRow(ctx, `select last_error from architecture_sources where repo = $1`, repos[loser]).Scan(&lastError); err != nil ||

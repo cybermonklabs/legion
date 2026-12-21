@@ -2,12 +2,14 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -849,17 +852,17 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 		t.Fatalf("mint a token: %v", err)
 	}
 
-	pulls, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "widgets", "6666666666666666666666666666666666666666")
+	pulls, err := fetchCommitPullPayloads(ctx, clock.Real(), client, "acme", "widgets", "6666666666666666666666666666666666666666")
 	if err != nil {
 		t.Fatalf("fetch the pull requests of a commit: %v", err)
 	}
 	if len(pulls) != 1 || pulls[0].Number != 3 || pulls[0].MergedAt == nil || pulls[0].Base.Ref != "main" {
 		t.Fatalf("the pull requests of a commit = %+v, want one merged pull request #3 onto main", pulls)
 	}
-	if none, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none) != 0 {
+	if none, err := fetchCommitPullPayloads(ctx, clock.Real(), client, "acme", "widgets", "0000000000000000000000000000000000000000"); err != nil || len(none) != 0 {
 		t.Fatalf("the pull requests of a commit the repository lacks = %+v, %v; want none and no error", none, err)
 	}
-	if _, err := fetchCommitPullPayloads(ctx, clock.Real(), client, token, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+	if _, err := fetchCommitPullPayloads(ctx, clock.Real(), client, "acme", "hidden", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("the pull requests of a commit of an unreadable repository = %v, want ErrRepositoryUnreadable", err)
 	}
 
@@ -881,6 +884,98 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 	}
 	if _, err := client.CommitOnBranch(ctx, token, "acme", "hidden", "main", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("CommitOnBranch on an unreadable repository = %v, want ErrRepositoryUnreadable", err)
+	}
+}
+
+// The pull requests of a commit are every page GitHub's Link names, not its first page alone.
+func TestCommitPullsReadEveryPageTheLinkNames(t *testing.T) {
+	t.Parallel()
+	const sha = "6666666666666666666666666666666666666666"
+	fake := newFakeGitHub(t)
+	var pages atomic.Int32
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		number := 3
+		switch pages.Add(1) {
+		case 1:
+			githubtest.LinkNextPage(w, r, 2)
+		case 2:
+			if page := r.URL.Query().Get("page"); page != "2" {
+				t.Errorf("the second request asks page %q, want the page the Link names, 2", page)
+			}
+			number = 4
+		default:
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		mustEncode(t, w, []any{map[string]any{
+			"number": number, "title": "A change", "body": "b", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+			"state": "open", "updated_at": "2026-02-02T00:00:00Z",
+			"head": map[string]any{"ref": "topic", "sha": sha}, "base": map[string]any{"ref": "main"},
+		}})
+	})
+	pulls, err := fetchCommitPullPayloads(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", sha)
+	if err != nil || len(pulls) != 2 || pulls[0].Number != 3 || pulls[1].Number != 4 || pages.Load() != 2 {
+		t.Fatalf("the pull requests of a commit = %+v after %d pages, %v; want #3 and #4 from 2 pages", pulls, pages.Load(), err)
+	}
+}
+
+// A commit that many pull requests hold lists them as whole objects, 30 to a page, and such a page
+// passes the 1 MiB bound of a single GitHub read: here each of the 30 carries a body of 40,000
+// bytes. The read answers every one of them.
+func TestCommitPullsReadAPageLargerThanOneMebibyte(t *testing.T) {
+	t.Parallel()
+	const sha = "6666666666666666666666666666666666666666"
+	padding := strings.Repeat("b", 40_000)
+	listed := make([]any, 30)
+	for index := range listed {
+		number := index + 1
+		listed[index] = map[string]any{
+			"number": number, "title": "A change", "body": padding, "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+			"state": "open", "updated_at": "2026-02-02T00:00:00Z",
+			"head": map[string]any{"ref": fmt.Sprintf("topic-%d", number), "sha": sha}, "base": map[string]any{"ref": "main"},
+		}
+	}
+	page, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) <= 1<<20 {
+		t.Fatalf("the page is %d bytes, want more than 1 MiB", len(page))
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := w.Write(page); err != nil {
+			t.Errorf("write the page: %v", err)
+		}
+	})
+	pulls, err := fetchCommitPullPayloads(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", sha)
+	if err != nil {
+		t.Fatalf("the pull requests of a commit whose page is %d bytes: %v; want all 30", len(page), err)
+	}
+	if len(pulls) != 30 {
+		t.Fatalf("the pull requests of a commit = %d, want 30", len(pulls))
+	}
+	for index, pull := range pulls {
+		if pull.Number != index+1 || pull.Body != padding {
+			t.Fatalf("pull request %d of the page is #%d with a %d-byte body, want #%d with the 40000-byte body", index, pull.Number, len(pull.Body), index+1)
+		}
+	}
+}
+
+// A page past githubapp.CommitPullRequestsResponseLimit answers no pull request, only the bound's
+// error, so the results read takes the commit as a failed read, never as a commit no pull request
+// holds.
+func TestCommitPullsPagePastItsBoundIsAFailedRead(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[{"number":1,"body":"`+strings.Repeat("b", githubapp.CommitPullRequestsResponseLimit)+`"}]`)
+	})
+	pulls, err := fetchCommitPullPayloads(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", "6666666666666666666666666666666666666666")
+	var tooLarge *githubapp.ResponseTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Limit != githubapp.CommitPullRequestsResponseLimit || len(pulls) != 0 {
+		t.Fatalf("the pull requests of a commit whose page passes the bound = %d, %v; want none and a *ResponseTooLargeError at %d bytes",
+			len(pulls), err, githubapp.CommitPullRequestsResponseLimit)
 	}
 }
 

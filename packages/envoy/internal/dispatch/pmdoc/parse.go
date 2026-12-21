@@ -56,10 +56,10 @@ var blockReader = markdownReader{md: goldmark.New(
 // writtenReader is blockReader marked as the reader of markdown a caller writes
 // (markdownReader.written): every write of markdown parses with it (parseForWriteHolding,
 // ParseWrittenAsReplacement), and every read of a stored document with blockReader. The two differ
-// in one value alone: a `minutes` value written as ASCII digits followed by one `m`
-// (parseStoredTypedAttributeValue), which a stored document's parse reads and a write's refuses
-// where this build creates the attribute (typedDirectiveRefusal). That read, and this reader with
-// it, exist for the documents parseStoredTypedAttributeValue names.
+// in `minutes` values alone: where this build creates the attribute a write takes the plain count,
+// and refuses digits followed by one `m` (parseStoredTypedAttributeValue), which a stored
+// document's parse reads; where it does not create it yet, a write takes the grammar of the
+// version-16 build that stored that form (parseUncreatedMinutesAttribute) (typedDirectiveRefusal).
 var writtenReader = markdownReader{md: blockReader.md, written: true}
 
 func blockParsers() []util.PrioritizedValue {
@@ -271,7 +271,7 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // element this build cannot create (refuseUncreatable) or of such a count (refuseSetMinutes),
 // which ParseWritten over no live document makes. It is the parse a replacement makes when its
 // live document holds the same, and every refusal it makes is one every replacement of a whole
-// document makes too, the refusal of a `minutes` value written with a unit among them
+// document makes too, the refusal of a `minutes` value no write's grammar takes among them
 // (writtenReader). Every other step is ParseWritten's, as a replacement makes it: the write
 // budget, the schema, the ids, where a block id named twice stays on its first block and each
 // later block naming it is minted another (EnsureBlockIDs), and the read-back. The live document
@@ -313,22 +313,24 @@ func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*N
 // ParseFragmentHolding is ParseFragment of markdown written into live - an insert, a replace's
 // `with`, an accepted suggestion - which carries none of live's block IDs into the fragment. An
 // element live already holds need not be creatable by this build, as an upload of the whole
-// document over live may keep it; a value this build cannot create is still refused where the
-// fragment sets or changes it, as a `minutes` value is (refuseUncreatable).
+// document over live may keep it; a `minutes` value outside the bound of an attribute this build
+// creates is still refused where the fragment sets or changes it (refuseUncreatable).
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
 	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
 }
 
-// ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, after
-// that block's last child, as ParseFragmentHolding parses one written between blocks: its blocks
-// are read as that block's children rather than a document's, so a block of a type whose parents
-// name parent - a reading in a decision or an ask (TypedContent) - is read where it is written, as
-// it is nowhere at a document's level. A block's children hold no front matter, so none is read.
-// It carries none of live's block IDs, and an element live already holds need not be creatable by
-// this build, though a value this build cannot create is refused where the fragment sets or
+// ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, as
+// ParseFragmentHolding parses one written between a document's blocks: after that block's last
+// child (InsertInto), or anywhere among its children, beside the child an insert is anchored on
+// (ValidDocument.BlockBoundary). Its blocks are read as that block's children rather than a
+// document's, so a block of a type whose parents name parent - a reading in a decision or an ask
+// (TypedContent) - is read where it is written, as it is nowhere at a document's level. A block's
+// children hold no front matter, so none is read. It carries none of live's block IDs, and an
+// element live already holds need not be creatable by this build, though a `minutes` value
+// outside the bound of an attribute this build creates is refused where the fragment sets or
 // changes it (refuseUncreatable). The tree is a document holding those blocks, as ParseFragment's
-// is; whether they may close the block is InsertInto's to judge, against the children the block
-// holds already.
+// is; whether they may stand where they land is judged against the children the block holds
+// already, by InsertInto, and for the anchored insert by docs' insertDoesNotFit.
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
 	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
 }

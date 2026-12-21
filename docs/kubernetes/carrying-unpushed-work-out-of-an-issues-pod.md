@@ -1,7 +1,8 @@
 # Carrying unpushed work out of an issue's pod
 
-A running issue pod's workspace can hold work its branch on GitHub lacks: commits no role pushed, and edits not yet in a commit.
-To keep that work when the pod must go (step 2 of [Rolling back the upgrade](../rollbacks/sections/rolling-back-the-upgrade.md#rolling-back-the-upgrade)), copy the clone's objects and the workspace's files out of the pod with `tar`, rebuild the work in a throwaway container, and push the resulting bundle from a clone of your own.
+A running issue pod holds the issue's own working copy and, beside it, one working copy for each task that has a branch of its own.
+Each can hold work that its branch on GitHub lacks: commits no role pushed, and edits not yet in a commit.
+To keep that work when the pod must go (step 2 of [Rolling back the upgrade](../rollbacks/sections/rolling-back-the-upgrade.md#rolling-back-the-upgrade)), copy the clone's objects and each working copy's files out of the pod with `tar`, rebuild each copy's work in a throwaway container, and push each resulting bundle to that copy's branch from a clone of your own.
 Run no `git` or `jj` in the pod, and bring no credential into it, for two reasons.
 
 - **The shell can read every role's credentials.**
@@ -27,13 +28,22 @@ Run no `git` or `jj` in the pod, and bring no credential into it, for two reason
 
 So the pod runs only `tar`, and every `git` that touches the pod's bytes runs in a throwaway container on your machine with no network and no credential, inside the container's own filesystem.
 It reads the two archives from your directory and writes only a git bundle back, and fetching a bundle runs nothing; step 3 fetches it with git's object check.
-Run the steps from an empty directory, run no git on anything but the bundle outside the container, and delete the directory once the push is done:
+Find the working copies first (step 0), then run steps 1 to 3 for each copy from an empty directory of its own, run no git on anything but the bundle outside the container, and delete the directory once its push is done:
 
 ```sh
-pod=<pod> K=<KEY> image=<runtime.kubernetes.image>   # the daemon's worker image, by digest
+pod=<pod> image=<runtime.kubernetes.image>   # the daemon's worker image, by digest
 clone=/legion/repos/github.com/<owner>/<repo>
-ws=/legion/workspaces/<owner>/<repo>/<issue key lowercased>
-# 1. In the pod, tar alone: the clone's refs, worktree records and objects, and the workspace's
+# 0. In the pod, the issue's working copies: the issue's own directory, named for its key, and
+#    beside it one for each task with a branch of its own, named <key>.<part>, all lower-cased.
+#    Skip a name that ends in .removing: the daemon is deleting that copy.
+kubectl -n legion exec "$pod" -c roles -- sh -c 'set -e; cd -P "$1"; test "$(pwd -P)" = "$1"
+  for d in "$2" "$2".*; do if test -d "$d"; then echo "$d"; fi; done
+  ' sh /legion/workspaces/<owner>/<repo> <issue key lowercased>
+# For each copy: K is its branch without legion/, <KEY> for the issue's own copy and
+# <KEY>.<part> for a task's, and ws is its directory.
+K=<KEY or KEY.part>
+ws=/legion/workspaces/<owner>/<repo>/<K lowercased>
+# 1. In the pod, tar alone: the clone's refs, worktree records and objects, and the copy's
 #    files. Each refuses a directory reached through a symlink; the tree drops every .git and .jj.
 #    An exit of 1 after "file changed as we read it" (the agents still write) is not a failure.
 kubectl -n legion exec "$pod" -c roles -- sh -c 'set -e; cd -P "$1/.git"
@@ -84,16 +94,16 @@ git log --stat --oneline "origin/legion/$K..rescue/$K"
 git push origin "refs/remotes/rescue/$K:refs/heads/legion/$K"
 ```
 
-The workspace's git worktree record (`<clone>/.git/worktrees/<id>/HEAD`, the entry whose `gitdir` names the workspace's `.git`, absolute or relative) names the parent of jj's working-copy commit as of jj's last command there, or a commit a role made with `git commit` since;
+A working copy's git worktree record (`<clone>/.git/worktrees/<id>/HEAD`, the entry whose `gitdir` names the copy's `.git`, absolute or relative) names the parent of jj's working-copy commit as of jj's last command there, or a commit a role made with `git commit` since;
 the files carry everything after it, snapshotted or not.
 Step 2 names that commit with a ref of its own in the bare repository, so the fetch reaches it and every unpushed commit below it, bookmarked or not.
-The rebuild resets the index to that commit and lays the files over it, so a file the repository tracks stays as the tree holds it even when a `.gitignore` names it, a submodule's gitlink stays, and every new file the tree holds that no `.gitignore` names is added, those over jj's `snapshot.max-new-file-size` included, while a new file a `.gitignore` names stays out of the bundle and remains in `<KEY>-tree.tar`.
+The rebuild resets the index to that commit and lays the files over it, so a file the repository tracks stays as the tree holds it even when a `.gitignore` names it, a submodule's gitlink stays, and every new file the tree holds that no `.gitignore` names is added, those over jj's `snapshot.max-new-file-size` included, while a new file a `.gitignore` names stays out of the bundle and remains in `$K-tree.tar`.
 `objects/info` stays out of the bare repository, so no alternates file borrows objects from elsewhere.
-`git status --short` prints the edits left out of a commit, and the next log the unpushed commits on other branches, which the bundle leaves out; none of either and `Refusing to
+`git status --short` prints the edits left out of a commit, and the next log the unpushed commits on other branches, which the bundle leaves out (another working copy's branch among them, which that copy's own run carries); none of either and `Refusing to
 create empty bundle` together mean nothing below the working copy was left unpushed.
 The bundle is as trustworthy as a push of the role's own:
 read the log's `--stat` before pushing, and refuse a change under `.github/workflows/` unless the implement App holds `workflows: write`, since your own credential may push a workflow the App could not.
-The log fails when the issue never pushed `legion/<KEY>`; read `git log --stat --oneline rescue/<KEY>` then, and the push creates the branch.
+The log fails when the copy's branch, `legion/$K`, was never pushed, as for a task that has pushed nothing yet; read `git log --stat --oneline rescue/$K` then, and the push creates the branch.
 `git fetch` refuses the bundle when your clone lacks a commit it builds on, such as one since force-pushed away on GitHub;
 drop `--not --remotes=origin` and run step 2 again.
 `fetch.fsckObjects` has git check each object of the bundle before it stores any, and a malformed object refuses the fetch (`fatal: fsck error in packed object`); keep the pod then.

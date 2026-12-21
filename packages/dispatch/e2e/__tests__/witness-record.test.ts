@@ -147,7 +147,7 @@ test("the report reads a row's record once, not again in Playwright's copy of th
   expect(recordFiles(join(directory, "attached"))).toEqual([written.path]);
 });
 
-const WHOLE_RECORDS = "gs://theorem-build-io/out/linux/linux-3300/run-1/results.tgz";
+const WHOLE_RECORDS = "gs://example-job-bucket/out/example/run-1/results.tgz";
 
 const header = {
   command: "the command",
@@ -378,7 +378,7 @@ test("every document opens with its records' commits, the Job, the command and w
   ];
   const served = "serves commit `the new commit`, dashboard build `assets/index-new.js`";
   const opening = (...processes: string[]): string[] => [
-    "- Source commit: `the source`",
+    "- Source commit (the checkout of the run that wrote this record): `the source`",
     "- Harness commit: `the harness`",
     ...processes.map((process) => `- Process ${process} ${served}`),
     "- Job: the job",
@@ -580,7 +580,7 @@ test("a record document opens with its header, then a table of each of its recor
   const [title, opening, table, first] = document?.text.split("\n\n") ?? [];
   expect([title, opening?.split("\n")[0], table?.split("\n"), first]).toEqual([
     "# witness-list-items-one-process",
-    "- Source commit: `the source`",
+    "- Source commit (the checkout of the run that wrote this record): `the source`",
     [
       "| Case | Topology | Order | Verdict | Lost, duplicated, blocks gone, landed, promoted or schema result |",
       "| --- | --- | --- | --- | --- |",

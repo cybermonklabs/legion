@@ -30,20 +30,8 @@
 #     refuses what it always did besides: a local `uses:` into a directory no checkout
 #     of the job creates, and one whose `<rest>` names no action of this tree. That typo is
 #     what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
-#     call, which triggers_for traces. One call by this repository's own name is read as the
-#     local call it stands for by the two readers that ask called_workflow: the scan of every
-#     job, which refuses a call outside this repository, and calling_jobs, through which
-#     triggers_for and unready_triggers trace a called file's triggers to its callers. To them
-#     .github/workflows/ci-results-push.yaml's job calling exactly
-#     cybermonklabs/legion/.github/workflows/ci-results.yaml@main is a call of
-#     ./.github/workflows/ci-results.yaml: the scan does not refuse it, and that file's
-#     triggers are traced through that caller. local_call, builds_only's reader of a call,
-#     reads the `uses:` text itself, so builds_only does not follow this one. Dispatch takes a
-#     push run only where its referenced workflows name that file at `refs/heads/main`, so the
-#     call names main and not the local path, and rule 19 (p) of check-workflow-files.sh holds it
-#     exactly; this tree's copy of the file stands in for main's, which this check reads on
-#     main. The same text in another file, and another file or another ref in that one, is
-#     refused as any call outside this repository is.
+#     call, which triggers_for traces; a call by this repository's own name, or any other
+#     repository's, is refused as a call outside this repository.
 #   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
 #     has not read may name another tree the build receives — `build-contexts`, `secret-files`
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
@@ -104,16 +92,28 @@
 #     reads, which the data may declare whole by its tree although the .dockerignore drops some of
 #     its files. The Bazel pins every test holds are no input, nor is the runner step_test runs the
 #     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
-#     deadline), and neither is the data of another image target in its data: that is a build on
+#     deadline), nor the downloader and the check that the action making a declared module tree
+#     runs (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
+#     and neither is the data of another image target in its data: that is a build on
 #     its image (the held-port image's on the smoke image's), whose own data that target answers
 #     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
 #     (//packages/envoy/internal/smoke:smoke_test holds the listener image's) exactly when a change
-#     reaches that target's data, and the image leg builds the image for it, so the two directions
-#     are what make a pull request build the image a change to its inputs changes, and build it for
-#     nothing else. The worker image's target runs by its merge-group-placement tag on merge
-#     groups, trains, the daily run and dispatches of main, whatever the change. A target whose
-#     args this check cannot read, a query that fails, and no image target at all are refused,
-#     naming them.
+#     reaches that target's data, and the pull request leaves that test out and names it
+#     (.github/scripts/ci-targets/targets.py leaves out each reader of the listener image, and each
+#     test whose timeout is long or eternal), so the image job keeps its merge-group and daily
+#     placement. A merge group, the train and the daily run request every test, and the image leg
+#     builds the image for its readers; when such a test fails, its leg's failed-target file
+#     (.github/ci-notes/ci-job-test-arm64.md#the-failed-targets) names it with the files it reads,
+#     and the merge bot removes the members of the group whose change reaches them. So the two
+#     directions are what make a change to the files an image build reads reach the tests of that
+#     image, and keep a change to any other file from doing so through it. The worker image's
+#     target is an x86_64 test whose timeout is eternal: merge groups, trains, the daily run and
+#     test-x86_64 dispatches run it, and no pull request does. A named build context in its args
+#     (`--build-context <name>=<source>`) must read from the target's runfiles
+#     (`$${TEST_SRCDIR}/...`, a file or tree its data or deps hold): any other source is a tree no
+#     data declare, as a build action's `build-contexts:` key would be, and is refused. A target
+#     whose args this check cannot read, a query that fails, and no image target at all are
+#     refused, naming them.
 #   * A build in a `run:` step is DETECTED, and EVERY detection is refused - there is no
 #     pattern that can excuse one. The detector judges ONE COMMAND at a time and is drawn
 #     broad: a container-CLI word followed later on the command by `build`, `bake` or `b`, the
@@ -183,8 +183,9 @@
 #      a suite against it is a job doing more whether its steps are in its own file or in the
 #      file it calls;
 #   7. an image target whose data miss a file its build reads, or hold a file it does not (the
-#      IMAGE TARGET paragraph above), one whose args this check cannot read, a query of them
-#      that fails, and no image target at all.
+#      IMAGE TARGET paragraph above), one that names a build context from outside its runfiles,
+#      one whose args this check cannot read, a query of them that fails, and no image target at
+#      all.
 #
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally.
@@ -200,8 +201,9 @@ cd "$(dirname "$0")/../.."
 
 # The path model (workflow_paths.py) and Bazel query helper (bazel/bazel_patterns.py), in the
 # repository this check inspects. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
-# __pycache__ in the tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel python3 <<'PY'
+# __pycache__ in the tree. The caller's PYTHONPATH stays after them: a Bazel target's declared
+# PyYAML is there (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import ast
 import functools
 import json
@@ -235,9 +237,12 @@ WORKFLOWS = Path(".github/workflows")
 # What a test target's data hold that is no input of an image build: every test target holds the
 # Bazel pins (bazel/sh/defs.bzl), and a step_test with a deadline holds its runner, checkout.sh
 # (deadline_test puts its src in its data); the image target is a test of the build, not its
-# context.
+# context. A declared module tree in its data (//packages/envoy:merge_window_image's
+# @go_module_proxy_go_licenses), which the build reads as a named context, brings the downloader
+# and the check the action that makes the tree runs: inputs of that action, not of the build.
 PINS = "//:bazel_pins"
 RUNNER = "//bazel/sh:checkout.sh"
+MODULE_TREE_TOOLS = "//bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh"
 
 
 def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
@@ -261,16 +266,25 @@ def source_paths(labels: list[str]) -> set[str]:
 IMAGE_TARGETS_QUERY = """attr(args, "'?--file'?, ", tests(//...))"""
 
 
-def image_build(args: list[str]) -> tuple[str, str] | str:
-    """(the Dockerfile, the context) an image target's step_test args build, both repository
-    paths under the step's directory, or why they cannot be read."""
+def step_words(args: list[str]) -> tuple[str, list[str]] | str:
+    """(the step's directory, the words of its command) of an image target's step_test args, or
+    why they cannot be read."""
     try:
         words = [" ".join(shlex.split(arg)) for arg in args]
     except ValueError as error:
         return f"its args do not read as a shell's words ({error})"
-    directory = "."
     if len(words) > 2 and words[0] == "--in" and words[2] == "--":
-        directory, words = words[1], words[3:]
+        return words[1], words[3:]
+    return ".", words
+
+
+def image_build(args: list[str]) -> tuple[str, str] | str:
+    """(the Dockerfile, the context) an image target's step_test args build, both repository
+    paths under the step's directory, or why they cannot be read."""
+    read = step_words(args)
+    if isinstance(read, str):
+        return read
+    directory, words = read
     dockerfile = None
     for index, word in enumerate(words):
         if word == "--file" and index + 1 < len(words):
@@ -286,10 +300,41 @@ def image_build(args: list[str]) -> tuple[str, str] | str:
             posixpath.normpath(posixpath.join(directory, context)))
 
 
+# A named build context, `--build-context <name>=<source>`, is a tree the build reads beside its
+# context. One read from the target's runfiles, `$${TEST_SRCDIR}/<path>` (Bazel writes the `$$`,
+# checkout.sh expands the variable), is a file or tree the target's data or deps hold, which Bazel
+# keys, such as //packages/envoy:merge_window_image's module tree. Any other source (a directory of
+# the checkout, an image, a URL) is a tree no data of the target declare, so a change to it would
+# start no build of the image: the image target's form of a build action's `build-contexts:` key,
+# which BUILD_ACTION_INPUTS leaves out for that reason.
+RUNFILES_CONTEXT = "$${TEST_SRCDIR}/"
+
+
+def named_context_refusal(args: list[str]) -> str | None:
+    """The first `--build-context` value of an image target's args whose source is no runfile of
+    the target, or None. Args step_words cannot read are image_build's refusal, not this one's."""
+    read = step_words(args)
+    if isinstance(read, str):
+        return None
+    _, words = read
+    for index, word in enumerate(words):
+        if word == "--build-context" and index + 1 < len(words):
+            value = words[index + 1]
+        elif word.startswith("--build-context="):
+            value = word.split("=", 1)[1]
+        else:
+            continue
+        name, equals, source = value.partition("=")
+        if not (name and equals and source.startswith(RUNFILES_CONTEXT)) or ".." in source.split("/"):
+            return value
+    return None
+
+
 def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
     """(label, Dockerfile, context, the source files of its data) for each image target, and the
     refusals of the targets and the queries this check could not read. The data are read but the
-    Bazel pins, the step's runner and the data of each other image target among them."""
+    Bazel pins, the step's runner, a module tree's tools and the data of each other image target
+    among them."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
         return [], [f"::error::`bazel query` of the image targets fails: {error}"]
@@ -312,10 +357,19 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
         if isinstance(build, str):
             refusals.append(f"::error::{label} names --file in its args, and {build}, so this check cannot say what it builds")
             continue
+        context = named_context_refusal(args)
+        if context is not None:
+            refusals.append(
+                f"::error::{label} passes `--build-context {context}`, a tree its build reads that is no "
+                f"runfile of the target, so no data of the target declare it and a change to it starts "
+                f"no build of the image; name a context only as <name>={RUNFILES_CONTEXT}<a runfile of "
+                f"the target's data>"
+            )
+            continue
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER})))'
+            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))'
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
@@ -660,14 +714,18 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         ".github/workflows/ci-image-build.yaml",
         "build",
         "needs.prepare.outputs.publish == 'true'",
-        "the prepare job reads the amd64 config at the digest .github/ci-images.yaml's row "
-        "for the called Dockerfile pins and compares the label .github/scripts/ci_images.py's "
+        "the prepare job reads the amd64 config at the digest .github/scripts/ci_images.py's "
+        "build_outputs names — the digest .github/ci-images.yaml's row for the called "
+        "Dockerfile pins, or, on a push to the source ref of a row that names one, the image "
+        "ci_images.recipe_tag names for this recipe where the package holds one — and compares "
+        "the label .github/scripts/ci_images.py's "
         "BUILT_IMAGES registers for it with the sha256 of this build's whole recipe as this "
         "tree holds it — the Dockerfile's path, every file of its build context directory, "
         ".github/workflows/ci-image-build.yaml and the registered platforms, hashed by "
         ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
-        "two are equal, that is, only where the package already serves, under the digest every "
-        "consumer pins, an image built from this very recipe. Its caller, "
+        "two are equal, that is, only where the package already serves, under the digest it "
+        "read, an image built from this very recipe; each consumer that must run that "
+        "image pins that digest, and the push that moves the row moves those pins. Its caller, "
         ".github/workflows/image-publish.yaml, runs on every push to main with no path filter, "
         "so every change to a recipe input reaches this comparison. "
         "The caller supplies the Dockerfile, context and job name; the shared workflow holds "
@@ -675,13 +733,31 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "pins of the action and BuildKit image. The recipe hash includes that workflow and "
         "every file of the registered context, so the comparison covers those build inputs. "
         "What the trigger exists to guarantee, that a change "
-        "to a build input produces the image the row pins, is therefore already true wherever "
+        "to a build input produces the image of that recipe, is therefore already true wherever "
         "the build is skipped, and this gate cannot hide a changed input, because the hash of "
         "every input is the thing it reads. The other half of the argument is rule 10 of "
         ".github/scripts/check-ci-images.sh: it refuses a `built:` row if any registered "
-        "platform is missing or carries any other sha256 than the tree's recipe. A head "
+        "platform is missing or carries any other sha256 than the tree's recipe, but at the "
+        "digest the change base pins for a row only its source ref builds, which waits there "
+        "for a change of its own that moves it onto the image that ref built. A head "
         "whose recipe moved while its build was skipped is refused rather than merging quietly. "
-        "Any failure of the prepare job's registry read leaves the term true and the build runs.",
+        "A failed read of the recipe tag falls back to the row's digest, and a failed read of "
+        "the config leaves the term true and the build runs.",
+    ),
+    (
+        ".github/workflows/image-publish.yaml",
+        "tar-build-image",
+        "github.ref == 'refs/heads/main'",
+        "the term reads the ref the run is for. The one trigger of this workflow this check "
+        "reads is its push to main, where the ref is refs/heads/main on every run, so the term "
+        "is false on no run of it and narrows no change that reaches the build. It is false only "
+        "on a dispatch of another ref, which this check reads as no trigger, and there "
+        ".github/scripts/ci_images.py's build_outputs, which the called workflow's prepare job "
+        "runs, refuses the tar-build image anyway, because only main builds and attests it "
+        "(ci_images.BUILT_IMAGES' source_ref). The term only keeps such a dispatch, which "
+        "builds the browser and pgvector-textsearch images, from ending in that refusal. "
+        "Rule 10 of .github/scripts/check-ci-images.sh is the gate behind it: a tar-build row "
+        "that moves off the change base's digest must carry this tree's recipe.",
     ),
     (
         ".github/workflows/worker-image.yaml",
@@ -942,7 +1018,6 @@ NON_BUILDING_ACTIONS = {
     "actions/setup-node",
     "actions/upload-artifact",
     "actions/upload-pages-artifact",
-    "aws-actions/configure-aws-credentials",
     "docker/login-action",
     "docker/metadata-action",
     "docker/setup-buildx-action",
@@ -1230,20 +1305,6 @@ documents = {
 }
 documents = {path: doc for path, doc in documents.items() if isinstance(doc, dict)}
 
-# The one job-level call that names this repository's own workflow by the repository rather
-# than by its local path, as the header says, and the local call it is read as.
-MAIN_CALL_FILE = WORKFLOWS / "ci-results-push.yaml"
-MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
-MAIN_CALLED = f"./{WORKFLOWS / 'ci-results.yaml'}"
-
-
-def called_workflow(caller: Path, job: dict) -> str:
-    """The workflow a job of `caller` calls, as its `uses:` names it: MAIN_CALLED for the one
-    call of MAIN_CALL from MAIN_CALL_FILE, compared exactly, and the `uses:` text otherwise."""
-    called = str(job.get("uses", ""))
-    return MAIN_CALLED if caller == MAIN_CALL_FILE and called == MAIN_CALL else called
-
-
 def calling_jobs(workflow: Path):
     """(caller, its document, job id) for each job that calls `workflow` through
     `workflow_call`; none when `workflow` has no such trigger."""
@@ -1251,7 +1312,7 @@ def calling_jobs(workflow: Path):
         return
     for caller, caller_document in documents.items():
         for job_name, job in (caller_document.get("jobs") or {}).items():
-            if isinstance(job, dict) and called_workflow(caller, job) == f"./{workflow}":
+            if isinstance(job, dict) and str(job.get("uses", "")) == f"./{workflow}":
                 yield caller, caller_document, job_name
 
 
@@ -1619,7 +1680,7 @@ for workflow, document in documents.items():
     for job_name, job in (document.get("jobs") or {}).items():
         if not isinstance(job, dict):
             continue
-        called = called_workflow(workflow, job)
+        called = str(job.get("uses", ""))
         if called and not called.startswith("./.github/workflows/"):
             problems.append(
                 f"::error file={workflow}::{workflow}: jobs.{job_name} calls {called}, a "

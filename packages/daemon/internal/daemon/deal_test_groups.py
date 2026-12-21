@@ -16,11 +16,9 @@ test the logs hold: its slot seconds, and the seconds it holds its target open w
 It rewrites GROUPS[2:] of test_groups.bzl beside this file: --groups eight-slot groups, each a
 shared go_test_part of BUILD.bazel (daemon_group3_test, daemon_group4_test, ...), and the last list, the
 tests daemon_test keeps: every test the package declares that no other list names, those no log
-holds included. GROUPS[0] and GROUPS[1], the four-slot groups, stay as the file holds them:
-daemon_group1_test carries daemon_test's slow tag and daemon_group2_test does not, so a test moved
-between them changes which runs, pull request or merge group, run it. Every other list stays as it
-is. It prints each group's modelled time, its longest test, and the size of daemon_test's
--test.skip, which Linux refuses past 131,072 bytes.
+holds included. GROUPS[0] and GROUPS[1], the four-slot groups, stay as the file holds them, and so
+does every other list. It prints each group's modelled time, its longest test, and the size of
+daemon_test's -test.skip, which Linux refuses past 131,072 bytes.
 """
 
 import argparse
@@ -147,7 +145,7 @@ def main():
     declared = declared_tests()
     # STEP_MODELS_CHAIN names e2e tests, which a default build does not declare.
     default_build = {name for group in four_slot for name in group}
-    default_build |= set(lists["PLUGIN_PACK"] + lists["KEPT_PROPERTY"])
+    default_build |= set(lists["PLUGIN_PACK"] + lists["KEPT_PROPERTY"] + lists["NATS_GRANT_SERVERS"])
     unknown = sorted(default_build - declared)
     if unknown:
         raise SystemExit(
@@ -201,6 +199,7 @@ def main():
         [name for group in four_slot + dealt[:-1] for name in group]
         + lists["PLUGIN_PACK"]
         + lists["KEPT_PROPERTY"]
+        + lists["NATS_GRANT_SERVERS"]
     )
     skip_bytes = len("^(" + "|".join(skip) + ")$")
     if skip_bytes >= ARG_MAX:

@@ -34,7 +34,7 @@ type closeMintBody struct {
 func closeMintClient(t *testing.T, granted map[string]string, response map[string]any) (*Client, func() []closeMintBody) {
 	t.Helper()
 	server, mints := closeMintGitHub(t, granted, response)
-	_, pem := testKeyPEM(t)
+	_, pem := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pem}, server.URL, WithHTTPClient(server.Client()))
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +46,7 @@ func closeMintClient(t *testing.T, granted map[string]string, response map[strin
 func cancelMintClient(t *testing.T, granted map[string]string, response map[string]any) (*CancelClient, func() []closeMintBody) {
 	t.Helper()
 	server, mints := closeMintGitHub(t, granted, response)
-	_, pem := testKeyPEM(t)
+	_, pem := githubtest.Key(t)
 	cancel, err := NewCancelClient(&auth.AppConfig{ID: 4242, ClientID: "Iv1.cancelclient", PEM: pem}, server.URL, WithHTTPClient(server.Client()))
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +79,18 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 				t.Error("the run read did not use the token the scoped mint answered")
 			}
 			fmt.Fprint(w, `{"id":5,"status":"in_progress"}`)
+		case "GET /repos/acme/web/actions/workflows/ci.yaml/runs", "GET /repos/acme/web/actions/runs/5/jobs",
+			"GET /repos/acme/web/actions/runs/5/attempts/1/jobs", "GET /repos/acme/web/actions/runs/5/artifacts",
+			"GET /repos/acme/web/actions/artifacts":
+			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
+				t.Error("an Actions listing did not use the read token")
+			}
+			_, _ = fmt.Fprint(w, `{"total_count":0}`)
+		case "GET /repos/acme/web/pulls/1/files", "GET /repos/acme/web/commits/c0ffee/pulls":
+			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
+				t.Error("a pull request listing did not use the read token")
+			}
+			_, _ = fmt.Fprint(w, `[]`)
 		case "POST /repos/acme/web/actions/runs/5/force-cancel":
 			if r.Header.Get("Authorization") != "Bearer "+closeTestWriteToken {
 				t.Error("the force-cancel did not use the token the scoped mint answered")
@@ -185,22 +197,25 @@ func TestTheCloseTokenAsksForPullRequestsWriteAlone(t *testing.T) {
 
 func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	t.Parallel()
-	// Classify every exported method, not just names containing Token: CheckSource and
-	// ListInstallationRepositoriesByID mint indirectly, and a new method might do the same.
+	// Classify every exported method, not just names containing Token: CheckSource, both
+	// installation repository lists and the listings that ask for a token for each page mint
+	// indirectly, and a new method might do the same.
 	nonMinters := map[string]bool{
 		"AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
+		"BranchRuleChecks": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "DeliveryPage": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "HasCommit": true,
 		"RepositoryAuthority": true, "RepositoryAuthorityREST": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
-		"ReadInstallations": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
+		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
+		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
+		"Ref": true, "RegisterInstallationToken": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
-		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "DispatchWorkflow": true, "MergeBase": true,
-		"DispatchStagingWorkflow": true, "CancelWorkflowRun": true, "CheckRunAnnotationMessages": true,
+		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
+		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
 	}
+	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
 	minting := []struct {
 		name               string
 		permission, access string
@@ -226,16 +241,8 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, _, err := c.RepositoryChecksToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryActionsWriteToken", "actions", "write", func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryActionsWriteToken(ctx, "acme", "web")
-			return err
-		}},
 		{"RepositoryContentsToken", "contents", "read", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
-			return err
-		}},
-		{"RepositoryContentsWriteToken", "contents", "write", func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryContentsWriteToken(ctx, "acme", "web")
 			return err
 		}},
 		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {
@@ -245,6 +252,35 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		{"ListInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.ListInstallationRepositoriesByID(ctx, closeTestInstallationID)
 			return err
+		}},
+		{"ReadInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
+			_, err := c.ReadInstallationRepositoriesByID(ctx, closeTestInstallationID)
+			return err
+		}},
+		{"ListWorkflowRuns", "", "", func(ctx context.Context, c *Client) error {
+			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, -1, nil, nil, noActionsItems)
+			return err
+		}},
+		{"ListWorkflowRunsAtHead", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListWorkflowRunsAtHead(ctx, "acme", "web", "ci.yaml", "merge_group", "c0ffee", nil, noActionsItems)
+		}},
+		{"ListWorkflowRunJobs", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListWorkflowRunJobs(ctx, "acme", "web", 5, 100, nil, noActionsItems)
+		}},
+		{"ListWorkflowRunAttemptJobs", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListWorkflowRunAttemptJobs(ctx, "acme", "web", 5, 1, 100, nil, noActionsItems)
+		}},
+		{"ListWorkflowRunArtifacts", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListWorkflowRunArtifacts(ctx, "acme", "web", 5, "", 100, nil, noActionsItems)
+		}},
+		{"ListRepositoryArtifacts", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListRepositoryArtifacts(ctx, "acme", "web", "main-record", 100, nil, noActionsItems)
+		}},
+		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 100, 1, nil, func([]byte) error { return nil })
+		}},
+		{"ListCommitPullRequests", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListCommitPullRequests(ctx, "acme", "web", "c0ffee", 1, nil, func([]byte) error { return nil })
 		}},
 	}
 	// The merge-group cancel's client mints its two repository-scoped tokens by the repository's
@@ -271,6 +307,11 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 				err = fmt.Errorf("the run read answered %d", status)
 			}
 			return err
+		}},
+		{"ReadListPages", cancelRead, func(ctx context.Context, c *CancelClient) error {
+			return c.ReadListPages(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", 10, nil, func([]byte, int) (bool, error) {
+				return false, nil
+			})
 		}},
 		{"ForceCancel", cancelWrite, func(ctx context.Context, c *CancelClient) error {
 			status, err := c.ForceCancel(ctx, "acme", "web", 5)

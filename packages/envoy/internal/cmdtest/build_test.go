@@ -44,6 +44,9 @@ func TestPrebuiltCommandSelection(t *testing.T) {
 	}{
 		{Command{Name: "envoy-listener"}, filepath.Join(root, "_main/default")},
 		{Command{Name: "envoy-listener", Flags: []string{"-ldflags", "-X main.flag=1"}}, filepath.Join(root, "_main/variant")},
+		// Dir and Target say where the host go finds the package; the manifest names the binary.
+		{Command{Name: "envoy-listener", Dir: "other"}, filepath.Join(root, "_main/default")},
+		{Command{Name: "envoy-listener", Target: "./other"}, filepath.Join(root, "_main/default")},
 	} {
 		got, configured, err := prebuiltCommand(row.command)
 		if err != nil || !configured || got != row.want {
@@ -53,8 +56,6 @@ func TestPrebuiltCommandSelection(t *testing.T) {
 	for _, command := range []Command{
 		{Name: "envoy-listener", Flags: []string{"-ldflags", "-X main.flag=2"}},
 		{Name: "another-command"},
-		{Name: "envoy-listener", Dir: "other"},
-		{Name: "envoy-listener", Target: "./other"},
 		{Name: "envoy-listener", Env: []string{"X=1"}},
 	} {
 		if _, configured, err := prebuiltCommand(command); !configured || err == nil {
@@ -90,6 +91,55 @@ func TestPrebuiltCommandManifestNamesTheCommand(t *testing.T) {
 		t.Setenv("ENVOY_TEST_BINARIES", raw)
 		if _, configured, err := prebuiltCommand(Command{}); !configured || err == nil {
 			t.Errorf("prebuiltCommand with manifest %q: configured %t, error %v; want refusal", raw, configured, err)
+		}
+	}
+}
+
+// TestPrebuiltCommandManifestOfSeveralCommands: ENVOY_TEST_BINARIES may be an array of entries,
+// one per command, and each command's binaries are found by its name. A command the array does
+// not name is refused, as is an array that names a command twice or has an entry with no command.
+func TestPrebuiltCommandManifestOfSeveralCommands(t *testing.T) {
+	// Not parallel: it uses t.Setenv to change process-wide build settings.
+	root := t.TempDir()
+	t.Setenv("TEST_SRCDIR", root)
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+	t.Setenv("ENVOY_TEST_BINARIES", ` [{"command":"first","binaries":[{"flags":[],"path":"_main/first"},{"flags":["-tags","x"],"path":"_main/first_x"}]},
+		{"command":"second","binaries":[{"flags":[],"path":"_main/second"}]}]`)
+
+	for _, row := range []struct {
+		command Command
+		want    string
+	}{
+		{Command{Name: "first"}, filepath.Join(root, "_main/first")},
+		{Command{Name: "first", Flags: []string{"-tags", "x"}}, filepath.Join(root, "_main/first_x")},
+		{Command{Name: "second"}, filepath.Join(root, "_main/second")},
+	} {
+		got, configured, err := prebuiltCommand(row.command)
+		if err != nil || !configured || got != row.want {
+			t.Errorf("prebuiltCommand(%+v) = %q, %t, %v; want %q", row.command, got, configured, err, row.want)
+		}
+	}
+	for _, row := range []struct {
+		command Command
+		want    string
+	}{
+		{Command{Name: "third"}, `no declared binaries for command "third"`},
+		{Command{Name: "second", Flags: []string{"-tags", "x"}}, "no declared binary for second"},
+	} {
+		if _, configured, err := prebuiltCommand(row.command); !configured || err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("prebuiltCommand(%+v): configured %t, error %v; want a refusal saying %q", row.command, configured, err, row.want)
+		}
+	}
+	for _, row := range []struct{ raw, want string }{
+		{`[]`, `no declared binaries for command "first"`},
+		{`[{"command":"first","binaries":[]},{"command":"first","binaries":[]}]`, `names command "first" more than once`},
+		{`[{"command":"first","binaries":[]},{"binaries":[]}]`, "an entry that names no command"},
+		{`[{"command":"first","binaries":[]},null]`, "an entry that names no command"},
+		{`[{"command":"first"`, "parse ENVOY_TEST_BINARIES"},
+	} {
+		t.Setenv("ENVOY_TEST_BINARIES", row.raw)
+		if _, configured, err := prebuiltCommand(Command{Name: "first"}); !configured || err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("manifest %q: configured %t, error %v; want a refusal saying %q", row.raw, configured, err, row.want)
 		}
 	}
 }
@@ -169,6 +219,7 @@ func TestPrebuiltRefusalsDoNotRunHostGo(t *testing.T) {
 		{name: "unconfigured control", wantGo: true},
 		{name: "empty manifest", configured: true, errorText: "parse ENVOY_TEST_BINARIES"},
 		{name: "unknown flags", configured: true, manifest: `{"command":"example","binaries":[{"flags":[],"path":"_main/example"}]}`, errorText: "no declared binary"},
+		{name: "array without the command", configured: true, manifest: `[{"command":"other","binaries":[{"flags":["-unsupported"],"path":"_main/other"}]}]`, errorText: `no declared binaries for command "example"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "go-called")

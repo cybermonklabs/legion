@@ -21,6 +21,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// ErrUnadmittedGeneration is SeedAt's refusal of an issue at generation 0 at a phase that stands on
+// plan rows, every phase but admitted, awaiting_person and done: admission records an issue at
+// generation 1 (admit's record of an admitted root) and a re-admission raises it, so an issue
+// stands on the plan rows and the runs of generation 1 or more, and the store holds no run of
+// generation 0 (step_starts_generation_check).
+var ErrUnadmittedGeneration = errors.New("it stands at generation 0, where no admission leaves an issue that stands on plan rows: " +
+	"admission records an issue at generation 1, and the store holds no run of generation 0 (step_starts_generation_check); " +
+	"seed it at generation 1 or more")
+
 // Pool is what Seed opens its transaction on: a pgx pool, or the store's guarded pool
 // (store.TxPool, which this package cannot import, since the store's own tests seed here).
 type Pool interface {
@@ -119,10 +128,11 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 // awaiting_children with no wait on the children, awaiting_person with no wait on a person, a wait
 // on a person at any other phase (the record holds it only in its own phase: issues_awaiting_shape),
 // a wait on the children of a generation with no plan rows, a wait of a plan of one task at any
-// other phase than awaiting_children, a wait of a plan of several tasks that names no owner, and a
+// other phase than awaiting_children, a wait of a plan of several tasks that names no owner, a
 // phase no place of the task's line stands in (a hold from admitted for any reason but a stop among
-// them). It writes no other check of its own: a caller that also holds the workflow to computing at
-// from these rows (workflow's derivedStanding, the workflow's one writer) calls that check after it.
+// them), and a phase that stands on plan rows at generation 0 (ErrUnadmittedGeneration). It writes
+// no other check of its own: a caller that also holds the workflow to computing at from these rows
+// (workflow's derivedStanding, the workflow's one writer) calls that check after it.
 func SeedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
 	failed := func(err error) (record.Issue, error) {
 		return record.Issue{}, fmt.Errorf("seed %s at %s: %w", issue.Key, at, err)
@@ -130,6 +140,9 @@ func SeedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.I
 	s, err := standingAt(issue, at)
 	if err != nil {
 		return failed(err)
+	}
+	if s.planned && issue.Generation == 0 {
+		return failed(ErrUnadmittedGeneration)
 	}
 	issue.OwnState, issue.Hold = s.own, s.hold
 	if issue, err = placeTasks(ctx, tx, records, issue, at, s); err != nil {
@@ -637,8 +650,7 @@ var stepRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-re
 
 // stepID is the id of the record of one run of one step as the workflow writes it (workflow.StepID),
 // so the record a seeded run keeps is the one the workflow's end of that run writes. This package
-// cannot import the workflow, which imports intake, whose tests seed here; the workflow's
-// TestASeededRunKeepsTheRecordIDTheWorkflowWrites holds the two to one id.
+// cannot import the workflow, which imports intake, whose tests seed here.
 func stepID(issue string, generation uint64, place record.StepPlace, starts int64) string {
 	name := fmt.Sprintf("%s/%d/%s/%s/%d/%d", issue, generation, place.Task, place.Kind, place.Place, starts)
 	return uuid.NewSHA1(stepRecordNamespace, []byte(name)).String()

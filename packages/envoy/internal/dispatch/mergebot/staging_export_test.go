@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -22,6 +20,11 @@ func StagingStepForTest(ctx context.Context, b *Bot, repo string) { b.stageStep(
 func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
 	b.init()
 	b.latest[repo] = evaluated{snapshot: snapshot, evaluation: evaluation}
+}
+
+func RecordGroupForTest(ctx context.Context, b *Bot, repo string) bool {
+	b.init()
+	return b.recordGroup(ctx, repo, b.latest[repo])
 }
 
 func ExpireStagingRefusalLogForTest(b *Bot, repo, permission string) {
@@ -75,31 +78,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 }
 
-// Only an answer that proves GitHub started no run releases a dispatch claim: a 4xx, a rate limit,
-// or a refused Actions: write token. A 5xx, a lost answer or a timeout may hide a started run.
-func TestMergeBotStagingDefiniteDispatchRefusal(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"422", fmt.Errorf("POST dispatches: %w", &githubapp.StatusError{Status: 422}), true},
-		{"403", fmt.Errorf("POST dispatches: %w", &githubapp.StatusError{Status: 403}), true},
-		{"404", &githubapp.StatusError{Status: 404}, true},
-		{"rate_limit", fmt.Errorf("POST dispatches: %w", &githubapp.RateLimitError{}), true},
-		{"actions_write_refused", fmt.Errorf("mint: %w", githubapp.ErrNoActionsWrite), true},
-		{"500", &githubapp.StatusError{Status: 500}, false},
-		{"502", fmt.Errorf("POST dispatches: %w", &githubapp.StatusError{Status: 502}), false},
-		{"lost_answer", errors.New("dispatch answer lost"), false},
-		{"timeout", context.DeadlineExceeded, false},
-	} {
-		if got := definiteDispatchRefusal(tc.err); got != tc.want {
-			t.Errorf("%s: definite = %t, want %t", tc.name, got, tc.want)
-		}
-	}
-}
-
 func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
@@ -115,26 +93,30 @@ func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
 	}
 }
 
+// A run without ci-ok, or whose ci-ok did not run at the staging head, is incomplete: it cannot
+// reach cause-based landing. The run's own private-names decides nothing either way.
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
-		{{Name: StagingCIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: StagingCIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "skipped"}},
+		{{Name: PrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: CIOKCheck, HeadSHA: "other", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}},
 	} {
-		if got := judgeRun(jobs); got != RunIncomplete {
+		if got := judgeRun(jobs, "sha"); got != RunIncomplete {
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
 		}
+	}
+	// The control: ci-ok at the head decides, and a failed private-names beside it does not.
+	if got := judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
+		t.Fatalf("a green ci-ok beside a failed private-names = %s, want green", got)
 	}
 }
 
 type stagingRequestTestTokens struct{}
 
-func (stagingRequestTestTokens) ContentsWriteToken(context.Context, string) (string, error) {
-	return "contents-write", nil
-}
-func (stagingRequestTestTokens) ActionsWriteToken(context.Context, string) (string, error) {
-	return "actions-write", nil
+func (stagingRequestTestTokens) StagingAccess(context.Context, string, bool) (StagingAccess, error) {
+	return StagingAccess{Token: "contents-write"}, nil
 }
 
 func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
@@ -151,7 +133,7 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 		{"missing_lower_head", []Member{{Number: 1}, {Number: 2, Head: "two", Lower: 1}}, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := Bot{Tokens: stagingRequestTestTokens{}}
+			b := Bot{Tokens: stagingRequestTestTokens{}, StagingGitHub: memberChanges{}}
 			request, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: tc.members})
 			if ok != tc.ok {
 				t.Fatalf("staging request accepted=%t, want %t: %+v", ok, tc.ok, request)
@@ -171,21 +153,30 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 
 func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 	job := func(name, conclusion string) RunJob {
-		return RunJob{Name: name, Status: "completed", Conclusion: conclusion}
+		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion}
+	}
+	at := func(head string) RunJob {
+		j := job(CIOKCheck, "success")
+		j.HeadSHA = head
+		return j
 	}
 	for _, tc := range []struct {
 		name string
 		jobs []RunJob
 		want RunState
 	}{
-		{"staging gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success"), job("test-arm64 (1)", "success")}, RunGreen},
-		{"plain gates", []RunJob{job("ci-ok", "success"), job("private-names", "success")}, RunIncomplete},
-		{"plain ci gate", []RunJob{job("ci-ok", "success"), job("private-names (staging)", "success")}, RunIncomplete},
-		{"missing private names", []RunJob{job("ci-ok (staging)", "success")}, RunIncomplete},
-		{"failed private names", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "failure")}, RunRed},
+		{"push run gates", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
+		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunGreen},
+		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunGreen},
+		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunRed},
+		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
+		{"push-mode gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
+		{"ci-ok at another head", []RunJob{at("other"), job(PrivateNamesCheck, "success")}, RunIncomplete},
+		{"ci-ok with no head", []RunJob{at(""), job(PrivateNamesCheck, "success")}, RunIncomplete},
+		{"two ci-ok jobs", []RunJob{job(CIOKCheck, "success"), job(CIOKCheck, "success")}, RunIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := judgeRun(tc.jobs); got != tc.want {
+			if got := judgeRun(tc.jobs, "sha"); got != tc.want {
 				t.Fatalf("judgeRun = %s, want %s", got, tc.want)
 			}
 		})
@@ -195,10 +186,10 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 	for _, name := range []string{
 		"Download this run's selection", "Pull the test container images",
-		"Run ./.github/actions/install-codex", "Run ./.github/actions/install-model-tools",
+		"Run ./.github/actions/install-model-tools",
 		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
 		"Run docker/setup-buildx-action",
-		"Set up Bazel and bazel-diff", "Generate en_US.UTF-8 where the runner lacks it",
+		"Set up Bazel", "Generate en_US.UTF-8 where the runner lacks it",
 	} {
 		if !StagingSetupStep(name) {
 			t.Errorf("setup identity %q not recognized", name)

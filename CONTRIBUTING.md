@@ -6,37 +6,46 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 ## Pull requests and merging
 
 - Write the pull request's title as a conventional commit subject:
-  `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
+  `main` takes squash merges, and the title becomes the commit's subject.
+  They come through GitHub's merge queue while `main`'s rules (`gh api --paginate repos/cybermonklabs/legion/rules/branches/main`) hold a `merge_queue` rule, and from Dispatch's merge bot while they require the check `merge-bot`.
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
-  A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`.
-  A test carries `slow` only when `.github/ci/test-times.json` measures its uncached time above 600 s, and the `targets` job refuses the tag on any other test.
-  A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
-  Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
-  No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.
-  Labels do not change what runs.
+  A pull request runs the tests its change reaches whose timeout is short or moderate and that are not tagged `external`: bazel-diff finds what the change reaches, and a change to a file a run of `ci.yaml` executes, or to an option line of `.bazelrc`, reaches every test.
+  A merge group or authorized train selects every test, the slow and external tests a pull request leaves out among them, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
+  Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`.
+  Labels do not change what runs, but for `merge-window:held`, which the merge window writes: while it stands, a pull request's run starts no build and no test, and its `ci-ok` does not admit it to the queue.
+
+- Each push to a pull request that is not a draft, and each label added or removed, runs the cheap checks, and no approval is needed to start them: `gate`, `targets`, `pr-title` (the title check, Biome over the whole tree and ShellCheck over the changed shell files), `build` of the targets the change reaches, and the reached fast tests, lint targets among them, in the `test-arm64`, `test-x86_64` and `test-browser` legs.
+  `ci-ok` passes only where each of them passed, and `.github/workflows/private-names.yaml` scans the head apart.
+  The slow and external tests your change reaches run in the merge group or the train, so a failure of one shows there: run them yourself before you push, with the commands of the jobs that run them; `pr-left-out.json` in a run's `ci-targets` artifact lists them.
+  [The gate's notes](.github/ci-notes/ci-job-targets.md#the-pull-request-gate) give each case and why.
 
 - Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
   To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
   For a measurement, dispatch only the job being measured using the `job` input; rerun failed jobs only after an infrastructure failure.
 
-- Push to a draft pull request while you iterate, since `ci.yaml` runs no suite on a draft: each push to a ready pull request cancels its running CI and starts a new run.
+- Open a pull request as a draft, since `ci.yaml` starts no build or test on a draft: each push to a ready pull request cancels its running CI and starts a new run.
   Mark it ready once, when the task says; a Legion implementer marks it ready before handoff, so the tester and reviewer have the ready run's CI.
-  A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
+  A draft's run posts `ci-ok (not tested: a draft)`, not `ci-ok`; the run that marking it ready starts decides.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
-  Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs on a pull request whose change reaches it, and in every merge group and daily run.
-  `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits; it measures above 600 s, so it is tagged `slow` and runs in merge groups and the daily run, not on a pull request.
-  `//scripts:check_comment_citations` refuses a comment line that the change adds to a Go, TypeScript or JavaScript file outside the `test-data` and `history` classes when it cites a Dispatch issue or a pull request of this repository (`scripts/check-comment-citations.ts`).
-  The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request runs it.
+  Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs in every merge group, train and daily run, and on a pull request whose change reaches it where its timeout is short or moderate and it is not tagged `external`.
+  `//.github/scripts:quality_class_census` refuses an unclassified path, and ShellCheck refuses an error in a shell file the change adds or edits: `pr-title` runs it on a pull request, and `//.github/scripts:shellcheck_changed` in the merge group.
+  The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request's run that checks its head runs it, and every merge group and train.
   The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, and in the `targets` job on a release or other named dispatch.
-  On a pull request, including a draft, `pr-title` also runs the quality report, which never fails the job; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
+  `pr-title` runs the quality report on a pull request, a draft too, unless the repository variable `QUALITY_REPORT` is `off`, as it is; the report never fails the job, and after the run `.github/workflows/quality-report-post.yaml` posts it as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
-  [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
+  [The lint notes](.github/ci-notes/ci-job-lint.md#lint-that-decides) say which lint decides a pull request.
 
-- A pull request labelled `priority` merges first: the `priority-conflicts` step of the `targets` job fails on any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue, and its failure fails `targets` and so `ci-ok`.
-  When it names one, wait for that pull request to merge.
-  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and resolve it.
+- While `main`'s rules hold a `merge_queue` rule, an approved pull request is enqueued at the back of the merge queue once each required check of its head has passed, whatever its labels, and never with GitHub's jump option (`jump: true` on `enqueuePullRequest`).
+  GitHub refuses to enqueue a head whose required check has not passed.
+  The queue removes an entry that no longer merges onto the entries ahead of it.
+  An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
+  After a removal for a conflict, its author merges `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, resolves it and queues the pull request again.
+
+- While `main`'s rules require the check `merge-bot`, nobody enqueues: Dispatch's merge bot tests ready pull requests whose trunk is `main` in groups and merges each pull request of a passed group itself, and no agent merges one into `main`.
+  A pull request's trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`; a pull request into another branch, such as a task's into its tree's join branch, merges into that branch as before.
+  A pull request that leaves a group gets the reason in a comment on its Dispatch issue; a failure of its own, a conflict, a stacked layer without its current lower layer or an unknown cause that the bot holds until a new head needs a new head before the bot takes it again.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
@@ -53,5 +62,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Changing Bun, a CI image (copied or built here) or a CI tool follows the order in `.github/ci-images.yaml`'s header.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
+
+- A package that code imports goes in the manifest of the workspace whose directory holds the importing file, and code under `scripts/` takes it from `scripts/package.json`; an inline `bun -e` that imports one runs from that workspace's directory.
+  The root `package.json` lists no runtime dependency and pins `@types/bun` to one exact version: Bun's isolated install links into a workspace's `node_modules` only what its own manifest lists.
 
 - Deploys come only from main: a fix a deployment needs merges to `main` and ships in the next release, and no long-lived integration or deployment branch is kept.

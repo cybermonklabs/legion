@@ -4,14 +4,17 @@
 # reads apart from a leg whose rows failed.
 #
 # Who runs it: the step "Reading three, the leg exits with no failed row" of
-# .github/workflows/dispatch-browser.yaml's merge job;
-# .github/ci-notes/dispatch-browser.md#why-a-leg-that-exits-red-with-no-failed-row-is-named-apart
-# says why that difference is worth a reading of its own. It takes no argument: it reads
-# $RUNNER_TEMP/jobs.json, which
-# reading one wrote, and the legs' blob reports in $RUNNER_TEMP/selected-blobs/blob-report, and
-# it writes $RUNNER_TEMP/unhappy-jobs.tsv, a merged report per unhappy leg under
-# $RUNNER_TEMP/leg-<leg>, and the list it adds to $GITHUB_STEP_SUMMARY. A run with no jobs list
-# is a warning and exit 0 here, reading one having already said why there is none.
+# .github/workflows/dispatch-browser.yaml's merge job. It takes no argument: it reads
+# $RUNNER_TEMP/jobs.json, which reading one wrote, and the legs' blob reports in
+# $RUNNER_TEMP/selected-blobs/blob-report: an alone leg's is named for the leg, and a shard leg's
+# are its groups', one for each identity (full-shard-<n>) its manifest
+# $RUNNER_TEMP/selected-blobs/rows/shard-<k>.targets names. A shard leg with no manifest, a
+# manifest that names no group or holds a line that is no group's identity, or a group whose
+# report is absent, is named as a leg whose run is unknown, and no file named for the shard leg is
+# read as its report. It writes $RUNNER_TEMP/unhappy-jobs.tsv, one merged report per unhappy leg
+# in a directory of its own, $RUNNER_TEMP/leg-<leg>.<random>/, and the list it adds to
+# $GITHUB_STEP_SUMMARY. A run with no jobs list is a warning and exit 0 here, reading one having
+# already said why there is none.
 #
 # It needs no working directory of its own: the one command that does, the per-leg
 # `merge-reports`, runs in a subshell that enters $GITHUB_WORKSPACE/packages/dispatch itself.
@@ -24,6 +27,8 @@
 set -euo pipefail
 
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
+rows="$RUNNER_TEMP/selected-blobs/rows"
+identity_pattern='^full-shard-[1-9][0-9]*$'
 jobs="$RUNNER_TEMP/jobs.json"
 unhappy="$RUNNER_TEMP/unhappy-jobs.tsv"
 # The jobs reading one read: this attempt's snapshot of each job of this workflow,
@@ -61,23 +66,52 @@ if [ ! -s "$unhappy" ]; then
   exit 0
 fi
 while IFS="$(printf '\t')" read -r id conclusion leg name; do
+  text=""
+  reports=()
   if [ "$leg" = "-" ]; then
     text="job $id ($name) ended $conclusion; it is no shard, so the merged report holds no row of it"
-  elif [ ! -f "$blobs/report-$leg.zip" ]; then
-    text="job $id ($name) ended $conclusion and uploaded no blob report, so the merged report holds none of its rows"
+  elif [[ $leg =~ ^shard-[1-9][0-9]*$ ]]; then
+    # A shard leg's rows are its groups', each in the blob report its manifest names.
+    manifest="$rows/$leg.targets"
+    lines=0
+    unnamed=0
+    absent=""
+    if [ -f "$manifest" ]; then
+      while IFS= read -r identity || [ -n "$identity" ]; do
+        lines=$((lines + 1))
+        if [[ ! $identity =~ $identity_pattern ]]; then
+          unnamed=1
+        elif [ -s "$blobs/report-$identity.zip" ]; then
+          reports+=("$blobs/report-$identity.zip")
+        else
+          absent="${absent:+$absent, }$identity"
+        fi
+      done < "$manifest"
+    fi
+    if [ ! -f "$manifest" ]; then
+      text="job $id ($name) ended $conclusion and uploaded no manifest of the groups it ran, so what it ran is unknown"
+    elif [ "$lines" -eq 0 ] || [ "$unnamed" -ne 0 ]; then
+      text="job $id ($name) ended $conclusion and its manifest of the groups it ran could not be read, so what it ran is unknown"
+    elif [ -n "$absent" ]; then
+      text="job $id ($name) ended $conclusion and uploaded no blob report of its groups $absent, so what it ran is unknown"
+    fi
+  elif [ -s "$blobs/report-$leg.zip" ]; then
+    reports+=("$blobs/report-$leg.zip")
   else
-    # That leg's own rows, which are its part of the merged report: the merged report
-    # does not say which leg ran a row, and this leg's blob is exactly the rows it
-    # contributed to it.
-    work="$RUNNER_TEMP/leg-$leg"
+    text="job $id ($name) ended $conclusion and uploaded no blob report, so the merged report holds none of its rows"
+  fi
+  if [ -z "$text" ]; then
+    # Every report of the leg, merged into one: a shard leg's rows are those of all its groups.
+    work=$(mktemp -d "$RUNNER_TEMP/leg-$leg.XXXXXX")
     mkdir -p "$work/in"
-    cp "$blobs/report-$leg.zip" "$work/in/"
+    cp "${reports[@]}" "$work/in/"
     # `|| true`, because `merge-reports` exits 1 on a report holding a failed row,
     # which is the case this reading is looking for: under `bash -e` the bare call
     # would end the step at the first red leg, before it named any of them. What the
-    # call wrote is read instead, and a call that wrote nothing is said so.
+    # call wrote is read instead, and a call that wrote nothing is said so. Its stdin is
+    # /dev/null, so it cannot read the list of unhappy jobs this loop reads.
     ( cd "$GITHUB_WORKSPACE/packages/dispatch" &&
-      PLAYWRIGHT_JSON_OUTPUT_NAME="$work/report.json" bunx playwright merge-reports --reporter=json "$work/in" > /dev/null ) || true
+      PLAYWRIGHT_JSON_OUTPUT_NAME="$work/report.json" bunx playwright merge-reports --reporter=json "$work/in" > /dev/null < /dev/null ) || true
     if [ ! -f "$work/report.json" ]; then
       text="job $id ($name) ended $conclusion and its blob report could not be read, so what it ran is unknown"
     else

@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -65,6 +67,76 @@ func TestAKeptLaneDiscoveryUnderTheGuardLetsItGoWhileTheConnectionIsDown(t *test
 			got.lanes, got.err, guard.held, want)
 	}
 	guard.letGo()
+}
+
+// A sweep's handover of a role no session claims, whose resolution of the role's holder is made
+// under the role's guard while the listener's main connection is down, sends nothing and answers
+// the loss at once (bus.WithLockHeld): the handover lets the guard go while it waits for the
+// connection, and once the connection is back it takes the guard again and resolves the holder
+// again (keptLaneHandover.pass), finds the role unclaimed, walks the lane to the copy that waits for
+// a holder, and the sweep raises the role's wake report (raiseKeptRoleWake). The clock the
+// handover's bounds run on (heldResolutionClock) holds the pass at its resolution's bound until the
+// hold has cut the main connection and refuses every reconnect, so the resolution is made with the
+// connection down; the row takes the guard while the connection is down, gives it back, and lets
+// the connection back. The take of the guard is bounded by lockLetGoBound and the row's other
+// waits by the test's deadline alone; the handover keeps its own bounds on the real clock.
+//
+// The control is role_keep_lanes.go's pass going on from that loss as from a resolution that did
+// not answer: its walk with no holder stops at the copy, no claim record names a holder, so the
+// handover leaves the lane to the role's next claim at WARN, and the sweep raises no wake report;
+// the row fails at its read of the report.
+func TestASweptResolutionMadeWhileTheConnectionIsDownIsMadeAgainOnceItIsBack(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	client := setupPublishTestClientOn(t, hold.URL())
+	harness, _ := heldSessionHarness(t, client)
+	const role = "resolution-guard-down"
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
+	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
+		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
+	}
+	resolving := &heldResolutionClock{Clock: clock.Real(), armed: make(chan struct{}), resume: make(chan struct{})}
+	cfg := harness.config
+	cfg.clock = resolving
+	ctx := testwait.Context(t)
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		sweepPassEnded(ctx, cfg, newKeptRoleSweep())
+	}()
+	testwait.Receive(t, "the sweep's handover to arm its resolution of the role's holder", resolving.armed)
+	cutMainConnection(t, hold, client)
+	close(resolving.resume)
+	requireGuardLetGoWhileDown(t, cfg.roleKeepDrains, client, role, passed)
+	hold.Restore()
+	testwait.Receive(t, "the sweep's pass, with its handover and the wake report behind it, to end once the connection was back", passed)
+	logs := harness.logs.String()
+	if published := linesIn(logs, hourWakeLine, map[string]any{"role": role}); len(published) != 1 {
+		t.Fatalf("the sweep logged %d wake reports of role %s published once the connection was back, want one: the handover resolved the holder again and found the role unclaimed:\n%s", len(published), role, logs)
+	}
+	if left := linesIn(logs, keptRoleLeftLine, map[string]any{"role": role}); len(left) != 0 {
+		t.Fatalf("the handover left role %s's lane to its next claim once the connection was back, want the holder resolved again: %v", role, left)
+	}
+}
+
+// heldResolutionClock is the real clock, except that the first timeout armed for
+// roleKeepHolderBound, a handover's resolution of its role's holder (keptLaneHandover.pass), closes
+// armed and returns only once the row closes resume, so the row acts between the handover's read
+// of the lane and that resolution.
+type heldResolutionClock struct {
+	clock.Clock
+	once          sync.Once
+	armed, resume chan struct{}
+}
+
+func (c *heldResolutionClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == roleKeepHolderBound() {
+		c.once.Do(func() {
+			close(c.armed)
+			<-c.resume
+		})
+	}
+	return c.Clock.WithTimeout(ctx, d)
 }
 
 // A walk whose forward of a kept copy lost its answer with the main connection gives its claim of
@@ -329,16 +401,18 @@ func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clo
 	client := setupPublishTestClientOn(t, hold.URL())
 	harness, _ := heldSessionHarness(t, client)
 	rig := &unsentWriteRig{hold: hold, client: client, harness: harness, clk: clocktest.New(time.Now()), role: role, holder: "ses_" + role}
+	rig.cfg = harness.config
+	rig.cfg.clock = rig.clk
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
 	item.SourceSession = "ses_" + role + "_sender"
-	kept, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
+	// Kept on the rig's clock, which bounds the keep's publish (roleKeepPublishWindow) on a fake
+	// nothing moves, so a loaded machine does not end the rig's setup.
+	kept, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{})
 	if err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	rig.kept = kept
 	claimRoleWith(t, harness, rig.holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
-	rig.cfg = harness.config
-	rig.cfg.clock = rig.clk
 	start := forward(client, rig.clk)
 	rig.cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		rig.forwards.Add(1)

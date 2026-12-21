@@ -75,17 +75,17 @@
 # byte for byte, over bodies holding that section nowhere, in the middle, at
 # the end, before another heading and already as it would be written, and over
 # a content or a heading it must refuse. The
-# `push-tag` cases push to a local bare origin through a URL rewrite, and two
-# more reach github.com itself: one with the pinned host keys, one with a copy
-# of the script whose pinned key GitHub does not hold. Those, and a comparison
-# of the pinned keys with `gh api meta`, print a SKIP line and count nothing
-# when the network or a gh sign-in is missing.
+# `push-tag` cases push to a local bare origin through a URL rewrite. The cases that reach
+# github.com itself, with the pinned host keys and with a copy of the script whose pinned key
+# GitHub does not hold, and the comparison of the pinned keys with `gh api meta`, are
+# release-push-host-keys.test.sh's, a target of their own that reads the network, so this harness
+# reads none and its result is reused until one of its inputs changes.
 # The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
-# drives each of the seven guarded writes twice, with a stand-in that finds the
-# invented MagicDNS host the case plants in what that write publishes and with
+# drives each of the eight guarded writes twice, with a stand-in that finds the
+# invented private internal host the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
 # refusal and holds it to naming the write and carrying neither what matched
@@ -148,7 +148,7 @@
 # whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:release_push_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -202,12 +202,12 @@ ENGINE
 chmod +x "$work/bin/leak-engine"
 export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
 leak_refuse=''
-# A Tailscale MagicDNS host the rule file refuses, invented and spelled in
+# A private internal host the rule file refuses, invented and spelled in
 # pieces so no line of this file carries it whole, as
 # check-private-names.test.sh spells its own fixtures. The refusing cases plant
 # it in what a write publishes.
-tailnet_suffix="ts.net"
-leak_host="quartz-lantern.marble-otter.$tailnet_suffix"
+leak_internal="internal"
+leak_host="quartz-lantern.$leak_internal.marble-otter"
 leak_rules_file="$script_dir/../private-names.toml"
 leak_rules_into() {
   mkdir -p "$1/.github"
@@ -272,10 +272,15 @@ change() {
 # TMPDIR; each case gives it a fresh one and checks it is left empty.
 ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
 
+# The origin's pre-receive hook lists what lies under TMPDIR while the push runs. With
+# PUSH_NEED_KEY, which deploy_run sets, it exits 1 when no owner-only key file is there, as GitHub
+# refuses ssh -i on a missing key; a push to this local path reads no key otherwise. With
+# PUSH_REJECT it refuses every push.
 record_hook() {
   cat > "$1/hooks/pre-receive" <<'HOOK'
 #!/usr/bin/env bash
 find "$TMPDIR" -type f -printf '%m %f\n' | sort > "$PUSH_SEEN"
+[ -z "${PUSH_NEED_KEY:-}" ] || grep -qx '600 key' "$PUSH_SEEN" || exit 1
 [ -z "${PUSH_REJECT:-}" ]
 HOOK
   chmod +x "$1/hooks/pre-receive"
@@ -293,7 +298,7 @@ deploy_run() {
   rm -rf "$dir/tmp" && mkdir "$dir/tmp"
   : > "$dir/seen"
   set +e
-  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" \
+  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" PUSH_NEED_KEY=1 \
     GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$(<"$work/deploy")" GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="url.$dir/origin.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:example/repo.git" \
     "${vars[@]}" "$release_push" "$@" 2>&1)
@@ -787,6 +792,15 @@ check "a tag another run pushed for another commit: the clone made no tag of its
   "$(is "$(git -C "$work/t2/a" tag -l)" "pkg-v1.2.0"$'\n'"pkg-v1.3.0")"
 check "tag pushes nothing: origin holds only the tags the other clone pushed" \
   "$(is "$(git -C "$work/t2/origin.git" tag -l)" "pkg-v1.2.0"$'\n'"pkg-v1.3.0")"
+# A clone that fetched only its own history, as release-envoy-listener.yaml's release jobs do,
+# keeps the remote's refspec of every branch: tag fetches the tags alone, so a branch the clone
+# never fetched stays unfetched while a newly pushed tag arrives.
+git -C "$work/t2/b" push -q origin HEAD:refs/heads/side
+git -C "$work/t2/b" tag pkg-v1.4.0
+git -C "$work/t2/b" push -q origin pkg-v1.4.0
+tag_run "$work/t2/a" 1.4.0 pkg-v1.4.0
+check "tag fetches the tags and no branch: the new tag arrives, refused as another commit's, and origin/side is not fetched" \
+  "$(is "$rc|$(git -C "$work/t2/a" rev-list -n 1 pkg-v1.4.0)|$(git -C "$work/t2/a" for-each-ref refs/remotes/origin/side)" "1|$other|")"
 
 echo
 echo "Case: one publish job releases two packages from the run's commit"
@@ -1712,12 +1726,186 @@ check "no GITHUB_REPOSITORY: exits non-zero, with an ::error:: naming it, making
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-tag: GITHUB_REPOSITORY')|$left" 'true|0' || echo false)"
 
 echo
-echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets a clean one through"
-# Each of the seven writes runs this repository's own private-name rules over what it is about to
+echo "Case: push-pin pushes release-pin, which moves the two-build tests' previous release to the tag's commit"
+# The run's commit R carries the pins file; the tag names R. The branch's one commit, on R, moves
+# PREVIOUS_RELEASE_COMMIT to R and changes nothing else, and the clone's HEAD, index and work tree
+# stay as they were. The push goes with the deploy key, as the tag push does: the origin's
+# pre-receive hook lists what lies under TMPDIR while it runs, so the case reads that the key was
+# there owner-only and is gone after.
+pp="$work/pp"
+mkdir -p "$pp/tmp" "$pp/a/packages/envoy/scripts"
+git init -q --bare "$pp/origin.git"
+git init -q -b main "$pp/a"
+# Not identity's "release test": a user named like the branch reads as a person's branch to a
+# git wrapper that guards branch names.
+git -C "$pp/a" config user.name "pin fixture"
+git -C "$pp/a" config user.email "pin-fixture@example.com"
+old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
+printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
+  > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
+git -C "$pp/a" add -A
+git -C "$pp/a" commit -q -m "the release"
+release=$(git -C "$pp/a" rev-parse HEAD)
+git -C "$pp/a" tag legion-envoy-v9.9.9
+record_hook "$pp/origin.git"
+push_pin() {
+  local tag=$1
+  shift
+  deploy_run "$pp/a" GITHUB_SHA="$release" "$@" -- push-pin "$tag"
+}
+# The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
+# and takes one with the key there.
+hook_push() {
+  rm -rf "$pp/hook-tmp" && mkdir "$pp/hook-tmp"
+  [ "$1" = keyless ] || (umask 077 && : > "$pp/hook-tmp/key")
+  set +e
+  TMPDIR="$pp/hook-tmp" PUSH_SEEN="$pp/hook-seen" PUSH_NEED_KEY=1 \
+    git -C "$pp/a" push -q "$pp/origin.git" "$release:refs/heads/hook-probe" 2> /dev/null
+  rc=$?
+  set -e
+  probe=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/hook-probe || echo none)
+  git -C "$pp/origin.git" update-ref -d refs/heads/hook-probe 2> /dev/null || true
+}
+hook_push keyless
+check "the origin's hook: a push with no key file is refused" \
+  "$([ "$rc" != 0 ] && is "$probe" none || echo false)"
+hook_push key
+check "the origin's hook: the same push with the key file is taken" "$(is "$rc|$probe" "0|$release")"
+push_pin legion-envoy-v9.9.9
+pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin) || pinned=
+[ "$rc" = 0 ] || printf '%s\n' "$out" | sed 's/^/    push-pin: /'
+check "pushes: exits 0, and origin holds release-pin" "$([ "$rc" = 0 ] && [ -n "$pinned" ] && echo true || echo false)"
+check "pushes: the branch's commit is on the release commit" \
+  "$(is "$(git -C "$pp/origin.git" rev-parse "$pinned^")" "$release")"
+check "pushes: it changes the PREVIOUS_RELEASE_COMMIT line alone, to the release commit" \
+  "$(is "$(git -C "$pp/origin.git" diff "$release" "$pinned" | grep -E '^[-+][^-+]')" "-PREVIOUS_RELEASE_COMMIT=$old_pin"$'\n'"+PREVIOUS_RELEASE_COMMIT=$release")"
+check "pushes: github-actions[bot] wrote it, and its message names the release" \
+  "$(is "$(git -C "$pp/origin.git" log -1 --format='%an|%s' "$pinned")" "github-actions[bot]|ci(dispatch): the two-build tests' previous release is legion-envoy-v9.9.9")"
+check "pushes: the clone's HEAD, index and work tree are as they were" \
+  "$(is "$(git -C "$pp/a" rev-parse HEAD)|$(git -C "$pp/a" status --porcelain)" "$release|")"
+check "pushes: the key and the pinned host keys were owner-only while the push ran" \
+  "$(contains "$seen" '^600 key$')"
+check "pushes: nothing is left in TMPDIR, so the key is gone" "$(is "$left" 0)"
+push_pin legion-envoy-v9.9.9
+check "a re-run writes the same commit, so its push exits 0 and leaves the branch where it was" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|$pinned")"
+pin_head=$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)
+# pin-commit prints the commit push-pin writes for a release, with no key and no GITHUB_SHA, so a
+# reader can compare the branch's head with it.
+pin_commit() {
+  rm -rf "$pp/tmp" && mkdir "$pp/tmp"
+  set +e
+  out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA TMPDIR="$pp/tmp" "$release_push" pin-commit "$@" 2>&1)
+  rc=$?
+  set -e
+  left=$(find "$pp/tmp" -mindepth 1 | wc -l)
+}
+pin_commit legion-envoy-v9.9.9
+check "pin-commit: exits 0 printing the commit push-pin pushed for the release, leaving nothing in TMPDIR" \
+  "$(is "$rc|$out|$left" "0|$pinned|0")"
+pin_commit legion-envoy-v0.0.0
+check "pin-commit: a tag the clone lacks: exits non-zero with an ::error:: naming it" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: this clone has no tag legion-envoy-v0.0.0' || echo false)"
+pin_commit legion-envoy-v9.9.9 extra
+check "pin-commit: a second argument: exits non-zero with its usage" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: usage: release-push.sh pin-commit <tag>$' || echo false)"
+push_pin legion-envoy-v0.0.0
+check "a tag the clone lacks: exits non-zero with an ::error:: naming it, pushing nothing and writing no key" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: this clone has no tag legion-envoy-v0.0.0')|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||0|$pin_head" || echo false)"
+git -C "$pp/a" commit -q --allow-empty -m "after the release"
+git -C "$pp/a" tag legion-envoy-v9.9.10
+push_pin legion-envoy-v9.9.10
+check "a tag on another commit than the run's: exits non-zero with an ::error::, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: the tag legion-envoy-v9.9.10 names ")|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+printf 'PREVIOUS_RELEASE_COMMIT=%s\n' "$old_pin" >> "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
+git -C "$pp/a" commit -q -am "two pins"
+twice=$(git -C "$pp/a" rev-parse HEAD)
+git -C "$pp/a" tag legion-envoy-v9.9.11
+deploy_run "$pp/a" GITHUB_SHA="$twice" -- push-pin legion-envoy-v9.9.11
+check "a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: .*gives PREVIOUS_RELEASE_COMMIT no single commit')|$seen" 'true|' || echo false)"
+pin_commit legion-envoy-v9.9.11
+check "pin-commit, a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an ::error::" \
+  "$([ "$rc" != 0 ] && contains "$out" '^::error::release-push.sh pin-commit: .*gives PREVIOUS_RELEASE_COMMIT no single commit' || echo false)"
+push_pin legion-envoy-v9.9.9 DEPLOY_KEY=
+check "no DEPLOY_KEY: exits non-zero, with an ::error:: naming the command and the variable, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: DEPLOY_KEY')|$seen" 'true|' || echo false)"
+# A refusal reaches the push only where the branch holds another commit: git sends nothing for a
+# branch already at the commit, so the origin's hook never runs and the push exits 0 (the re-run
+# case above).
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$release"
+PUSH_REJECT=1 push_pin legion-envoy-v9.9.9
+check "a refused push: exits non-zero with an ::error:: naming the head the branch still holds" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is $release,")|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true|$release" || echo false)"
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# The branch pins the release; v9.9.10's commit, after it, is a later release. That later release
+# moves the branch, and a re-run of the earlier release's job then leaves the branch where the
+# later one put it, pushing nothing.
+after=$(git -C "$pp/a" rev-parse "legion-envoy-v9.9.10^{commit}")
+pin_commit legion-envoy-v9.9.10
+after_pin=$out
+deploy_run "$pp/a" GITHUB_SHA="$after" -- push-pin legion-envoy-v9.9.10
+check "a later release: moves the branch, which pins the release before it, to the later release's pin-commit" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(git -C "$pp/origin.git" rev-parse "$after_pin^")" "0|$after_pin|$after")"
+push_pin legion-envoy-v9.9.9
+check "a re-run of the earlier release after it: exits 0 with a ::notice::, pushes nothing, and leaves the branch at the later release's commit" \
+  "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# A head someone else wrote that pins a later commit is not a later release's pin: the earlier
+# release's job replaces it. Here the head holds the later release's tree but is not its pin-commit.
+forged=$(GIT_AUTHOR_NAME=forger GIT_AUTHOR_EMAIL=forger@example.invalid GIT_COMMITTER_NAME=forger \
+  GIT_COMMITTER_EMAIL=forger@example.invalid git -C "$pp/origin.git" commit-tree "$after_pin^{tree}" -p "$after" -m "a pin no release wrote")
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$forged"
+push_pin legion-envoy-v9.9.9
+check "a forged head pinning a later commit: replaced by the release's pin-commit, exit 0, the key there while the push ran" \
+  "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(contains "$seen" '^600 key$')" "0|false|$pin_head|true")"
+# After the pin pull request merged, its branch is deleted and main pins the later release: a re-run
+# of the earlier release's job recreates no branch.
+git -C "$pp/origin.git" update-ref refs/heads/main "$after_pin"
+git -C "$pp/origin.git" update-ref -d refs/heads/release-pin
+push_pin legion-envoy-v9.9.9
+check "main pins a later release and the branch is gone: exits 0 with a ::notice::, recreating no branch" \
+  "$(is "$rc|$(contains "$out" "^::notice::main already pins $after, ")|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "0|true|none")"
+git -C "$pp/origin.git" update-ref -d refs/heads/main
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# An agent's pane sets its own git identity and may set a commit encoding; pin-commit there still
+# prints the commit push-pin pushed.
+set +e
+out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_AUTHOR_NAME=pane GIT_AUTHOR_EMAIL=pane@example.invalid \
+  GIT_COMMITTER_NAME=pane GIT_COMMITTER_EMAIL=pane@example.invalid GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0=i18n.commitEncoding GIT_CONFIG_VALUE_0=ISO-8859-1 "$release_push" pin-commit legion-envoy-v9.9.9 2>&1)
+rc=$?
+set -e
+check "pin-commit under another git identity and encoding: prints the commit push-pin pushed" "$(is "$rc|$out" "0|$pinned")"
+# A config that shows signatures (log.showSignature) puts a signed release's verification lines in
+# git log's output; pin-commit still prints the commit it prints without it. The release commit
+# here carries a signature header, and a stand-in gpg reports it good.
+signed=$(printf 'tree %s\nparent %s\nauthor a <a@example.invalid> 1700000000 +0000\ncommitter a <a@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ\n -----END PGP SIGNATURE-----\n\na signed release\n' \
+  "$(git -C "$pp/a" rev-parse "$release^{tree}")" "$release" | git -C "$pp/a" hash-object -t commit -w --stdin)
+git -C "$pp/a" tag legion-envoy-v9.9.12 "$signed"
+printf '#!/bin/sh\necho "gpg: Good signature from a stand-in" >&2\necho "[GNUPG:] GOODSIG 0 stand-in"\n' > "$work/gpg-stand-in"
+chmod +x "$work/gpg-stand-in"
+pin_commit legion-envoy-v9.9.12
+plain_rc=$rc plain=$out
+set +e
+out=$(cd "$pp/a" && env -u DEPLOY_KEY -u GITHUB_SHA GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=log.showSignature GIT_CONFIG_VALUE_0=true \
+  GIT_CONFIG_KEY_1=gpg.program GIT_CONFIG_VALUE_1="$work/gpg-stand-in" "$release_push" pin-commit legion-envoy-v9.9.12 2>&1)
+rc=$?
+set -e
+check "pin-commit with log.showSignature on a signed release: prints the commit it prints without" \
+  "$(is "$plain_rc|$rc|$out" "0|0|$plain")"
+git -C "$pp/a" tag other-v1.0.0 "$release"
+push_pin other-v1.0.0
+check "a tag outside legion-envoy-v*: exits non-zero with an ::error::, pushing nothing" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: the tag other-v1.0.0 is no legion-envoy-v\* release')|$seen|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true||$pin_head" || echo false)"
+
+echo
+echo "Case: the leak guard refuses each of the eight writes to GitHub, and lets a clean one through"
+# Each of the eight writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
 # the same material: once with a stand-in that finds $leak_host in it, as the rule file's
-# MagicDNS rule finds it, and once with the same stand-in finding nothing. Refused, the write
-# never reaches gh (or, for the tag push, origin), and nothing of the material is published.
+# host rule finds it, and once with the same stand-in finding nothing. Refused, the write
+# never reaches gh (or, for the tag and pin pushes, origin), and nothing of the material is published.
 # An asset carrying it in a member name, one carrying it in its own file name and one that is no
 # archive at all, whose bytes are read, each stand for a release's assets: the four archives and
 # the SHA256SUMS a legion or envoy-infra release ships.
@@ -1857,6 +2045,16 @@ check "the tag push, refused: nothing is left in TMPDIR, so no deploy key was ev
 push_tag "$leak_tag"
 check "the tag push, a passing engine: exits 0 and origin holds the tag" \
   "$(is "$rc|$(git -C "$pt/origin.git" rev-parse -q --verify "refs/tags/$leak_tag")" "0|$(git -C "$pt/a" rev-parse "$leak_tag")")"
+# The pin push puts the branch's name and the commit's message on GitHub, both of which name the tag.
+leak_pin_tag="legion-envoy-v9.9.12-$leak_host"
+git -C "$pp/a" tag "$leak_pin_tag" "$release"
+pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
+push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
+check "the pin push, refused over the branch name and message: exits 1, no push ran, and release-pin is where it was" \
+  "$(is "$rc|$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)" "1||$pin_head_before")"
+push_pin "$leak_pin_tag"
+check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"
 
 echo
 echo "Case: a refusal names the write it refused and carries neither what matched nor the class"
@@ -1871,7 +2069,7 @@ check "the refusal is an ::error:: of this command naming the write it refused" 
 check "the refusal carries nothing of what matched" \
   "$(is "$(contains "$out" "$leak_host")|$(contains "$out" 'quartz-lantern')|$(contains "$out" 'marble-otter')" 'false|false|false')"
 check "the refusal names no class and no rule of the rule file" \
-  "$(is "$(contains "$out" 'MagicDNS')|$(contains "$out" 'tailnet')|$(contains "$out" 'private host')" 'false|false|false')"
+  "$(is "$(contains "$out" 'private internal host')|$(contains "$out" 'private_host_rule')|$(contains "$out" 'names a private')" 'false|false|false')"
 check "the engine's own output is discarded" \
   "$(is "$(contains "$out" 'the stand-in engine found something')" false)"
 check "the refusal says nothing was written" "$(contains "$out" 'so nothing was written')"
@@ -1882,7 +2080,7 @@ echo "Case: an inline gitleaks:allow comment excuses nothing"
 # gitleaks drops every finding of a line holding a `gitleaks:allow` comment, and
 # .github/scripts/check-private-names.sh, which this lane's rule file is ported
 # from, honours no such comment: left on, that comment would be an opt-out from
-# the four classes the rules it ports never had. The lane turns it off with
+# the classes the rules it ports never had. The lane turns it off with
 # --ignore-gitleaks-allow, and this case drives a second stand-in that honours
 # the escape exactly as gitleaks does and obeys that flag, so a release note
 # carrying both the host and the comment is refused all the same.
@@ -1990,7 +2188,7 @@ plugin_tree() {
       files+=("legion/roles/$role/$plugin/.claude-plugin/plugin.json")
     done
     files+=("legion/roles/$role/superpowers/LICENSE" "legion/roles/$role/compound-engineering/LICENSE"
-      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-pr-state/SKILL.md"
+      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-fast-feedback/SKILL.md"
       "legion/roles/$role/legion/agents/spec-reviewer.md" "legion/roles/$role/legion/agents/deep-worker.md"
       "legion/roles/$role/superpowers/skills/systematic-debugging/find-polluter.sh")
   done
@@ -2042,10 +2240,10 @@ built_tar good rebuilt
 check_built "$tars/good.tar"
 check "check-built, a good build: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
 # A role's skill is copied whole, including files nested below its SKILL.md.
-built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-pr-state/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-pr-state/references/phases.md'
+built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-fast-feedback/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-fast-feedback/references/phases.md'
 nested_listing=$(tar -tf "$tars/nested.tar")
 check "the rebuilt-only tar holds a nested skill file, agents, hooks and a role manifest" \
-  "$(is "$(contains "$nested_listing" '^legion/roles/implementer/legion/skills/legion-pr-state/references/phases\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/agents/spec-reviewer\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/hooks/hooks\.json$')|$(contains "$nested_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true")"
+  "$(is "$(contains "$nested_listing" '^legion/roles/implementer/legion/skills/legion-fast-feedback/references/phases\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/agents/spec-reviewer\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/hooks/hooks\.json$')|$(contains "$nested_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true")"
 check_built "$tars/nested.tar"
 check "check-built, rebuilt plugins with nested skill files: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
 built_tar legacy-commands rebuilt 'mkdir legion/commands && printf "x\n" > legion/commands/run.md'
@@ -2130,8 +2328,8 @@ echo "Case: extract-built replaces the two directories with exactly a checked bu
 # A checkout whose two directories hold the seed build and an untracked file of their own, as a
 # job's checkout holds them once verify-build.sh has run. Neither directory is tracked: nothing
 # commits them. extract-built runs from a subdirectory of the checkout with the tar's path
-# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build and
-# ci.yaml's claude-envoy job run it.
+# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build
+# runs it.
 xa="$pb/x"
 mkdir -p "$xa/packages/claude-envoy"
 git init -q -b main "$xa"
@@ -2171,63 +2369,6 @@ check "extract-built, a good build: the files hold the build's bytes" \
   "$(diff -r "$tars/land/dist" "$xa/packages/claude-envoy/dist" >/dev/null && diff -r "$tars/land/legion" "$xa/packages/claude-envoy/legion" >/dev/null && echo true || echo false)"
 check "extract-built, a good build: HEAD and the index as they were, the rest of the tree untouched" \
   "$(is "$(git -C "$xa" rev-parse HEAD)|$(git -C "$xa" diff --cached --name-only)|$(git -C "$xa" status --porcelain -- README.md)" "$xbase||")"
-
-echo
-echo "Case: push-tag holds GitHub's host keys and refuses any other"
-# These reach github.com over SSH with a throwaway key no repository trusts, so each push is
-# refused; what matters is which refusal. Without the network they are skipped, not counted.
-if timeout 10 bash -c '</dev/tcp/github.com/22' 2>/dev/null; then
-  # github_push <script> [VAR=value...]: runs <script> push-tag against a repository that does not
-  # exist, with the throwaway key; leaves rc, out and left as push_tag does.
-  github_push() {
-    local script=$1
-    shift
-    rm -rf "$pt/tmp" && mkdir "$pt/tmp"
-    set +e
-    out=$(cd "$pt/a" && env TMPDIR="$pt/tmp" GITHUB_REPOSITORY=sjawhar/release-push-test-nonexistent \
-      DEPLOY_KEY="$(<"$work/deploy")" "$@" "$script" push-tag pkg-v1.0.1 2>&1)
-    rc=$?
-    set -e
-    left=$(find "$pt/tmp" -mindepth 1 | wc -l)
-  }
-  github_push "$release_push"
-  check "the pinned keys: GitHub's host key is accepted and the throwaway key refused" \
-    "$([ "$rc" != 0 ] && contains "$out" 'Permission denied (publickey)' || echo false)"
-  check "the pinned keys: nothing is left in TMPDIR" "$(is "$left" 0)"
-  mkdir -p "$pt/swapped/.github/scripts"
-  leak_rules_into "$pt/swapped"
-  ssh-keygen -q -t ed25519 -N '' -f "$pt/swapped/other"
-  python3 - "$release_push" "$pt/swapped/.github/scripts/release-push.sh" "$(cut -d' ' -f2 "$pt/swapped/other.pub")" <<'PY'
-import re
-import sys
-
-source, target, other = sys.argv[1:]
-text = open(source).read()
-pinned = re.findall(r"(?m)^github\.com \S+ \S+$", text)
-assert len(pinned) == 3, pinned
-text = re.sub(r"(?m)^github\.com ssh-ed25519 \S+$", "github.com ssh-ed25519 " + other, text)
-text = re.sub(r"(?m)^github\.com (ecdsa-sha2-nistp256|ssh-rsa) \S+\n", "", text)
-open(target, "w").write(text)
-PY
-  chmod +x "$pt/swapped/.github/scripts/release-push.sh"
-  github_push "$pt/swapped/.github/scripts/release-push.sh"
-  check "a swapped host key: exits non-zero, the host key refused before any login" \
-    "$([ "$rc" != 0 ] && contains "$out" 'REMOTE HOST IDENTIFICATION HAS CHANGED\|Host key verification failed' || echo false)"
-  check "a swapped host key: no login was tried" "$(is "$(contains "$out" 'Permission denied (publickey)')" false)"
-  check "a swapped host key: nothing is left in TMPDIR" "$(is "$left" 0)"
-else
-  echo "  SKIP: the host-key cases (github.com:22 is unreachable)"
-fi
-
-echo
-echo "Case: push-tag's pinned host keys are the ones GitHub publishes"
-# A rotation shows up here first. It needs gh signed in and the network, and is skipped without.
-if command -v gh >/dev/null && published=$(gh api meta --jq '.ssh_keys[]' 2>/dev/null) && [ -n "$published" ]; then
-  pinned=$(sed -n 's/^github\.com //p' "$release_push" | sort)
-  check "the pinned keys equal gh api meta's ssh_keys" "$(is "$pinned" "$(sort <<<"$published")")"
-else
-  echo "  SKIP: the published-keys comparison (gh api meta failed: no gh, no sign-in or no network)"
-fi
 
 echo
 echo "Case: handed refuses a version or a hand-over a compromised build could make, and prints the tag"
@@ -3240,7 +3381,11 @@ if command -v changie >/dev/null; then
   notes_run "$c2" 1.10.0 packages/rel rel-v
   check "fold-notes: the next release holds its own entry alone, the bump-shaped tag below it bounding the rest" \
     "$(is "$rc|$out|$(contains "$err" "from 1 fragments\$")|$(contains "$notes" '^- the second entry$')|$(contains "$notes" 'the first entry')" "0|notes=true|true|true|false")"
+  rm -rf "$ft/a/.git/objects/info/commit-graph" "$ft/a/.git/objects/info/commit-graphs"
   notes_run "$c3" 1.11.0 packages/rel rel-v
+  bloom=$(cd "$ft/a" && GIT_TRACE2_PERF=1 git --literal-pathspecs log -1 --format=%H HEAD -- packages/rel/.changie.yaml 2>&1 >/dev/null | grep -c '"definitely_not"' || true)
+  check "fold-notes writes HEAD's commit graph with changed-path filters, which a path-limited log then reads" \
+    "$(is "$rc|$([ -e "$ft/a/.git/objects/info/commit-graph" ] && echo graph)|$bloom" "0|graph|1")"
   check "fold-notes: a release with no tag of its own yet holds the entries added since the newest release" \
     "$(is "$rc|$(contains "$notes" '^- the third entry$')|$(contains "$notes" 'the second entry')" "0|true|false")"
   check "fold-notes: rel-v1.11.0-rc.1, a name under the prefix that is no release, bounded nothing" \
@@ -3538,4 +3683,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"

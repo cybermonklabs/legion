@@ -2,8 +2,10 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 	"os"
+	"slices"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
@@ -14,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -49,6 +53,7 @@ func (startup *startupState) startGitHubLoops() {
 		attempts := store.NewGitHubReadAttempts(database.Pool)
 		recordGitHubRead = attempts.Record
 		gitHubReadCopy = &githubreads.Copy{}
+		// Woken loop keeping this process's copy of GitHub read attempts.
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
 	}
 
@@ -64,34 +69,14 @@ func (startup *startupState) startGitHubLoops() {
 	if sweeper != nil {
 		sweeper.GitHubReads = recordGitHubRead
 		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
+		// Timer that stays.
 		go sweeper.Run(ctx, redeliveryInterval, redeliverLeases)
 	} else {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
-	// A webhook that never arrived leaves a head's record behind GitHub. Every interval one
-	// process takes up the open pull request heads an event moved since a pass last looked, and
-	// beside a listener of the release before, where the process knows which listener ran in the
-	// last hour, every open head, and reads from GitHub those whose record does not carry them
-	// (cireconcile.Reconciler.Pass): a head no webhook reached, a fork's head, a head whose record
-	// no webhook has marked (every record written before this release, until a webhook of the head
-	// marks it), and a head whose record holds no check run. No pass lists a repository's open pull
-	// requests, so a run missed whole on a head other webhooks recorded, and a head whose
-	// pull_request event was lost, are not repaired. It is a timer over rows the `pull_request`
-	// events write, so beside a listener that marks records a pass with no unread head reads
-	// nothing of GitHub for heads. A process's first pass takes up first the heads whose record
-	// its start read found missing, newest first, then the rest, newest first. After the heads, or
-	// once only a fifth of the pass's bound is left (cireconcile.CIResultsShare), when it takes up
-	// the heads it left after them, it lists the runs of the two CI-results workflows of each
-	// project's default repository created since its last listing of them, never before 7 days
-	// ago, and in a process's first pass and once a day after those of the last 72 days, the
-	// longest a run can hold a fresh report after a re-run (cireconcile.CIResultsSweepReach), and
-	// reads each completed run whose latest attempt no read is recorded of, at most 100 a pass
-	// (cireconcile's readCIResultsRuns), with the reader ciReconciler builds on the pass's own
-	// client. A process's first listing of each workflow lists the runs of its recent window
-	// (cireconcile's Reconciler.recentSince and recentUntil) ahead of any sweep's older windows; it
-	// moves neither the watermark nor the sweep's position, so the watermark misses no run, the
-	// sweep still lists every run of the 72 days in later passes, and its reads count among the 100.
+	// cireconcile.Reconciler.Pass repairs the heads' CI records, then reads CI-results runs
+	// an event missed (cireconcile.readCIResultsRuns).
 	// buildAppContext builds the pass, before the app context, since whether it runs decides how
 	// the check states settler treats the record of a current head.
 	if reconciler != nil {
@@ -109,6 +94,7 @@ func (startup *startupState) startGitHubLoops() {
 		// The period argument is what makes one process serve each period (duty_passes): the
 		// lease alone only keeps two passes from overlapping, and the App's budget pays for every
 		// pass that runs.
+		// Timer that stays.
 		go duty.RunLeased(ctx, ciReconcileLeases, cireconcile.Lease, ciReconcileInterval, ciReconcileFirstTick, reconciler.Pass)
 		// A listener with ENVOY_CI_VERIFY on publishes a head's settlement only after this loop has
 		// read the head from GitHub after it asked, and every listener asks it to read a head it
@@ -117,6 +103,7 @@ func (startup *startupState) startGitHubLoops() {
 		// own (VerifyLeases), so a pass with nothing to answer takes no lease connection and logs
 		// nothing, and a reconcile pass that runs for minutes holds none back.
 		reconciler.VerifyLeases = ciVerifyLeases
+		// Woken loop: RunWoken schedules the verify poll without a notification wake.
 		go duty.RunWoken(ctx, duty.WokenLoop{
 			MinGap: cireconcile.VerifyInterval,
 			Pass:   reconciler.Verify,
@@ -124,27 +111,71 @@ func (startup *startupState) startGitHubLoops() {
 	} else {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
+	// GitHub sends no event when a push to the base makes a pull request's head conflict, so the
+	// webhook listener records which pull requests with a subscribed session owe a read of their
+	// merge state (internal/mergestate), and this loop reads them, five to a GraphQL query, and
+	// confirms each conflict with a second read a minute later for the listener to publish. It runs
+	// in every process with no lease, since each record is claimed for its read.
+	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
+	if err != nil {
+		slog.Error("dispatch: open the merge-state reader", "error", err)
+		os.Exit(1)
+	}
+	if mergeReads != nil {
+		slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID, "interval", mergeReads.MinGap)
+		go duty.RunWoken(ctx, *mergeReads)
+	} else {
+		slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
+	}
+	// mergeWindow holds no repository without the App's key, so a mode that writes is checked
+	// against the configured list, before the switch below would only log the window off.
+	if err := mergeBotNeedsAppKey(boot, appCfg); err != nil {
+		slog.Error("dispatch: start the merge bot", "error", err)
+		os.Exit(1)
+	}
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), windowRecords, mergeWindow, slog.Default()).
-			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow)
+			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
+			WithEveryPullRequest(slices.DeleteFunc(slices.Clone(mergeWindow), func(repo string) bool { return boot.MergeBotModes.Of(repo) == mergebot.ModeOff }))
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
+		// Woken loop with recurring reconciliation passes.
 		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
 		// The window's evaluator posts the merge-window check run to each head whose verdict
 		// changed, through the App, asking the conflict worker for the answers it lacks. The merge
 		// bot is its hook: each pass that judges a repository hands it the evaluation, which it only
 		// keeps, and its own loop records the group that evaluation builds and the outcome of each
 		// head that left the merge queue, reading GitHub outside the window's passes. A repository
-		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded.
+		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded. The bot's view (mergebot.View)
+		// is what the window reads of a repository whose bot is on: the members of its groups in
+		// flight, its exclusions, its issues' revisions, and whether it would take each pull request
+		// that could hold others. A group's start or end and each change of a fact of R1 write a row
+		// of the decision journal (merge_window_events), whose insert wakes the evaluator on
+		// mergewindow.MergeWindowChannel.
 		worker := appCtx.ConflictWorker()
-		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
+		// The bot's writes take the secrets broker's profiles, on the process's shared rate limits
+		// and count of calls to GitHub; a mode that writes refuses the start while a profile it
+		// needs is not served (openMergeBotWriter).
+		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, slog.Default(),
+			githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls))
+		if err != nil {
+			slog.Error("dispatch: open the merge bot's writer", "error", err)
+			os.Exit(1)
+		}
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
+		evaluator.Bot = mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
+		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
+			return evaluator.LeasedPass(ctx, mergeWindowLeases, pass)
+		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
 			"worker", redact.URL(boot.MergeWindowWorkerURL))
+		// Timer that stays, also woken by a new evaluation.
 		startMergeBotLoop(bot, mergeWindow, func() { go bot.Run(ctx) })
+		// Woken loop with due-time and recurring evaluation passes.
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
@@ -179,6 +210,7 @@ func (startup *startupState) startGitHubLoops() {
 	case mergeGroupCancel != nil:
 		slog.Info("dispatch: merge group cancel on", "entries", shownCancels, "app_id", boot.CancelApp.ID,
 			"commit", buildCommit, "build", buildversion.String())
+		// Woken loop; each event's durable claim excludes another process.
 		go func() {
 			defer close(cancelStopped)
 			(&mergecancel.Worker{DB: database.Pool, GitHub: mergeGroupCancel, Entries: boot.MergeGroupCancels, Wake: mergeGroupCancelWake}).Run(ctx)
@@ -190,6 +222,10 @@ func (startup *startupState) startGitHubLoops() {
 	startup.waitCancel = func() { <-cancelStopped }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
+	// Set with NATS or without: the hold's row in the database, whichever process holds it, decides
+	// whether a pass may skip a synced source (architecture.Importer.ListDue).
+	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
+	// Timer that stays.
 	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
 
 	// The GitHub rate reading: every 10 minutes, and once in the last minute before each counter
@@ -199,6 +235,7 @@ func (startup *startupState) startGitHubLoops() {
 	// App's private key.
 	if gitHub := appCtx.GitHub(); gitHub != nil {
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
+		// Timer that stays.
 		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset))
 	} else {
@@ -215,6 +252,10 @@ func (startup *startupState) startGitHubLoops() {
 // calls to GitHub; nil otherwise, so a process with the cancel off holds no cancel client, starts
 // no cancel worker and makes no call as the cancel App. It is apart from the API's client
 // (appCtx.GitHub()), the cancel worker is its one reader, and building it sends nothing.
+// Its tokens register on counted under the cancel App's installation, not the primary App's.
+// runRateReading lists only the primary App's installations, so those counts are not printed
+// there; the cancel worker's "dispatch: merge group cancel request" lines report its calls and
+// their rate headers.
 func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter) (*githubapp.CancelClient, error) {
 	if len(boot.MergeGroupCancels) == 0 {
 		return nil, nil

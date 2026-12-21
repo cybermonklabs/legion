@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
-# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# gazelle:build_tags memory
+
+# The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
 # keep
 ALONE = ["TestADeletedBucketFailsAWriteWithinTheBudget"]
 
@@ -41,6 +43,7 @@ go_test(
     srcs = [
         "burst_test.go",
         "callers_loss_recovery_test.go",
+        "ci_ok_end_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
         "e2e_test.go",
@@ -87,8 +90,8 @@ go_test(
         "write_loss_recovery_test.go",
         "writer_test.go",
     ],
-    # dispatch-memory's cistore unit passes its tests as --test_filter; the skip takes only the
-    # untagged alone row.
+    # The alone row runs in cistore_alone_test; the skip takes only that row. cistore_memory_test
+    # takes none of these args.
     args = [
         "-test.skip",
         anchored(ALONE),
@@ -97,8 +100,8 @@ go_test(
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
     ],
     embed = [":cistore"],
-    tags = ["native-envoy-go"],
     deps = [
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock",
@@ -128,9 +131,6 @@ go_tagged_test(
     of = "cistore_test",
     deadline = 2400,
     tag = "memory",
-    # Its own tags, none, so it does not take native-envoy-go from cistore_test: the native envoy-go
-    # legs do not build the memory tag's tests.
-    tags = [],
 )
 
 # keep

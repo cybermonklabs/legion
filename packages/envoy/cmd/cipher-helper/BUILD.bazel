@@ -37,6 +37,32 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The variable the release_build job stamps the release tag into, and the tag of each stamped
+# build the tests start (TestTheHelperAnswersItsRunningVersion, TestVersionNamesTheStampedRelease),
+# by the name of its go_binary.
+_TAG = "github.com/sjawhar/envoy/internal/buildversion.tag"
+
+_STAMPED = {
+    "cipher-helper_test_release": "legion-envoy-v9.9.9",
+    "cipher-helper_test_tag": "legion-envoy-v0.0.0-test",
+}
+
+# keep
+go_binary(
+    name = "cipher-helper_test_release",
+    embed = [":cipher-helper_lib"],
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {_TAG: _STAMPED["cipher-helper_test_release"]},
+)
+
+# keep
+go_binary(
+    name = "cipher-helper_test_tag",
+    embed = [":cipher-helper_lib"],
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {_TAG: _STAMPED["cipher-helper_test_tag"]},
+)
+
 go_test(
     name = "cipher-helper_test",
     srcs = [
@@ -50,13 +76,36 @@ go_test(
         "testmain_other_test.go",
         "version_test.go",
     ],
+    data = [
+        ":cipher-helper",  # keep
+        ":cipher-helper_test_release",  # keep
+        ":cipher-helper_test_tag",  # keep
+    ],
     embed = [":cipher-helper_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # Its tests start the helper Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build:
+    # the plain build as agent-secrets-helper, and each stamped build as stamped.
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": "agent-secrets-helper",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :cipher-helper)",
+            }],
+        },
+        {
+            "command": "stamped",
+            "binaries": [
+                {
+                    "flags": [
+                        "-ldflags",
+                        "-X %s=%s" % (_TAG, tag),
+                    ],
+                    "path": "$(rlocationpath :%s)" % name,
+                }
+                for name, tag in _STAMPED.items()
+            ],
+        },
+    ])},  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
     ] + select({

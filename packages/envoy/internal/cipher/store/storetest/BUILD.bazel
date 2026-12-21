@@ -24,34 +24,32 @@ go_test(
     name = "storetest_test",
     srcs = [
         "helpers_test.go",
-        "invalid_template_test.go",
         "lockwait_test.go",
-        "login_test.go",
         "main_test.go",
         "ownserver_linux_test.go",
         "ownserver_other_test.go",
         "ownserver_test.go",
-        "storetest_test.go",
         "url_test.go",
     ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    # The pinned PostgreSQL 18 its own-server tests run (BROKER_TEST_POSTGRES), and the migrations
+    # helpers_test.go compares with storetest's copy.
     data = [
-        ":storetest",  # keep
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":storetest"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # ownServer takes initdb and postgres from the pinned archive's tree in the runfiles, not from
+    # the host.
+    env = {"BROKER_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)"},  # keep
+    # Its other tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
     deps = [
-        "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/lockwaittest",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testservicetiming",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

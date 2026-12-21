@@ -239,8 +239,10 @@ type myAnswersV2Query struct {
 }
 
 // listMyAnswersV2 answers GET /api/v2/me/answers: the page GET /api/v1/me/answers answers
-// (readMyAnswers), in the envelope. A page past the end holds no row to carry the list's total,
-// so the total is read from the list's first row, which every list but an empty one has.
+// (readMyAnswers), in the envelope, each row the item both versions carry (displaymodel.MyAnswerItem):
+// /api/v2 stands at its freeze, so the properties /api/v1 alone carries stay off it. A page past
+// the end holds no row to carry the list's total, so the total is read from the list's first row,
+// which every list but an empty one has.
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -258,8 +260,8 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index, row := range answers.Rows {
-		items[index] = row.MyAnswerItem
+	for index := range answers.Rows {
+		items[index] = answers.Rows[index].MyAnswerItem
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
 }
@@ -509,9 +511,9 @@ func defaultMark(kind, id string) markV2 {
 
 // The caller's stored marks of a kind but agent's, each read from the kind's own table: $1 the
 // caller's login, and $2 the one target to read, every target where it is null, by target id. A
-// document's mark is left out while its delete marks the document, as every list of documents
-// leaves it out, and comes back with its restore, since the delete keeps it; a read or a write of
-// one such mark by its id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
+// document's mark is left out while an earlier build's delete marks the document, as every list
+// of documents leaves it out; that delete kept the mark. A read or a write of one such mark by its
+// id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
 const (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
@@ -813,9 +815,22 @@ func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 // changed, or writes the refusal and answers false: every target is held to exist and every write
 // read before anything is written, and then every write runs in one transaction (writeMarksIn), so
 // a refusal of any of them - one the database makes among them, a reply id that is no message of
-// the session or a snooze already past by the database's clock - leaves every mark as it was.
+// the session or a snooze already past by the database's clock - leaves every mark as it was. A
+// document hidden from the caller is held as one that does not exist (hiddenMarkedDocuments, by the
+// rule withinSeenDocument states).
 func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
+	hidden, err := s.hiddenMarkedDocuments(r, writes)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return 0, false
+	}
 	for _, write := range writes {
+		if write.kind == "document" && len(hidden) != 0 {
+			if canonical, ok := postgresUUID(write.id); ok && hidden[canonical] {
+				s.writeHandlerError(w, r, artifactNotFound())
+				return 0, false
+			}
+		}
 		if !s.requireMarkTarget(w, r, write.kind, write.id) {
 			return 0, false
 		}
@@ -846,6 +861,34 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	}
 	s.publish(r.Context(), events...)
 	return updated, true
+}
+
+// hiddenMarkedDocuments is the documents writes mark whose project the request's credential does
+// not read now (documentsHiddenFrom), for PATCH /api/v2/me/marks, whose body names each mark's
+// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, is held
+// to the rule by the document check in front of it (withinSeenDocument), so this reads nothing for
+// it, nor for writes that mark no document whose id is a whole uuid.
+func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map[string]bool, error) {
+	if r.PathValue("kind") != "" {
+		return nil, nil
+	}
+	var documents []string
+	for _, write := range writes {
+		if write.kind != "document" {
+			continue
+		}
+		if canonical, ok := postgresUUID(write.id); ok {
+			documents = append(documents, canonical)
+		}
+	}
+	if len(documents) == 0 {
+		return nil, nil
+	}
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return nil, err
+	}
+	return s.documentsHiddenFrom(withRequestViewer(r.Context(), caller), documentProjectsByID, documents)
 }
 
 // writeMarksIn is writeMarks' one transaction, which answers how many marks changed and the events

@@ -85,6 +85,8 @@ const (
 	// ask access.CredentialCovers once they have read that project. Each answers a private project
 	// that the credential does not name, and a project that does not exist, with one answer at that
 	// one step: createIssueFrom 404 NOT_FOUND, and createGoingRequestFrom 404 PROJECT_NOT_FOUND.
+	// The delivery rank of issues of any projects (POST /api/v1/delivery-rank) is a read whose
+	// body names those issues, so there is no path object to resolve.
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
 	scopeProjectInBody writeScope = "project-in-body"
 	// scopeNoWrite is a row that writes nothing and reads no row: its answer is computed from
@@ -114,7 +116,11 @@ const (
 // route that answers no 404 at all for an id it does not hold, which names no NotFound: a prefix
 // that names nothing is left as written there, and the route answers what it always answers. Only
 // DELETE /api/v1/me/asks/{id}/snooze is one: un-snoozing a row nobody snoozed is the state the
-// caller asked for, and it answers 204 whatever ask the id names.
+// caller asked for, and it answers 204 whatever ask the id names. NotFoundMessage is the words of
+// that 404 where the route answers words of its own rather than the ones that name the prefix:
+// only the by-id text read has them, the words that say a browser's saved edits are kept
+// (textNotFoundMessage), which its handler answers a whole id with too, a document of a project
+// the caller does not read among them (loadArtifactRowByID).
 //
 // Reason is why a route looks up no prefix, written exactly where Kind is empty and Blocks is
 // false: an id of a kind refs.ResolvePrefix does not read, so nothing is looked for and the
@@ -123,13 +129,14 @@ const (
 // written another of uuid.Parse's ways, as it is on every route that takes an id
 // (canonicalizeUUIDPath).
 type idRoute struct {
-	Kind          string
-	WithinIssue   bool
-	Blocks        bool
-	NotFound      apicode.Code
-	NoNotFound    bool
-	BlockNotFound apicode.Code
-	Reason        string
+	Kind            string
+	WithinIssue     bool
+	Blocks          bool
+	NotFound        apicode.Code
+	NotFoundMessage string
+	NoNotFound      bool
+	BlockNotFound   apicode.Code
+	Reason          string
 }
 
 // resolves reports whether the route looks a prefix up at all, which is what makes Reason
@@ -205,7 +212,7 @@ var (
 
 // routeDecl is one route as the file that declares it states it. Every route of this package is a
 // file of its own, route_<path>+<method>.go (internal/dispatch/routefile says how a pattern is
-// written into the name, and TestEachRouteIsDeclaredInTheFileItsNameNames holds each file to it),
+// written into the name, and the code-rule analyzer routefiles holds each file to it),
 // and that file holds one declaration, `var _ = declareRoute(routeDecl{...})` for /api/v1 or
 // `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in the row
 // files of the INFRA-979 tree, OfINFRA979), whose fields are every fact Dispatch knows of the
@@ -225,6 +232,8 @@ type routeDecl struct {
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
 	Handler func(*server, http.ResponseWriter, *http.Request)
+
+	VariesOnAsks bool
 
 	// Successor is the /api/v2 route that answers this /api/v1 route, or that a client moves to
 	// where this route is deleted when /api/v1 ends (successorIs, deletedFor): its Link header
@@ -365,6 +374,13 @@ type routeDecl struct {
 	// ApproveApprovalAsks is, on the answer of an ask, that an approve-only token may answer an
 	// approval request alone, on both versions (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
+
+	// Delegation admits one text answer operation on this route and its Successor.
+	// DelegationState holds a successor with several states to the one this operation names.
+	Delegation      delegationWrite
+	DelegationState string
+	// DelegationRead admits a pure computation read, not a command or credential lookup.
+	DelegationRead bool
 
 	// Shape is what the route takes and answers, in the Go types the OpenAPI document is
 	// reflected out of (routeShape, routes_shapes.go). Every route states one, which
@@ -575,7 +591,7 @@ func searchOwnWindowBudgetDescription() string {
 // and every generated client. The rows differ in one paragraph alone, `declares`, which says
 // which of the ten members that route declares and why there are two routes.
 func searchDescription(declares string) string {
-	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds, the keyword list ranked by BM25 and the meaning list by cosine similarity, fused by the reciprocal of each hit's place in each list, one page of ?limit= (1-50, default 20) from ?offset=, with total, how many items match: the items that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says the count stopped at its cap, so more match), and reachable, how many the pages can reach (each list's best %d of each kind). A search at a past time (as_of) counts with no cap and ranks by its own statements: each kind's keyword leg by its length-normalised rank, and the meaning leg's cosine weighted onto that scale. A comment's, a message's and an ask's hit carries author, the actor that wrote it. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q of plain words matches an item holding any of them, and BM25 weighs a rare word above a common one. A q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches: OR offers what stands on either side of it as alternatives, the words and phrases written side by side without OR are required together, and each -word and -\"phrase\" is excluded. At a past time the keyword legs read every q so, one of plain words too, which there requires each of its words, and the meaning legs hold their hits to none of q's words. The answer's query {operators, broadened} names the forms it read; broadened is false in every answer, since search runs no second search over fewer words. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out searches as it always did, by meaning too wherever an embedder is configured. %s A search of the present whose ?kind= names only comments, documents or both takes a meaning slot only if one is free, and with none answers by keywords alone, unmarked. A search at a past time searches every kind by meaning too. %s A q under 2 characters that is not a single ASCII digit, or a kind outside those five, is 400 INVALID_QUERY. A q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. %s",
+	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds, the keyword list ranked by BM25 and the meaning list by cosine similarity, fused by the reciprocal of each hit's place in each list, one page of ?limit= (1-50, default 20) from ?offset=, with total, how many items match: the items that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says the count stopped at its cap, so more match), and reachable, how many the pages can reach (each list's best %d of each kind). A search at a past time (as_of) counts with no cap and ranks by its own statements: each kind's keyword leg by its length-normalised rank, and the issue, ask and message meaning legs' cosine weighted onto that scale. A comment's, a message's and an ask's hit carries author, the actor that wrote it. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q of plain words matches an item holding any of them, and BM25 weighs a rare word above a common one. A q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches: OR, in capitals, offers what stands on either side of it as alternatives, and an or in any other case is a word, as in a sentence, the words and phrases written side by side without OR are required together, and each -word and -\"phrase\" is excluded. At a past time the keyword legs read every q so, one of plain words too, which there requires each of its words, and the meaning legs hold their hits to none of q's words. The answer's query {operators, broadened} names the forms it read; broadened is false in every answer, since search runs no second search over fewer words. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out also searches by meaning wherever an embedder is configured, except for the past-time comment and document searches described below. %s A search of the present whose ?kind= names only comments, documents or both takes a meaning slot only if one is free, and with none answers by keywords alone, unmarked. A search at a past time finds comments and documents by their words alone. Their hits at a past time have no own-window meaning score and no block_id. A search at a past time whose ?kind= names only comments, documents or both runs its keyword statement alone. It takes no meaning slot, makes no embedding call and answers with no degraded marker, even where no embedder is configured. Issues, asks and messages at a past time still match by their words and by meaning. %s A q under 2 characters that is not a single ASCII digit, or a kind outside those five, is 400 INVALID_QUERY. A q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. %s",
 		contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), declares, contracts.SearchQueryMax, searchRefusalDescription()) +
 		" Only items of the projects the caller's credential may read now match at all, at a past time too: an item of a project it may not read is in no page, no total and no ranking, so the answer is the one it would be were that project never written."
 }
@@ -731,6 +747,9 @@ func (s *server) routes() []apiRoute {
 	// (approve_policy.go).
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
 		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+	}
+	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {
+		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
 	return routes
 }

@@ -2,6 +2,7 @@ package leakguard
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -129,14 +130,15 @@ func ghTransportFailure(status int, stdout, stderr, slug string) *transportError
 }
 
 // ghReadBound is the longest the guard lets gh's REST read run (Guard.ghVisibility, through
-// ghReadContext). A healthy read takes about a second: five reads of a repository's visibility by
-// the real gh took 0.72 to 0.88 s on 2026-11-18. A gh whose TLS handshake cannot finish takes far
-// longer to fail: about 42 s in the busy one-CPU pod, which is longer than the whole bound some
-// callers give a read (`legion gh` gives the shared check's own read 15 s). Stopping gh sooner leaves
-// the rest of the caller's bound to curl. It is a variable so that a test can shorten it, and so
-// that cmd/legion's tests, whose `legion gh` runs this read on a stand-in gh, can give it their own
-// deadline (programbound): a stand-in slower than 8 s, as a loaded machine can make one, is stopped
-// here and the read goes on to curl.
+// Guard.ghReadContext). A healthy read takes about a second: five reads of a repository's
+// visibility by the real gh took 0.72 to 0.88 s on 2026-11-18. A gh whose TLS handshake cannot
+// finish takes far longer to fail: about 42 s in the busy one-CPU pod, which is longer than the
+// whole bound some callers give a read (`legion gh` gives the shared check's own read 15 s).
+// Stopping gh sooner leaves the rest of the caller's bound to curl. A test of this package sets a
+// shorter one for its own guard (Guard.ghReadBound). It is a variable so that cmd/legion's tests,
+// whose `legion gh` runs this read on a stand-in gh, can give it their own deadline (programbound):
+// a stand-in slower than 8 s, as a loaded machine can make one, is stopped here and the read goes
+// on to curl.
 var ghReadBound = 8 * time.Second
 
 func init() {
@@ -144,9 +146,10 @@ func init() {
 }
 
 // curlReserve is how much of a caller's bound the guard keeps for the curl read when it bounds gh's
-// REST read (ghReadContext): 5 s. In the pod where gh could not finish a handshake, curl answered
-// GitHub in under a second. It is a variable so that a test can shorten it.
-var curlReserve = 5 * time.Second
+// REST read (Guard.ghReadContext): 5 s. In the pod where gh could not finish a handshake, curl
+// answered GitHub in under a second. A test of this package sets its own for its own guard
+// (Guard.curlReserve).
+const curlReserve = 5 * time.Second
 
 // ghReadContext is the context gh's REST read runs under: ctx bounded at ghReadBound, or, where ctx
 // has a deadline, at that deadline less curlReserve if that is sooner. Where ctx's deadline leaves
@@ -158,11 +161,12 @@ var curlReserve = 5 * time.Second
 // capability report's `github` row hands `legion gh` a deadline 8 s ahead), which a gh slowed by a
 // busy CPU alone can pass after GitHub's status line reached it, and it leaves curlReserve of the
 // caller's bound for curl. So its stop goes on to curl whether or not gh printed that line, and it
-// is told to nobody.
-func ghReadContext(ctx context.Context) (bounded context.Context, cancel context.CancelFunc, whole bool) {
-	bound := programbound.Of(&ghReadBound)
+// is told to nobody. Both bounds are the guard's own where a test set them (Guard.ghReadBound,
+// Guard.curlReserve).
+func (g *Guard) ghReadContext(ctx context.Context) (bounded context.Context, cancel context.CancelFunc, whole bool) {
+	bound := ownBound(g.ghReadBound, &ghReadBound)
 	if deadline, ok := ctx.Deadline(); ok {
-		left := time.Until(deadline) - curlReserve
+		left := time.Until(deadline) - cmp.Or(g.curlReserve, curlReserve)
 		if left <= 0 {
 			return ctx, func() {}, false
 		}
@@ -261,7 +265,7 @@ func (g *Guard) readWithoutGh(ctx context.Context, slug string, ghFailed error) 
 		}
 		return visibility, source, nil
 	case errors.As(err, new(*transportError)), errors.Is(err, errNoCurlRead):
-		visibility, lsErr := g.lsRemote(ctx, githubOrigin, slug)
+		visibility, lsErr := g.lsRemote(ctx, g.lsRemoteOrigin(), slug)
 		if lsErr != nil {
 			return "", "", fmt.Errorf("%w, %w, and git ls-remote could not answer: %w", ghFailed, err, lsErr)
 		}

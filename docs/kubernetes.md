@@ -170,6 +170,10 @@ Moved to [`docs/kubernetes/cutting-over-to-the-pod-owned-disk.md`](kubernetes/cu
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-this-release.md`](rollbacks/sections/rolling-back-this-release.md#rolling-back-this-release).
 
+#### Rolling back the release that lists a head's checks in its CI wake
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md`](rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md#rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake).
+
 #### Rolling back the release whose check report names its check
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md`](rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md#rolling-back-the-release-whose-check-report-names-its-check).
@@ -294,6 +298,10 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-re
 #### Rolling back the release that wakes a role on a followed topic
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md`](rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md#rolling-back-the-release-that-wakes-a-role-on-a-followed-topic).
+
+#### Rolling back the release that wakes a root architect its own exit stopped
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md`](rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md#rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped).
 
 #### Rolling back the release whose experiment sets how each issue is done
 
@@ -438,7 +446,7 @@ Moved to [`docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`](kube
 
 ### Saving every issue pod's unpushed work before a project moves
 
-Moved to [`docs/kubernetes/saving-every-issue-pods-unpushed-work-before-a-project-moves.md`](kubernetes/saving-every-issue-pods-unpushed-work-before-a-project-moves.md#saving-every-issue-pods-unpushed-work-before-a-project-moves).
+No command saves every issue pod's work at once: carry each pod's work out by hand, the issue's working copy and each task's, as [`docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`](kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) says.
 
 ### Running a workload in the cluster from a role
 
@@ -539,10 +547,6 @@ Moved to [`docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md`](kuber
 #### The daemon's own Dispatch credential: `dispatch_token_broker`
 
 Moved to [`docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md`](kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker).
-
-#### The controller's own Dispatch credential: `controller_only_exchange`
-
-Moved to [`docs/kubernetes/the-controllers-own-dispatch-credential-controller_only_exchange.md`](kubernetes/the-controllers-own-dispatch-credential-controller_only_exchange.md#the-controllers-own-dispatch-credential-controller_only_exchange).
 
 #### The daemon's own Envoy credential: no `envoy_token_file`
 

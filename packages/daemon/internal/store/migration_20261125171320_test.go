@@ -101,8 +101,10 @@ func TestTheLaunchTotalsMigrationLeavesEveryRowReadable(t *testing.T) {
 	ended := started.Add(time.Hour)
 	testing3 := record.StepPlace{Task: "default", Kind: "step", Place: 3}
 	const tester = "legion-legion-legion-208-tester"
+	// The kept record names the run's generation, 1, as the release before's start writes it; with
+	// no issue row and no generation, 20261207052831 would fill 0 and 20261215102522 end the run.
 	if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
-		values ('LEGION-208', 'default', 'step', 3, 2, $1, $2, 'open', '{"id": "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"}')`, tester, started); err != nil {
+		values ('LEGION-208', 'default', 'step', 3, 2, $1, $2, 'open', '{"id": "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b", "generation": 1}')`, tester, started); err != nil {
 		t.Fatalf("record the start as the release before writes it: %v", err)
 	}
 	if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)

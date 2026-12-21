@@ -34,10 +34,11 @@ import { expect, test } from "./test";
 // migration 20261209152803), which no foreign key ties to an issue: before the reset it gives the
 // issue a spec, a count of the spec's version 1 and that count's stamp, and after the reset the
 // table has to hold no row. It then writes the same issue key with the same spec version again,
-// with a count an earlier reading rule took of it and no stamp, and waits for the server's
-// reconciliation, which every e2e server ticks every five seconds (e2e/run-server.sh): the server
-// has to count that version again and stamp it, which it would never do were a stamp the reset
-// left still vouching for the count.
+// with a count an earlier reading rule took of it and no stamp, and the count has to read as
+// drift by the server's predicate (`issueCountIsDrift`, docs.TaskProgressDrift), which the
+// server's reconciliation counts again at its next start; a stamp the reset left would vouch for
+// that count. The server runs that reconciliation at its start alone, so the row reads the
+// predicate rather than waiting for a count.
 //
 // And the row holds the reset to every table of the schema the server migrated: each base or
 // partitioned table of `public` has to be in one of the reset's five groups (the comment above
@@ -108,6 +109,17 @@ function taskCountStatements(done: number, total: number): string[] {
 const issueCountAndStamp = `select i.tasks_done || '/' || i.tasks_total || ' at ' || i.tasks_version || ', stamped '
     || coalesce(r.counted_version || ' ' || r.rule, 'nothing')
   from issues i left join issue_task_progress_rules r on r.issue_key = i.key where i.key = '${pairsIssue}'`;
+
+/** Whether the issue's stored count is drift, "true" or "false", by the server's predicate
+ *  (docs.TaskProgressDrift, packages/envoy/internal/dispatch/docs/task_progress.go): a count that
+ *  names another version than its spec's latest, or that no stamp of the server's rule vouches
+ *  for. */
+const issueCountIsDrift = `select (i.tasks_version is distinct from (
+      select coalesce(max(v.number), 0) from artifacts a join artifact_versions v on v.artifact_id = a.id
+      where a.issue_key = i.key and a.is_primary)
+    or not exists (select 1 from issue_task_progress_rules r
+      where r.issue_key = i.key and r.counted_version = i.tasks_version and r.rule = ${sqlLiteral(taskProgressRule)}))::text
+  from issues i where i.key = '${pairsIssue}'`;
 
 /** The pairs `events` holds as the Legion facts read them (legion's `sessionWrote`): the first time
  *  of each (issue, session) pair a session event names. */
@@ -303,15 +315,17 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       "the tables of the migrated schema the reset neither empties, reaches through a foreign key, deletes a scenario's rows from, writes back nor keeps with a reason"
     ).toEqual([]);
     // The same issue key and spec version written again, with the count an earlier reading rule
-    // took of that version and no stamp, which the server's next reconciliation tick counts again:
-    // a stamp the reset left would vouch for that count, and the server would leave it standing.
+    // took of that version and no stamp: a stamp the reset left would vouch for that count, and
+    // the server's next start would leave it standing.
     await sql(...pairsStatements.slice(0, 2), ...taskCountStatements(2, 3));
-    await expect
-      .poll(() => sql(issueCountAndStamp), {
-        message:
-          "the server counted again, and stamped, the issue key and version the row wrote again after the reset",
-      })
-      .toBe(`1/2 at 1, stamped 1 ${taskProgressRule}`);
+    expect(
+      await sql(issueCountAndStamp),
+      "the issue key and version the row wrote again after the reset, with no stamp"
+    ).toBe("2/3 at 1, stamped nothing");
+    expect(
+      await sql(issueCountIsDrift),
+      "the count the row wrote again after the reset is drift, which the server's next start counts again"
+    ).toBe("true");
 
     await sql(...probeStatements, probeRows);
     expect(

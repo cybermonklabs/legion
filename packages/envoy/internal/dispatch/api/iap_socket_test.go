@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -58,7 +59,7 @@ func newIAPSocketKeys(t *testing.T, database *store.Store, judged clock.Clock) i
 	return iapSocketKeys{keys: keys, signing: signing, clock: judged, identity: identity.IAPIdentity{
 		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
 		Rule:     identity.DomainRule{Domain: "example.com"},
-		People:   store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+		People:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 	}}
 }
 
@@ -250,32 +251,49 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 // iapDocumentRig is a Dispatch behind IAP serving document sockets: the API and the document
 // service share one IAP identity, as cmd/dispatch hands them one, which a test may swap
 // (switched), and the sockets re-check their caller every heartbeat. The document service the API
-// mounts records the request context of the first socket it serves (servedDocuments).
+// mounts records the request context of the first socket it serves, and counts them
+// (servedDocuments).
 type iapDocumentRig struct {
 	iap        iapSocketKeys
 	switched   *switchedIdentity
 	server     *httptest.Server
 	sockets    *servedSockets
 	documents  *servedDocuments
+	database   *store.Store
 	artifactID string
 	heartbeat  time.Duration
 }
 
 // servedDocuments records the first document socket's request context as the document service
-// receives it: the context the API's heartbeat ends (whileCallerResolves).
+// receives it: the context the API's heartbeat ends (whileCallerResolves). The API hands the
+// service a socket by either of its two entries - ServeSignedIn once its own check has read the
+// sign-in and judged the room (seenDocumentSocket), ServeHTTP for a room it leaves to the service -
+// so both record it.
 type servedDocuments struct {
 	*docs.Service
 	mu    sync.Mutex
 	first context.Context
+	count int
 }
 
 func (d *servedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.record(r)
+	d.Service.ServeHTTP(w, r)
+}
+
+func (d *servedDocuments) ServeSignedIn(w http.ResponseWriter, r *http.Request, login string) {
+	d.record(r)
+	d.Service.ServeSignedIn(w, r, login)
+}
+
+// record notes r as a socket the service was handed.
+func (d *servedDocuments) record(r *http.Request) {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.first == nil {
 		d.first = r.Context()
 	}
-	d.mu.Unlock()
-	d.Service.ServeHTTP(w, r)
+	d.count++
 }
 
 // served is the first document socket's request context.
@@ -287,6 +305,13 @@ func (d *servedDocuments) served(t *testing.T) context.Context {
 		t.Fatal("the document service has served no socket")
 	}
 	return d.first
+}
+
+// handed is how many sockets the service has been handed.
+func (d *servedDocuments) handed() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.count
 }
 
 // newIAPDocumentRig starts the rig with its server's heartbeats on clk and its IAP verifier
@@ -301,7 +326,7 @@ func (d *servedDocuments) served(t *testing.T) context.Context {
 func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.Clock) *iapDocumentRig {
 	t.Helper()
 	database := storetest.Open(t)
-	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database, judged), heartbeat: heartbeat}
+	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database, judged), heartbeat: heartbeat, database: database}
 	rig.switched = newSwitchedIdentity(rig.iap.identity)
 	broker := events.NewBroker()
 	giveUp := clock.DeadlineAt(testwait.GiveUpAt(t))

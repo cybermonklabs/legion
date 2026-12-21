@@ -92,8 +92,8 @@ func newKnownSessionRigWith(t *testing.T, client *bus.Client, url string, delive
 }
 
 // backgroundReadsHeld is how long a quiet rig's listener connection sends nothing of its own
-// (newQuietKnownSessionRig): longer than any run of a row, which every lane that runs the package
-// bounds by its -timeout (30m in envoy-go-race).
+// (newQuietKnownSessionRig): longer than any run of a row, which every target that runs the package
+// bounds by its deadline (1800 s at most, that of //packages/envoy/cmd/listener:listener_test).
 const backgroundReadsHeld = time.Hour
 
 // newQuietKnownSessionRig is newKnownSessionRig on a listener connection that, once the rig is
@@ -1159,5 +1159,23 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("GET /v1/registry/ses_registry_unknown?include=unresponsive,stopped: status %d, body %s; want 404",
 			unknown.Code, unknown.Body.String())
+	}
+	kv, opened := rig.known.Bucket()
+	if !opened {
+		t.Fatal("the known-session bucket is not open")
+	}
+	// A value under a census key that would read as a stopped session were it decoded as a
+	// known-session record: only the watcher's routing of census keys keeps it out of the lookup.
+	forged := `{"v":1,"c":0,"last_seen":` + strconv.FormatInt(stored.LastSeen, 10) + `,"topics":["notifications.team.registry-state"]}`
+	for _, key := range []string{"census.clock", "census.s." + strings.Repeat("a", 64)} {
+		if _, err := kv.PutWithin(t.Context(), key, []byte(forged)); err != nil {
+			t.Fatal(err)
+		}
+		if observed, err := rig.known.Observe(t.Context(), untilGiveUp(t)); err != nil || !observed.CaughtUp {
+			t.Fatalf("the known-session watcher did not deliver the census value: %+v, %v", observed, err)
+		}
+		if answer := rig.registryRoute(t, key, "?include=unresponsive,stopped"); answer.Code != http.StatusNotFound {
+			t.Fatalf("a census key read as a stopped session: status %d, body %s", answer.Code, answer.Body.String())
+		}
 	}
 }

@@ -23,7 +23,6 @@ go_test(
         "credential_argument_test.go",
         "joined_run_readers_test.go",
         "operator_guides_pairs_test.go",
-        "sweep_consumers_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",
         "without_jit_test.go",
@@ -53,13 +52,15 @@ go_test(
 )
 
 # The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
-# packages.Load of ./cmd/legion or the whole daemon module, which runs go list too), outside the
+# packages.Load of ./cmd/legion, which runs go list too), outside the
 # sandbox: go needs its module cache, its build cache and the network for a module the cache
 # lacks, which .bazelrc's ci config passes
 # through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
 # entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
 # that go list reads, so a change to it reaches the target: the daemon and envoy trees and the
 # workspace's go.work, go.work.sum and tools module files, since go.work names every module.
+# resources:memory: its processes held 1,935 MB at once (run 50601219288's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 08:36:09Z), with a tenth more (INFRA-6469).
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -82,6 +83,7 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2200",
     ],
 )
 

@@ -396,9 +396,11 @@ test("a comment edit keeps its request through two reloads and through a reload 
   }
 });
 
-// The store's save of an edit sends the text as the reader wrote it: a trim would read the
-// indented code it opens with as a paragraph.
-test("a comment edit's save sends its text as written", async () => {
+// The store's save of an edit that does not trim its body sends the text as the reader wrote it:
+// a trim would read the indented code it opens with as a paragraph. This build trims its own edits
+// (`composeRequest`); a save that does not is an edit a later build kept marked as written, which
+// this build resumes as written.
+test("a comment edit's save that does not trim its body sends its text as written", async () => {
   const tab = keptTab();
   const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
     Promise.withResolvers<never>().promise
@@ -460,10 +462,11 @@ function markOf(tab: KeptTab, key: string): unknown {
 }
 
 // The build before this one saved an edit's text trimmed, and measured the ids its save carried in
-// that trimmed text. Its record lacks the mark this build writes on each send it keeps, so a
-// reload makes its save again as that build made it, trimmed with the ids it kept, and keeps its
-// record again without the mark. A save this build kept goes again as written.
-test("a reload makes a save the build before kept again trimmed with the ids it kept, and one this build kept as written", async () => {
+// that trimmed text, as this build does. Its record lacks the mark of a send that goes as written,
+// so a reload makes its save again trimmed with the ids it kept, and keeps its record again
+// without the mark. A save kept marked as written - a later build's - goes again as written, with
+// the ids it kept: a release may send edits as written once its rollback target resumes them so.
+test("a reload makes a save the build before kept again trimmed with the ids it kept, and one kept marked as written as written", async () => {
   const tab = keptTab();
   const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
     Promise.withResolvers<never>().promise
@@ -518,9 +521,9 @@ test("a reload makes a save the build before kept again trimmed with the ids it 
 // A save that landed and lost its answer meets the revision it wrote on its next attempt, which
 // Dispatch refuses 409, and the read that follows tells its own landing from another save's. The
 // build before this one saved the text trimmed, so a reload of its record reads the trimmed text
-// as that save, which ends as made. A record this build kept of the same text saved it as
+// as that save, which ends as made. A record kept marked as written of the same text saved it as
 // written, so the trimmed text is another save's, and the save is refused.
-test("a 409 on a save the build before kept reads the trimmed text it saved as that save, and on one this build kept as another's", async () => {
+test("a 409 on a save the build before kept reads the trimmed text it saved as that save, and on one kept marked as written as another's", async () => {
   const tab = keptTab();
   const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
     Promise.withResolvers<never>().promise

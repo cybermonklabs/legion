@@ -1,27 +1,29 @@
 #!/usr/bin/env bash
-# ShellCheck at error severity over every shell-class file a change adds or edits, the half of the
-# lint job's pooled step "Check the daemon API contract ...; then every shell file the change adds
-# or edits with ShellCheck at error severity" after its contract check, as a script its Bazel
-# target runs (//.github/scripts:shellcheck_changed, through .github/scripts/with-legion-base.sh,
-# which sets BASE).
+# ShellCheck at error severity over every shell-class file a change adds or edits, as ci.yaml's
+# pr-title job runs it on a pull request that is not a draft and its Bazel target runs it in a test
+# leg (//.github/scripts:shellcheck_changed), each through .github/scripts/with-legion-base.sh,
+# which sets BASE.
 #
 # The files are the tracked files whose .gitattributes quality-class is shell that the diff from
 # BASE to HEAD adds or edits; every such file when that diff changes .gitattributes, which decides
-# the class, or this script or the image pin below, which decide the check. The lint step read its
-# own workflow file as the second; this script holds what that step held.
+# the class, or this script or the image pin below, which decide the check.
 #
 # The image is the copy of the actionlint image that .github/ci-images.yaml pins, which holds
 # ShellCheck 0.11.0: `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`, the one
 # reference the quality report runs ShellCheck from, so the gate and the report run one ShellCheck
 # and .github/scripts/check-ci-images.sh holds the pin where it reads it.
 #
-# One ShellCheck process per file, 1 CPU each. A file of 400 KiB or more runs alone, capped at the
-# machine's available memory less 1 GiB; the rest run 32 to a container, capped at 4 GiB each, as
-# many at once as the available memory holds and no more than the CPUs.
+# One container checks the selected files: one ShellCheck process per file, the largest file first,
+# as many at once as the machine has CPUs, so the longest files start first and the small ones fill
+# the CPUs beside them; the Bazel target reserves a leg runner's four CPUs for it (cpu:4). No
+# selected file runs no container. Each process may map 4 GiB (ulimit -v), a limit on each process
+# and not on the container: ShellCheck's runtime fits its heap in that and exits 251, "out of
+# memory", for a file that needs more. The largest peak over the whole tree was 1.4 GiB resident
+# (/usr/bin/time over each file, 2026-12-15).
 #
-# Fails when ShellCheck reports an error in a file or exits otherwise (with xargs's status, or the
-# first run's), and exits 2 when BASE is unset, the shell class lists no tracked file, or the pin
-# cannot be read.
+# Fails with xargs's status 123 when ShellCheck reports an error in a file or exits otherwise, which
+# also prints an ::error line naming the file; with docker's status when the container cannot run;
+# and exits 2 when BASE is unset, the shell class lists no tracked file, or the pin cannot be read.
 #
 # Run in the checkout: BASE=<commit> .github/scripts/shellcheck-changed.sh
 set -euo pipefail
@@ -37,10 +39,21 @@ if [ -z "${BASE:-}" ]; then
 fi
 [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing" >&2; exit 2; }
 image=$(sed -n 's/^const ShellCheckImage = "\([^"]*\)"$/\1/p' "$pin")
-[[ $image =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] || { echo "::error file=$pin::this check reads the ShellCheck image from the line const ShellCheckImage = \"ghcr.io/cybermonklabs/legion/ci@sha256:<digest>\" of this file, and found '$image'" >&2; exit 2; }
+# Either spelling of the package's host names it (ci_images.canonical_reference).
+named=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))' .github/scripts "$image")
+[[ $named =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] || { echo "::error file=$pin::this check reads the ShellCheck image from the line const ShellCheckImage = \"ghcr.io/cybermonklabs/legion/ci@sha256:<digest>\" of this file, and found '$image'" >&2; exit 2; }
 
+# The ::error line escapes the file property's %, : and , as GitHub reads them. Extended analysis
+# stays on although it is most of ShellCheck's time and memory: SC2218, an error, needs its control
+# flow (checkUseBeforeDefinition in ShellCheck 0.11.0's src/ShellCheck/Analytics.hs).
 # shellcheck disable=SC2016 # the container's sh expands these
-check='for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
+check='shellcheck --norc --severity=error --format=gcc -- "$1" || {
+  s=$?
+  f=${1//%/%25}
+  f=${f//:/%3A}
+  [ "$s" = 1 ] || echo "::error file=${f//,/%2C}::ShellCheck exited $s on this file"
+  exit 1
+}'
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -49,15 +62,9 @@ scope=(diff -z --name-only --no-renames --diff-filter=d "$BASE" HEAD)
 [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes "$self" "$pin")" ] || scope=(ls-files -z)
 git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$work/shell-files"
 echo "ShellCheck reads $(tr -cd '\0' < "$work/shell-files" | wc -c) shell-class files"
-: > "$work/alone"
-: > "$work/together"
-while IFS=$'\t' read -r -d '' size f; do
-  printf '%s\0' "$f" >> "$work/$( [ "$size" -ge 409600 ] && echo alone || echo together )"
-done < <(du -0b --files0-from="$work/shell-files")
-read -r jobs cap < <(awk '/^MemAvailable:/ {j = int($2 / 4194304); c = int($2 / 1048576) - 1; print (j < 1 ? 1 : j), (c < 4 ? 4 : c)}' /proc/meminfo)
-jobs=$(( jobs > $(nproc) ? $(nproc) : jobs ))
-sc=(docker run --rm --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)
-a=0
-xargs -0 -r -n 1 -a "$work/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$image" -c "$check" sh || a=$?
-xargs -0 -r -n 32 -P "$jobs" -a "$work/together" "${sc[@]}" --memory 4g --memory-swap 4g "$image" -c "$check" sh
-exit "$a"
+# Largest first: du prints "size<tab>name", sort orders by the leading number, cut keeps the name.
+du -0b --files0-from="$work/shell-files" | sort -z -nr | cut -z -f2- > "$work/by-size"
+[ -s "$work/by-size" ] || exit 0
+# shellcheck disable=SC2016 # the container's sh expands these
+run='ulimit -v 4194304 && exec xargs -0 -r -n 1 -P "$1" sh -c "$2" sh'
+docker run --rm -i --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh "$image" -c "$run" sh "$(nproc)" "$check" < "$work/by-size"

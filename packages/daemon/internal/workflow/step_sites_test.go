@@ -56,8 +56,16 @@ func stepRoot(t *testing.T, pool *pgxpool.Pool, at phase.Phase) record.Issue {
 // stepRootOf is stepRoot for the root key, its pull request on its own branch (claim.IssueBranch).
 func stepRootOf(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase) record.Issue {
 	t.Helper()
+	return stepRootAt(t, pool, key, at, 1)
+}
+
+// stepRootAt is stepRootOf at generation, for a test that seeds runs of the generation before the
+// root's: a run is of generation 1 or more (step_starts_generation_check), the first an admission
+// mints, so such a root stands at generation 2 or more.
+func stepRootAt(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, generation uint64) record.Issue {
+	t.Helper()
 	root := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
-		Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+		Project: "LEGION", Title: "root", Phase: at, Generation: generation, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, pool, root)
 	seedTreeLifecycle(t, pool, root.Key)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
@@ -692,10 +700,10 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 				apply := applyFacts(t, pool, engine)
 				review := func() {
 					apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp,
-						Body: reviewBody("the review", headOne)})
+						Body: "the review", Submitted: reviewerSubmitted(headOne)})
 				}
 				complete := func() {
-					if result := apply("reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
+					if result := complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
 						Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
 						t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
 					}

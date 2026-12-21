@@ -28,8 +28,9 @@ test("a Docker call's bound is whole seconds, and no less than the slowest measu
 });
 
 // Catches: a judge-omp row whose wait adds up every Docker call's bound (with every call of a
-// daemon that answers none, the rows then outlast the pi-legion job's timeout rather than fail by
-// the rig's refusal), and rows that hand rig.sh other bounds than the ones their wait counts.
+// daemon that answers none, the rows then outlast the deadline of //packages/pi-legion:bun_test
+// rather than fail by the rig's refusal), and rows that hand rig.sh other bounds than the ones
+// their wait counts.
 test("a judge row's wait is its normal work and one Docker call's bound, the run's, as rig.sh is given them", () => {
   expect(JUDGE_OMP.boundMs).toBe(
     JUDGE_ROW_WORK.boundMs +

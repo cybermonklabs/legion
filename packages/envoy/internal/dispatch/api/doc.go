@@ -174,7 +174,9 @@
 //
 // GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It uses
 // the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. It ignores
-// Authorization for admission and rechecks only the browser credential during the connection.
+// Authorization for admission and rechecks only the browser credential during the connection. A
+// room of a document of a project that person cannot see answers 404 as a room no document has,
+// and an open socket closes at its next heartbeat once that person can no longer see the project.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -364,6 +366,13 @@
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.
+//
+// GET /api/v1/artifacts/_test/schema-rechecks reads the current process.
+//
+// It returns {"passes": n, "closed": n, "live_window_ms": n}: the passes its schema-admission
+// re-check made since it started, the writable document sockets those passes closed, and the live
+// window of the registry that paces them. The re-check reports nowhere else, so a test that needs
+// a pass to have run reads passes and waits for it to rise.
 //
 // POST /api/v1/artifacts/{id}/_test/outside-schema writes the malformed tree used by the
 // end-to-end test.
@@ -585,6 +594,12 @@
 // seq. It sends no wake or NATS subject. The dashboard refreshes its priorities. On deletion it
 // also refreshes affected issue reads and listings, including work that had the priority or has
 // none.
+//
+// Each write of an access group appends access_group.changed (access.PutGroup, access.DeleteGroup).
+// The payload contains only name and change. The change is created, updated or deleted. The event
+// has no issue or project owner. It has null issue_key, empty project and zero seq. It sends no
+// wake or NATS subject. The dashboard reads every question map again, as it does on
+// project.access_changed.
 //
 // github_repository.invalidated carries repository_ids and every_repository. The delivery intake
 // appends it as the system actor github-events, in the transaction that applies a verified GitHub

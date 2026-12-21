@@ -599,9 +599,6 @@ const activityAgent = {
 // Legion daemon began.
 // What the outline draws - an ask, answered or retracted - is not in it, and nothing the
 // history draws is a row of the outline.
-// The source's row carried `@pr`, and this copy does not: the pull-request lane holds its 150
-// real-stack rows (`e2e/__tests__/pull-request-lane.test.ts`), and `activity.e2e.ts` keeps its
-// own `@pr` row for today's page. The same holds for the three other copies that carried it.
 test("the history lists the events and the agents' threads the outline does not draw", async ({
   browser,
 }, testInfo) => {
@@ -3256,8 +3253,7 @@ async function handsOff(page: Page): Promise<void> {
 // turned on, so the Inbox, the Agents page and the document stay today's; each reads the ask's
 // facts in Details, its row focused through the outline (`askFacts`), because the ask's own
 // address does not focus its row yet.
-// WebKit: a pointer press opens Hand on's shared listbox and a press on a person picks them.
-test("a person hands an ask to another person and it moves between the two Inboxes @webkit", async ({
+test("a person hands an ask to another person and it moves between the two Inboxes", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);

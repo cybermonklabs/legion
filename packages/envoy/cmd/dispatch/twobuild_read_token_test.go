@@ -23,10 +23,11 @@ import (
 // /api/v1/whoami, GET /api/v1/issues/{key} and POST /api/v1/issues/{key}/comments with it, on the
 // database both builds share. A build before read-only tokens looks a bearer up in agent_tokens
 // alone, finds no row and answers whoami 401, and then every request must answer 401. A build
-// that knows read-only tokens, which is what CI's same-build job pairs, answers whoami 200 naming
-// read, and then the write must answer 403 READ_ONLY_TOKEN. Neither branch writes a comment, and
-// the row logs which branch it took. This tree's own whoami of the token is the control: it
-// answers 200 naming read, so a 401 is the previous build's answer and not a token nothing knows.
+// that knows read-only tokens, which is what dispatch_twobuild_same_test pairs, answers whoami
+// 200 naming read, and then the write must answer 403 READ_ONLY_TOKEN. Neither branch writes a
+// comment, and the row logs which branch it took. This tree's own whoami of the token is the
+// control: it answers 200 naming read, so a 401 is the previous build's answer and not a token
+// nothing knows.
 func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)

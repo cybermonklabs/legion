@@ -11,10 +11,11 @@ and `-tags=` for the set with no tag. No line is ever empty, since a shell's com
 substitution drops trailing empty lines and with them a last set with no tag:
 
     cd packages/envoy && flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-    tool=$(go env GOTOOLDIR)/vet
+    tool=$(go env GOTOOLDIR)/vet rc=0
     while IFS= read -r flag; do
-      GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
+      GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./... || rc=1
     done <<< "$flags"
+    [ "$rc" -eq 0 ]
 
 The first set is every tag a build constraint of the module names, less each tag the module
 names only as `!tag` whose absence still compiles every file the whole set compiles. Then, for
@@ -29,12 +30,13 @@ platform and the set, says so, so Go's own constraint grammar, file-name suffixe
 toolchain names decide every answer. This script only reads which names a constraint uses
 (constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
 prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
-bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra) and the two fills
-of .github/workflows/ci-caches.yaml that build those vets' caches as the targets vet: the
+bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra), its
+go_code_rules_vet target (//packages/envoy:code_rules_vet, for linux) and the two fills of
+.github/workflows/ci-caches.yaml that build the darwin vets' caches as the targets vet: the
 envoy-darwin-vet job's vet step and .github/scripts/go-envoy-infra-fill-build.sh. The envoy job of
 that file reads the sets too, to extract the module sources of every set's tests
-(`go list -deps -test`) for the envoy-darwin-vet fill's module cache. The darwin vets run cmd/vet
-through go-vet-tool.sh, which says why.
+(`go list -deps -test`) for the envoy-darwin-vet fill's module cache. The darwin vets run cmd/vet,
+and the code-rule vet runs cmd/code-rules, through go-vet-tool.sh, which says why.
 """
 
 import itertools
@@ -92,7 +94,7 @@ def go(module: Path, args: list, **env) -> str:
     """The output of a go command run in the module, so with its own toolchain, under
     go_environment() with `env` added (GOOS and GOARCH, for a listing of another platform): a
     caller's GOTOOLCHAIN=local with an older go first on PATH, or a caller's GOFLAGS, then changes
-    no set. go_environment() drops setup-go's GOTOOLCHAIN=local too, so where go.work or go.mod
+    no set. go_environment() drops GOTOOLCHAIN=local too, so where go.work or go.mod
     asks for a newer go than the one installed, the first go command here downloads that
     toolchain. go's standard error therefore goes to this script's as go writes it, so a download
     that stalls is named while it waits; standard output is kept."""
@@ -248,11 +250,15 @@ def _pattern(base: Path, directory: Path) -> str:
     return "." if resolved == base else f"./{resolved.relative_to(base).as_posix()}"
 
 
-def _candidate_sets(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, *, base: list,
-                    cache: dict = None, **env):
+def _candidate_sets(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, dirs: list, *,
+                    base: list, cache: dict = None, **env):
     """Choices of `path`'s own `tags` over the rest of `base` (a set of `sets`) that are no set of
-    `sets` yet and under which go list of the file's directory alone lists the file. A file that
-    names more than MAX_FILE_TAGS tags is refused rather than searched."""
+    `sets` yet and under which go list lists the file. Each choice lists every directory of `dirs`,
+    the whole cover's, not the file's alone: go list reads each directory's files apart from the
+    others', so the answer for the file is the same, and the listing of a choice that becomes a set
+    is the one the cover reads next, from the cache. So each tag set the cover tries costs one go
+    list, the dearest part of which is its start, not the directories it reads. A file that names
+    more than MAX_FILE_TAGS tags is refused rather than searched."""
     if len(tags) > MAX_FILE_TAGS:
         raise SystemExit(f"go_build_tags.py: {path} names {len(tags)} tags, more than the "
                          f"{MAX_FILE_TAGS} this script tries to find a set that builds it")
@@ -260,15 +266,14 @@ def _candidate_sets(module: Path, goos: str, goarch: str, path: Path, tags: list
     rest = set(base) - set(tags)
     for bits in itertools.product((True, False), repeat=len(tags)):
         chosen = sorted(rest | {tag for tag, on in zip(tags, bits) if on})
-        if chosen not in sets and resolved in compiled(module, goos, goarch, chosen, [path.parent], cache=cache,
-                                                       **env):
+        if chosen not in sets and resolved in compiled(module, goos, goarch, chosen, dirs, cache=cache, **env):
             yield chosen
 
 
-def _first_set(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, *, base: list,
-               cache: dict = None, **env):
+def _first_set(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, dirs: list, *,
+               base: list, cache: dict = None, **env):
     """The first set _candidate_sets yields, or None when it yields none."""
-    return next(_candidate_sets(module, goos, goarch, path, tags, sets, base=base, cache=cache, **env), None)
+    return next(_candidate_sets(module, goos, goarch, path, tags, sets, dirs, base=base, cache=cache, **env), None)
 
 
 def _fold(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, listed: list,
@@ -278,7 +283,7 @@ def _fold(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: li
     the union of the sets, so only those files bind it."""
     for index in range(1, len(sets)):
         required = listed[index] - set().union(*listed[:index], *listed[index + 1:])
-        for chosen in _candidate_sets(module, goos, goarch, path, tags, sets, base=sets[index], cache=cache,
+        for chosen in _candidate_sets(module, goos, goarch, path, tags, sets, dirs, base=sets[index], cache=cache,
                                       **env):
             files_of_chosen = compiled(module, goos, goarch, chosen, dirs, cache=cache, **env)
             if required <= files_of_chosen:
@@ -323,7 +328,7 @@ def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
         if (not tags or any(resolved in files_of_set for files_of_set in listed)
                 or _fold(module, goos, goarch, path, tags, sets, listed, dirs, cache, **env)):
             continue
-        chosen = _first_set(module, goos, goarch, path, tags, sets, base=sets[0], cache=cache, **env)
+        chosen = _first_set(module, goos, goarch, path, tags, sets, dirs, base=sets[0], cache=cache, **env)
         if chosen is not None:
             sets.append(chosen)
             listed.append(compiled(module, goos, goarch, chosen, dirs, cache=cache, **env))

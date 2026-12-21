@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -97,7 +98,7 @@ var errReaderRolledBack = errors.New("the reader's transaction is rolled back")
 func (h heldParent) rolledBack(t *testing.T, read func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error)) any {
 	t.Helper()
 	var got any
-	err := store.Transact(t.Context(), h.r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(h.r.pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = h.r.engine.OpenFact(ctx)
 		issue, err := h.r.engine.store.Issue(ctx, tx, "LEGION-208")
 		if err != nil {
@@ -259,7 +260,7 @@ func (r *retroRig) applying(fact intake.Fact) rigWrite {
 func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string {
 	t.Helper()
 	var got string
-	err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(r.pool), func(ctx context.Context, tx pgx.Tx) error {
 		mark := lastOutboxID(t, tx)
 		refused := []string{}
 		for _, write := range writes {
@@ -437,12 +438,12 @@ func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ stri
 // The claims reads, each the store's own with retriedProject in SQL, as the daemon's supervisor
 // reads them (internal/daemon's supervisor).
 
-func (c retriedClaims) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
-	return c.store.EveryClaimOfProject(ctx, retriedProject)
+func (c retriedClaims) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
+	return c.store.ShownClaims(ctx, retriedProject, retriedProject, time.Now().UTC())
 }
 
-func (c retriedClaims) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	return c.store.ClaimsPage(ctx, retriedProject, after, limit)
+func (c retriedClaims) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	return c.store.ShownClaimsPage(ctx, retriedProject, retriedProject, time.Now().UTC(), after, limit)
 }
 
 func (c retriedClaims) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
@@ -757,41 +758,6 @@ func heldParentReaders() []heldParentReader {
 				return observed, err
 			})
 		}},
-		{"workflow leftItsPhase and pastReportOf of each role's completion, the latter of each phase it can report", func(t *testing.T, h heldParent) any {
-			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				s, err := h.r.engine.mergingScope(ctx, tx, issue)
-				if err != nil {
-					return nil, err
-				}
-				w := s.walk
-				var answers []string
-				for _, role := range roles {
-					token := claim.Token(treeRoleToken(t, key, role))
-					row, err := h.r.engine.phaseRowOn(ctx, tx, issue, w, role)
-					if err != nil {
-						return nil, err
-					}
-					entry, err := h.r.engine.entryRunOn(ctx, tx, issue, w, role)
-					if err != nil {
-						return nil, err
-					}
-					left, err := h.r.engine.leftItsPhase(ctx, tx, s, row, entry, role, token)
-					if err != nil {
-						return nil, err
-					}
-					answer := fmt.Sprintf("%s left %t, past report of", role, left)
-					for _, reported := range []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging} {
-						past, err := h.r.engine.pastReportOf(ctx, tx, s, row, entry, intake.HandoffComplete{Issue: key, Role: role, Claim: token}, reported)
-						if err != nil {
-							return nil, err
-						}
-						answer += fmt.Sprintf(" %s %d", reported, past)
-					}
-					answers = append(answers, answer)
-				}
-				return answers, nil
-			})
-		}},
 		{"workflow restartPhase and retryOrEscalate: the refusal of the operator's restart of each role and of the architect's retry", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				var answers []string
@@ -854,11 +820,11 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					again, err := askAgain(ctx, h.r.engine.store, tx, issue, s.plan, role, token, 7, h.r.engine.now(), runs)
+					again, err := askAgain(ctx, h.r.engine.store, h.r.engine.log, tx, issue, s.plan, role, token, 7, h.r.engine.now(), runs)
 					if err != nil {
 						return nil, err
 					}
-					ended, err := MergeForwardAskEnded(ctx, h.r.engine.store, tx, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardAsk,
+					ended, err := MergeForwardAskEnded(ctx, h.r.engine.store, h.r.engine.log, tx, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardAsk,
 						Head: ask.Head, Base: ask.Base, Phase: ask.Phase, PullRequest: 42, Why: ask.Why}, token, false, 0, 8, h.r.engine.now())
 					if err != nil {
 						return nil, err

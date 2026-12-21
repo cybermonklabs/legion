@@ -66,10 +66,9 @@ const SPEC_FOUR = join(FIXTURES, "spec-four-checks");
 /** The four checks of SPEC_FOUR, in the order the step calls them: the order of their ids. */
 const FOUR = ["probe-a-passes", "probe-b-passes", "probe-c-passes", "probe-d-passes"] as const;
 /** The guard of each row that gates its calls: Bun's kill of the row (`test`'s third argument)
- *  and the deadline of its waits (`useRowGuard`). The row-deadline preload, which the stall job's
- *  command loads, counts that deadline from the row's start, so it ends the wait for the stack's
- *  log lines before Bun's kill; with no preload it counts from the wait's start, and the kill can
- *  come first. */
+ *  and the deadline of its waits (`useRowGuard`). The row-deadline preload, which the package's
+ *  bunfig.toml loads for //packages/envoy-client:bun_test_ci_report, counts that deadline from the
+ *  row's start, so it ends the wait for the stack's log lines before Bun's kill. */
 const GATED_ROW_GUARD_MS = 180_000;
 
 /** The branch every run below is a push of: two segments, which the result entry's pattern

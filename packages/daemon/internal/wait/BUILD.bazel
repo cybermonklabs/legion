@@ -12,6 +12,5 @@ go_test(
     srcs = ["wait_test.go"],
     deadline = 900,  # keep
     embed = [":wait"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
 )

@@ -89,7 +89,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	// It also adds hundreds of megabytes: its history and cold read are those of
 	// TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without
 	// the race detector; the detector multiplies that, and beside the package's other tests that
-	// would take the binary toward the step's RACE_MEM_LIMIT_KB.
+	// would take the binary past the memory its race targets reserve (BUILD.bazel).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	persistence := NewPgVersioned(database)
@@ -433,7 +433,7 @@ func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	// Not parallel: alone under the race detector it holds 509 to 623 MB of live heap after a
 	// collection, and its heap reaches 0.95 to 1.19 GB (build-cluster runs legion-race-docssoak-1
 	// and -3); with the detector's shadow of it that is about three times as much, so beside the
-	// package's other tests it would take the binary toward the step's 8 GB RACE_MEM_LIMIT_KB.
+	// package's other tests it would take the binary past the memory its race targets reserve.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	items := strings.Repeat("-\n", 160_000)

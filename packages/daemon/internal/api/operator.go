@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -68,13 +69,12 @@ type ForgetSessionRequest struct {
 	Session string `json:"session"`
 }
 
-// operator admits a request that carries the operator's bearer, compared in constant time over
-// both sides' hashes so neither the token nor its length leaks through the comparison. A daemon
-// holding no operator token admits nothing.
+// operator admits a request that carries the operator's bearer (operatorAuthorized), compared in
+// constant time over both sides' hashes so neither the token nor its length leaks through the
+// comparison. A daemon holding no operator token admits nothing.
 func (s *server) operator(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		given, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !s.operatorSet || !bearer || !secureBearerEqual(s.operatorHash, given) {
+		if !s.operatorAuthorized(r) {
 			s.refuse(w, r, http.StatusForbidden, invalidOperatorToken)
 			return
 		}
@@ -235,8 +235,9 @@ func (s *server) deploymentRoleNames() string {
 // (store.Store.OpenOperatorTreeLifecycle, experiment.DrawAndRecord): one answer per experiment,
 // under the mode the project declares it at and at the instant this server's clock reads,
 // recorded against the tree's root issue key (record.Store.PutAssignments, which admission's own
-// path draws through too). An operator's tree usually has no issue record at all, and then the
-// draw writes nothing — nothing is refused and no record is invented.
+// path draws through too). An operator's tree usually has no issue record at all, and then no
+// draw is made (experiment.DrawAndRecord): no random source is read and nothing is written, so
+// nothing is refused and no record is invented.
 func (s *server) drawExperiments(tree string) func(ctx context.Context, tx pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		return experiment.DrawAndRecord(ctx, tx, s.records, tree, s.experiments, config.ExperimentTree, s.source, s.now())
@@ -376,7 +377,7 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 // The decision runs on a context of its own (decision), so the route's answer does not cancel it:
 // it outlives the caller's connection, it ends at the daemon's drain, and a suspension cancels the
 // start it runs, as it cancels every start (supervise's stopStart). It takes a store mark of its
-// own (store.ForConcurrentWorker), because it runs on a goroutine beside the request. The claim
+// own (pg.Worker), because it runs on a goroutine beside the request. The claim
 // stays recorded as a route's decision (RouteDecisions) until that decision ends, as it stayed
 // while the route waited for it, so the daemon's stop treats the claim as it did before. Where
 // the route answered before the end, the end is logged (logStartEnded), and the claim's state —
@@ -389,7 +390,7 @@ func (s *server) startUnderWay(r *http.Request, m *supervise.Machine, token clai
 		decided()
 		return false, stopping, nil
 	}
-	launched, done := m.HandleStart(store.ForConcurrentWorker(ctx), ev)
+	launched, done := m.HandleStart(pg.Worker(ctx, pg.ClassAPI), ev)
 	select {
 	case err := <-done:
 		decided()
@@ -711,11 +712,10 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 //
 // A request names what it asks for, and the route reads only that:
 // `token=<token>`, that claim of the daemon's project or none; `issue=<KEY>`, that issue's claims
-// in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) claims whose token sorts
-// after `after` in byte order, whose answer names in `next` the token to ask after for the next
-// page while more follow. A request that names none of them, as the command-line tools already
-// deployed send, is answered every claim of the project, read in one statement. A token or an
-// issue beside another parameter, or a limit that is not a number from 1 to the page bound, is
+// in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) shown claims whose token
+// sorts after `after` in byte order. A page names the next token while more follow. Without a
+// parameter, the route returns all shown claims: live claims and retired claims of open or
+// lingering trees. A token or an issue beside another parameter, or an invalid limit, is
 // refused with 400.
 //
 // The step record is the store's either way (supervise.Claim.Step), as it is in every other
@@ -754,11 +754,11 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 		claims, err = s.supervisor.IssueClaims(ctx, asked.issue)
 	case asked.page:
 		var more bool
-		if claims, more, err = s.supervisor.ClaimsPage(ctx, asked.after, asked.limit); more && len(claims) > 0 {
+		if claims, more, err = s.supervisor.ShownClaimsPage(ctx, asked.after, asked.limit); more && len(claims) > 0 {
 			next = string(claims[len(claims)-1].Token)
 		}
 	default:
-		claims, err = s.supervisor.EveryClaimOfProject(ctx)
+		claims, err = s.supervisor.ShownClaims(ctx)
 	}
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the claims")
@@ -781,8 +781,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{Claims: views, PodUpdateRounds: &rounds, Next: next})
 }
 
-// operatorClaimsRequest is what a request of the operator's list asks for: one token, one issue,
-// a keyset page, or, with none of them, every claim of the project.
+// operatorClaimsRequest is one token, one issue, a keyset page, or all shown claims.
 type operatorClaimsRequest struct {
 	token claim.Token
 	issue string

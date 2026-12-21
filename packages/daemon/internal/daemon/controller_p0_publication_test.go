@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -34,7 +35,7 @@ func TestControllerPublicationSendsTheSessionOnlyUnderControllerP0(t *testing.T)
 		on   bool
 	}{{"off", false}, {"on", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := newOutbox(pool, record.NewStore(), &outboxDispatch{}, nil, nil, nil, nil, nil, nil,
+			runner := newOutbox(pool, record.NewStore(), &outboxDispatch{}, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil,
 				"legion", "LEGION", t.TempDir(), "", nil, nil, false, quietLogger())
 			runner.controllerP0 = tc.on
 			type publication struct {

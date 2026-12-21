@@ -15,21 +15,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // countLateFinal's transaction takes the lock every fact holds (intake.SerializeFacts) until it
 // commits. It takes the pool's fact turn before it begins that transaction, so a count that waits
 // for the lock holds no pool connection while it waits (store.Pool.FactTurn): at most one count,
-// the one the turn let begin, holds a connection and waits on the lock. Here a foreign session
-// holds the fact lock and several counts of launches that ended at once run against it. While the
-// lock is held, exactly one of them holds a connection waiting on it; the rest wait for the turn,
-// holding none, so the number of pool connections queued on the fact lock stays one.
+// the one the turn let begin, holds a connection and waits on the lock. Here a long fact, a
+// transaction of the store's own pool, holds the fact lock, and several counts of launches that
+// ended at once run against it. While the lock is held, exactly one of them holds a connection
+// waiting on it; the rest wait for the turn, holding none, so the number of pool connections
+// queued on the fact lock stays one.
 //
 // The mutation that makes it fail: drop the FactTurn call from countLateFinal (begin the
 // transaction straight away, as before the fix). Then every count begins its transaction, takes a
@@ -62,7 +65,7 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 
 	// observer reads the database's lock waits from a session of its own, so it answers even when
 	// every connection of the count pool is held. A count waiting on the fact lock is a backend with
-	// an ungranted advisory lock; the foreign holder's lock is granted, so it is not counted.
+	// an ungranted advisory lock; the long fact's lock is granted, so it is not counted.
 	observer := databaseSession(t, dsn, "legion late-count test observer")
 	factLockWaiters := func() int {
 		var n int
@@ -74,9 +77,10 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 		return n
 	}
 
-	// A foreign session holds the fact lock, as a long fact does, so every count queues behind it.
-	locker := databaseSession(t, dsn, "legion late-count test fact lock holder")
-	lockTx, err := locker.Begin(ctx)
+	// A long fact holds the fact lock, so every count queues behind it. It is a transaction of the
+	// store's own pool, counted in facts as every fact's is (the fact lock refuses any other); the
+	// pool keeps poolConns-1 connections for the counts, more than counts.
+	lockTx, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the fact lock holder's transaction: %v", err)
 	}
@@ -85,7 +89,7 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 		t.Fatalf("take the fact lock: %v", err)
 	}
 
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	s := &supervision{
 		log:        quietLogger(),
 		supervisor: sup,
@@ -186,8 +190,8 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories}, quietLogger())
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	s := &supervision{log: quietLogger(), supervisor: sup, finalKept: engine.CountLateFinal}
 	agent, err := claim.NewToken("legion", "LEGION-208", claim.RolePlanner)
 	if err != nil {
@@ -201,7 +205,7 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	}
 	key := record.LaunchKey{Claim: agent, Generation: 2}
 	final := record.LaunchRead{Totals: shimwire.Totals{SetModel: "model", Counts: []shimwire.ModelCount{{Model: "model", Calls: 2}}}}
-	fact, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	fact, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -41,7 +41,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":ghroute"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/execfile",
@@ -49,6 +48,7 @@ go_test(
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghroute/ghroutetest",
+        "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/shellprefix",

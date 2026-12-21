@@ -1,0 +1,5 @@
+kind: Fixed
+body: A Claude Code or Codex session takes a person's message that Dispatch relays while its plugin is still starting as the person's own turn; before, such a message could stay a card that was never accepted or answered.
+time: 2026-12-16T13:43:24.984238041Z
+custom:
+    Issue: pr9900

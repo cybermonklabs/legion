@@ -53,7 +53,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 		t.Fatalf("subscribe: %v", err)
 	}
 	conn := client.Conn
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
@@ -115,7 +115,7 @@ func TestSendCoreGivesNoVerdictForASendAReconnectOvertook(t *testing.T) {
 	// The restarted server accepted every subscription it was sent. nats.go reads CONNECTED before
 	// it sends the subscriptions again, under the connection's lock, so this flush's PING follows
 	// them and its PONG comes once the server has read, and traced, every one.
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reconnected connection: %v", err)
 	}
 	trace := server.Log()
@@ -169,7 +169,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 		})
 		// nats.go reads CONNECTED before it sends the subscriptions again, under the connection's
 		// lock, so this flush's PONG comes once the server holds the subscription it was sent.
-		if err := conn.Flush(); err != nil {
+		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the reconnected connection: %v", err)
 		}
 		publisher, err := Dial("send-core-publisher", []string{uri}, os.LookupEnv)
@@ -184,7 +184,7 @@ func TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder(t *te
 		}
 		// The server delivers each message as it reads it, so both are on their way to the client
 		// before this flush's PONG, and so before the PONG of the send's own flush.
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the publishes: %v", err)
 		}
 	}))
@@ -261,7 +261,7 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 		})
 		// nats.go reads CONNECTED before it sends the subscriptions again, under the connection's
 		// lock, so this flush's PONG comes once the server holds every subscription it was sent.
-		if err := conn.Flush(); err != nil {
+		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the reconnected connection: %v", err)
 		}
 	}
@@ -277,7 +277,7 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 				t.Fatalf("publish %s: %v", topic, err)
 			}
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the publishes: %v", err)
 		}
 	}))
@@ -343,7 +343,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 			status := conn.Status()
 			return status, status == nats.CONNECTED && conn.Stats().Reconnects > reconnects
 		})
-		if err := conn.Flush(); err != nil {
+		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the reconnected connection: %v", err)
 		}
 		publisher, err := Dial("send-core-publisher", []string{uri}, os.LookupEnv)
@@ -356,7 +356,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 				t.Fatalf("publish %s: %v", topic, err)
 			}
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the publishes: %v", err)
 		}
 	}))
@@ -484,7 +484,7 @@ func TestSendCoreGivesNoVerdictForAnAnswerReadAfterItsConnectionDropped(t *testi
 	})
 	// nats.go reads CONNECTED before it sends the subscriptions again, so this flush's PONG comes
 	// once the server has read every one.
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reconnected connection: %v", err)
 	}
 	trace := server.Log()

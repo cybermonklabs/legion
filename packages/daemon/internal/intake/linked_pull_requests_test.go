@@ -228,9 +228,9 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			// A deletion names no head, and the branch may be the base of another pull request, so
 			// it is the base push every other branch's deletion is.
 			{name: "the deletion of the linked pull request's head branch", file: "push.json", fields: onBranch(linkedHead, map[string]string{"after": record.NoCommit}),
-				want: BasePush{Repo: "acme/deploy", Branch: linkedHead, After: record.NoCommit}},
+				want: BasePush{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: record.NoCommit}},
 			{name: "a push of a branch no link heads", file: "push.json", fields: onBranch("main", nil),
-				want: BasePush{Repo: "acme/deploy", Branch: "main", After: "head-captured"}},
+				want: BasePush{Repo: "acme/deploy", Branch: "main", Before: "before-captured", After: "head-captured"}},
 			{name: "a fork's pull request on legion/ACME-5768", file: "pr-opened.json", fields: map[string]string{"repo": "acme/widgets",
 				"head_repo": "stranger/legion", "head_ref": "legion/" + linkedIssue, "number": "5999"}, foreign: true},
 			// A fork's pull request the issue links is dropped with no line: the read of its link
@@ -248,7 +248,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			// fact.
 			{name: "one whose commit message names the issue: its push", file: "push.json",
 				fields: onBranch("fix/other", map[string]string{"head_subject": linkedIssue + ": the second half of the change"}),
-				want:   BasePush{Repo: "acme/deploy", Branch: "fix/other", After: "head-captured"}},
+				want:   BasePush{Repo: "acme/deploy", Branch: "fix/other", Before: "before-captured", After: "head-captured"}},
 			{name: "one whose commit message names the issue: its synchronize", file: "pr-synchronized.json", fields: unlinked},
 			{name: "an unlinked converted_to_draft", file: "pr-opened.json", fields: with(unlinked, map[string]string{"action": "converted_to_draft"})},
 			{name: "an unlinked ready_for_review", file: "pr-opened.json", fields: with(unlinked, map[string]string{"action": "ready_for_review"})},
@@ -440,7 +440,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		// A hang guard, not the subject, as in TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction:
 		// the row counts the fact lock's statements exactly, so no delivery may fall due again.
 		spec.AckWait = testwait.Remaining(t)
-		consumers, err := OpenConsumers(context.Background(), js, counted, spec)
+		consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(counted), spec)
 		if err != nil {
 			t.Fatalf("OpenConsumers: %v", err)
 		}

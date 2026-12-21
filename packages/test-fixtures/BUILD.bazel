@@ -1,7 +1,8 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
 # Job test-arm64: the package's test script (`bun run test`). Its modules import only one another,
-# node: and bun:.
+# node: and bun:. postgres.test.ts makes its databases on the Postgres the postgres_bun service
+# starts (Bun's SQL client takes that server's verifier), and fails under GITHUB_ACTIONS without it.
 bun_test(
     name = "bun_test",
     srcs = glob(["src/**/*.test.ts"]),
@@ -9,6 +10,7 @@ bun_test(
         ["**"],
         exclude = ["src/**/*.test.ts"],
     ),
+    services = ["postgres_bun"],
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`).
@@ -17,24 +19,28 @@ bun_script_test(
     data = glob(["**"]),
 )
 
-# The sources a package that imports @legion/test-fixtures reads: its modules and its manifest,
-# whose exports map names them.
+# The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose
+# exports map names them, and its tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
         exclude = ["**/*.test.ts"],
-    ) + ["package.json"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

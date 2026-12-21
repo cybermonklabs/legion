@@ -20,13 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -44,7 +44,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// The variable holds the App's PEM as GKE Secret Sync copies it from Secret Manager,
 		// or the base64 of that PEM; a key that does not parse is refused at load, naming the
 		// variable and the form it came in, and never quoting the value.
-		key, pkcs1 := githubapptest.Key(t)
+		key, pkcs1 := githubtest.Key(t)
 		pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(key)
 		if err != nil {
 			t.Fatal(err)
@@ -126,8 +126,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// own, so its App's limits are held and recorded under that App's own scope.
 		_, url := testnats.Start(t)
 		database := storetest.Open(t)
-		key, pemText := githubapptest.Key(t)
-		github := githubapptest.NewWebhook(t, &key.PublicKey, "Iv1.other", nil)
+		key, pemText := githubtest.Key(t)
+		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.other", nil)
 		github.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
 		var stdout logtest.Buffer
 		var stderr bytes.Buffer
@@ -189,7 +189,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		// The former setting supplies the same verdict App ID as the current setting.
 		_, url := testnats.Start(t)
-		_, pemText := githubapptest.Key(t)
+		_, pemText := githubtest.Key(t)
 		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
 			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 		if err != nil || reconciler == nil {
@@ -216,7 +216,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
 		// Its reader: the pass main starts, which leaves that App's suites out of the record.
 		_, url := testnats.Start(t)
-		_, pemText := githubapptest.Key(t)
+		_, pemText := githubtest.Key(t)
 		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
 			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 		if err != nil || reconciler == nil {
@@ -242,15 +242,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	// its JWT names the client ID and is signed by the key, and its calls carry the App's ID.
 	// TestCancelSettingsRefusePartialCredentials holds their refusals.
 	"DISPATCH_CANCEL_APP_CLIENT_ID": func(t *testing.T) {
-		key, pemText := githubapptest.Key(t)
+		key, pemText := githubtest.Key(t)
 		values := cancelEnvironment(pemText, map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": " Iv1.from-the-table "})
 		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.from-the-table" {
 			t.Errorf("the cancel App's JWT names %q, want Iv1.from-the-table", issuer)
 		}
-		t.Run("refusals", TestCancelSettingsRefusePartialCredentials)
 	},
 	"DISPATCH_CANCEL_APP_ID": func(t *testing.T) {
-		key, pemText := githubapptest.Key(t)
+		key, pemText := githubtest.Key(t)
 		values := cancelEnvironment(pemText, map[string]string{"DISPATCH_CANCEL_APP_ID": " 4343 "})
 		if _, appID := cancelAppSigns(t, values, &key.PublicKey); appID != 4343 {
 			t.Errorf("the cancel App's calls carry App ID %d, want 4343", appID)
@@ -258,12 +257,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_CANCEL_APP_PEM_B64": func(t *testing.T) {
 		// cancelAppSigns checks the JWT's signature against the key, given as its base64 here.
-		key, pemText := githubapptest.Key(t)
+		key, pemText := githubtest.Key(t)
 		values := cancelEnvironment(base64.StdEncoding.EncodeToString([]byte(pemText)), nil)
 		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.cancel" {
 			t.Errorf("the cancel App's JWT names %q, want Iv1.cancel", issuer)
 		}
-		t.Run("the dev sign-in fence", TestCancelCredentialsRespectDevSignInFence)
 	},
 	"DISPATCH_GITHUB_API_BASE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": " http://127.0.0.1:9022 "}); boot.GitHubAPIBase != "http://127.0.0.1:9022" {
@@ -369,7 +367,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		_, url := testnats.Start(t)
 		client := connectSettingsBus(t, url)
 		database := storetest.Open(t)
-		key, pemText := githubapptest.Key(t)
+		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: "Iv1.hooked", PEM: pemText}
 		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook, 0, nil)
 		if err != nil || sweeper.Hook != "other-app" {
@@ -393,7 +391,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Fatalf("write the record of %s: %v", guid, err)
 			}
 		}
-		github := githubapptest.NewWebhook(t, &key.PublicKey, "Iv1.hooked", nil)
+		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.hooked", nil)
 		var stdout logtest.Buffer
 		var stderr bytes.Buffer
 		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{

@@ -25,6 +25,8 @@ evidence=$(cd "$evidence" && pwd)
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
@@ -33,13 +35,11 @@ check=setup
 started=$SECONDS
 check_started=$SECONDS
 arm_evidence=$evidence
-void_reason=
 
 begin() { check=$1; check_started=$SECONDS; echo "== $check"; }
 note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
-void() { void_reason=$*; echo "VOID $check: $*" >&2; exit 2; }
 
 cleanup() {
   local status=$? failed
@@ -49,9 +49,6 @@ cleanup() {
   fi
   rm -rf -- "$work" || echo "could not remove $work" >&2
   failed="$label: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
-  if [ -n "$void_reason" ]; then
-    failed="$label: VOID at $check after $((SECONDS - started))s: $void_reason (evidence: $evidence)"
-  fi
   run_verdict "$status" "$label: PASS in $((SECONDS - started))s (evidence: $evidence)" "$failed"
 }
 trap cleanup EXIT
@@ -181,24 +178,9 @@ pass
 
 begin arms
 head=$(git -C "$root" rev-parse HEAD)
-compare=$(curl -sS --max-time 60 -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
-  "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") || fail "could not read GitHub's compare of main...$head"
-code=${compare##*$'\n'} answer=${compare%$'\n'*}
-case $code in
-  200) ;;
-  403 | 429) void "GitHub's anonymous compare of main...$head answered $code (rate limit): $(jq -r '.message // empty' <<<"$answer" 2>/dev/null || true)" ;;
-  *) fail "GitHub's compare of main...$head answered $code: $(head -c 500 <<<"$answer")" ;;
-esac
-base=$(jq -r '.merge_base_commit.sha // empty' <<<"$answer") || fail "GitHub's compare of main...$head did not return JSON"
-[[ $base =~ ^[0-9a-f]{40}$ ]] || fail "GitHub's compare of main...$head did not name a merge base SHA"
+base=$(merge_base_with_main "$root" "$head" "$work") || fail "git could not read the merge base of main and $head from origin"
 [ "$base" != "$head" ] || fail "$head is its own merge base with main; there is no distinct base runtime overlay"
-git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || {
-  if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-    git -C "$root" fetch --depth=1 origin "$base"
-  else
-    git -C "$root" fetch origin "$base"
-  fi
-} || fail "could not fetch merge base $base from origin"
+fetch_base_commit "$root" "$base" || fail "could not fetch merge base $base from origin"
 note "actual merge base $base, checkout head $head; base qualification covers only the listed Sandbox runtime overlay, not the whole base source"
 pass
 

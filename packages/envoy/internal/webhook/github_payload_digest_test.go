@@ -3,9 +3,67 @@ package webhook
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func memberDigests(t *testing.T, quoted string) map[string]string {
+	t.Helper()
+	value, err := strconv.Unquote(quoted)
+	if err != nil {
+		t.Fatalf("member_digests %s is not quoted: %v", quoted, err)
+	}
+	members := map[string]string{}
+	if value == "" {
+		return members
+	}
+	for entry := range strings.SplitSeq(value, ",") {
+		escaped, digest, ok := strings.Cut(entry, ":")
+		name, err := url.QueryUnescape(escaped)
+		if !ok || err != nil || len(digest) != 16 || strings.Trim(digest, "0123456789abcdef") != "" {
+			t.Fatalf("member_digests entry %q is not name:digest", entry)
+		}
+		if _, seen := members[name]; seen {
+			t.Fatalf("member_digests %q repeats %q", value, name)
+		}
+		members[name] = digest
+	}
+	return members
+}
+
+func TestGitHubPayloadMemberDigestsNameEachTopLevelMember(t *testing.T) {
+	short := func(value string) string {
+		sum := sha256.Sum256([]byte(value))
+		return fmt.Sprintf("%x", sum[:8])
+	}
+	for _, tc := range []struct {
+		name, body string
+		want       map[string]string
+	}{
+		{"each member but installation", `{"a":1, "installation":{"id":1},"b" : {"c":[2,"]"]}}`,
+			map[string]string{"a": short("1"), "b": short(`{"c":[2,"]"]}`)}},
+		{"an escaped name", `{"installa\u0074ion":{"id":1},"\u0061":"x"}`, map[string]string{"a": short(`"x"`)}},
+		{"a name holding a separator", `{"a,b:c":true}`, map[string]string{"a,b:c": short("true")}},
+		{"no member", `{}`, map[string]string{}},
+		{"a repeated name", `{"a":1,"a":2}`, map[string]string{}},
+		{"not an object", `[1]`, map[string]string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, members := githubPayloadDigest([]byte(tc.body))
+			if got := memberDigests(t, strconv.Quote(members)); !maps.Equal(got, tc.want) {
+				t.Fatalf("member digests of %s = %q, want %q", tc.body, got, tc.want)
+			}
+		})
+	}
+	_, spaced := githubPayloadDigest([]byte(`{"a" : 1 ,"b":2}`))
+	_, reordered := githubPayloadDigest([]byte(`{"b":2,"a":1}`))
+	if memberDigests(t, strconv.Quote(spaced))["a"] != memberDigests(t, strconv.Quote(reordered))["a"] {
+		t.Fatal("the spacing or order of members changed a member's digest")
+	}
+}
 
 func TestGitHubDeliveryDigestDoesNotAllocateBodySizedMemory(t *testing.T) {
 	raw := []byte(`{"ref":"refs/heads/main","after":"abc","installation":{"id":123},"padding":"` +
@@ -13,7 +71,7 @@ func TestGitHubDeliveryDigestDoesNotAllocateBodySizedMemory(t *testing.T) {
 	body := map[string]any{"ref": "refs/heads/main", "after": "abc"}
 	result := testing.Benchmark(func(b *testing.B) {
 		for range b.N {
-			_, _, digest := githubDeliveryIdentity("push", body, raw)
+			_, _, digest, _ := githubDeliveryIdentity("push", body, raw)
 			if len(digest) != 64 {
 				b.Fatal("missing digest")
 			}
@@ -41,17 +99,17 @@ func TestGitHubPayloadDigestRemovesOnlyTopLevelInstallation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sum := sha256.Sum256([]byte(tc.remaining))
-			if got, want := githubPayloadDigest([]byte(tc.body)), fmt.Sprintf("%x", sum); got != want {
-				t.Fatalf("digest = %q, want %q", got, want)
+			if got, _ := githubPayloadDigest([]byte(tc.body)); got != fmt.Sprintf("%x", sum) {
+				t.Fatalf("digest = %q, want %x", got, sum)
 			}
 		})
 	}
-	first := githubPayloadDigest([]byte(`{"id":9007199254740992,"installation":{"id":1}}`))
-	second := githubPayloadDigest([]byte(`{"id":9007199254740993,"installation":{"id":1}}`))
+	first, _ := githubPayloadDigest([]byte(`{"id":9007199254740992,"installation":{"id":1}}`))
+	second, _ := githubPayloadDigest([]byte(`{"id":9007199254740993,"installation":{"id":1}}`))
 	if first == second {
 		t.Fatal("different numeric literals produced the same digest")
 	}
-	if got := githubPayloadDigest([]byte(`{"installation":{"id":1},"installation":{"id":2}}`)); got != "" {
+	if got, _ := githubPayloadDigest([]byte(`{"installation":{"id":1},"installation":{"id":2}}`)); got != "" {
 		t.Fatalf("duplicate installation members produced digest %q", got)
 	}
 }

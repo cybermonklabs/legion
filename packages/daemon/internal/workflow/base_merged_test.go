@@ -91,7 +91,7 @@ func TestBaseMergedNotice(t *testing.T) {
 			merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 12, MergeSHA: "merge-12"}
 			applyMerge := func(id string) {
 				t.Helper()
-				if result, err := intake.ApplyFact(context.Background(), pool, "github", id, merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", id, merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}

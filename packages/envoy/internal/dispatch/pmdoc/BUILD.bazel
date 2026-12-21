@@ -1,10 +1,33 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "BENCH_ONCE", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
 
 # The web app's display-tree fixture check (pmdoc_web_fixture_test).
 # keep
 WEB_FIXTURE = [
     "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
     "TestWebDisplayFixture",
+]
+
+# The tests that build this package's tests again with coverage counters, with the declared Go SDK
+# in the checkout (counted_work_test.go's buildCounted: go list -deps, then go test -c -cover):
+# pmdoc_counted_test.
+# keep
+COUNTED = [
+    "TestBareURLShapesParseAndRenderLinearly",
+    "TestDisplayBodyIsLinearInItsComments",
+    "TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter",
+    "TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength",
+    "TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength",
+    "TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText",
+    "TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly",
+    "TestParseIsLinearInATableOfEscapedPipes",
+    "TestParseIsLinearInFootnoteReferences",
+    "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
+    "TestSearchSnippetIsLinearInItsSource",
+    "TestTheCountedBuildReadsEveryTextAsThePlainBuild",
+    "TestUnclosedRawHTMLShapesParseAndRenderLinearly",
+    "TestUpdateIsLinearInTheBlockCount",
 ]
 
 go_library(
@@ -51,6 +74,7 @@ go_library(
         "manifest.go",
         "markers.go",
         "marks.go",
+        "membership.go",
         "multiblock.go",
         "nesting.go",
         "node.go",
@@ -163,6 +187,7 @@ go_test(
         "email_readback_test.go",
         "engine_answers_test.go",
         "escape_test.go",
+        "fence_cases_test.go",
         "fenced_code_test.go",
         "final_resorts_test.go",
         "find_marks_bench_test.go",
@@ -193,6 +218,7 @@ go_test(
         "malformed_block_id_test.go",
         "manifest_test.go",
         "mark_name_test.go",
+        "membership_test.go",
         "multiblock_test.go",
         "nesting_test.go",
         "node_exchange_line_endings_test.go",
@@ -267,21 +293,23 @@ go_test(
         "writer_spelling_test.go",
         "ytext_ranges_test.go",
     ],
+    # The web fixture's rows are pmdoc_web_fixture_test's, and the counted rows pmdoc_counted_test's.
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE),
+        anchored(WEB_FIXTURE + COUNTED),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
+        # fence_cases_test.go reads the shared fence cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
+        # search_origins_test.go reads the api package's pinned search sources and records.
+        "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # resources:memory: its processes held 1,368 MB at once (run 50592398535's test-arm64 (8), its
+    # leg's `ci-leg: machine` line at 06:53:15Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1600"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",
@@ -291,6 +319,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testwait",
@@ -320,12 +349,8 @@ go_test_part(
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
     deadline = 600,
     # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
-    # test-x86_64. The rest are pmdoc_test's.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    # test-x86_64; the tests it selects read only this package's files and the fixture in its data.
+    tags = ["x86_64"],
 )
 
 # The tables in a build without inlining: this target compiles pmdoc's own sources
@@ -341,12 +366,49 @@ go_test_part(
     deadline = 600,
     gc_goopts = ["-l"],
     # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
-    # test-x86_64. The rest are pmdoc_test's.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # test-x86_64; the tests it selects run no host go.
+    tags = ["x86_64"],
+)
+
+# The counted rows: each builds this package's tests again with coverage counters (go list, go
+# test -c), with the declared Go SDK and module proxy, in the tree of its declared files
+# (source_tree, testcheckout): the counted packages' sources (counted_go_srcs), this package's test
+# files, the schema they embed and their testdata and fixture, and the workspace and module files
+# (the go tool's //:go_work). A file it does not declare is not in the tree, so it runs in the
+# sandbox and Bazel can reuse its result.
+# keep
+go_test_part(
+    name = "pmdoc_counted_test",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(COUNTED),
     ],
+    data = glob([
+        "*_test.go",
+        "testdata/**",
+    ]) + [
+        "schema/editor-node-names.json",
+        ":counted_go_srcs",
+        "//packages/contracts:fixtures/minutes-attribute-values.json",
+    ],
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# Each benchmark of the package, run once and no test (BENCH_ONCE). A part of pmdoc_test, so it
+# runs again only when one of its inputs changes: its sources, dependencies or data. Its deadline
+# is a few times its slower measured run uncached on an 8-CPU build pod: 21.5 s and 32.5 s on two
+# nodes (runs 20261218T201831Z-f53d6be26cb7-5508 and 20261218T203013Z-9e84732e46e6-7995).
+# keep
+go_test_part(
+    name = "pmdoc_bench_test",
+    of = "pmdoc_test",
+    args = BENCH_ONCE,
+    deadline = 120,
 )
 
 # The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the task form's
@@ -417,6 +479,7 @@ filegroup(
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
     ],
 )
@@ -494,4 +557,41 @@ filegroup(
         exclude = ["**/*_test.go"],
     ),
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# Job test-arm64: the control patch of composed-workflows.sh that mutates this package's block
+# schema, applied to a copy of the package and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_composed_workflows_remove_issue",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":pmdoc",
+    patch = "//scripts:e2e/controls/composed-workflows/remove-issue.patch",
+)
+
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    deps = [":pmdoc"] + [
+        "//packages/envoy/internal/alonetest",
+        "//packages/envoy/internal/cputest",
+        "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/fencecases",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/stacktest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_yuin_goldmark//:goldmark",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//extension",
+        "@com_github_yuin_goldmark//extension/ast",
+        "@com_github_yuin_goldmark//parser",
+        "@com_github_yuin_goldmark//text",
+    ],
 )

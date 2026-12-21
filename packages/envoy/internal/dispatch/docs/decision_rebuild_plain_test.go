@@ -2,7 +2,7 @@
 
 // The decisions step reaches the upload's rebuild only past maxUpdateItems, the fixed decode cap
 // of 1 << 20 items. This history cannot shrink under the race detector. The full-size proof and
-// its controls run in envoy-go-race-impossible's existing plain step; upload_rebuild_test.go keeps
+// its controls run in docs_norace_test, a plain build (BUILD.bazel); upload_rebuild_test.go keeps
 // the shared rebuild's concurrent paths under the detector.
 
 package docs
@@ -94,7 +94,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}
 	items := func() uint64 {
 		t.Helper()
-		count, ok := updateItems(crdt.EncodeStateAsUpdateV1(writer, base))
+		count, ok := UpdateItems(crdt.EncodeStateAsUpdateV1(writer, base))
 		if !ok {
 			t.Fatal("the spec's added history names more than its writer's one client")
 		}
@@ -329,4 +329,16 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	if _, listed := retired[7]; !listed {
 		t.Errorf("the spec's retired clients are %v, want the replaced history's client 7 among them", retired)
 	}
+}
+
+// heldBlockIDs is the id of every block tree holds, at any depth.
+func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+	ids := map[string]struct{}{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			ids[id] = struct{}{}
+		}
+		return true
+	})
+	return ids
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -199,7 +200,7 @@ func sameReadFault(t *testing.T, after, call string) {
 		passing("c-after", waitRootMerge), failing("c-other", waitRootMerge))
 	fact := intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: rig.now, Answer: &answer}
 	const id = "retry-the-same-close-read"
-	_, err := intake.ApplyFact(t.Context(), rig.pool, "api", id, fact, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(t.Context(), countedFixturePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	if !errors.Is(err, sentinel) {
 		t.Errorf("ApplyFact = %v, want errors.Is the sentinel %v", err, sentinel)
 	}
@@ -224,7 +225,7 @@ func sameReadFault(t *testing.T, after, call string) {
 	}
 	// Remove the fault, not the event identity or the result, for the successful retry.
 	rig.engine.store = record.NewStore()
-	result, err := intake.ApplyFact(t.Context(), rig.pool, "api", id, fact, rig.engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("retry ApplyFact: %v", err)
 	}
@@ -309,21 +310,22 @@ func sameReadCompetingEvent(t *testing.T) {
 	}
 	first, second := make(chan outcome, 1), make(chan outcome, 1)
 	// Dedicated fact connections leave the observation pool free even with pool_max_conns=1.
-	connect := func() *pgx.Conn {
-		conn, err := pgx.ConnectConfig(t.Context(), rig.pool.Config().ConnConfig.Copy())
+	connect := func() (*pgxpool.Pool, uint32) {
+		cfg := rig.pool.Config().Copy()
+		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = 1, 0, 0
+		pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() {
-			ctx, cancel := testwait.TeardownContext(t)
-			defer cancel()
-			if err := conn.Close(ctx); err != nil {
-				t.Errorf("close the competing fact's connection: %v", err)
-			}
-		})
-		return conn
+		t.Cleanup(pool.Close)
+		var pid uint32
+		if err := pool.QueryRow(t.Context(), "select pg_backend_pid()").Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pool, pid
 	}
-	firstConn, secondConn := connect(), connect()
+	firstConn, _ := connect()
+	secondConn, pid := connect()
 	ctx, cancel := context.WithCancel(t.Context())
 	firstFinished, secondStarted, secondFinished := false, false, false
 	defer func() {
@@ -336,9 +338,8 @@ func sameReadCompetingEvent(t *testing.T) {
 			testwait.Receive(t, "the competing read to stop during cleanup", second)
 		}
 	}()
-	pid := secondConn.PgConn().PID()
 	go func() {
-		result, err := intake.ApplyFact(ctx, firstConn, "api", id, fact, rig.engine, gate, admissionStub{})
+		result, err := intake.ApplyFact(ctx, countedFixturePool(firstConn), "api", id, fact, rig.engine, gate, admissionStub{})
 		first <- outcome{result, err}
 	}()
 	testwait.Eventually(t, "the first read to reach its commit barrier", func() bool {
@@ -354,7 +355,7 @@ func sameReadCompetingEvent(t *testing.T) {
 	})
 	secondStarted = true
 	go func() {
-		result, err := intake.ApplyFact(ctx, secondConn, "api", id, fact, rig.engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, countedFixturePool(secondConn), "api", id, fact, rig.engine, admissionStub{})
 		second <- outcome{result, err}
 	}()
 	testwait.Eventually(t, "the second delivery's own backend to queue on the first fact", func() bool {

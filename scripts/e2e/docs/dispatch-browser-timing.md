@@ -45,7 +45,7 @@ It runs in the project `chromium`, which shares its configuration with `chromium
 - A checkout of this repository whose driver directory holds no uncommitted change, since the driver it runs is the one that commit holds.
   Each commit named must be one this checkout holds or can fetch from `origin` by its full id.
 
-- `git`, `jq`, `kubectl`, `curl`, `tar`, `sha256sum` and `node`.
+- `git`, `jq`, `kubectl`, `curl`, `tar`, `sha256sum`, `node` and `python3`, which reads the `alone` job's image through `.github/scripts/ci_images.py`, the one normalization of the package's name.
 
 - `KUBECONFIG` naming the cluster where the Jobs are created.
   Under MultiKueue that is the manager: the driver reads each Job's status there and each pod's output from the bucket, never a pod's log.
@@ -87,7 +87,7 @@ KUBECONFIG=<kubeconfig> scripts/e2e/dispatch-browser-timing/drive.sh \
 - `--fixed` and `--base` are the two builds compared.
 
 - `--specs` is the commit whose browser rows, harness and server binaries run every case (default `--fixed`): it must hold `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts` and `big-document.ts`.
-  Both Jobs run in the image that commit's `.github/workflows/dispatch-browser.yaml` gives its `alone` job, one of the CI images of `.github/ci-images.yaml`.
+  Both Jobs run in the image that commit's `.github/workflows/dispatch-browser.yaml` gives its `alone` job, one of the CI images of `.github/ci-images.yaml`, named `ghcr.io/…` with the `:443` the workflow writes taken off.
 
 To measure a merged change, `--fixed` and `--specs` are the commit that holds the merge, and `--base` is the merge's first parent.
 A `--fixed` build that publishes no placement reports reads `no reading` on the two profiled verdicts.

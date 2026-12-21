@@ -1,5 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type ComponentProps,
+  memo,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -47,7 +49,11 @@ import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { useDrawnInboxCount, useInboxCount } from "./features/inbox/useInboxCount";
+import {
+  useDrawnInboxCount,
+  useInboxCount,
+  useInboxCountReads,
+} from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
@@ -118,6 +124,7 @@ import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-writ
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
+import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
@@ -180,6 +187,16 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
     ));
   })
 );
+
+/**
+ * The page the address names, out of `DASHBOARD_ROUTES`. A component of its own, memoized with no
+ * props, so that a render of the shell draws no page again: each render of `useRoutes` hands the
+ * route context a new `matches`, and every link and every reader of the route under it, a long
+ * thread's among them, draws again for it.
+ */
+const ShellRoutes = memo(function ShellRoutes(): ReactNode {
+  return useRoutes(DASHBOARD_ROUTES);
+});
 
 function IssuePageFallback(): ReactNode {
   usePageReadsPending(true);
@@ -532,6 +549,40 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   );
 }
 
+/** The compact top bar's link to the Agents page while replies of agents wait unread, with their
+ *  count, and nothing while none does. It reads the total itself, so an answer of the agent states
+ *  draws it again only when the total moves, and never the shell. */
+function CompactUnreadReplies(): ReactNode {
+  const unread =
+    useQuery({ ...userAgentStateQuery(), refetchOnMount: false, select: totalUnreadReplies })
+      .data ?? 0;
+  return unread === 0 ? null : (
+    <Link
+      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+      to="/agents"
+    >
+      {unreadRepliesLabel(unread)}
+    </Link>
+  );
+}
+
+/** The issue frame's icon rail, with the Inbox number it reads itself, so an answer of the
+ *  number's reads draws the rail again and not the shell. */
+function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount">): ReactNode {
+  return <IconRail {...props} inboxCount={useInboxCount()} />;
+}
+
+/** The reads the shell holds on every page, whatever the page draws: the Inbox number's, which it
+ *  fetches and whose credential list it polls, and the reader's agent states. It draws nothing:
+ *  each element that shows one of them reads it itself (`CompactInboxBadge`,
+ *  `CompactUnreadReplies`, `ShellIconRail`, the sidebar), because a read in `AppShell` draws the
+ *  shell again at each answer, and with it the whole page. */
+function ShellReads(): null {
+  useInboxCountReads();
+  useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: [] });
+  return null;
+}
+
 /**
  * The signed-in frame, in three named groups in this order:
  *
@@ -673,7 +724,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       ? shellMainInset
       : `${shellMainInset} pb-32 xl:pb-6`;
   const { pathname } = location;
-  const dashboardPage = useRoutes(DASHBOARD_ROUTES);
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
     if (!rumTracking()) return;
@@ -717,14 +767,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     })();
   }, [user.login, writePin]);
   const connection = useLiveSocketPill();
-  // This call holds the reads that the three elements drawing the Inbox number only read
-  // (`useDrawnInboxCount`, `READER_ONLY`), so it fetches them and polls the credential list on
-  // every page: it stays in the shell, whatever else reads the number.
-  const inboxCount = useInboxCount();
-  const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
 
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
+  // `<main>` is the page's column. Its edges go to the floats of the page and the shell's own
+  // beside it (`useColumnEdges`), so they keep clear of the Navigation, the margin and the rails
+  // beside the page.
+  useColumnEdges(mainRef, true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   // The status corner is the one float of the foot's status layer (`hooks/useFootInset.ts` lists
   // the foot's layers and the elements in each). The hook holds its height and its floor, so the
@@ -732,6 +781,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // indicator or the connection pill. An empty corner has no box, so it counts nothing.
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
+  useFloatEdges(statusCornerRef);
   // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
   // open over the page at every width, as the Menu control opens it below `xl` on every page.
   const drawer = useDialog<HTMLElement>({
@@ -1038,6 +1088,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}
         data-testid="app-shell"
       >
+        <ShellReads />
         <a
           className={`sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:px-4 focus:py-2 ${railFocusOverlayBg} ${railFocusOverlayText}`}
           href="#main-content"
@@ -1052,9 +1103,16 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
             takes the pointer. A socket Dispatch refuses carries no status the page can read, so
             nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            offers a reload, and the page keeps trying underneath. The corner keeps 1rem from the
+            edges of the page's region (`--page-start`, `--page-end`: `hooks/useColumnEdges.ts`),
+            which are the window's where nothing stands beside the page, and stands beside the
+            margin, its collapsed rail or Details rather than over them. Its width is the region's
+            less those two rems: a corner narrower than that wraps its words onto more lines, and
+            one taller than the room between the update banner and an element stuck at the foot
+            - the Agents page's broadcast composer on a phone - is lifted above that element,
+            over content no end room can bring out from under it. */}
         <div
-          className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
+          className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />
@@ -1110,14 +1168,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
-                {unreadReplies === 0 ? null : (
-                  <Link
-                    className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-                    to="/agents"
-                  >
-                    {unreadRepliesLabel(unreadReplies)}
-                  </Link>
-                )}
+                <CompactUnreadReplies />
               </span>
             </div>
             <div className="flex shrink-0 items-center">
@@ -1147,15 +1198,20 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
           <>
+            {/* A modal drawer stands with its backdrop over the page, so nothing of the page can
+                be pressed while it is open. It comes before `<main>` in the document, so at an
+                equal layer what `<main>` holds would be drawn over it: `z-50` is above Details
+                (`z-40`) and the selection bar (`z-30`). The status corner takes `z-50` too, and
+                comes before the drawer, so the drawer is drawn over it. */}
             <div
               aria-hidden="true"
-              className={`fixed inset-0 z-20 ${backdrop50}`}
+              className={`fixed inset-0 z-50 ${backdrop50}`}
               onClick={() => setNavigationOpen(false)}
             />
             <aside
               aria-label="Navigation"
               aria-modal="true"
-              className={`fixed inset-y-0 left-0 z-30 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
+              className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
               ref={drawer.containerRef}
               role="dialog"
             >
@@ -1164,8 +1220,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </>
         ) : null}
         {iconRailShown ? (
-          <IconRail
-            inboxCount={inboxCount}
+          <ShellIconRail
             navigationOpen={navigationOpen}
             onOpenNavigation={() => setNavigationOpen(true)}
             project={routeProject}
@@ -1244,7 +1299,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                {dashboardPage}
+                <ShellRoutes />
               </Suspense>
             </ErrorBoundary>
             {/* The live views the person has open, inside `<main>` so each takes the layout and

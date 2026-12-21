@@ -68,6 +68,16 @@ const computeClassKey = "cloud.google.com/compute-class"
 // Guest memory, in MiB, that a Kata microVM guest boots with before its container's limit is added.
 const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
 
+// Guest kernel parameters every microVM pod asks Kata to add. virtio_net.gso=0 turns off the guest
+// NIC's TCP segmentation offload: on GKE Sandbox nodes the host drops each segmentation-offload
+// packet a guest sends to another node while single packets pass, so with the offload on the pod's
+// TCP sends to another node stall at retransmission timeouts. With it off the guest's own stack
+// cuts each packet to the MTU.
+const (
+	kataKernelParamsAnnotation = "io.katacontainers.config.hypervisor.kernel_params"
+	kataGuestKernelParams      = "virtio_net.gso=0"
+)
+
 // safeToEvictAnnotation is the Cluster Autoscaler key; GKE Autopilot honours it set to "false" as a
 // request for extended-duration protection. An issue pod whose cpu or memory request is below its
 // limit carries it not at all, so Autopilot gives it no node of its own: it shares a node
@@ -156,10 +166,9 @@ var runtimeOwnedComposedOrExchange = func() map[string]bool {
 	return names
 }()
 
-// Kept out of runtimeOwned so a deployment that sets neither dispatch_token_broker nor
-// controller_only_exchange leaves the variable to the operator's pod env and launch specs. It is
-// no handed address: a role started under another value holds its credential for its life and is
-// never relaunched for it.
+// Kept out of runtimeOwned so a deployment that does not set dispatch_token_broker leaves the
+// variable to the operator's pod env and launch specs. It is no handed address: a role started
+// under another value holds its credential for its life and is never relaunched for it.
 var brokerOwned = map[string]bool{shimwire.DispatchTokenBrokerVariable: true}
 
 var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
@@ -180,8 +189,8 @@ var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
 var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
 func (r *Runtime) specOwned() map[string]bool {
-	switch exchangeOf(r.agentSecrets, r.dispatch.Broker, r.controllerOnlyExchange) {
-	case ExchangeAndBroker, ControllerExchange:
+	switch exchangeOf(r.agentSecrets, r.dispatch.Broker) {
+	case ExchangeAndBroker:
 		return runtimeOwnedComposedExchangeOrBroker
 	case ExchangeIdentity:
 		return runtimeOwnedComposedOrExchange
@@ -313,9 +322,10 @@ type launch struct {
 	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
 	// pod but the controller's), which workspace-init is told.
 	cacheURL string
-	// Sorted owner directories of the pod's gh bundle; gitHubDefault is the owner whose directory
-	// is every agent's GH_CONFIG_DIR.
-	gitHubDirs    []string
+	// Each role's own sorted owner directories of its gh bundle, which its gh volume projects;
+	// gitHubDefault is the owner whose directory every role holds and is every agent's
+	// GH_CONFIG_DIR.
+	gitHubDirs    map[claim.Role][]string
 	gitHubDefault string
 	// gitHubCredential tells a capable launcher in a kept pod what its gh projection must hold.
 	gitHubCredential *shimwire.LauncherGitHubCredential
@@ -325,6 +335,20 @@ type launch struct {
 	omp ompInputs
 	// Nil when this launch builds the pod itself.
 	kept *keptPod
+	// gatewayMark is the gateway-class mark and fencing counter the launch decided for its pod
+	// template: the create of its Sandbox's from a read of its target (readGatewayMark), and its
+	// own template's by decideMark's rule over a read of the Sandbox (writeLaunchTemplate),
+	// rendered by podTemplate on the template's metadata alone.
+	gatewayMark gatewayMark
+}
+
+// gatewayMark is the gateway-class label and fencing counter rendered on a pod template
+// (podTemplate): high adds labelGatewayClass=gatewayClassHigh, and seq is the decimal value of
+// gatewayClassSeqAnnotation (0 for an issue key with no record, 1 or more for a recorded issue, and
+// the running daemon's boot id for the project controller's pod).
+type gatewayMark struct {
+	high bool
+	seq  int64
 }
 
 // reviewRole is whether the launch's role is a review role on its issue: the reviewer, or a role of
@@ -458,20 +482,17 @@ func (l launch) enrolls(r *Runtime) bool {
 	return r.enrollsIn(nil, l.spec.Role)
 }
 
-// One selection drives projections, mounts, launch credentials and drift detection.
-func (r *Runtime) exchangeIn(kind podKind) bool {
-	if r.agentSecrets == nil || r.agentSecrets.ExchangeAudience == "" {
-		return false
-	}
-	_, controller := kind.(controllerPod)
-	return controller || !r.controllerOnlyExchange
+// One selection drives projections, mounts, launch credentials and drift detection: every
+// enrolled pod carries the exchange identity where the deployment names an exchange audience.
+func (r *Runtime) exchangeIn() bool {
+	return r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != ""
 }
 
 // A nil pod means a new pod built from current config. A kept pod without the exchange token is
 // told no identity so broker clients keep their existing credential rather than failing on a
 // missing token file until the update round replaces the pod.
 func (r *Runtime) tradesIn(pod *corev1.PodSpec, role claim.Role) bool {
-	return r.enrollsIn(pod, role) && r.exchangeIn(podKindFor(role)) && (pod == nil || carriesExchangeIdentity(*pod, r.agentSecrets))
+	return r.enrollsIn(pod, role) && r.exchangeIn() && (pod == nil || carriesExchangeIdentity(*pod, r.agentSecrets))
 }
 
 func (l launch) trades(r *Runtime) bool {
@@ -481,12 +502,12 @@ func (l launch) trades(r *Runtime) bool {
 	return r.tradesIn(nil, l.spec.Role)
 }
 
-func (r *Runtime) dispatchBrokered(role claim.Role) bool {
-	return (r.dispatch.Broker || r.controllerOnlyExchange) && r.exchangeIn(podKindFor(role))
+func (r *Runtime) dispatchBrokered() bool {
+	return r.dispatch.Broker && r.exchangeIn()
 }
 
 func (l launch) brokersDispatch(r *Runtime) bool {
-	return r.dispatchBrokered(l.spec.Role) && l.trades(r)
+	return r.dispatchBrokered() && l.trades(r)
 }
 
 // For a kept pod, files is the whole PI_CONFIG_FILES including operator entries; for a new pod, it
@@ -678,11 +699,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	for _, name := range r.providersSecrets {
 		delete(secrets, name)
 	}
-	// A brokered launch carries no shared bearer: relaunch supplies the transition token instead,
-	// only under dispatch_token_broker to a launch that keeps a pod without an exchange identity.
-	if r.dispatch.Bearer != "" && !r.dispatchBrokered(spec.Role) {
-		secrets[dispatchTokenKey] = r.dispatch.Bearer
-	}
+	// A launch carries no shared bearer: its role trades its pod's exchange identity at the secrets
+	// broker, and relaunch supplies the transition token to a launch that keeps a pod without one.
 	l.secrets, l.prompt = secrets, prompt
 	// Fail before touching the pod if the prompt overruns a launcher start frame; relaunch rechecks
 	// the final command.
@@ -875,6 +893,11 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // here alone too, and no launch that keeps a pod writes it. A microVM pod's labels carry
 // labelSandbox on the template alone, so the Sandbox and its Secrets carry exactly the labels a
 // gVisor pod's do.
+//
+// Every issue pod and controller pod also carries gatewayClassSeqAnnotation with the fencing
+// counter the launch read (launch.gatewayMark), and labelGatewayClass=gatewayClassHigh when
+// high, on the pod template alone: never through podKind.labels, which also reach the Sandbox, its
+// Secrets and the controller's volume claim template.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -906,17 +929,22 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		kubeletLiteral(&spec.Containers[i])
 	}
 	annotations := map[string]string{
-		doNotDisruptAnnotation: "true",
-		podShapeAnnotation:     r.podShapes[l.shapeKey()],
-		contractAnnotation:     strconv.Itoa(r.contracts.Daemon),
+		doNotDisruptAnnotation:    "true",
+		podShapeAnnotation:        r.podShapes[l.shapeKey()],
+		contractAnnotation:        strconv.Itoa(r.contracts.Daemon),
+		gatewayClassSeqAnnotation: strconv.FormatInt(l.gatewayMark.seq, 10),
 	}
 	if l.kind.asksExtendedRunTime(r) {
 		annotations[safeToEvictAnnotation] = "false"
 	}
 	labels := r.labels(l)
+	if l.gatewayMark.high {
+		labels[labelGatewayClass] = gatewayClassHigh
+	}
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
+		annotations[kataKernelParamsAnnotation] = kataGuestKernelParams
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -955,28 +983,18 @@ func kubeletEscape(text string) string {
 }
 
 // The gh volumes come from the same Secret as the launcher token, so the refresher's one Update
-// reaches the role's gh directory. A projection's items are fixed for the pod's life, so a pod
-// holds the directories of its creation. Beside the directories every projection holds the
-// bundle's pairs file and the deployment's trusted list in its root (ghconfig.PairsFile,
-// ghconfig.PrepushRepositoriesFile), at the volume's mode 0440, like every file of it. A launch
-// with no directory gets an empty directory instead, the pairs file and the list included: a
-// Secret projection with no items would project every key of the Secret, the launcher token
-// among them.
+// reaches the role's gh directory. Each role's volume projects the directories of its own bundle
+// (gitHubBundles), which its own Secret holds, so no role loses an owner another role of the pod
+// lacks. A projection's items are fixed for the pod's life, so a pod holds the directories of its
+// creation. Beside the directories every projection holds the bundle's pairs file and the
+// deployment's trusted list in its root (ghconfig.PairsFile, ghconfig.PrepushRepositoriesFile), at
+// the volume's mode 0440, like every file of it. A role with no directory gets an empty directory
+// instead, the pairs file and the list included: a Secret projection with no items would project
+// every key of the Secret, the launcher token among them.
 func (r *Runtime) volumes(l launch) []corev1.Volume {
 	providers, _ := r.providers()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	roleVolumes := make([]corev1.Volume, 0, len(l.roles)*4)
-	ghItems := make([]corev1.KeyToPath, 0, 2*len(l.gitHubDirs)+2)
-	for _, dir := range l.gitHubDirs {
-		ghItems = append(ghItems,
-			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: dir + "/" + ghconfig.HostsFile},
-			corev1.KeyToPath{Key: GitHubConfigKey(dir), Path: dir + "/" + ghconfig.ConfigFile},
-		)
-	}
-	if len(ghItems) > 0 {
-		ghItems = append(ghItems, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
-			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
-	}
 	for _, role := range l.roles {
 		roleVolumes = append(roleVolumes,
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
@@ -987,10 +1005,10 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
-		if len(ghItems) > 0 {
+		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 {
 			gh = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName:  roleSecretName(l.name, role),
-				Items:       slices.Clone(ghItems),
+				Items:       items,
 				DefaultMode: new(int32(0o440)),
 			}}
 		}
@@ -1001,6 +1019,23 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	config := corev1.Volume{Name: configVolume, VolumeSource: memory}
 	return slices.Concat([]corev1.Volume{volume}, l.kind.initVolumes(r, l), []corev1.Volume{config}, roleVolumes,
 		l.kind.mainVolumes(r, l), r.agentSecretsVolumes(l.kind, l.roles), workloadIdentityVolumes(l), r.sessionWriterVolumes(), providers, r.pod.Volumes)
+}
+
+// ghItemsOf is the gh volume's items for dirs: each directory's two files, and beside them the
+// pairs file and the trusted list; none for no directory.
+func ghItemsOf(dirs []string) []corev1.KeyToPath {
+	if len(dirs) == 0 {
+		return nil
+	}
+	items := make([]corev1.KeyToPath, 0, 2*len(dirs)+2)
+	for _, dir := range dirs {
+		items = append(items,
+			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: dir + "/" + ghconfig.HostsFile},
+			corev1.KeyToPath{Key: GitHubConfigKey(dir), Path: dir + "/" + ghconfig.ConfigFile},
+		)
+	}
+	return append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
+		corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 }
 
 // The token volume is shared, since the admission policy permits one volume per audience. Every
@@ -1022,7 +1057,7 @@ func (r *Runtime) agentSecretsVolumes(kind podKind, roles []claim.Role) []corev1
 			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)},
 		}})
 	}
-	if r.exchangeIn(kind) {
+	if r.exchangeIn() {
 		volumes = append(volumes, corev1.Volume{Name: agentSecretsExchangeVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
 			DefaultMode: new(int32(0o440)),
 			Sources:     []corev1.VolumeProjection{{ServiceAccountToken: exchangeTokenProjection(broker)}},
@@ -1104,14 +1139,14 @@ func agentSecretsMounts(broker *AgentSecrets, role claim.Role, exchange bool) []
 
 // The session writer token is under RolesDir, which no role's namespace shows. No init container
 // mounts any of these tokens.
-func (r *Runtime) podTokenMounts(kind podKind) []corev1.VolumeMount {
+func (r *Runtime) podTokenMounts() []corev1.VolumeMount {
 	var mounts []corev1.VolumeMount
 	if r.sessionWriterAudience() != "" {
 		mounts = append(mounts, corev1.VolumeMount{Name: sessionWriterTokenVolume, MountPath: SessionWriterDir, ReadOnly: true})
 	}
 	if r.agentSecrets != nil {
 		mounts = append(mounts, corev1.VolumeMount{Name: agentSecretsTokenVolume, MountPath: AgentSecretsTokenDir, ReadOnly: true})
-		mounts = append(mounts, exchangeTokenMounts(r.exchangeIn(kind))...)
+		mounts = append(mounts, exchangeTokenMounts(r.exchangeIn())...)
 	}
 	return mounts
 }

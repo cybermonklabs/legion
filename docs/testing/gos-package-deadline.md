@@ -10,9 +10,9 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs that package under `-race` as three test targets in the `test-arm64` legs, `api_test`, `api_group1_test` and `api_group2_test`, each with a hard deadline of 4,200 seconds (`deadline = 4200` in `packages/envoy/internal/dispatch/api/BUILD.bazel`);
+CI runs that package under `-race` as one race binary in eight shards in the `test-arm64` legs, `api_test` and `api_test_shard_2` to `api_test_shard_8`, each with a hard deadline of 900 seconds (`deadline = 900` in `packages/envoy/internal/dispatch/api/BUILD.bazel`);
 its source-guard tests run by name as targets of their own in the same legs.
-`docs` runs under `-race` in `envoy-go-race-docs`, which gives it 60.
+`docs` runs under `-race` as three test targets in the same legs, `docs_test`, `docs_group1_test` and `docs_group2_test`, each with a hard deadline of 3,600 seconds (`deadline = 3600` in `packages/envoy/internal/dispatch/docs/BUILD.bazel`).
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
 together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
@@ -30,7 +30,7 @@ A test checks that something did not happen after a barrier on the project's run
 The rig records the stream sequence of each publish's acknowledgement (`rig.publishEnvelope`), and quiet wants the durable's ack floor there, or, with a hand-back parked, its delivery there (`rigState.received`):
 nats-server acknowledges a publish before it signals the stream's consumers of the message, and a consumer counts the message as pending only at that signal, so between the two the durable's counts say nothing is pending or waiting for an ack.
 `rig.judgedOrWaiting` waits for the same thing, the durable's delivery there, before it counts each message the durable has not acknowledged on the project's runner or parked, and `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reads INFRA's share of the window only once the durable has delivered there (`rig.storedSeq`).
-`TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted`, `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted` and `TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages` hold that signal (`stream.signal`) and check that quiet, judgedOrWaiting and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` each answer false; `packages/envoy/scripts/forced-order.sh` runs them, in envoy-go-race's step on the nats-server the module links.
+`TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted`, `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted` and `TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages` hold that signal (`stream.signal`) and check that quiet, judgedOrWaiting and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` each answer false; `packages/envoy/scripts/forced-order.sh` runs them on the nats-server the module links, as the target `//packages/envoy/scripts:forced_order_linked_test`.
 `rig.runUntil` waits for a condition, and each time the rig is quiet and the condition does not hold, it moves the clock forward to the earliest deadline armed on it, within the budget of moves the test gives it.
 The move only goes forward (`clocktest.Fake.Advance`):
 the hand-back it fires is redelivered while the move still runs, and a reading the intake makes meanwhile moves the clock on by the test's jump, which a move that ends at its own target (`clocktest.Fake.SetWhen`, as `Set`) would take back.
@@ -76,8 +76,8 @@ These tests assert a bound of a few seconds on wall time, and run beside the oth
 `TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject` (`usual`, 3 s), `TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead` (`readWindow` and a second, and `finishedWithin`, 3 s), `TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt` (`readWindow` and a second), `TestASettingDeletedDuringAHoldDropsTheHeldMessage` (5 s) and `TestTheStateReadIsBoundedByTheRequestTimeout` (5 s).
 One that misses its bound under that load on a correct product runs alone, with a `// Not parallel:` comment that names the bound.
 
-CI's `envoy-go` unit step runs it with `-timeout 20m` (`.github/workflows/ci-job-envoy-go.yaml`),
-and a command that runs the whole package passes the same:
+CI runs it as the target `legion_test`, with a hard deadline of 3,600 seconds (`deadline = 3600` in `packages/envoy/internal/dispatch/legion/BUILD.bazel`),
+and a command that runs the whole package passes `-timeout 20m`:
 
 ```sh
 cd packages/envoy
@@ -91,20 +91,10 @@ When you add, remove, rename or move a package of `packages/daemon` or `packages
 Daemon packages run in CI as the `go_test` targets Gazelle writes.
 The `targets` job of `.github/workflows/ci.yaml` selects them from the graph, each in the test job of its class, so a new, renamed or moved daemon package needs no CI edit beyond its `BUILD.bazel`.
 
-Envoy's five unit legs are native, not an `envoy-go/legs` Bazel unit.
-Their package assignments are the `packages/envoy` entry of `.github/go-legs.yaml`.
-When you add, remove, rename or move an Envoy package, update that entry in the same change, keeping each package in one place or documenting its two jobs under `twice`.
-A package not yet listed runs in leg 5 with a warning through `unlisted: envoy-go`; that fallback does not replace choosing its assignment.
-Keep the Envoy race and API entries used by native placement validation even though those jobs run through Bazel.
-The document-service race job also uses native assignments: its three groups are `.github/go-legs/packages/envoy/internal/dispatch/docs.yaml`.
-Update the group file's path and manifest assignment if you move or rename the split package.
-`.github/ci-notes/ci-job-envoy-go.md`, "How the native package assignments are validated", and `.github/ci-notes/ci-job-envoy-go-race-docs.md`, "How the native test groups are validated", give the native errors and warnings.
-
-Envoy's other Go tests run as their Bazel targets, selected from the graph as the daemon's are.
-A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs under the race detector alone: its targets set `race = "on"`, and the native plain partition leaves both trees out.
-`internal/cipher/natscallout` runs in a native plain leg, and its `natscallout_test` sets `race = "on"`.
-`bazel/test-inventory.sh`, which the `targets` job runs, checks that every test file is in a test target; it does not read the native assignments.
-`.github/ci-notes/ci-job-targets.md#the-intermediate-job-layout`, "Why envoy's Go tests run in legs", describes the Envoy runner shapes.
+Envoy's Go tests run the same way: each package's tests are the targets of its `BUILD.bazel`, which the `targets` job selects from the graph, so a new, renamed or moved Envoy package needs no CI edit beyond its `BUILD.bazel` either.
+The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
+`bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that every test file is in a test target.
+`.github/ci-notes/ci-job-targets.md#the-job-layout` describes the test jobs and their legs.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
 CI runs its tests under the race detector, the plugin-pack and step-models parts apart: `daemon_test` and `daemon_group1_test` to `daemon_group5_test` set `race = "on"`, and the test job of their class runs each.
@@ -113,16 +103,19 @@ Those six targets split the package's tests by name:
 each `daemon_group<N>_test` runs one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those five groups, so it runs the last group and every test no group names.
 A test you add needs no edit of that file, since `daemon_test` runs it.
 A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
-rule 1 of `.github/scripts/go_name_lists.py`, which the `targets` job runs, fails on a name the package does not declare.
+rule 1 of `.github/scripts/go_name_lists.py`, which `.github/scripts/graph-checks.sh` runs in leg 1 of `test-arm64` (or in `targets` on the routes with no arm64 leg), fails on a name the package does not declare.
+A test you move to another group leaves the one it was in: rule 5 fails a name two groups list, or one a group runs that `daemon_test`'s skip does not take, since CI would run it twice.
 `.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced, the six targets they now are among them.
 The figures below were measured while these steps were the `test` job's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).
 Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; the race step gives it 30 minutes.
-On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`:
+On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.
+Outside Bazel its NATS tests have no `nats_jetstream_pool` service to give them servers (`internal/testnats`), so such a command also names a running nats-server with JetStream, 2.15.3 or later, in both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; without them each of those tests fails naming the services and the variables:
 
 ```sh
 cd packages/daemon
-go test -race -timeout 30m ./internal/daemon/
+LEGION_TEST_NATS_URL=nats://127.0.0.1:4222 LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222 \
+  go test -race -timeout 30m ./internal/daemon/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

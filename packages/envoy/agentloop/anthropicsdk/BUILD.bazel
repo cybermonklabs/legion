@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "anthropicsdk",
+    srcs = ["anthropicsdk.go"],
+    importpath = "github.com/sjawhar/envoy/agentloop/anthropicsdk",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_anthropics_anthropic_sdk_go//option",
+        "@com_github_grafana_ai_sdk//provider",
+        "@com_github_grafana_ai_sdk_providers_anthropic//:anthropic",
+        "@com_github_grafana_ai_sdk_providers_azure//:azure",
+        "@com_github_grafana_ai_sdk_providers_azure//foundry",
+    ],
+)

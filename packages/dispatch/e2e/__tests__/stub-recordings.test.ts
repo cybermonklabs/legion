@@ -4,8 +4,8 @@
  *  that changes breaks the client in the same commit. A recording is not code: its bodies are
  *  JSON in a file nothing compiles, so a changed shape would leave every recording stale and
  *  every stubbed row green until the nightly re-records. This test is what closes that window -
- *  it runs on every pull request that touches packages/dispatch, and the drift fails on the
- *  commit that causes it rather than hours later.
+ *  it runs in every merge group whose change touches packages/dispatch, and the drift fails
+ *  before the commit that causes it merges rather than hours later.
  *
  *  What it refuses, per entry: a path that matches no route of
  *  `packages/contracts/schemas/dispatch-openapi.json`, a method that route does not take, a
@@ -36,11 +36,12 @@
  *  reference without the components it points at.
  */
 
-import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { issueClaimEventPayloadFields } from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
 import {
@@ -50,7 +51,7 @@ import {
   TREE_PAIRS,
 } from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
-import { bodyUnread, type Har } from "../stub/recording";
+import { bodyUnread, type Har, type HarEntry } from "../stub/recording";
 import {
   familyOf,
   recordingFamily,
@@ -752,5 +753,155 @@ describe("every committed recording answers the display tree of every stored tex
       if (checkedEvents > 0) break;
     }
     expect(checkedEvents).toBeGreaterThan(0);
+  });
+});
+
+describe("recorded attribution reasons keep the display-tree boundary", () => {
+  const directories = temporaryDirectories("attribution-reason-recordings");
+  const literalReason = `the body's trailer "Dispatch: CORE-2"`;
+  let recording: Har;
+  let response: HarEntry;
+  let attribution: RecordedEvent;
+  let payload: Record<string, unknown>;
+  let drawing: unknown;
+
+  beforeAll(() => {
+    for (const file of files) {
+      const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
+      for (const entry of har.log.entries) {
+        if (
+          entry.request.method !== "GET" ||
+          !/^\/api\/v1\/issues\/[^/]+\/events$/.test(new URL(entry.request.url).pathname) ||
+          entry.response.status !== 200 ||
+          entry.response.content.text === undefined
+        ) {
+          continue;
+        }
+        const events = JSON.parse(entry.response.content.text) as RecordedEvent[];
+        const found = events.find(
+          (event) => event.type === "issue.pull_request_attribution_changed"
+        );
+        const tree = events.flatMap((event) => Object.values(event.trees ?? {})).find(holdsContent);
+        if (found === undefined || tree === undefined) continue;
+        recording = har;
+        response = entry;
+        attribution = { ...found, trees: undefined };
+        payload = { ...(found.payload as Record<string, unknown>), reason: literalReason };
+        drawing = tree;
+        return;
+      }
+    }
+    throw new Error(
+      "No recorded issue events response carries an attribution move and a display tree"
+    );
+  });
+
+  function checkEvents(events: unknown[]): number {
+    const file = join(directories(), "events.har");
+    const har: Har = {
+      ...recording,
+      log: {
+        ...recording.log,
+        entries: [
+          {
+            ...response,
+            response: {
+              ...response.response,
+              content: { ...response.response.content, text: JSON.stringify(events) },
+            },
+          },
+        ],
+      },
+    };
+    writeFileSync(file, JSON.stringify(har));
+    return checkTrees(relative(recordings, file));
+  }
+
+  function expectTreeRequired(event: RecordedEvent, at: string): void {
+    for (const trees of [undefined, { [at]: { type: "doc", content: [] } }]) {
+      expect(() => checkEvents([{ ...event, trees }])).toThrow(
+        `(${event.type}) answers ${at} without a display tree`
+      );
+    }
+    expect(checkEvents([{ ...event, trees: { [at]: drawing } }])).toBe(1);
+  }
+
+  test("literal attribution reasons need no display tree", () => {
+    for (const reason of [
+      undefined,
+      "",
+      literalReason,
+      "**bold** _emphasis_ `code` [link](https://example.com/path?q=a&b=c)",
+      "CORE-2 dispatch://CORE-2/artifact/spec#b-choice @reviewer acme/widgets#42",
+      String.raw`the body's trailer "Dispatch: CORE-2 \"quoted\" \\branch\tname"`,
+    ]) {
+      expect(
+        checkEvents([{ ...attribution, payload: { ...payload, reason } }]),
+        `literal reason ${JSON.stringify(reason)}`
+      ).toBe(1);
+    }
+  });
+
+  test("other event types still require a nonempty reason tree", () => {
+    for (const type of [
+      "comment.created",
+      "result.retracted",
+      "issue.claimed",
+      "issue.released",
+      "future.event",
+      "issue.pull_request_attribution_change",
+      "issue.pull_request_attribution_changed.extra",
+      "issue.pull_request_attribution_changed ",
+    ]) {
+      expectTreeRequired({ ...attribution, type, payload }, "payload.reason");
+    }
+  });
+
+  test("nested reasons in an attribution event still require a nonempty tree", () => {
+    for (const [at, nested] of [
+      ["payload.details.reason", { details: { reason: literalReason } }],
+      ["payload.history.0.reason", { history: [{ reason: literalReason }] }],
+    ] as const) {
+      expectTreeRequired({ ...attribution, payload: { ...payload, ...nested } }, at);
+    }
+  });
+
+  test("other Markdown fields in the same attribution event still require a nonempty tree", () => {
+    for (const [at, added] of [
+      ["payload.body", { body: "Stored body" }],
+      ["payload.question", { question: "Stored question" }],
+      ["payload.options.0.label", { options: [{ label: "Stored option" }] }],
+    ] as const) {
+      expectTreeRequired({ ...attribution, payload: { ...payload, ...added } }, at);
+    }
+  });
+
+  test("an attribution event does not hide another event's missing or empty tree", () => {
+    const literal = { ...attribution, payload };
+    const comment = {
+      ...attribution,
+      id: attribution.id + 1,
+      type: "comment.created",
+      payload: { body: "Stored comment" },
+    };
+    for (const trees of [undefined, { "payload.body": { type: "doc", content: [] } }]) {
+      const withoutTree = { ...comment, trees };
+      for (const events of [
+        [literal, withoutTree],
+        [withoutTree, literal],
+      ]) {
+        expect(() => checkEvents(events)).toThrow(
+          "(comment.created) answers payload.body without a display tree"
+        );
+      }
+    }
+    expect(checkEvents([literal, { ...comment, trees: { "payload.body": drawing } }])).toBe(2);
+  });
+
+  test("an attribution event still answers the response schema", () => {
+    expect(() => checkEvents([{ ...attribution, payload, id: "not-an-event-id" }])).toThrow(
+      "a stored text is answered without a display tree"
+    );
+    expect(checkEvents([{ ...attribution, payload }])).toBe(1);
   });
 });

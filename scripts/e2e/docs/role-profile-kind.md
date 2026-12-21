@@ -19,7 +19,8 @@ The driver runs as a static binary in a container on the kind network, every ser
 The script builds a static listener and `fixturebuckets` in the driver's binary directory and passes that directory through `LEGION_E2E_PREBUILT_ENVOY`.
 The driver provisions its own NATS through the same server's loopback address and port before starting the listener.
 
-It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `sha256sum` and `sha512sum`; `bun` installs the checkout's `node_modules`, whose shipped skills and start-text markers the driver reads.
+It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `sha256sum` and `sha512sum`; `bun` installs the checkout's `node_modules`, whose shipped skills and start-text markers the driver reads, and bundles the fake broker.
+The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, served over https under a CA `openssl` makes, and the `broker-registrations` check fails a run in which the daemon registered no role's session there.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
 The cluster, the containers and the work directory are deleted on any exit.
 After capture, the driver releases an issue's Sandbox once every selected role is confirmed suspended or failed.

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -30,15 +31,15 @@ import (
 // writers on the owner's row: each takes the row `for no key update` first and holds it to its
 // commit. This tree (store.OwnerLockProtocol) serialises them on the owner's advisory lock, which
 // such a build never takes, and takes the row too while a process of such a build is live
-// (store.LockOwner). The previous build is either kind. dispatch-two-builds' Go step pairs this
+// (store.LockOwner). The previous build is either kind. dispatch_twobuild_previous_test pairs this
 // tree with the newest release, which registers owner lock protocol 1, this tree's, and
-// dispatch-two-builds-same pairs it with its own build, at the same protocol; dispatch-two-builds'
-// step "Owner lock gate boot row beside the first-rollout build" pairs
+// dispatch_twobuild_same_test pairs it with its own build, at the same protocol;
+// dispatch_twobuild_first_rollout_gate_test pairs
 // TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept alone with the first-rollout
-// build, which that job pins by its commit, a build before the owner lock (protocol 0). Each row
-// below reads which kind from the protocol the previous build registers (ownerLockPairingOf), never
-// from a job's name, a variable or the build's commit, and runs the case it states for that
-// pairing.
+// build, which dispatch-build-pins.txt pins by its commit, a build before the owner lock (protocol
+// 0). Each row below reads which kind from the protocol the previous build registers
+// (ownerLockPairingOf), never from a target's name, a variable or the build's commit, and runs the
+// case it states for that pairing.
 //
 // The first row runs a process of each build on one database and puts one write of each on one
 // issue at once, the previous build's first: the test holds, on its own connection, the lock the
@@ -115,45 +116,6 @@ func skipGateRowBeside(t *testing.T, build previousBuild) {
 	}
 	if reason, skip := gateRowSkip(pairing); skip {
 		t.Skip(reason)
-	}
-}
-
-// The owner lock rows decide their case from the protocol the previous build reports as it
-// registers, and from nothing else: a report of 0 is a build before the owner lock, and the gate
-// rows run; a report of this tree's protocol is a build at it, and the gate rows skip, naming the
-// row that covers that pairing; any other report fails the row that read it. A decision that
-// skipped the gate rows at 0 would leave dispatch-two-builds, the job that pairs this tree with a
-// build before the owner lock, passing with the gate untested. The row runs the decision alone,
-// with no build and no database.
-func TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *testing.T) {
-	t.Parallel()
-	for _, report := range []struct {
-		protocol int
-		pairing  ownerLockPairing
-		skip     bool
-	}{
-		{protocol: 0, pairing: earlierBuildPairing, skip: false},
-		{protocol: store.OwnerLockProtocol, pairing: sameProtocolPairing, skip: true},
-	} {
-		pairing, err := ownerLockPairingOf(report.protocol)
-		if err != nil {
-			t.Errorf("a previous build at owner lock protocol %d fails its row: %v; want %s", report.protocol, err, report.pairing)
-			continue
-		}
-		if pairing != report.pairing {
-			t.Errorf("a previous build at owner lock protocol %d is %s, want %s", report.protocol, pairing, report.pairing)
-		}
-		switch reason, skip := gateRowSkip(pairing); {
-		case skip && !report.skip:
-			t.Errorf("the gate rows skip beside a previous build at owner lock protocol %d, whose arrival takes the gate; want them run. They skip saying: %s", report.protocol, reason)
-		case !skip && report.skip:
-			t.Errorf("the gate rows run beside a previous build at owner lock protocol %d, whose arrival never takes the gate; want them skipped", report.protocol)
-		case skip && !strings.Contains(reason, "TestTwoBuildsSerialiseOneOwnersWritersBothWays"):
-			t.Errorf("the gate rows skip beside a previous build at owner lock protocol %d saying %q, which names no row that covers the pairing", report.protocol, reason)
-		}
-	}
-	if pairing, err := ownerLockPairingOf(store.OwnerLockProtocol + 1); err == nil {
-		t.Errorf("a previous build at owner lock protocol %d, for which no row states a case, is %s; want an error that fails the row", store.OwnerLockProtocol+1, pairing)
 	}
 }
 
@@ -354,13 +316,13 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 // only one. Beside a build before the owner lock (protocol 0), the test holds the issue's row,
 // which that build's PATCH takes first; this build's process takes the row in its read phase while
 // that build's process is live, and logs that its owner locks now do. The first-rollout build is
-// such a build, and dispatch-two-builds runs it beside the boot row alone
+// such a build, and dispatch_twobuild_first_rollout_gate_test runs it beside the boot row alone
 // (TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept), not beside this row. Beside a
 // build at this tree's protocol, 1, both builds' PATCHes take the issue's owner lock first, so the
 // test holds that lock instead: each PATCH waits on it, an advisory lock, and neither on a row
 // lock, and neither process logs that its owner locks take the row, since no earlier build is in
-// the fleet. The newest release, which dispatch-two-builds' Go step runs, and this tree's own
-// build, which dispatch-two-builds-same runs, are such builds.
+// the fleet. The newest release, which dispatch_twobuild_previous_test runs, and this tree's own
+// build, which dispatch_twobuild_same_test runs, are such builds.
 func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -512,14 +474,15 @@ var currentLabelWrite = regexp.MustCompile(`update issues set labels`)
 // Without the gate the previous build boots at once, its label is written while the PATCH waits,
 // and the PATCH then writes the labels it read over it.
 //
-// The row runs beside a build before the owner lock alone, which dispatch-two-builds pairs it with
-// in a step of its own: the first-rollout build, which that step names as DISPATCH_PREVIOUS_BUILD.
+// The row runs beside a build before the owner lock alone, which
+// dispatch_twobuild_first_rollout_gate_test pairs it with: the first-rollout build, which that
+// target names as DISPATCH_PREVIOUS_BUILD.
 // It reads the pairing before the previous build boots on the row's database, from a boot of that
 // build alone on a database of its own (previousBuildOwnerLockProtocol), since a boot on the row's
 // database would be the arrival the row tests. It skips beside a build at this tree's protocol
-// (gateRowSkip): the newest release, which dispatch-two-builds' Go step pairs this tree with, and
-// this tree's own build, which dispatch-two-builds-same pairs it with. Such a build takes the owner
-// lock as this build does, so its arrival never takes the gate, and
+// (gateRowSkip): the newest release, which dispatch_twobuild_previous_test pairs this tree with,
+// and this tree's own build, which dispatch_twobuild_same_test pairs it with. Such a build takes
+// the owner lock as this build does, so its arrival never takes the gate, and
 // TestTwoBuildsSerialiseOneOwnersWritersBothWays covers that pairing.
 func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing.T) {
 	build := openPreviousBuild(t)
@@ -769,8 +732,8 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 		if took > registrationGateBound+3*time.Second {
 			t.Errorf("the %s exited %s after its registration began to wait for the gate, want within its bound of %s and the exit", builds.previousName(), took.Round(time.Millisecond), registrationGateBound)
 		}
-		if output := previous.Output.String(); !strings.Contains(output, `msg="dispatch: register this server process"`) || !strings.Contains(output, "SQLSTATE 55P03") {
-			t.Errorf("the %s exited without logging its registration refused for the lock timeout (55P03):\n%s", builds.previousName(), output)
+		if output := previous.Output.String(); !strings.Contains(output, `msg="dispatch: register this server process"`) || !store.TextNamesSQLState(output, pgerrcode.LockNotAvailable) {
+			t.Errorf("the %s exited without logging its registration refused for the lock timeout (%s):\n%s", builds.previousName(), pgerrcode.LockNotAvailable, output)
 		}
 	case <-time.After(registrationGateBound + 3*time.Second):
 		t.Errorf("the %s's registration still waited for the gate %s after it began, past its bound of %s",

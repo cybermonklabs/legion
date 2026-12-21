@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `merge-group-cancels.sh`, in both of its modes: which of ci.yaml's runs the cancel act
+# Tests for `merge-group-cancels.sh`, in both of its modes: which of ci.yaml's runs a cancel
 # of a run that has just started must cancel, which is every group of its own pull request the
 # queue has replaced and each replacement of one; and which runs of a group the queue removed must
 # be cancelled, which is each unfinished run of that group's branch that did not merge and whose
@@ -7,7 +7,7 @@
 #
 # Every decision case is a case of .github/merge-group-cancels.cases.json, the one table of cases
 # this decision is held to, and this file runs each of them and prints `case: <name>` for it. A
-# case's inputs are the facts an act gives: the runs listed, and in the started mode the asking
+# case's inputs are the facts an event gives: the runs listed, and in the started mode the asking
 # run, in the removal mode the removed group, the two `git ls-remote` reads and the heads its base
 # contains. Its answer is the run ids to force-cancel, in the order to act on them, and in the
 # removal mode whether a read listed no base branch (`unknown`, the decision's exit 3). The
@@ -26,7 +26,7 @@
 # that hung would fail its case instead of hanging the job.
 #
 # Run from anywhere: .github/scripts/merge-group-cancels.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:merge_group_cancels_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -228,7 +228,7 @@ echo "environment: REMOVED_HEAD that is no commit sha"
 refuse_removed "REMOVED_HEAD that is no commit sha" 'REMOVED_HEAD is not a commit sha: 5b0e6c1$' \
   "$removed_ref" "$removed_runs" "$gone" "$gone" REMOVED_HEAD=5b0e6c1
 
-# The two facts the removal act needs before its decision, parsed here alone so the act and the
+# The two facts a removal needs before its decision, parsed here alone so a caller and the
 # decision cannot read a branch name or a ref line two ways: `base` and `tip`.
 run_query() { decide "$@"; }
 

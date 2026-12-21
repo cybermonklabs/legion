@@ -30,6 +30,7 @@ import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
+import { contextTimeout } from "./context-timer";
 import {
   advanceRowGeneration,
   fromEndedRow,
@@ -170,13 +171,20 @@ const configVariables = [
   "ENVOY_TOKEN_FILE",
   "NATS_NKEY_SEED",
   "NATS_NKEY_SEED_FILE",
-  // A box's broker route and the Dispatch and NATS credential choices: a row that presents a
-  // broker token sets those it needs, and every other row runs with none, whatever the box
+  // A box's broker route, the sign-in a person made on it and the client that renews that
+  // sign-in, and the Dispatch and NATS credential choices: a row that presents a broker token or
+  // trades a person sets those it needs, and every other row runs with none, whatever the box
   // running the suite holds.
   "NATS_AUTH",
   "AGENT_SECRETS_URL",
   "AGENT_SECRETS_MACHINE_IDENTITY",
   "AGENT_SECRETS_MACHINE_TOKEN_FILE",
+  "AGENT_SECRETS_SIGNIN_DIR",
+  "AGENT_SECRETS_PERSON",
+  "PERSON_SIGNIN_TRADE",
+  "AGENT_SECRETS_SIGNIN_ISSUER",
+  "AGENT_SECRETS_SIGNIN_CLIENT_ID",
+  "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE",
   "DISPATCH_TOKEN_BROKER",
   "DISPATCH_TOKEN_BROKER_READ",
   "DISPATCH_TOKEN_BROKER_AS_OF",
@@ -263,6 +271,9 @@ function setUpRow(): void {
   delete process.env.DISPATCH_TOKEN;
   delete process.env.DISPATCH_TOKEN_FILE;
   delete process.env.ENVOY_MACHINE_ID;
+  // The machine label a session pod's launch names, which every registration would otherwise
+  // carry in a suite run inside such a pod; a row that tests the label sets it itself.
+  delete process.env.ENVOY_MACHINE_LABEL;
   delete process.env.LEGION_ROLE_PROFILE;
   // The role a session pod's launch names and the session it names it for, which every pass of
   // an instance created under them claims for that session: a suite run inside a session pod must
@@ -494,6 +505,7 @@ export function useExtensionHarness(): void {
     "LEGION_ROLE_PROFILE",
     ...rowSetVariables,
     "ENVOY_MACHINE_ID",
+    "ENVOY_MACHINE_LABEL",
     "AGENTBOX_HOST",
     "ENVOY_SESSION_ROLE",
     "ENVOY_SESSION_ROLE_SESSION",
@@ -528,10 +540,12 @@ export function createPi(
 /** Every callback the default `sessionContext()` timer ran, awaited after each test. */
 export const contextTimers: Promise<void>[] = [];
 
-/** A managed timer scheduled further out than this is left pending by the fake below, as the
- *  host's own clock leaves it in a test that lasts milliseconds: the heartbeat's extra call
- *  after a failed registration is 20–40 s out, and a test that wants it supplies a `setTimeout`
- *  of its own and runs the callback itself. */
+/** A managed timer due further out than this from the test's start is left pending by the
+ *  stand-in (`contextTimeout`), as the host's own clock leaves it in a test that lasts
+ *  milliseconds: the heartbeat's extra call after a failed registration is 20–40 s out, and a
+ *  test that wants it supplies a `setTimeout` of its own and runs the callback itself. A timer a
+ *  callback arms is due that callback's time plus its delay, so a poll that arms itself again
+ *  runs as often as this allows, not without end. */
 export const TIMER_HORIZON_MS = 1_000;
 
 // The session-manager surface `isSubagentSession` reads. No transcript path reads as a
@@ -552,10 +566,7 @@ export function sessionContext(
     hasUI,
     sessionManager: { ...topLevelSession, getSessionId: () => sessionID },
     setInterval: () => undefined,
-    setTimeout: (callback, delayMs) => {
-      if (delayMs > TIMER_HORIZON_MS) return;
-      contextTimers.push(Promise.resolve().then(callback));
-    },
+    setTimeout: contextTimeout(TIMER_HORIZON_MS, contextTimers),
     ui: {
       notify: () => undefined,
       onTerminalInput: () => () => undefined,

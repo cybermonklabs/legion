@@ -9,6 +9,7 @@ import {
   type InboxThreadKind,
   type MessageThreadPage,
 } from "@legion/contracts";
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
@@ -28,6 +29,7 @@ import {
   sleep,
 } from "@legion/contracts/dispatch-api-constants";
 import {
+  DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -48,6 +50,7 @@ import {
   timeNamedWrite,
   type WritePressRoute,
 } from "../lib/browser-timings";
+import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -69,6 +72,8 @@ import { reachable, routeOf, unreachable } from "./reachability";
 
 import type {
   Actor,
+  Agent,
+  AgentStateRow,
   ArtifactVersionContent,
   ArtifactVersionText,
   AskRewriteAnswer,
@@ -201,7 +206,13 @@ export class ApiError extends Error {
    *  nothing about whether the session heard it. This is not Error.cause's exception chain. */
   readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
 
-  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
+  /** The body the refusal came with, every field of it, as Dispatch wrote it: the read of several
+   *  records hands it on whole where it reads each record alone (`getReferenceReads`). */
+  readonly body: Record<string, unknown>;
+  /** The `Retry-After` the refusal carried, as written; undefined when it carried none. */
+  readonly retryAfter: string | undefined;
+
+  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number, retryAfter?: string) {
     super(payload.error ?? `Dispatch request failed (${status})`);
     this.name = "ApiError";
     this.code = payload.code;
@@ -211,6 +222,8 @@ export class ApiError extends Error {
     this.issues = payload.issues ?? undefined;
     this.changed = payload.changed ?? undefined;
     this.retryAfterMs = retryAfterMs;
+    this.body = payload as Record<string, unknown>;
+    this.retryAfter = retryAfter;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
     this.deletedAt = payload.deleted_at;
@@ -284,6 +297,12 @@ export const REQUEST_DEADLINE_MS = 30_000;
  *  answer's `asks` member, so Dispatch serves markdown with none of an ask block's server-owned
  *  attributes rather than the form it keeps for one release for the readers of the release before. */
 const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
+
+/** What the history support probe sends beside the page's own headers:
+ *  `X-Dispatch-Agent-History-Probe: true` (`DISPATCH_AGENT_HISTORY_PROBE_HEADER`), which has
+ *  Dispatch answer a session with no valid history answer 200 `supported: false` rather than
+ *  `409 AGENT_HISTORY_NO_ANSWER`. A Dispatch older than the header ignores it and answers 409. */
+const probesHistory: HeadersInit = [[DISPATCH_AGENT_HISTORY_PROBE_HEADER, "true"]];
 
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
  *  `@legion/contracts` that is generated into Go and that the server reads as its own cap
@@ -468,17 +487,30 @@ export function isSourceNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "SOURCE_NOT_FOUND";
 }
 
-// A document that no longer exists cannot be restored, so its browser-held edits are discarded
-// when the admission read confirms this exact server response. Other 404s remain retryable.
+// A document that is gone answers a read or a delete by its id with this code: a delete that
+// finds none reads it as the delete done (`removedEvenIfGone`), and the first upload of a name
+// reads it as "no base" from the owner/slug text read. Other 404s remain retryable.
 export function isArtifactNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "ARTIFACT_NOT_FOUND";
 }
 
+/** Whether `error` is the answer of a document's by-id text read that the document is gone:
+ *  `404 ARTIFACT_TEXT_NOT_FOUND` from this build's server, or `404 ARTIFACT_NOT_FOUND` from a
+ *  server of a build before that code, legion-envoy-v36.7.0 among them. The edits this browser
+ *  saved of it can no longer be sent: they are kept and shown (`features/kept-edits`). Every
+ *  other 404 remains retryable. */
+export function isDocumentRemoved(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    (error.code === "ARTIFACT_TEXT_NOT_FOUND" || error.code === "ARTIFACT_NOT_FOUND")
+  );
+}
+
 /** Whether `error` is Dispatch's answer that the document a read or a write names was deleted
- *  (`410 ARTIFACT_DELETED`), whose body says who deleted it and when. Its rows are kept, so it is
- *  no missing document: its page reads the deleted mark from the `include_deleted` list and offers
- *  the restore. Asking again answers the same until someone restores it, so no read retries it
- *  (`isRetryableQueryError`). */
+ *  (`410 ARTIFACT_DELETED`), whose body says who deleted it and when. This build writes no such
+ *  mark and restores no document; a database that already holds a mark answers it. Asking again
+ *  answers the same, so no read retries it (`isRetryableQueryError`). */
 export function isArtifactDeleted(error: unknown): boolean {
   return error instanceof ApiError && error.status === 410 && error.code === "ARTIFACT_DELETED";
 }
@@ -607,14 +639,14 @@ export function isSearchTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "SEARCH_TIMEOUT";
 }
 
-// A GitHub read of a repository Dispatch holds no GitHub App installation for (`503
-// GITHUB_TOKEN_UNAVAILABLE`): no read changes it until a person installs the App, and each one
-// costs the server an installation lookup on the App's own rate limit. It gets no automatic retry
-// (`isRetryableQueryError`), and a GitHub query asks it no more on its interval (`GITHUB` in
-// `api/queries.ts`).
-export function isGitHubTokenUnavailable(error: unknown): boolean {
+// No retry or interval read can install the App on a repository (404 GITHUB_APP_NOT_INSTALLED)
+// or configure the deployment's key (503 GITHUB_TOKEN_UNAVAILABLE). A missing pull request or
+// issue is a plain GitHub 404, not either of these proxy answers.
+export function isFinalGitHubProxyError(error: unknown): boolean {
   return (
-    error instanceof ApiError && error.status === 503 && error.code === "GITHUB_TOKEN_UNAVAILABLE"
+    error instanceof ApiError &&
+    ((error.status === 404 && error.code === "GITHUB_APP_NOT_INSTALLED") ||
+      (error.status === 503 && error.code === "GITHUB_TOKEN_UNAVAILABLE"))
   );
 }
 
@@ -713,7 +745,7 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
     !isMapTooLarge(error) &&
-    !isGitHubTokenUnavailable(error)
+    !isFinalGitHubProxyError(error)
   );
 }
 
@@ -895,6 +927,13 @@ export function askSnoozeRequest(id: string, snoozedUntil: string) {
   );
 }
 
+/** `PUT /api/v1/asks/{id}/agreement`: the reader's Agree mark on one answer of an ask, named by
+ *  its event id, set (`agreed: true`) or taken off (`agreed: false`). Dispatch takes it only on
+ *  the ask's current answer (`setAgreement`). */
+export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
+  return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
+}
+
 /** `DELETE /api/v1/me/asks/{id}/snooze`: bring a snoozed row back now (`unsnoozeAsk`). */
 export function askUnsnoozeRequest(id: string) {
   return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
@@ -1067,6 +1106,13 @@ export function retryAfterDelayMs(value: string | null | undefined): number | un
     : undefined;
 }
 
+/** What the read of several records answers, as the document holds it
+ *  (`ApiClient.getReferenceReads`). */
+type ReferenceReadsPage = Json200<Op<"/api/v1/reference-reads", "get">>;
+
+/** One member of that answer: the status and body one record's own route gave. */
+type ReferenceReadMember = NonNullable<ReferenceReadsPage["items"]>[number];
+
 /** The wait a response's `Retry-After` names (`retryAfterDelayMs`). */
 function retryAfterMs(response: Response): number | undefined {
   return retryAfterDelayMs(response.headers.get("Retry-After"));
@@ -1074,8 +1120,19 @@ function retryAfterMs(response: Response): number | undefined {
 
 async function errorFrom(response: Response): Promise<ApiError> {
   const payload = (await response.json().catch(() => ({}))) as ErrorPayload;
-  return new ApiError(response.status, payload, retryAfterMs(response));
+  const retryAfter = response.headers.get("Retry-After")?.trim();
+  return new ApiError(
+    response.status,
+    payload,
+    retryAfterMs(response),
+    retryAfter === "" ? undefined : retryAfter
+  );
 }
+
+/** How many records a page reads at a time at their own routes, where the Dispatch behind it
+ *  has no read of several (`getReferenceReads`): as many as a browser opens to one host. The
+ *  bound is the page's client's, shared by every read of several it makes at once. */
+const REFERENCE_READS_IN_FLIGHT = 6;
 
 /** The statuses whose response carries no body, which `new Response` refuses one for. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
@@ -1144,34 +1201,51 @@ export function xhrUpload(
   };
 }
 
-/** Watches body progress for `exchange`. With `quiet`, each pending pull owns the clock and
- *  releases it when it settles or is cancelled (`response`); otherwise each piece restarts the
- *  exchange's clock. Null bodies and null-body statuses pass through: Chromium and WebKit can
- *  expose an empty stream for a 204, but refuse a new 204 Response built around it. */
-function watchBody(response: Response, arrived: () => void, quiet?: () => void): Response {
+/** Watches body progress for `exchange`, and counts the body's decoded bytes for the read
+ *  observation: `ended` is told them once the body has arrived, failed or been cancelled. With
+ *  `quiet`, each pending pull owns the clock and releases it when it settles or is cancelled
+ *  (`response`); otherwise each piece restarts the exchange's clock through `arrived`. Null bodies
+ *  and null-body statuses pass through: Chromium and WebKit can expose an empty stream for a 204,
+ *  but refuse a new 204 Response built around it. */
+function watchBody(
+  response: Response,
+  ended: (bytes: number) => void,
+  arrived?: () => void,
+  quiet?: () => void
+): Response {
   const body = response.body;
-  if (body === null || NULL_BODY_STATUSES.has(response.status)) return response;
+  if (body === null || NULL_BODY_STATUSES.has(response.status)) {
+    ended(0);
+    return response;
+  }
   const pieces = body.getReader();
   let cancelled = false;
+  let bytes = 0;
   const watched = new ReadableStream<Uint8Array>(
     {
       async pull(toReader) {
-        if (quiet !== undefined) arrived();
+        if (quiet !== undefined) arrived?.();
         try {
           const piece = await pieces.read();
           if (cancelled) return;
           if (piece.done) {
+            ended(bytes);
             toReader.close();
             return;
           }
-          if (quiet === undefined) arrived();
+          bytes += piece.value.byteLength;
+          if (quiet === undefined) arrived?.();
           toReader.enqueue(piece.value);
+        } catch (error) {
+          ended(bytes);
+          throw error;
         } finally {
           quiet?.();
         }
       },
       cancel(reason) {
         cancelled = true;
+        ended(bytes);
         quiet?.();
         return pieces.cancel(reason);
       },
@@ -1185,6 +1259,42 @@ function watchBody(response: Response, arrived: () => void, quiet?: () => void):
   });
 }
 
+/** The rows `GET /api/v1/agents/states` answers for `sessions` and `roles`, taken from `agents`,
+ *  the full list, as the route takes them from the same copy of the listener's list: each session
+ *  an id names and each session that holds a role a role names, once each, ordered by session id,
+ *  with none of the fields only the full list carries, and a `last_seen` only for an unresponsive
+ *  session. A Dispatch from before the states route serves the full list alone. */
+function statesOfList(
+  agents: readonly Agent[],
+  sessions: readonly string[],
+  roles: readonly string[]
+): AgentStateRow[] {
+  const ids = new Set(sessions);
+  const named = new Set(roles);
+  return agents
+    .filter(
+      (agent) => ids.has(agent.session_id) || (agent.roles ?? []).some((role) => named.has(role))
+    )
+    .sort((left, right) =>
+      left.session_id < right.session_id ? -1 : left.session_id > right.session_id ? 1 : 0
+    )
+    .map((agent) => {
+      const unresponsive = agent.state === "unresponsive";
+      return {
+        capabilities: agent.capabilities,
+        dir: agent.dir,
+        host: agent.host,
+        last_seen: unresponsive ? agent.last_seen : null,
+        machine_id: agent.machine_id,
+        ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),
+        roles: agent.roles,
+        session_id: agent.session_id,
+        state: unresponsive ? "unresponsive" : "live",
+        title: agent.title,
+      };
+    });
+}
+
 export class DispatchApiClient {
   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
    *  reports no upload progress, so an upload's deadline then runs from its send. `wait` is how
@@ -1194,6 +1304,11 @@ export class DispatchApiClient {
     private readonly upload?: UploadImplementation,
     private readonly wait: Sleep = sleep
   ) {}
+
+  /** Whether one read of `GET /api/v1/agents/states` met no route on every attempt
+   *  (`isNotOfferedYet`): the Dispatch behind the page is a build from before that route. From
+   *  then on `listAgentStates` reads the full list alone, for as long as this client lives. */
+  #statesRouteAbsent = false;
 
   /** One request to Dispatch, answered with what `read` makes of its response. It is held to a
    *  deadline on Dispatch's silence - `deadlineMs`, or `REQUEST_DEADLINE_MS` for a GET that names
@@ -1210,7 +1325,8 @@ export class DispatchApiClient {
     read: (response: Response) => Promise<T>,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
-    bodyRead: "exchange" | "caller" = "exchange"
+    bodyRead: "exchange" | "caller" = "exchange",
+    trees = true
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1228,7 +1344,9 @@ export class DispatchApiClient {
           };
     if (limit === null) {
       try {
-        return await readAnswer(await this.answered(path, init, undefined, timing, uploaded));
+        return await readAnswer(
+          await this.answered(path, init, undefined, timing, uploaded, undefined, trees)
+        );
       } catch (error) {
         timing?.failed();
         throw error;
@@ -1254,7 +1372,8 @@ export class DispatchApiClient {
           arrived,
           timing,
           uploaded,
-          bodyRead === "caller" ? quiet : undefined
+          bodyRead === "caller" ? quiet : undefined,
+          trees
         )
       );
     } catch (error) {
@@ -1280,7 +1399,9 @@ export class DispatchApiClient {
    *  to read, and `response` says how its clock runs. `uploaded` is told how much of an upload's
    *  body has gone up. Any answer of Dispatch's own - one below 500, which no gateway gives for a
    *  Dispatch that is down - says it can be reached on that route (`reachable`), which matters
-   *  only once it could not be.
+   *  only once it could not be. Each attempt is one read of the read observation
+   *  (`lib/read-observation.ts`), ended with the bytes of its body as they arrive. `trees` false
+   *  asks for no display tree.
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
    *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
@@ -1294,20 +1415,21 @@ export class DispatchApiClient {
     arrived?: () => void,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
-    quiet?: () => void
+    quiet?: () => void,
+    trees = true
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
-    // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
-    // sends it, and no other client's bytes change. It also names the page's build, which
-    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
-    // none.
+    // the display tree of every stored text it answers with (`Dispatch-Trees`), unless the read
+    // says it draws none; no other client sends it, and no other client's bytes change. It also
+    // names the page's build, which Dispatch writes on the request's log line and grants nothing
+    // by; a page with no build names none.
     const build = runningBuild();
     const sent = {
       credentials: "same-origin",
       ...init,
       headers: [
         ...new Headers(init.headers),
-        ["Dispatch-Trees", "1"],
+        ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
         ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
       ],
     } satisfies RequestInit;
@@ -1317,6 +1439,7 @@ export class DispatchApiClient {
     };
     const attempt = async (): Promise<Response> => {
       let answer: Response;
+      const observed = beginRead(path);
       try {
         const header = timing?.attempt();
         const outgoing: RequestInit =
@@ -1326,6 +1449,7 @@ export class DispatchApiClient {
             ? await this.upload(path, outgoing, progress)
             : await this.fetchImpl(path, outgoing);
       } catch (error) {
+        endRead(observed, 0);
         // An abort is the deadline's or the caller's (`exchange`), never the network's.
         if (init.signal?.aborted === true) throw error;
         unreachable(routeOf(init.method, path));
@@ -1334,8 +1458,12 @@ export class DispatchApiClient {
       timing?.received(answer);
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
-      const response =
-        arrived === undefined ? answer : watchBody(answer, arrived, answer.ok ? quiet : undefined);
+      const response = watchBody(
+        answer,
+        (bytes) => endRead(observed, bytes),
+        arrived,
+        answer.ok ? quiet : undefined
+      );
       if (!response.ok) throw await errorFrom(response);
       return response;
     };
@@ -1463,6 +1591,29 @@ export class DispatchApiClient {
     deadlineMs?: number | null
   ): Promise<Json200<Op<P, "get">>> {
     return this.json<Json200<Op<P, "get">>>(routeUrl(pattern, params, query), init, deadlineMs);
+  }
+
+  /** One read of a route the document holds, for the read modules that each own one shape of a
+   *  page's reads: `params` fills the pattern's `{name}`s and `query` its query parameters.
+   *  `trees: false` sends no `Dispatch-Trees` header, so Dispatch adds no display tree to the
+   *  stored texts it answers; every `<field>_tree` member of the document is optional, so the
+   *  answer's type holds either form. */
+  get<P extends PathsOf<"get">>(
+    pattern: P,
+    params: PathParams<Op<P, "get">>,
+    query?: QueryParams<Op<P, "get">>,
+    options?: { trees?: boolean }
+  ): Promise<Json200<Op<P, "get">>> {
+    return this.exchange(
+      routeUrl(pattern, params, query),
+      {},
+      undefined,
+      (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+      undefined,
+      undefined,
+      "exchange",
+      options?.trees ?? true
+    );
   }
 
   /** The reading pane opts in only for a cold read it started in response to a row press. */
@@ -1877,14 +2028,29 @@ export class DispatchApiClient {
   /** `GET /api/v1/agents/states`: the state of each session `sessions` names and of the session
    *  holding each role `roles` names, one `id=` and one `role=` per value, 1 to 100 values in
    *  all, ordered by session id. A live session's `last_seen` is null, so a heartbeat changes no
-   *  answer. `features/refs/agent-registry.ts` asks it in chunks of the page's values. */
-  async listAgentStates(sessions: readonly string[], roles: readonly string[]) {
-    const page = await this.read(
-      "/api/v1/agents/states",
-      {},
-      { id: [...sessions], role: [...roles] }
-    );
-    return page.items ?? [];
+   *  answer. `features/refs/agent-registry.ts` asks it in chunks of the page's values. A Dispatch
+   *  from before the route - one a release rolls out from or rolls back to - answers it no route
+   *  on every attempt; the read then answers the same rows from the full list, which every build
+   *  serves (`statesOfList`), and this client asks the route no more. Any other refusal is the
+   *  read's own. */
+  async listAgentStates(
+    sessions: readonly string[],
+    roles: readonly string[]
+  ): Promise<AgentStateRow[]> {
+    if (!this.#statesRouteAbsent) {
+      try {
+        const page = await this.read(
+          "/api/v1/agents/states",
+          {},
+          { id: [...sessions], role: [...roles] }
+        );
+        return page.items ?? [];
+      } catch (error) {
+        if (!isNotOfferedYet(error)) throw error;
+        this.#statesRouteAbsent = true;
+      }
+    }
+    return statesOfList(await this.listAgents(), sessions, roles);
   }
 
   /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its
@@ -2001,6 +2167,13 @@ export class DispatchApiClient {
    *  one page at a time. Needs the `person` scope. */
   listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
     return this.read("/api/v1/me/answers", {}, page);
+  }
+
+  /** `GET /api/v1/me/agreements`: the reader's own Agree marks on the asks `ask` names, newest
+   *  mark first, each with whether the answer it endorses is still its ask's current one and the
+   *  answer that replaced it. Needs the `person` scope. */
+  listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
+    return this.read("/api/v1/me/agreements", {}, query);
   }
 
   /** `GET /api/v1/people/{login}/nodes`: one person's page — what they wrote and what reached
@@ -2201,12 +2374,16 @@ export class DispatchApiClient {
     );
   }
 
+  /** One page of a session's earlier turns before the cursor `before`, or, for
+   *  `AGENT_STREAM_HISTORY_PROBE`, the support probe, which alone sends `probesHistory`. Both
+   *  name only `before` in the query: a Dispatch refuses a query key it does not declare, and
+   *  `before` is the one key every Dispatch that serves the route declares. */
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
     return this.read(
       "/api/v1/agents/{session_id}/stream/history",
       { session_id: sessionID },
       { before },
-      { signal }
+      { signal, ...(before === AGENT_STREAM_HISTORY_PROBE && { headers: probesHistory }) }
     );
   }
 
@@ -2291,8 +2468,7 @@ export class DispatchApiClient {
    *  no handoff of the issue, and `left`, the ids the answer stopped before so as to stay within
    *  `HANDOFF_BODIES_MAX_BYTES`, for a later call. The first id is always answered. At most
    *  `HANDOFF_BODIES_MAX_IDS` ids, each a whole uuid named once: past that the server answers
-   *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`), but a
-   *  first entry whose trees would pass the limit, which this page then reads itself. */
+   *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`). */
   getHandoffBodies(key: string, ids: readonly string[]) {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
@@ -2334,17 +2510,12 @@ export class DispatchApiClient {
     return this.patch("/api/v1/artifacts/{id}", { id }, input, bounds);
   }
 
-  /** Deletes a document of an issue or of a project, on an open or a closed issue. Dispatch keeps
-   *  its rows and marks it deleted, and refuses the primary document and a role document
-   *  (`409 ARTIFACT_NOT_DELETABLE`); a second delete of a deleted document answers as the first. */
+  /** Removes a document of an open issue for good: Dispatch removes only a document no one has
+   *  written in, read, reviewed, asked on or linked, and refuses every other one with a sentence
+   *  that names the test it failed (`409 ARTIFACT_NOT_UNTOUCHED`, `409 ISSUE_CLOSED`). Nothing
+   *  brings a removed document back. */
   async deleteArtifact(id: string, bounds: WriteBounds): Promise<void> {
     await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
-  }
-
-  /** Restores a deleted document with every version, comment, ask, review and link it kept, and
-   *  answers it live; a restore of a live document changes nothing and answers it too. */
-  restoreArtifact(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/artifacts/{id}/restores", { id }, undefined, bounds);
   }
 
   getArtifact(id: string) {
@@ -2564,14 +2735,80 @@ export class DispatchApiClient {
     return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
   }
 
+  /** Whether a Dispatch answered the read of several records with no route (`isNotOfferedYet`):
+   *  the build behind the page is one from before that route, `legion-envoy-v37.0.0` among them.
+   *  From then on `getReferenceReads` reads each record at its own route, which every build
+   *  serves, for as long as this client lives. */
+  #referenceReadsRouteAbsent = false;
+
+  /** The reads of a record at its own route this client has out (`#queuedReferenceRead`), at most
+   *  `REFERENCE_READS_IN_FLIGHT`, and those waiting for one of them to end, in the order asked. */
+  #referenceReadsOut = 0;
+  readonly #referenceReadsWaiting: (() => void)[] = [];
+
   /** The single reads of several records in one request (`GET /api/v1/reference-reads`): `reads`
    *  names each single read by the path and query this client sends it at (`routeUrl`), and the
    *  answer holds one member per read, in order, each the status and the JSON body that single
    *  read's route answers this caller, its refusal included. At most `REFERENCE_TARGETS_MAX`
    *  reads: past that the server answers `400 CAP_EXCEEDED`. A page reads its references through
-   *  it in batches that keep both bounds (`features/refs/reference-reads-together.ts`). */
-  getReferenceReads(reads: readonly string[]) {
-    return this.read("/api/v1/reference-reads", {}, { read: [...reads] });
+   *  it in batches that keep both bounds (`features/refs/reference-reads-together.ts`).
+   *
+   *  A Dispatch from before the route - one a release rolls out from or rolls back to - answers
+   *  it no route on every attempt. The read then sends each member at its own path, which every
+   *  build serves, and answers the members those reads give, so the page draws what it would
+   *  have drawn; this client asks the route no more (`#referenceReadsRouteAbsent`). Any other
+   *  refusal is the read's own. */
+  async getReferenceReads(reads: readonly string[]): Promise<ReferenceReadsPage> {
+    if (!this.#referenceReadsRouteAbsent) {
+      try {
+        return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
+      } catch (error) {
+        if (!isNotOfferedYet(error)) throw error;
+        this.#referenceReadsRouteAbsent = true;
+      }
+    }
+    const settled = await Promise.allSettled(reads.map((read) => this.#queuedReferenceRead(read)));
+    const items = settled.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
+    return { items, limit: items.length, offset: 0, total: items.length };
+  }
+
+  /** `oneReferenceRead` within the client's bound (`REFERENCE_READS_IN_FLIGHT`): a read past it
+   *  waits for one out to end, which hands it its place, so the reads go in the order asked. */
+  async #queuedReferenceRead(read: string): Promise<ReferenceReadMember> {
+    if (this.#referenceReadsOut < REFERENCE_READS_IN_FLIGHT) {
+      this.#referenceReadsOut += 1;
+    } else {
+      const place = Promise.withResolvers<void>();
+      this.#referenceReadsWaiting.push(place.resolve);
+      await place.promise;
+    }
+    try {
+      return await this.oneReferenceRead(read);
+    } finally {
+      const next = this.#referenceReadsWaiting.shift();
+      if (next === undefined) this.#referenceReadsOut -= 1;
+      else next();
+    }
+  }
+
+  /** One member of a read of several records, read at its own path: the status and body that
+   *  path answers this caller, a refusal's whole body and the `Retry-After` its route wrote among
+   *  them, in the shape the route's member holds. */
+  private async oneReferenceRead(read: string): Promise<ReferenceReadMember> {
+    try {
+      return { body: (await this.json<Record<string, unknown>>(read)) ?? {}, read, status: 200 };
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      return {
+        body: error.body,
+        read,
+        status: error.status,
+        ...(error.retryAfter === undefined ? {} : { retry_after: error.retryAfter }),
+      };
+    }
   }
 
   /** The edges at a node; `kind` keeps those of one kind - `part_of` lists a document's blocks,

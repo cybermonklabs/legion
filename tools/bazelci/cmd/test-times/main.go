@@ -1,4 +1,5 @@
-// test-times writes .github/ci/test-times.json from completed, fresh CI runs.
+// test-times writes .github/ci/test-times.json from completed, fresh CI runs (table) and folds
+// later runs into it (supplement).
 // The selector uses each target's executed test time to balance its legs. A row is
 // the sum of executed attempts across shards, not a pull-request percentile;
 // when multiple runs measure a target, it is the largest sum. Cached attempts
@@ -6,11 +7,25 @@
 //
 //	test-times table --pack-runs <ids> --artifacts <dir> [flags]
 //
-// Each run directory holds run.json, its bazel-bep-* artifacts and, for
-// --ordinary-runs or --pair-runs, jobs.json. Successful legs' job durations
-// determine the ordinary and pair limits at 1.5 times the longest, rounded up
-// to five minutes. Their longest setup duration supplies setup_minutes.
+// Each run directory holds run.json, its bazel-bep-* artifacts, its ci-targets
+// artifact (gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <dir>/<run>),
+// whose selection.json says which legs the run started and so must hold (a run short of one, of a
+// leg's invocation or empty-part record, or of a whole result for a label of its part, is refused,
+// its samples partial) and, for --ordinary-runs or --pair-runs, jobs.json. Successful legs' job
+// durations determine the ordinary and pair limits at 1.5 times the longest, rounded up to five
+// minutes. Their longest setup duration supplies setup_minutes.
 // A missing measurement leaves the corresponding limit pending.
+//
+//	test-times supplement --runs <ids> --artifacts <dir> [--root <checkout>] [--out <file>]
+//
+// supplement folds later runs into the committed table at --out: runs of any event and any head,
+// such as merge-group runs, each downloaded as for table. It counts executed attempts as table
+// does, but reads a run short of a leg's evidence (a leg whose build failed or whose upload is
+// missing) as giving no sample for that leg's missing labels, nor for a label it ran in part (an
+// interrupted leg's, or a sharded test some of whose shards the cache served), and names the leg
+// in a warning; a run that executed no test is refused. Each target a run executed gets the row of
+// its largest sample across the runs; every other row keeps its earlier measurement, head, runs
+// and limits stay as they were, and supplemental_heads names each run with its head.
 package main
 
 import (
@@ -23,16 +38,20 @@ import (
 	"unicode"
 )
 
-const usage = "usage: test-times table --pack-runs <ids> --artifacts <dir> [flags]\n"
+const usage = "usage: test-times table --pack-runs <ids> --artifacts <dir> [flags]\n" +
+	"       test-times supplement --runs <ids> --artifacts <dir> [--root <checkout>] [--out <file>]\n"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "table" {
-		fmt.Fprint(stderr, usage)
-		return 2
+	switch {
+	case len(args) > 0 && args[0] == "table":
+		return runTable(args[1:], stdout, stderr)
+	case len(args) > 0 && args[0] == "supplement":
+		return runSupplement(args[1:], stdout, stderr)
 	}
-	return runTable(args[1:], stdout, stderr)
+	fmt.Fprint(stderr, usage)
+	return 2
 }
 
 // defaultRoot is the checkout `bazel run` was started in, or the working directory.

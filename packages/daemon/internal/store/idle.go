@@ -12,8 +12,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -26,31 +28,33 @@ type builtSQL string
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
 // task it carries, a stop), an architect's notice, the message that tells a parent's worker the
 // admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
-// back puts in front of a role (record.HookPrompt), a kept prompt to an agent of a task, the review
-// round cap's among them (record.CapPrompt), the ask an update round puts to a role of the
+// back puts in front of a role (record.HookPrompt), a kept prompt to an agent of a task
+// (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
-// (record.MergeQueueRemoval), and each merge-forward message: the ask to the task's implementation
+// (record.MergeQueueRemoval), each merge-forward message, the ask to the task's implementation
 // agent or, in merging, the merger, and the word to the worker of the phase the issue stays in
-// (record.MergeForwardMessage). A start that waits for its pod is excepted (pods.StartWaitsForPodSQL,
-// below). Four reads of GitHub reach no session themselves, but their answers are what write a
-// message, so each holds the pod as its message does: the read that comes before a merge-queue
-// removal's message (record.MergeQueueRead), the second read of a head a first read found
-// conflicting, whose confirmation writes a merge forward's messages (record.ConflictConfirm), the
-// read of a pull request the issue links, whose refusal writes the architect's notice
-// (record.PullRequestLinkRead), and the read of the branches of the issue's tasks, whose end writes
-// the architect's notice of the close of its last open pull request (record.PullRequestBranchRead).
-// The issue's board writes — its Dispatch status, its messages on the Dispatch issue — reach no
-// session and hold no pod. The same set is what the release's boundary is read over
-// (IssueRelease), so the rule that holds a pod and the rule that cancels its release never
-// disagree about which row speaks to a role. Every kind of the role-message lane belongs here: one
-// left out lets the daemon release the issue's pod out from under the row that was just written
-// for one of its roles, and that role never reads it. An update ask holds the pod only while its
-// row is pending, which is one attempt where the publish goes through or finds no holder. A kept
-// role message's row waits for a session to hold its role until its hour ends (the daemon's
+// (record.MergeForwardMessage), and a message that came for an agent while its claim was
+// released (record.AgentMessage). A start that waits for its pod is excepted
+// (pods.StartWaitsForPodSQL, below). Four reads of GitHub reach no session themselves, but their
+// answers are what write a message, so each holds the pod as its message does: the read that
+// comes before a merge-queue removal's message (record.MergeQueueRead), the second read of a head
+// a first read found conflicting, whose confirmation writes a merge forward's messages
+// (record.ConflictConfirm), the read of a pull request the issue links, whose refusal writes the
+// architect's notice (record.PullRequestLinkRead), and the read of the branches of the issue's
+// tasks, whose end writes the architect's notice of the close of its last open pull request
+// (record.PullRequestBranchRead). The issue's board writes — its Dispatch status, its messages on
+// the Dispatch issue — reach no session and hold no pod. The same set is what the release's
+// boundary is read over (IssueRelease), so the rule that holds a pod and the rule that cancels its
+// release never disagree about which row speaks to a role. Every kind of the role-message lane
+// belongs here: one left out lets the daemon release the issue's pod out from under the row that
+// was just written for one of its roles, and that role never reads it. An update ask holds the pod
+// only while its row is pending, which is one attempt where the publish goes through or finds no
+// holder. The row of a kept role message — a hook prompt, a phase-ended message or the review
+// round cap's prompt — waits for a session to hold its role until its hour ends (the daemon's
 // keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait only while
 // its claim is one this pod answers (idleWaitingRow).
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read"}
+	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
 // waits for a role of the pod, and so holds the pod and cancels its release at the boundary
@@ -252,17 +256,24 @@ const (
 // IdlePods is every issue of project whose pod has a live claim — one neither failed, retired nor
 // already suspended — in key order: the issues the idle tick decides. An issue whose claims are
 // all stopped has no role to read the workspace through and no claim to suspend, so there is nothing for a
-// release to do with it.
+// release to do with it. It reads the project's live claims through claims_live, planned as
+// LiveClaims plans (storetext.LiveRead): under PostgreSQL's own random_page_cost, on a table whose
+// pg_class still counts the pages it had before autovacuum fell behind while its heap grew a
+// hundred times over, the planner read every page of claims each minute instead
+// (TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape).
 func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
 	what := "list the pods of " + project
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select distinct issue from claims
+		var err error
+		issues, err = storetext.LiveRead(ctx, tx, func() ([]string, error) {
+			rows, err := tx.Query(ctx, `select distinct issue from claims
 			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`, project)
-		if err != nil {
-			return err
-		}
-		issues, err = issueKeys(rows)
+			if err != nil {
+				return nil, err
+			}
+			return issueKeys(rows)
+		})
 		return err
 	})
 	if err != nil {
@@ -453,7 +464,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	if project == "" || issue == "" {
 		return false, errors.New("an idle release needs its project and its issue")
 	}
-	if CommitScoped(ctx) {
+	if pg.CommitScoped(ctx) {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, errReleaseInOpenTransaction)
 	}
 	records := s.idleRecordsOf()
@@ -477,7 +488,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 		return false, nil
 	}
 	var wrote bool
-	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide); err != nil || !wrote || marked == nil {
 			return err
@@ -764,7 +775,7 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 		return false, err
 	}
 	var told bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}

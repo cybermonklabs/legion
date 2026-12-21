@@ -3,9 +3,9 @@ package asof
 import "slices"
 
 // artifactsShadow is decision 2's artifacts: each row made at or before the cut (created_at, its
-// insert's now()). A document a build before this one removed has no row and is in no shadow: it
-// answers 404 by id and is left out of every list at the cut, as it is now. A document this build
-// deletes keeps its row, and its mark is read at the cut from the artifact_deletions shadow
+// insert's now()). A document a removal took has no row and is in no shadow: it answers 404 by id
+// and is left out of every list at the cut, as it is now. A document a build of the marked delete
+// deleted keeps its row, and its mark is read at the cut from the artifact_deletions shadow
 // (artifactDeletionsShadow), which a statement that reads the mark joins.
 //   - name: the previous_name of the first artifact.renamed after the cut, which records the
 //     name the correction replaced (renameArtifact, api/artifact_rename.go); else the row's. The
@@ -54,9 +54,10 @@ func artifactsShadow(cut string) string {
 	where a.created_at <= ` + cut
 }
 
-// artifactDeletedTypes are the events that mark a document deleted and live again: its delete's
-// artifact.removed and its restore's artifact.restored (api/artifact_removal.go), each naming the
-// document in its payload (artifact.id). The predicate of the partial index
+// artifactDeletedTypes are the events that marked a document deleted and live again in a build of
+// the marked delete: its delete's artifact.removed and its restore's artifact.restored, each naming
+// the document in its payload (artifact.id). This build appends artifact.removed only for a removal,
+// which leaves no row for the shadow to mark. The predicate of the partial index
 // events_artifact_deleted (migration 20261130142333) names exactly these types, in this order, so
 // that the planner can prove that the index serves artifactDeletionsShadow's read: a change here
 // needs a new index.
@@ -71,32 +72,34 @@ var artifactDeletedList = sqlList(artifactDeletedTypes)
 
 // artifactDeletionsShadow is decision 2's artifact_deletions: the row of each document that holds
 // a row of the table now and that a delete had marked at or before the cut, with its mark and its
-// count as they stood at the cut.
+// count as they stood at the cut. The rows are ones an earlier build's delete and restore wrote;
+// no route of this build writes or clears one.
 //   - deleted_at and deleted_by: the created_at and the actor of the document's newest
 //     artifact.removed or artifact.restored at or before the cut, by id, where that event is
-//     artifact.removed, and null where it is artifact.restored. The delete writes the row's
-//     deleted_at at its transaction's now() and deleted_by as the actor it appends
-//     artifact.removed under, in the transaction that appends that event, so the event's
+//     artifact.removed, and null where it is artifact.restored. That build's delete wrote the
+//     row's deleted_at at its transaction's now() and deleted_by as the actor it appended
+//     artifact.removed under, in the transaction that appended that event, so the event's
 //     created_at and actor are the mark the row held from then until its restore, and the restore
-//     clears it in the transaction that appends artifact.restored. A delete and a restore of one
-//     document each hold its owner's lock, so their events' ids are in the order they committed.
+//     cleared it in the transaction that appended artifact.restored. A delete and a restore of one
+//     document each held its owner's lock, so their events' ids are in the order they committed.
 //     One read of the events (the lateral mark) gives both columns and decides the row: a
 //     document with neither event at or before the cut had not been deleted by then, and the
 //     table held no row of it, as it holds none of a document never deleted.
-//   - delete_count: the document's artifact.removed events at or before the cut. Each delete adds
-//     one to the row's count in the transaction that appends its artifact.removed, a second delete
-//     of a deleted document appends none and adds none, and the restore changes no count. It is a
-//     scalar subquery of the select list, as issueClaimAt is, so a statement that reads only the
-//     mark reads no more events for it.
+//   - delete_count: the document's artifact.removed events at or before the cut. Each delete
+//     added one to the row's count in the transaction that appended its artifact.removed, a
+//     second delete of a deleted document appended none and added none, and the restore changed
+//     no count. It is a scalar subquery of the select list, as issueClaimAt is, so a statement
+//     that reads only the mark reads no more events for it.
 //
-// The events are read only for a document that holds a row of the table now. The delete inserts
-// the row in the transaction that appends the document's first artifact.removed, and nothing but
-// the removal of the document's artifacts row deletes it, so a document with no row has no
-// artifact.removed in the log and is live at every cut. A statement that joins this shadow for
-// such a document reads one probe of the table's primary key and no event: a statement that tests
-// the mark for each row it reads, as the meaning arm of a search at a cut does for each window it
-// checks (api's searchAsOfMeaningBody), reads no block of events for a document never deleted
-// (api.TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent).
+// The events are read only for a document that holds a row of the table now. That build's delete
+// inserted the row in the transaction that appended the document's first artifact.removed, and
+// nothing but the removal of the document's artifacts row deletes it, so a live document with no
+// row has no artifact.removed in the log and is live at every cut. This build's removal appends
+// artifact.removed too, but it deletes the document's artifacts row, and with it the row of this
+// table, so this shadow reads no event of it. A statement that joins this shadow for a document
+// with no row reads one probe of the table's primary key and no event: a statement that tests
+// the mark for each document it reads, as the document keyword legs of a search at a cut do (api's
+// searchAsOfDocumentLegs), reads no block of events for a document never deleted.
 func artifactDeletionsShadow(cut string) string {
 	return `select d.artifact_id as artifact_id,
 		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,

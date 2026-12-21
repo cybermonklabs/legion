@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // checkRunCommit is the commit the check runs below were made for.
@@ -218,58 +220,6 @@ func TestCheckRunsAtReadsEachRunsExternalID(t *testing.T) {
 	}
 }
 
-func TestDispatchWorkflowSendsTheIntentAndMigrationBase(t *testing.T) {
-	var body map[string]any
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-	if err := client.DispatchWorkflow(t.Context(), "actions-token", "acme", "web", "refs/heads/gh-readonly-queue/main/pr-7-parent", "base", "intent-id"); err != nil {
-		t.Fatal(err)
-	}
-	if sent := fake.last(t); sent.method != http.MethodPost || sent.path != "/repos/acme/web/actions/workflows/ci.yaml/dispatches" {
-		t.Fatalf("dispatch %+v", sent)
-	}
-	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-intent": "intent-id"}}
-	if !reflect.DeepEqual(body, want) {
-		t.Fatalf("dispatch body=%v, want %v", body, want)
-	}
-}
-func TestDispatchStagingWorkflowReturnsStartedRun(t *testing.T) {
-	var body map[string]any
-	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, `{"workflow_run_id":123,"run_url":"https://example.test/run/123"}`)
-	})
-	run, err := client.DispatchStagingWorkflow(t.Context(), "actions-token", "acme", "web", "automation/merge-bot/unique/1", "base", "019404f0-0000-7000-8000-000000000001")
-	if err != nil || run != 123 {
-		t.Fatalf("started run = %d, %v", run, err)
-	}
-	want := map[string]any{"ref": "automation/merge-bot/unique/1", "inputs": map[string]any{"migration-base": "base", "merge-bot-staging": "true", "merge-bot-intent": "019404f0-0000-7000-8000-000000000001"}, "return_run_details": true}
-	if !reflect.DeepEqual(body, want) {
-		t.Fatalf("dispatch body=%v, want %v", body, want)
-	}
-}
-func TestDispatchStagingWorkflowRefusesUnidentifiedRun(t *testing.T) {
-	for _, body := range []string{`{}`, `{"workflow_run_id":0}`, `invalid`} {
-		t.Run(body, func(t *testing.T) {
-			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusOK)
-				_, _ = fmt.Fprint(w, body)
-			})
-			run, err := client.DispatchStagingWorkflow(t.Context(), "token", "acme", "web", "ref", "base", "019404f0-0000-7000-8000-000000000001")
-			if err == nil || run != 0 {
-				t.Fatalf("run=%d err=%v, want refusal", run, err)
-			}
-		})
-	}
-}
-
 func TestCheckRunsAtReadsLargeCheckOutputs(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprint(w, `{"total_count":9,"check_runs":[`)
@@ -287,30 +237,11 @@ func TestCheckRunsAtReadsLargeCheckOutputs(t *testing.T) {
 	}
 }
 
-func TestCancelWorkflowRunUsesAnEmptyBodyAndAcceptsAnEndedRun(t *testing.T) {
-	for _, status := range []int{http.StatusAccepted, http.StatusConflict, http.StatusBadGateway} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
-			client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.ContentLength != 0 {
-					t.Errorf("cancel body length=%d, want no body", r.ContentLength)
-				}
-				w.WriteHeader(status)
-			})
-			err := client.CancelWorkflowRun(t.Context(), "token", "acme", "web", 700)
-			if (err != nil) != (status == http.StatusBadGateway) {
-				t.Fatalf("cancel err=%v status=%d", err, status)
-			}
-			if sent := fake.last(t); sent.method != http.MethodPost || sent.path != "/repos/acme/web/actions/runs/700/cancel" {
-				t.Fatalf("cancel %+v", sent)
-			}
-		})
-	}
-}
-
 func TestCheckRunsAtReadsStatusAndConclusionOnEveryPage(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("page") {
 		case "1":
+			githubtest.LinkNextPage(w, r, 2)
 			_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":501,"name":"merge-bot","head_sha":%q,"status":"in_progress","external_id":"intent"}]}`, checkRunCommit)
 		case "2":
 			_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":502,"name":"merge-bot","head_sha":%q,"status":"completed","conclusion":"success","external_id":"intent"}]}`, checkRunCommit)

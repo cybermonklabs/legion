@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -36,16 +35,18 @@ func TestTheRoomPackageHandsOutNoRawHandle(t *testing.T) {
 	require.Equal(t, []string{"AliasLeak", "CallbackLeak", "EmbeddedLeak.Conn", "FieldLeak.Raw", "ParameterLeak", "ResultLeak"}, leaks)
 }
 
+// readRoomAPI reads the non-test Go files of dir. It globs *.go, the only files it reads: a Go
+// test's data holds no BUILD file or document of its package (bazel/go/defs.bzl, test_files).
 func readRoomAPI(t *testing.T, dir string) (names, leaks []string) {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	require.NoError(t, err)
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+	require.NotEmpty(t, paths, "UNKNOWN: %s holds no Go file, so the check would read nothing", dir)
+	for _, goFile := range paths {
+		if strings.HasSuffix(goFile, "_test.go") {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, 0)
+		file, err := parser.ParseFile(token.NewFileSet(), goFile, nil, 0)
 		require.NoError(t, err)
 		imports := make(map[string]string, len(file.Imports))
 		for _, spec := range file.Imports {

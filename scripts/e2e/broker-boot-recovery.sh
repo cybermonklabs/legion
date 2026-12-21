@@ -36,7 +36,7 @@ default_image=ghcr.io/cybermonklabs/legion/ci@sha256:65645c7bb6a0661892a8b03b89d
 daemon_dir=packages/daemon/internal/daemon
 driver_files=(
   broker_boot_recovery_diagnostics_test.go
-  broker_boot_recovery_capture_test.go
+  broker_boot_recovery_diagnostics_live_test.go
   broker_boot_recovery_origin_test.go
   broker_boot_recovery_proxy_test.go
   broker_boot_recovery_kernel_test.go
@@ -122,7 +122,7 @@ finish() {
 trap 'finish "$?"' EXIT
 
 check=prerequisites
-for tool in go python3 git tar curl jq cmp sha256sum diff; do
+for tool in go python3 git tar jq cmp sha256sum diff; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
 
@@ -142,10 +142,7 @@ base_sha=''
 if [ -z "$case_name" ]; then
   check='merge base'
   head=$(git -C "$root" rev-parse HEAD) || refuse "could not read HEAD"
-  compare=$(curl -sS --max-time 60 -o "$work/compare.json" -w '%{http_code}' \
-    -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") ||
-    refuse "could not read GitHub's compare of main...$head"
-  base_sha=$(merge_base_sha "$compare" "$work/compare.json") || refuse "GitHub's compare of main...$head gave no usable merge base"
+  base_sha=$(merge_base_with_main "$root" "$head" "$work") || refuse "git could not read the merge base of main and $head from origin"
   if [ "$base_sha" = "$head" ]; then
     echo "No base differs: $head is its own merge base with main; the candidate and causal control still run"
     base_sha=''

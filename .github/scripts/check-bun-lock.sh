@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# The bun.lock agreement check of the lint job's step "Check bun.lock agrees with the workspace
-# manifests", as a script its Bazel target runs (//.github/scripts:check_bun_lock).
+# The bun.lock agreement check "Check bun.lock agrees with the workspace manifests", as a script
+# its Bazel target, //.github/scripts:check_bun_lock, runs in a test leg of ci.yaml.
 #
 # The frozen install does not refuse a workspace `version` the lockfile does not hold.
 # `bun install --lockfile-only` writes the lockfile the manifests imply and installs nothing, so a
-# difference from the committed bun.lock is what a reader's own `bun install` would write. The
-# step compares with `git diff --exit-code bun.lock`; this script keeps the committed bun.lock
-# aside first and compares with it, since its target runs in a copy of the install's inputs
-# (//:bun_install_inputs), which is no git repository. The copy also keeps the rewrite out of the
-# checkout, which the other checks of the tree read while this one runs.
+# difference from the committed bun.lock is what a reader's own `bun install` would write. A
+# comparison by `git diff --exit-code bun.lock` needs a git repository; this script keeps the
+# committed bun.lock aside first and compares with it, since its target runs in a copy of the
+# install's inputs (//:bun_install_inputs), which is no git repository. The copy also keeps the
+# rewrite out of the checkout, which the other checks of the tree read while this one runs.
 #
 # Exits 1 when the two differ, printing the difference, and with bun's status when bun fails.
 #

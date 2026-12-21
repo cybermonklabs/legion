@@ -2,7 +2,7 @@
 // connection its configuration lists no static user for (nats-server's auth callout, config mode),
 // and it answers with a NATS user of that connection's own, or refuses it.
 //
-// A connection presents one of two credentials. A session sends its broker access token in the
+// A connection presents one of three credentials. A session sends its broker access token in the
 // CONNECT's token field and, in its signature field, a proof of the key the token is bound to over
 // the server's own per-connection nonce (ciphertoken.VerifyConnectionProof); it is answered with
 // its own delivery channel and nothing of another session's (natsgrant.Session), and refused while
@@ -13,7 +13,10 @@
 // it is answered with its kind's grant, for the entry BROKER_NATS_SERVICES lists its account under
 // for the user it sent (config.ParseNATSServices, config.NATSService.User), so one account named
 // in a stepdown entry and in an entry of another kind holds one of the two grants on each
-// connection. Every other connection is refused.
+// connection. ClickHouse's NATS reader, Redpanda Connect, sends user "clickhouse"
+// (natscred.ClickHouseUser) and, as the password, a NATS user JWT that the issuer
+// BROKER_NATS_CLICKHOUSE_ISSUER names signed, a bearer as a service's platform token is; it is
+// answered with natsgrant.ClickHouse (decideClickHouse). Every other connection is refused.
 //
 // The service runs inside the secrets broker (cmd/cipherd), whose replicas each subscribe the
 // authorization subject in one queue group, so a stopped replica delays no connection.
@@ -25,6 +28,9 @@ import (
 	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -42,7 +48,8 @@ import (
 // Deps is what the service asks of the broker it runs in.
 type Deps struct {
 	// Introspect is what the broker knows of one of its access tokens: the provider's own
-	// introspection, in the broker's process.
+	// introspection, in the broker's process, as the NATS auth service's reader
+	// (cmd/cipherd's natsIntrospect), so it holds a token to its entry's binding.
 	Introspect func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	// ServiceToken verifies a service's platform identity token for the NATS audiences
 	// (PlatformTokens, over the identity registry's NATS verifiers) and answers the caller it
@@ -71,6 +78,10 @@ type Deps struct {
 	// BROKER_NATS_HOLD_READ is false: nothing reads the row, and every decision is answered as if
 	// the row held released.
 	Hold *HoldView
+	// ClickHouseIssuer is BROKER_NATS_CLICKHOUSE_ISSUER as config.ParseNATSClickHouseIssuer reads
+	// it: the public key of the account key that signs ClickHouse's NATS user JWTs, whose seed the
+	// deployment holds and the broker never does. Empty admits no such credential.
+	ClickHouseIssuer string
 }
 
 func (d Deps) now() time.Time {
@@ -100,7 +111,7 @@ type Request struct {
 	Token, Sig string
 	// User and Password are the CONNECT's user and password: a service's user,
 	// natscred.ServiceUser, or natscred.StepDownUser to ask for its account's stepdown entry,
-	// and its platform identity token.
+	// and its platform identity token; or natscred.ClickHouseUser and ClickHouse's user JWT.
 	User, Password string
 	// Host is the client's address, for the log.
 	Host string
@@ -108,20 +119,23 @@ type Request struct {
 
 // Decision is the user the service answers a connection with.
 type Decision struct {
-	// Name is the user's name, "session/<id>" or "<kind>/<machine id or account>", which the
-	// server reports as the connection's authorized user (/connz).
+	// Name is the user's name, "session/<id>", "<kind>/<machine id or account>" or
+	// "clickhouse/<user key>", which the server reports as the connection's authorized user (/connz).
 	Name string
 	// Grant is what the user may publish and subscribe.
 	Grant natsgrant.Permissions
-	// Expires is when the user expires: when the credential it was issued for does.
+	// Expires is when the user expires: when the credential it was issued for does, and for a
+	// session or the operator no later than ten minutes after the decision (sessionLife,
+	// operatorLife).
 	Expires time.Time
 }
 
 // The credential kinds a request is decided as, the kind label of the decision counter.
 const (
-	credentialSession = "session"
-	credentialService = "service"
-	credentialNone    = "none"
+	credentialSession    = "session"
+	credentialService    = "service"
+	credentialClickHouse = "clickhouse"
+	credentialNone       = "none"
 )
 
 // Refusal is a connection the service refuses. Reason is the one line the server is answered with,
@@ -171,16 +185,20 @@ const (
 	labelUnsealed          = "unsealed"
 	labelWaitingBound      = "waiting_bound"
 	labelHoldUnknown       = "hold_unknown"
+	labelUserJWTInvalid    = "user_jwt_invalid"
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
-// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, or neither.
+// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, ClickHouse's user,
+// natscred.ClickHouseUser, and password, or none of them.
 func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
 	case (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser) && req.Password != "":
 		return credentialService
+	case req.User == natscred.ClickHouseUser && req.Password != "":
+		return credentialClickHouse
 	}
 	return credentialNone
 }
@@ -206,6 +224,8 @@ func credentialKind(req Request) string {
 // scopeGrant passes it whole. The topology service's is natsgrant.Topology, which creates and
 // updates only the streams and consumers the public topology table declares, and is held to no project:
 // config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
+// consumer-age job's is natsgrant.ConsumerAge, which reads ClickHouse's durables' infos and the two
+// streams' stored messages, and is held to no project the same way. The
 // proof-frontier grant reaches only Dispatch consumers for the entry's validated project list. A
 // proof-frontier entry with any other scope returns zero Permissions for the guard to refuse. The
 // operator's grant is the hold row's phase's, which decideOperator reads.
@@ -217,6 +237,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Listener(entry.MachineID)
 	case config.NATSWebhookListener:
 		return natsgrant.WebhookListener(entry.MachineID)
+	case config.NATSIntakeReceiver:
+		return natsgrant.IntakeReceiver()
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant
@@ -240,6 +262,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.OSSVFindConsumers()
 	case config.NATSTopology:
 		return natsgrant.Topology()
+	case config.NATSConsumerAge:
+		return natsgrant.ConsumerAge()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -297,19 +321,72 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 		return outsideTheHold(ctx, deps, decision)
 	case credentialService:
 		return decideService(ctx, deps, services, req)
+	case credentialClickHouse:
+		decision, err := decideClickHouse(deps, req)
+		if err != nil {
+			return Decision{}, err
+		}
+		return outsideTheHold(ctx, deps, decision)
 	}
 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
+}
+
+// longestClickHouseCredential is the longest life ClickHouse's user JWT may have from its issue:
+// the deployment issues one that expires 30 days after its issue, and the next one well before
+// that, so two live JWTs overlap and a rotation stops no read. The proof clock skew beside it is
+// the bound every other credential the broker compares with its own clock is held to.
+const longestClickHouseCredential = 30*24*time.Hour + ciphertoken.ProofClockSkew
+
+// decideClickHouse decides ClickHouse's NATS reader's connection from the user JWT it presents as
+// its password: the JWT decodes with a valid signature of its issuer (jwt.DecodeUserClaims), that
+// issuer is BROKER_NATS_CLICKHOUSE_ISSUER and signed for no other account, and it names a user key,
+// an expiry this broker's clock has not passed, at most longestClickHouseCredential after now and
+// after its own issue, whatever issue time it names. The JWT is a bearer, as a service's platform
+// token is: a hub in config mode drops a user JWT sent in the CONNECT's own field and asks for no
+// proof of its key (natscred.ClickHouseUser).
+// Its own permissions and limits are not read: the answer is natsgrant.ClickHouse, in the hub
+// account every other client sits in, until the JWT's expiry. No issuer configured admits no JWT.
+func decideClickHouse(deps Deps, req Request) (Decision, error) {
+	if deps.ClickHouseIssuer == "" {
+		return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
+	}
+	user, err := jwt.DecodeUserClaims(req.Password)
+	if err != nil {
+		return Decision{}, refuse(labelUserJWTInvalid, "user JWT invalid").because(err)
+	}
+	if user.Issuer != deps.ClickHouseIssuer || user.IssuerAccount != "" {
+		return Decision{}, refuse(labelUserJWTInvalid, "user JWT not signed by the ClickHouse issuer")
+	}
+	if !nkeys.IsValidPublicUserKey(user.Subject) {
+		return Decision{}, refuse(labelUserJWTInvalid, "user JWT names no user key")
+	}
+	if user.Expires <= 0 {
+		return Decision{}, refuse(labelNoExpiry, "user JWT names no expiry")
+	}
+	expires := time.Unix(user.Expires, 0)
+	now := deps.now()
+	if !expires.After(now) || (user.NotBefore > 0 && time.Unix(user.NotBefore, 0).After(now.Add(ciphertoken.ProofClockSkew))) {
+		return Decision{}, refuse(labelTokenNotLive, "user JWT not live")
+	}
+	if user.IssuedAt <= 0 {
+		return Decision{}, refuse(labelUserJWTInvalid, "user JWT names no issue time")
+	}
+	if expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential || expires.Sub(now) > longestClickHouseCredential {
+		return Decision{}, refuse(labelTokenTooLong, "user JWT lives longer than 30 days")
+	}
+	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Expires: expires}, nil
 }
 
 // guard refuses a grant the service must never answer with, whatever produced it; admit
 // (callout.go) runs it on every answer before any user is encoded.
 //
-// A grant naming a system subject (natsgrant.NamesSystemSubject): the server merges a deny of the
-// publish of $SYS.REQ.USER.AUTH into every client of the callout account (nats-server
-// server/auth.go, mergeDenyPermissions), and that deny is publish only, so such a grant would give
-// a connection a subscribe to the authorization requests that nothing takes away. And a grant that
-// opens a direction (natsgrant.OpenDirection): an empty allow list is every subject in that
-// direction, not none, whatever deny list stands beside it.
+// A grant naming a system subject (natsgrant.NamesSystemSubject): the server takes from every
+// client of the callout account only the publish and the subscribe of $SYS.REQ.USER.AUTH and
+// $SYS._INBOX.> (denyAuthCalloutSubjects, v2.15.4 server/auth_callout.go:630-638; nats-server
+// 2.15.1 took only the publish of the first), so such a grant would give a connection every other
+// system subject it names, and on a server before 2.15.3 the authorization requests too. And a
+// grant that opens a direction (natsgrant.OpenDirection): an empty allow list is every subject in
+// that direction, not none, whatever deny list stands beside it.
 func guard(grant natsgrant.Permissions) *Refusal {
 	if entry, named := natsgrant.NamesSystemSubject(grant); named {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
@@ -328,6 +405,13 @@ func openDirectionReason(direction string) string {
 // sessionNamePrefix opens the name of a session's user.
 const sessionNamePrefix = "session/"
 
+// sessionLife is the longest a session's user lives from its decision, whatever its token's life:
+// the server closes the connection at the user's expiry (nats-server client.go, the expiration
+// timer), and the client's reconnect presents the token it holds then, which is decided again. So
+// a token the broker stops holding live, or whose person it stops serving, keeps an open
+// connection for at most this long.
+const sessionLife = 10 * time.Minute
+
 // decideSession decides a session's connection from the broker's introspection of its token, the
 // provider's own in this process, which asks the hold gate (hold.Gate.Decide) about the
 // person the token names. After the credential's own checks (live, bound to the key the proof is
@@ -340,7 +424,7 @@ const sessionNamePrefix = "session/"
 // as_of, reaches here with a not_held_until every clock is past (oauth.Provider's withHold), so it
 // is refused as a deadline passed too. Every other case the gate cannot tell is introspection's
 // *oauth.HoldUncheckableError, refused under its own label, apart from a broker that did not
-// answer.
+// answer. An admitted user expires no later than sessionLife after the decision.
 func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
 	answer, err := deps.Introspect(ctx, req.Token)
 	if err != nil {
@@ -392,6 +476,9 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 		if deadline.Before(expires) {
 			expires = deadline
 		}
+	}
+	if longest := deps.now().Add(sessionLife); expires.After(longest) {
+		expires = longest
 	}
 	return Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires}, nil
 }

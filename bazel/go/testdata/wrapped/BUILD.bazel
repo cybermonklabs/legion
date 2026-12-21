@@ -13,8 +13,9 @@ go_srcs(
     deps = [":service_pipeline_test"],
 )
 
-# Two shell service owners of one harness: the sandbox exits of the first keep it external, and
-# the second, with none, is cacheable (shell_service_contract).
+# Two shell service owners of one harness: the sandbox exits of the first keep it external and
+# still run it in the sandbox (no-sandbox alone would keep it out: bazel/go/services.bzl's
+# service_test_tags), and the second, with none, is cacheable (shell_service_contract).
 harness_test(
     name = "service_deadline_test",
     src = "service.test.sh",
@@ -23,7 +24,7 @@ harness_test(
     env = {"SERVICE_TEST_USER_ENV": "kept"},
     services = ["postgres"],
     tags = [
-        "no-sandbox",
+        "local",
         "requires-network",
     ],
 )

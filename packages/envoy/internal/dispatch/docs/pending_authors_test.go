@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pendingAuthorRows is the document's durable pending authors (doc_pending_authors): every author
@@ -512,13 +513,12 @@ func TestALoadNeverWaitsForTheDocumentLock(t *testing.T) {
 	if err := browser.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document: %v", err)
 	}
-	const limit = 10 * time.Second
 	select {
 	case <-browser.Answers:
 	case <-browser.Ended:
 		t.Fatal("the socket closed before the room sent its document")
-	case <-time.After(limit):
-		t.Fatalf("the cold room did not load within %s while another transaction held the document lock", limit)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the cold room did not load by the test's give-up while another transaction held the document lock")
 	}
 }
 
@@ -568,7 +568,7 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 	`, artifactID, number, uploaded, []model.Actor{uploader}); err != nil {
 		t.Fatalf("insert the upload's version: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}}, uploaded)
+	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}})
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload: %v", err)
 	}
@@ -634,8 +634,8 @@ func TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore(t *testing.T) {
 func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) {
 	// Not parallel: alone under the race detector it holds 547 MB of live heap after a collection
 	// (build-cluster run legion-race-docssoak-1); with the detector's shadow of it that is about
-	// three times as much, so beside the package's other tests it would take the binary toward
-	// the step's 8 GB RACE_MEM_LIMIT_KB.
+	// three times as much, so beside the package's other tests it would take the binary past
+	// the memory its race targets reserve (resources:memory in BUILD.bazel).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
@@ -868,7 +868,7 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	`, artifactID, number, uploaded, []model.Actor{uploader}); err != nil {
 		t.Fatalf("insert the upload's version: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}}, uploaded)
+	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}})
 	if err := ledger.Commit(ctx); err == nil {
 		t.Fatal("the upload's commit succeeded, want the injected refusal")
 	}
@@ -920,7 +920,7 @@ func uploadOn(t *testing.T, service *Service, artifactID, markdown string, uploa
 	`, artifactID, number, markdown, []model.Actor{uploader}); err != nil {
 		t.Fatalf("insert the upload's version: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}}, markdown)
+	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}})
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload: %v", err)
 	}
@@ -1142,13 +1142,8 @@ func TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce(t *testing.T) {
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
-	select {
-	case err := <-evicted:
-		if err != nil {
-			t.Fatalf("evict the room: %v", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("the eviction did not finish")
+	if err := testwait.Receive(t, "the eviction to finish", evicted); err != nil {
+		t.Fatalf("evict the room: %v", err)
 	}
 	waitFor(t, 30*time.Second, "alice's append to land", func() bool {
 		return !service.hasDurableAppend(artifactID) && !service.hasPendingUpdates(artifactID)
@@ -1196,11 +1191,7 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 	second := model.Actor{Kind: "session", ID: "second-versioner"}
 
 	editAsConnectedPeer(t, service, artifactID, 1, bob, appendBlocks(t, "Bob's paragraph.\n"))
-	select {
-	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("bob's append never reached the store")
-	}
+	testwait.Receive(t, "bob's append to reach the store", entered)
 	v1 := commitNamedVersion(t, service, artifactID, first)
 	v2 := commitNamedVersion(t, service, artifactID, second)
 	if persistence.released.CompareAndSwap(false, true) {

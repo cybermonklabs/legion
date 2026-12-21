@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "envoy-infra_lib",
@@ -8,6 +9,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/render",
+        "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
@@ -20,16 +22,65 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The release build's stamp, as release-envoy-infra.yaml's build job writes it, which
+# TestVersionPrintsTheStampedRelease asks cmdtest for as -ldflags "-X main.version=9.9.9".
+# keep
+go_binary(
+    name = "envoy-infra_test_stamped",
+    embed = [":envoy-infra_lib"],
+    x_defs = {"main.version": "9.9.9"},
+)
+
 go_test(
     name = "envoy-infra_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "generation_test.go",
+        "main_test.go",
+    ],
+    # TestRolesGenerationCommandNeedsNoNATS's go list -deps of package roles runs the declared go
+    # with its module proxy in the tree of the files declared here (source_tree, testcheckout): this
+    # module's every file, the sources of the Envoy packages roles imports (listed_go_srcs) and the
+    # workspace and module files (the go tool's //:go_work).
+    data = [
+        ":envoy-infra",  # keep
+        ":envoy-infra_test_stamped",  # keep
+        ":listed_go_srcs",  # keep
+        "//packages/envoy/infra:tree",  # keep
+    ],
     deadline = 1800,  # keep
     embed = [":envoy-infra_lib"],
+    # Its tests run the CLI Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build: as
+    # local and envoy-infra the plain build, as stamped the build stamped as a release.
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :envoy-infra)",
+            }],
+            "command": "envoy-infra",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :envoy-infra)",
+            }],
+            "command": "local",
+        },
+        {
+            "binaries": [{
+                "flags": [
+                    "-ldflags",
+                    "-X main.version=9.9.9",
+                ],
+                "path": "$(rlocationpath :envoy-infra_test_stamped)",
+            }],
+            "command": "stamped",
+        },
+    ])},  # keep
     race = "on",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/infra/core",
@@ -37,5 +88,17 @@ go_test(
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolegeneration/rolegenerationtest",
+        "//packages/envoy/testcheckout",
     ],
+)
+
+# The sources of roles and of every package of this repository it imports, which
+# TestRolesGenerationCommandNeedsNoNATS's go list -deps reads (bazel/go:srcs.bzl). It compiles
+# nothing.
+# keep
+go_srcs(
+    name = "listed_go_srcs",
+    deps = ["//packages/envoy/infra/roles"],
 )

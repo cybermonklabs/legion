@@ -43,12 +43,13 @@ const ghKeyedSettle = 15 * time.Second
 const ghKeyedLook = 5 * time.Second
 
 // ghKeyedLag is how long after an attempt's latest send a run of it keeps looking for what that
-// send made before it sends again, since a run that sent again on the first list holding nothing
-// would make the comment, or start the workflow, twice. The 79 s the bound is taken from is the
-// lag this deployment measured on GitHub's list of a workflow's runs after a dispatch
-// (`.github/scripts/dispatch-worker-image.sh`), which is this bound's own object for a dispatch
-// and a borrowed one for a comment, whose list nobody has measured. It bounds how long the relay
-// holds the agent's own gh, which waits for this answer.
+// send made before it posts a comment again, or answers a dispatch that its outcome is unknown,
+// since a run that posted again on the first list holding nothing would make the comment twice,
+// and a dispatch answered so early would tell the agent of a run its list had yet to show. The
+// 79 s the bound is taken from is the lag this deployment measured on GitHub's list of a
+// workflow's runs after a dispatch (`.github/scripts/dispatch-worker-image.sh`), which is this
+// bound's own object for a dispatch and a borrowed one for a comment, whose list nobody has
+// measured. It bounds how long the relay holds the agent's own gh, which waits for this answer.
 const ghKeyedLag = 180 * time.Second
 
 // ghKeyedSkew is the margin a look takes against GitHub's own clock: a comment or a run GitHub
@@ -137,9 +138,11 @@ func ghGraphQLRefused(errors []ghGraphQLError) bool {
 // (lockAttempt), so two identical writes at the same moment are two attempts. A write whose
 // earlier attempt has no answer and is held by no call keeps that attempt's id and first looks for
 // what that attempt made (look): a comment carrying its marker, or a run of the workflow at the ref
-// whose title holds its id. It answers gh with that instead of writing again. A write after an
-// answered one is a deliberate second write: it gets an id of its own, so a run of it again never
-// takes the first one's comment or run for its own.
+// whose title holds its id. It answers gh with that instead of writing again. Where it finds no
+// comment, it posts again under the same id; a dispatch, whose lost send may have started its run,
+// is never sent again, and gh is answered that its outcome is unknown. A write after an answered
+// one is a deliberate second write: it gets an id of its own, so a run of it again never takes the
+// first one's comment or run for its own.
 //
 // The journal is `<state home>/legion-gh/writes/<session>.json`, kept by the rules every store of
 // `legion gh` holds (gh_state.go). A session with no id, or a state home that is not absolute, has
@@ -470,7 +473,7 @@ func (w *ghKeyedWrites) begin(ctx context.Context, key string) (ghKeyedAttempt, 
 	}
 	if err != nil {
 		if sending != nil {
-			_ = sending.Close()
+			ghGiveBackAttempt(sending)
 		}
 		return ghKeyedAttempt{}, false, nil, err
 	}
@@ -507,8 +510,18 @@ func (k *ghKeyedWrite) done() {
 	if k == nil || k.sending == nil {
 		return
 	}
-	_ = k.sending.Close()
+	ghGiveBackAttempt(k.sending)
 	k.sending = nil
+}
+
+// ghGiveBackAttempt gives back the lock that file holds on an attempt (lockAttempt), and closes
+// file. A flock belongs to the open file, which a child forked at this moment shares until its
+// exec closes its copy of the descriptor (os.OpenFile opens it close-on-exec). So a close alone
+// would leave the attempt held until then, and a call that looked for the attempt then would pass
+// it over as one being sent (begin).
+func ghGiveBackAttempt(file *os.File) {
+	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	_ = file.Close()
 }
 
 // resending stamps the attempt as sent now, keeping its id and its first send: a run that looked
@@ -585,13 +598,18 @@ func (k *ghKeyedWrite) settled(status int) bool {
 	return ghGraphQLRefused(answer.Errors)
 }
 
-// answered marks the write's attempt answered, where GitHub's answer settled it (settled). A
-// journal it cannot write is reported on the journal's stderr. Its ctx outlives gh, so a journal
-// whose lock another `legion gh` holds is still written (ghKeyedJournalBound).
+// answered marks the write's attempt answered, where GitHub's answer settled it (settled).
 func (k *ghKeyedWrite) answered(ctx context.Context, status int) {
 	if k == nil || !k.settled(status) {
 		return
 	}
+	k.settle(ctx)
+}
+
+// settle marks the write's attempt answered, so a run of it again writes afresh with an id of its
+// own. A journal it cannot write is reported on the journal's stderr. Its ctx outlives gh, so a
+// journal whose lock another `legion gh` holds is still written (ghKeyedJournalBound).
+func (k *ghKeyedWrite) settle(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ghKeyedJournalBound)
 	defer cancel()
 	if err := k.writes.update(ctx, false, func(journal *ghKeyedJournal, _ time.Time) {
@@ -608,10 +626,12 @@ func (k *ghKeyedWrite) answered(ctx context.Context, status int) {
 
 // update changes the session's journal under the journal directory's lock: it reads the journal,
 // drops the attempts sent and the workflow reads made before ghKeyedKeep, applies change and
-// writes it whole. With sweep it also removes the journal of any other session no attempt has
-// changed for ghKeyedKeep, and the lock file of any attempt no call holds (lockAttempt); a file it
-// cannot remove is reported on stderr and the update stands, since the session's own journal is
-// written by then.
+// writes it whole. A journal it cannot read or parse starts empty, which it reports on stderr: the
+// attempts it held are lost, so a run of a write whose answer was lost finds none to look for and
+// writes again. With sweep it also removes the journal of any other session no attempt has changed
+// for ghKeyedKeep, and the lock file of any attempt no call holds (lockAttempt); a file it cannot
+// remove is reported on stderr and the update stands, since the session's own journal is written
+// by then.
 func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghKeyedJournal, time.Time)) error {
 	return ghWithDirLock(ctx, w.dir, w.uid, func() error {
 		name := w.session + ".json"
@@ -622,6 +642,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 			data, readErr := io.ReadAll(io.LimitReader(file, 1<<20))
 			file.Close()
 			if readErr != nil || json.Unmarshal(data, &journal) != nil || journal.Writes == nil {
+				fmt.Fprintf(w.stderr, "legion gh: the write journal %s could not be read, so it starts empty, and a run again of a write whose answer was lost may make it twice\n", filepath.Join(w.dir, name))
 				journal = ghKeyedJournal{Writes: map[string][]ghKeyedAttempt{}}
 			}
 		case !os.IsNotExist(err):
@@ -668,7 +689,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 					if err := os.Remove(held.Name()); err != nil && !os.IsNotExist(err) {
 						fmt.Fprintf(w.stderr, "legion gh: the lock of an attempt no call holds could not be removed: %v\n", err)
 					}
-					_ = held.Close()
+					ghGiveBackAttempt(held)
 				}
 				continue
 			}
@@ -695,9 +716,12 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 // the write answered: nothing is sent again. The attempt made a comment carrying its marker, or a
 // run of the workflow at the ref whose title holds its id. It reads with upstream's credential,
 // each read counted as the call's (observe). It answers false where it answered nothing: the
-// attempt was not sent before, GitHub holds nothing that carries its id, or the reads failed, which
-// it reports on stderr. It then stamps the attempt as sent again (resending), and the write goes
-// out.
+// attempt was not sent before, or a comment's attempt made nothing GitHub holds or could not be
+// read for, which it reports on stderr. It then stamps the attempt as sent again (resending), and
+// the comment goes out. A dispatch's attempt whose run no look found is never sent again, since its
+// send may have started the run: gh is answered that the outcome is unknown, with the attempt's key
+// (ghUnfoundDispatch), and the attempt is marked answered, so the same dispatch made after that
+// answer goes out at once under an id of its own.
 func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http.Request) bool {
 	if k == nil || !k.earlier {
 		return false
@@ -709,9 +733,14 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 		return false
 	}
 	if err != nil {
-		fmt.Fprintf(r.owner.stderr, "legion gh: could not read whether an earlier attempt of this write reached GitHub, so it is sent: %v\n", err)
+		fmt.Fprintf(r.owner.stderr, "legion gh: could not read whether an earlier attempt of this write reached GitHub: %v\n", err)
 	}
-	if status == 0 {
+	switch {
+	case status == 0 && k.dispatch != nil:
+		ghKeyedAnswer(w, http.StatusBadGateway, ghUnfoundDispatch(k.attempt.ID))
+		k.settle(upstream.Context())
+		return true
+	case status == 0:
 		k.resending(upstream.Context())
 		return false
 	}
@@ -724,13 +753,14 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 
 // look waits until the attempt's latest send is ghKeyedSettle old and looks for what that send
 // made, then looks again every ghKeyedLook until it finds it or that send is ghKeyedLag old:
-// GitHub's lists have lagged a write it had taken by as much as 79 s, and a write sent again in
-// that window would be made twice. A read that did not reach GitHub, or that GitHub answered with
-// a 5xx, is no answer, and is made again in the same way, since a lost answer and a failed read
-// come from the same troubled moment of GitHub's. It answers the status and body gh is given in
-// GitHub's place, or the status 0 where GitHub holds nothing carrying the attempt's id, with the
-// error of the last read where it failed, and the error of a read GitHub refused at once: a 4xx,
-// or a GraphQL answer whose every error carries a type (errGhKeyedRefused).
+// GitHub's lists have lagged a write it had taken by as much as 79 s: a comment posted again in
+// that window would be made twice, and a dispatch answered unknown in it could be one GitHub had
+// started. A read that did not reach GitHub, or that GitHub answered with a 5xx, is no answer, and
+// is made again in the same way, since a lost answer and a failed read come from the same troubled
+// moment of GitHub's. It answers the status and body gh is given in GitHub's place, or the status 0
+// where GitHub holds nothing carrying the attempt's id, with the error of the last read where it
+// failed, and the error of a read GitHub refused at once: a 4xx, or a GraphQL answer whose every
+// error carries a type (errGhKeyedRefused).
 func (k *ghKeyedWrite) look(r *ghRelay, upstream *http.Request) (int, []byte, error) {
 	read := k.recoverREST
 	switch {

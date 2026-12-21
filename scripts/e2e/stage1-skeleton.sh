@@ -221,7 +221,7 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
 fi
 
 # The Postgres both paths name, read once from the DSN with urllib.parse, so no step reads
-# $pgport, which CI never sets (its service is localhost:5432, ci-job-daemon-go.yaml). The host
+# $pgport, which CI never sets (its service is localhost:5432, ci.yaml's test-x86_64). The host
 # comes back twice: bare, for the proxy's socket.create_connection (step 2), and in the address,
 # host:port, that step 1's DSN writes and its grep reads, with a host that holds a colon in
 # brackets, since urlsplit's hostname drops an IPv6 host's brackets and the daemon's refusal names
@@ -305,7 +305,7 @@ retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_pa
 second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")
 
 # Beyond what boot needs, the file plants what the state's `settings` must show and must not
-# (LEGION-791): a review_round_cap the default would not answer, a github_apps block whose
+# (LEGION-791): an admission_p0_bound the default would not answer, a github_apps block whose
 # inline PEM fixture is the App key the state must never print, and an envoy_url carrying userinfo
 # at the default host and port, the credential the settings must mask. The loader takes github_apps
 # as the workflow configured and then wants projects too (resolveStage3: `projects must declare at
@@ -321,7 +321,6 @@ postgres_dsn: $LEGION_E2E_PG_DSN
 state_dir: $work/state
 operator_token_file: $work/operator-token
 admission_p0_bound: 3
-review_round_cap: 5
 # The wake pacing off (INFRA-976): this proof's waits are bounded, and at the default of 8 wakes a
 # minute every wake after the first would spend those waits queueing for its turn.
 worker_wakes_per_minute: 0
@@ -460,7 +459,7 @@ wait_healthz
 # part from this one.
 readyz_200
 held_by_daemon_and_keeper
-"$work/legion" state --json --port "$port" >"$work/state1.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state1.json"
 jq -e --arg p "$project" \
   '.daemon.project == $p and .daemon.boots == 1 and .admission.cap == 4 and (.issues | length) == 0' \
   "$work/state1.json" || {
@@ -501,7 +500,7 @@ jq -e '(.capabilities | length) == 22
 # printed, its host included), and none of what the fixture planted as a credential, a credential
 # file or an App key — the App rides as its id and installations alone, and nothing anywhere in the
 # document reads as a PEM, a DSN, the planted password or a `user:password@` of any URL.
-jq -e '.settings.review_round_cap == 5
+jq -e '.settings.admission_p0_bound == 3
   and .settings.worker_boot_timeout_seconds == 120
   and .settings.runtime.name == "tmux"
   and .settings.envoy_url == "http://[a URL with credentials]"
@@ -509,7 +508,7 @@ jq -e '.settings.review_round_cap == 5
   and ([.. | strings | select(test("BEGIN|PRIVATE KEY|postgres://|fixture-envoy-password|://[^/@ ]+:[^/@ ]+@"))] | length) == 0
   and (.settings.github_apps.implement | keys) == ["app_id", "installations"]' \
   "$work/state1.json" || {
-  echo "the state does not carry the resolved settings with the fixture's review_round_cap, the masked envoy_url and no credential, credential file or App key"
+  echo "the state does not carry the resolved settings with the fixture's admission_p0_bound, the masked envoy_url and no credential, credential file or App key"
   exit 1
 }
 # The configured P0 bound (INFRA-5636, C3): `legion state`'s `P0:` line names 3 as the bound in
@@ -521,7 +520,7 @@ jq -e '.settings.review_round_cap == 5
 # this step proves the configured bound and the floor of 1 on the real binary, so it reads the part
 # of the `P0:` line that names the bound and no count before it, and no words of the refusal's.
 want_p0_bound="P0 bound 3 in force, 3 in legion.yaml; none set while the daemon runs"
-p0_state=$("$work/legion" state --port "$port") || fail "legion state --port $port exited $?, want 0"
+p0_state=$("$work/legion" state --port "$port" --operator-token-file "$work/operator-token") || fail "legion state --port $port exited $?, want 0"
 p0_line=$(grep '^P0: ' <<<"$p0_state" || true)
 case "$p0_line" in
 *"$want_p0_bound"*) ;;
@@ -550,7 +549,7 @@ wait_healthz " after restart"
 # to the /healthz above as the first boot's would have been.
 readyz_200 " after restart"
 held_by_daemon_and_keeper " after restart"
-"$work/legion" state --json --port "$port" >"$work/state2.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state2.json"
 jq -e '.daemon.boots == 2' "$work/state2.json" || {
   echo "the restart did not record a second boot"
   exit 1
@@ -627,7 +626,7 @@ port=$second_port
 await_second "$pid" 30 "its take of project $project's hold once the first daemon stopped" second_took "$pid"
 wait_healthz " on the second daemon's port once the first stopped"
 readyz_200 " on the second daemon's port once the first stopped"
-"$work/legion" state --json --port "$port" >"$work/state3.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state3.json"
 jq -e --arg p "$project" '.daemon.project == $p and .daemon.boots == 3' "$work/state3.json" ||
   fail "the second daemon's state is not project $project's third boot, one more than the restart's"
 # legion stop finds the daemon in the legions registry of the XDG_STATE_HOME it runs under: B's.

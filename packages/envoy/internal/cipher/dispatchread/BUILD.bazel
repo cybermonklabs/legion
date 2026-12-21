@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "dispatchread",
@@ -8,5 +8,14 @@ go_library(
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
+    ],
+)
+
+go_test(
+    name = "dispatchread_test",
+    srcs = ["dispatchread_test.go"],
+    deps = [
+        ":dispatchread",
+        "//packages/envoy/internal/ciphertoken",
     ],
 )

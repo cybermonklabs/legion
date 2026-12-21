@@ -14,7 +14,8 @@ import (
 
 // MergeQueueRead is the daemon's one read of a pull request that GitHub reported leaving the merge
 // queue (intake.PullRequestDequeued). The transaction that applies that event writes it, while the
-// issue is in merging at the head the event names, and its executor reads the pull request from
+// issue is in merging at the head the event names and GitHub gives no reason, or a reason other
+// than the merge (intake.DequeuedByMerge), and its executor reads the pull request from
 // GitHub once, retrying only a read that failed. A merged answer applies the merge, as the
 // webhook's merge would. Any other answer, or no answer from any read the executor makes, applies
 // the fact that writes the merger's message (MergeQueueRemoval), and ends this row. Number is the
@@ -82,9 +83,7 @@ func (p MergeQueueRemoval) RepoOf(issueRepo string) string { return repoOrIssues
 // Message is what the runner publishes for issue to its merger, where repo is the repository the
 // record holds the pull request under (PullRequest.Repo): it starts with the issue key, as a merge
 // forward's message does, names the pull request as `owner/name#n` and the head, and says that it
-// gives no reason for the removal, so the merger reads the reason on GitHub as its role text says:
-// step 1 of the merger (internal/prompts/roles/merger.md), through
-// skills/legion-pr-state/references/merge-queue.md.
+// gives no reason for the removal, so the merger reads the reason on GitHub as the message says.
 // With Unread it also says that the daemon could not read the pull request, so the merger does not
 // take the message to mean that GitHub did not merge it. The sentences are short and plain, one
 // instruction to a sentence, because an agent reads them (ASD-STE100).
@@ -277,7 +276,7 @@ func OwedMergeForward(pr PullRequest, issue Issue, runs []Run, at phase.Phase) (
 // silence repair or admission's owed-entry send starts (workflow's heldWorker, holdStartedWorker);
 // the owed route (api's owedBy), which tells a held role that it owes no completion; the idle
 // release's reminder hold and the backstop of a released or pause-stopped worker, through the idle
-// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (workflow's
+// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (the workflow core's
 // mergedForwardRefusal), which tells a held role that completes to wait for the landed message
 // rather than to complete at the head pr stands at.
 func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase, role claim.Role) bool {
@@ -439,11 +438,11 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // (workflow's startReport), and that the repository's own required checks and reviews still
 // apply, which the task does not say.
 //
-// The stored review row (MergeForwardReview) names both heads and
-// the phase, tells the reviewer to read the merge the same way and to approve the new head by its
-// SHA, with its review's Legion footer naming that head, or to request changes, with no handoff and
-// no completion, and then to tell what it decided, on their role topics, to the architect and to
-// the worker of the phase the issue stands in (tells).
+// The stored review row (MergeForwardReview) names both heads and the phase, tells the reviewer to
+// read the merge the same way and to approve the new head, or to request changes, with
+// submit_review, which the daemon posts at the head its record holds, with no handoff and no
+// completion, and then to tell what it decided, on their role topics, to the architect and to the
+// worker of the phase the issue stands in (tells).
 //
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the agent
 // of the task's implementation step that the merge forward it was asked for is no longer its work
@@ -521,7 +520,7 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 		}
 		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
 			" Read what the merge changed since the old head: %s"+
-			" Then approve the new head %s by its SHA, with the Legion footer of your review naming that head, or request changes."+
+			" Then approve the new head %s, or request changes, with submit_review, which the daemon posts at the head its record holds."+
 			" Write no handoff and make no completion for this review. Then tell %s.",
 			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(reviews), p.Landed, tell)
 	}

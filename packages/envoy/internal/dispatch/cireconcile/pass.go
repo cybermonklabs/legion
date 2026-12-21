@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -629,10 +630,13 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // runs from being read. A rate limit ends the heads and the runs alike, and its caller's end and
 // its bound end the pass where it stands. Its counts are on the pass's one line (report).
 //
-// The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
-// that same interval, and the pass is bound at it: a pass too big for one interval ends on that
-// bound, and the heads and the runs it did not reach stay for the next. A test's PassDeadline ends
-// the pass in that bound's place.
+// PassTimeout bounds the pass; its caller owns the loop and its lease.
+// On timeout the pass logs where it stopped and leaves untouched heads and runs for a later pass.
+// A rate-limit record can finish after that timeout (githubapp.LimitRecordTimeout).
+// A test's PassDeadline ends the pass in that bound's place.
+//
+// Pass binds bus.CIStateBucket (envoy_ci_state) through cistore.OpenWriter. It never creates the bucket.
+// Only completed suites allowed by contracts.GithubSuiteCanHold can enter the record.
 //
 // Each pass is one attempt at reading GitHub (githubreads), recorded through GitHubReads when it
 // ends: the GitHub client notes on it each request and each failure no caller takes as data, and
@@ -723,10 +727,10 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	if at == nil && len(rest) > 0 {
 		_, at, where = r.takeUp(ctx, writer, rest, &c, time.Time{}, expired)
 	}
-	// A head whose record was gone that the pass did not reach, a limit or the pass's bound
-	// stopping it short of the head, marks the issues that hold its pull request now, so no state
-	// computed from a record that is gone waits for a later pass (leftUnstamped); a pass that ends
-	// before even that leaves the head's deadline passed for the next pass to find.
+	// A head whose record was gone that a rate limit stopped the pass short of marks the issues
+	// that hold its pull request now, so no state computed from a record that is gone waits for a
+	// later pass (leftUnstamped); a pass that its own bound ended marks nothing, and leaves the
+	// head's deadline passed for the next pass to find.
 	for _, head := range expired {
 		r.leftUnstamped(ctx, writer, head)
 	}
@@ -1295,7 +1299,7 @@ func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head
 // listener settles on. A write that changed only what the snapshot leaves out, an App id restored
 // among it, repaired nothing and names nothing. before and after are the record as the bucket held
 // it under the writes' key before them and after them; the snapshots are taken only here, so a
-// read that changed nothing costs no hash. packages/envoy/cmd/dispatch/README.md ("CI reconcile")
+// read that changed nothing costs no hash. docs/site/src/content/docs/dispatch/server/ci-reconcile.md
 // gives operators the line, which names the head as its row does, as the start read's line does
 // (readStart).
 func (r *Reconciler) noteRepair(head unreadHead, before, after headRecord) {
@@ -1318,10 +1322,9 @@ func (r *Reconciler) githubName(row string) string {
 // head's read -- each carries its repository's full_name, in GitHub's case -- remembers it for
 // the row's later heads, and answers it split into owner and name. A read that answered no suite
 // names nothing, and the row's own name stands.
-func (r *Reconciler) learnGitHubName(row string, suites []object) (owner, name string, ok bool) {
-	for _, suite := range suites {
-		repository, _ := suite["repository"].(map[string]any)
-		fullName, _ := repository["full_name"].(string)
+func (r *Reconciler) learnGitHubName(row string, suites []github.CheckSuite) (owner, name string, ok bool) {
+	for i := range suites {
+		fullName := suites[i].Repository.GetFullName()
 		owner, name, err := refs.SplitGitHubRepo(fullName)
 		if err != nil {
 			continue

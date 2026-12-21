@@ -17,9 +17,11 @@
 #   in data (a harness of another package in srcs; with a deadline, bazel/sh/deadline.sh is the
 #   src, and the runner and the harness are both in data).
 #
-# The test-file labels come from bazel query with --output=label, one label a line, so nothing of
-# that check parses a structured output. A file a filegroup holds does not count: such a file is
-# an input of the target, not a test it runs.
+# One bazel query reads every rule of the main repository, a manual test too, with the attributes
+# all the checks below read (READ_GRAPH says which), and the checks read its answer: no check asks
+# Bazel about a single test, and none asks for the tests' dependencies, whose external repositories
+# Bazel would fetch and load first. A file a filegroup holds does not count: such a file is an
+# input of the target, not a test it runs.
 #
 # It then checks the inner tests of the wrappers (bazel/go/defs.bzl, bazel/sh/defs.bzl): a test
 # tagged ci-inner is the work of a public wrapper, which alone is selected and run. Internal
@@ -27,8 +29,6 @@
 # Each ci-inner test
 # - is tagged manual, so no wildcard builds or runs it apart from its wrapper;
 # - is in the data of at least one test that is not ci-inner, which runs it;
-# - is not tagged daily-compare, which the daily comparison reads off the tests it selects, so it
-#   goes on the wrapper;
 # - sets none of WRAPPER_ATTRS that a test holding it in its data does not: Bazel applies each
 #   only to the test it runs, or keys the run by it, and that test is the wrapper. A tag but
 #   ci-inner and manual, a list's or a dict's entry, and a size or timeout set at all, on the inner
@@ -48,7 +48,8 @@
 # Bun or Go test when a lock file it reads but names in no rule of its own changes:
 # - lock inputs: bun.lock, the root package.json, each workspace's package.json, each file:
 #   tarball a manifest installs and each file under patches/ are inputs of every Bun test target
-#   that installs (a test whose srcs is the runner of bazel/bun/defs.bzl and that is not tagged
+#   that installs (a test bazel/bun/defs.bzl's macros make, which carries the tag bun-runner
+#   whatever runs first, the runner, deadline.sh or with-tools.sh, and that is not tagged
 #   bun-no-install, the tag of install = False, which runs with no node_modules and reads none of
 #   them);
 # - bazel-diff's own answers for the lock files: bazel/testdata/f1/go-sum.txt (an empty line after
@@ -58,18 +59,28 @@
 #   must still track, and each "# expect: <label>" line is a test the answer must name: the tests
 #   that read that file at the commit it was captured at. Every other line is a label the tool
 #   printed. The expectation is the capture's, not the head's: a test added later is in no answer
-#   captured before it, and the fixture is evidence of the tool's answer, which a change to these
-#   files captures again.
+#   captured before it, and the fixture is evidence of the tool's answer, which only a new capture
+#   changes: no line of it is edited by hand, not even for a rename (each fixture's header says so).
 # The pins, bazel-diff's answer for go.work's go line, REPO.bazel's ignored directories and the
 # tree aggregates are the graph-input audit's (.github/scripts/graph_inputs.py); the one command
 # .github/scripts/graph-checks.sh runs both, this one under its 360 s ceiling.
-# The lock checks run in one python3 program that asks Bazel through bazel/bazel_patterns.py:
-# one query for each list of files (rdeps of every file at once, intersected), and one more for
-# each file only where a target misses one, to name it.
+# The lock checks read the same answer: each rule's direct inputs and outputs, which READ_GRAPH
+# walks back from each lock file. Only the main repository's rules are in the answer, so a path
+# through another repository's target does not count: a test that holds a lock file only that way
+# fails, and no test that misses one passes.
 #
-# Usage: bazel/test-inventory.sh
-# BAZEL names the Bazel command to run (default: bazel).
+# Usage: bazel/test-inventory.sh [--rules FILE]
+# BAZEL names the Bazel command to run (default: bazel). --rules FILE names the file graph-checks.sh
+# shares among its checks: the answer of the one query where an earlier check wrote it, else where
+# this check writes its own (bazel_patterns.RuleGraph.load). Without it the check asks Bazel.
 set -euo pipefail
+
+rules=""
+case "$#:${1:-}" in
+  0:) ;;
+  2:--rules) case $2 in /*) rules=$2 ;; *) rules=$PWD/$2 ;; esac ;;
+  *) echo "usage: bazel/test-inventory.sh [--rules FILE]" >&2; exit 2 ;;
+esac
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -86,6 +97,7 @@ scripts/nats-census/* a Go module with no test, which no job runs
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
+tools/bazelci/cmd/ci-size/testdata/cases/* the case trees that TestCases of ci-size copies into a scratch repository and reads: their test-named files are the data its runner invocations select, which no runner runs as tests
 .github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
 .github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
@@ -93,7 +105,6 @@ packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live le
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
-packages/daemon/docker/omp-plugins/codegraph-text.test.ts the worker image build runs it, in the codegraph-text-check stage of worker.Dockerfile, against the installed @bopstack/pi-codegraph and the CodeGraph CLI of the image, which no Bun target holds: //packages/daemon:worker_image builds that image, and the file is in its data through //packages/daemon:context_tree
 '
 
 # The patterns of EXCLUDED, read once: reading the here-string again for each of the ten thousand
@@ -113,39 +124,16 @@ excluded() {
   return 1
 }
 
-query() {
-  local out
-  if ! out=$("$bazel" query --output=label "$1" 2> "$scratch/query.err"); then
-    echo "::error::bazel query '$1' failed, so this check cannot say which test files a target holds:" >&2
-    cat "$scratch/query.err" >&2
-    exit 1
-  fi
-  # A label of the main repository names the file //package:path, which is package/path.
-  { grep '^//' <<< "$out" || true; } | sed -e 's#^//##' -e 's#^:##' -e 's#:#/#' | LC_ALL=C sort -u
-}
-
-# package_of PATH: the Bazel package that holds PATH, the nearest directory above it with a
-# BUILD.bazel or BUILD file ("" for the root).
-package_of() {
-  local dir
-  dir=$(dirname "$1")
-  while [ "$dir" != . ] && [ ! -f "$dir/BUILD.bazel" ] && [ ! -f "$dir/BUILD" ]; do
-    dir=$(dirname "$dir")
-  done
-  [ "$dir" != . ] || dir=
-  printf '%s\n' "$dir"
-}
-
 # fix_for PATH: what puts a test file that no target holds into one. A Go test file joins its
 # package's go_test, which Gazelle writes and names after the directory (<dir>_test). A shell
 # harness gets a harness_test of its own in the BUILD.bazel of its directory, named after the file
 # with - and . as _ (bazel/sh/defs.bzl); in .github/scripts, in the family file of
 # .github/scripts/families that holds its script's targets. A Bun or Python test joins the test
-# targets that hold a test file of its kind in its directory, which one more query names; with
+# targets that hold a test file of its kind in its directory, which the query's answer names; with
 # none there, a test target of its package's BUILD.bazel: the nearest directory at or above its
 # own with a BUILD.bazel, BUILD or package.json, or its own directory when only the root has one.
 fix_for() {
-  local path=$1 dir name kind near pkg out
+  local path=$1 dir name kind near pkg
   dir=$(dirname "$path")
   case $path in
     *_test.go)
@@ -166,12 +154,8 @@ fix_for() {
   esac
   near=$(awk -v d="$dir" -v k="$kind" '{ p = $0; if (!sub(/\/[^\/]*$/, "", p)) p = "."; if (p == d && $0 ~ k) { print; exit } }' "$scratch/other-held")
   if [ -n "$near" ]; then
-    pkg=$(package_of "$near")
-    if out=$("$bazel" query --output=label "tests(rdeps(//..., //$pkg:${near#"$pkg/"}, 1))" 2> "$scratch/query.err"); then
-      echo "add it to $(grep '^//' <<< "$out" | paste -sd ' ' -), the test targets that hold $near"
-      return
-    fi
-    cat "$scratch/query.err" >&2
+    echo "add it to $(awk -F '\t' -v p="$near" '$1 == p { print $2 }' "$scratch/readers" | LC_ALL=C sort -u | paste -sd ' ' -), the test targets that hold $near"
+    return
   fi
   pkg=$dir
   while [ "$pkg" != . ] && [ ! -f "$pkg/BUILD.bazel" ] && [ ! -f "$pkg/BUILD" ] && [ ! -f "$pkg/package.json" ]; do
@@ -207,8 +191,163 @@ while IFS= read -r path; do
   fi
 done <<< "$other_tests" > "$scratch/other"
 
-query 'labels(srcs, kind("^go_test rule$", //...))' > "$scratch/go-held"
-query 'labels(srcs, tests(//...)) + labels(data, kind("^sh_test rule$", //...))' > "$scratch/other-held"
+# The attributes of a test that its wrapper carries for it (bazel/go/defs.bzl says why).
+WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
+
+# READ_GRAPH <scratch> [<rules file>]: reads the one query (the header says why one): every rule of
+# the main repository (bazel_patterns.RuleGraph.load, from the rules file where graph-checks.sh's
+# run already holds the answer, or from Bazel), a manual test too, since manual keeps a target out
+# of a build's or a test's wildcard but not out of a query's, with the attributes
+# RuleGraph.ATTRIBUTES names, WRAPPER_ATTRS among them. It writes, into <scratch>:
+# - go-held: the path of each file in the srcs of a go_test;
+# - holders: "<path>\t<test>" for each file in the srcs of a test, or in the data of an sh_test;
+# - readers: "<path>\t<test>" for each inventoried file and every test that directly depends on it;
+# - wrappers.jsonl: the lines of the rules the check of the wrappers reads, each as Bazel printed
+#   it: the inners, each test tagged ci-inner, each test tagged manual that a test holds in its
+#   data, and each test or service a service wrapper names; and each direct dependent of an inner
+#   in the tests' transitive closure, as rdeps(tests(//...), inners, 1) reads it;
+# - graph-problems: the problems of the lock checks (the header says each), one a line.
+# A value is every value its attribute can take: the query flattens a select(), so a list holds the
+# values of every branch, as a query's labels() reads them, and is matched as a query's attr()
+# matches it (bazel_patterns.RuleGraph says what a scalar holds).
+read -r -d '' READ_GRAPH <<'PY' || true
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "bazel")
+from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+
+scratch = Path(sys.argv[1])
+BUN_RUNNER = "//bazel/bun:runner.sh"
+# Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
+# runner, deadline.sh before it, or with-tools.sh.
+BUN_TAG = "bun-runner"
+F1 = Path("bazel/testdata/f1")
+
+try:
+    graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
+except QueryFailed as error:
+    print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
+          "how the wrappers hold their inner tests or what the Bun tests read:", file=sys.stderr)
+    print(error.stderr or error.reason, file=sys.stderr)
+    sys.exit(1)
+tests = graph.tests()
+
+holders, held_labels = set(), {}
+for name in tests:
+    kind = graph.rules[name].kind
+    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind == "sh_test" else ()):
+        path = path_of(label)
+        if path is not None:
+            holders.add((path, name))
+            held_labels[label] = path
+go_held = {path for path, name in holders if graph.rules[name].kind == "go_test"}
+(scratch / "go-held").write_text("".join(f"{path}\n" for path in sorted(go_held)))
+(scratch / "holders").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(holders)))
+test_names = set(tests)
+readers = {(path, name) for label, path in held_labels.items()
+           for name in graph.dependents.get(label, ()) if name in test_names}
+(scratch / "readers").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(readers)))
+
+in_data = {label for name in tests for label in graph.values(name, "data")}
+inners = {name for name in tests
+          if graph.listed(name, "tags", r"\bci-inner\b") or (graph.listed(name, "tags", r"\bmanual\b") and name in in_data)}
+for name in tests:
+    if graph.rules[name].kind == "service_test":
+        inners.update(graph.values(name, "test"))
+    elif graph.rules[name].kind == "timed_service_test":
+        inners.update(graph.values(name, "service"))
+test_closure = graph.deps(tests)
+wrapper_rules = inners | {name for inner in inners for name in graph.dependents.get(inner, ()) if name in test_closure}
+with open(scratch / "wrappers.jsonl", "w") as wrappers:
+    for name in graph.rules:
+        if name in wrapper_rules:
+            wrappers.write(graph.rules[name].line + "\n")
+
+problems = []
+tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+
+
+def label_of(path):
+    """The label of a tracked file: its name under the nearest directory with a BUILD file."""
+    parts = path.split("/")
+    for cut in range(len(parts) - 1, 0, -1):
+        package = "/".join(parts[:cut])
+        if any(Path(package, name).is_file() for name in ("BUILD.bazel", "BUILD")):
+            return f"//{package}:{'/'.join(parts[cut:])}"
+    return f"//:{path}"
+
+
+def held_by(paths, universe, what):
+    """Each path is an input of every target of universe."""
+    for path in paths:
+        if path not in tracked:
+            problems.append(f"{path}: git tracks no such file, so {what} cannot hold it")
+            continue
+        label = label_of(path)
+        for target in sorted(set(universe) - graph.reaching(label)):
+            problems.append(f"{target}: {label} is no input of it, and {what} must hold it")
+
+
+def workspace_inputs():
+    root = json.loads(Path("package.json").read_text())
+    inputs = ["bun.lock", "package.json"]
+    for workspace in root.get("workspaces") or []:
+        manifest = f"{workspace}/package.json"
+        inputs.append(manifest)
+        data = json.loads(Path(manifest).read_text()) if Path(manifest).is_file() else {}
+        for field in ("dependencies", "devDependencies", "optionalDependencies"):
+            for spec in (data.get(field) or {}).values():
+                if isinstance(spec, str) and spec.startswith("file:"):
+                    inputs.append(os.path.normpath(f"{workspace}/{spec[len('file:'):]}"))
+    return inputs + sorted(path for path in tracked if path.startswith("patches/"))
+
+
+def f1(name):
+    """bazel-diff's answer in F1/<name> names each test its expect lines list."""
+    path = F1 / name
+    if not path.is_file():
+        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change)")
+        return
+    lines = path.read_text().splitlines()
+    changed = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("# changed:")), None)
+    if not changed:
+        problems.append(f"{path}: no '# changed: <path>' line says which file its change edits")
+        return
+    if changed not in tracked:
+        problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
+    expected = {line.split(":", 1)[1].strip() for line in lines if line.startswith("# expect:")}
+    answered = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+    if not expected:
+        problems.append(f"{path}: no '# expect: <label>' line names a test the change to {changed} must reach, which tests nothing")
+    for target in sorted(expected - answered):
+        problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
+
+
+# A Bun test target carries the tag bazel/bun/defs.bzl's macros give it, whatever runs first (the
+# runner, deadline.sh before it, or with-tools.sh); it installs unless tagged bun-no-install.
+bun = [name for name in tests if graph.listed(name, "tags", rf"\b{BUN_TAG}\b")]
+if not bun:
+    problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
+                    f"{BUN_RUNNER}, so no Bun test target exists")
+else:
+    for name in bun:
+        if graph.rules[name].kind in ("service_test", "timed_service_test"):
+            problems.append(f"{name}: a {graph.rules[name].kind} carries the tag {BUN_TAG}, which belongs on "
+                            f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
+    installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
+    held_by(workspace_inputs(), installing, "every Bun test target that installs")
+for name in ("go-sum.txt", "module-bazel-lock.txt"):
+    f1(name)
+(scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
+PY
+
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
+cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"
 LC_ALL=C sort -u -o "$scratch/other" "$scratch/other"
@@ -234,19 +373,6 @@ if [ "$missing" -gt 0 ]; then
   failed=1
 else
   echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
-fi
-
-# The attributes of a test that its wrapper carries for it (bazel/go/defs.bzl says why).
-WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
-
-# Also read service owners and their manual service/runner tests: service_test names its runner in
-# test, and timed_service_test names its service in service. Those edges are not data edges.
-wrappers_query='let t = tests(//...) in let inners = attr(tags, "\bci-inner\b", $t) + (attr(tags, "\bmanual\b", $t) intersect labels(data, $t)) + labels(test, kind("^service_test rule$", $t)) + labels(service, kind("^timed_service_test rule$", $t)) in $inners + rdeps($t, $inners, 1)'
-if ! "$bazel" query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations \
-  "--proto:output_rule_attrs=$WRAPPER_ATTRS,test,service" "$wrappers_query" > "$scratch/wrappers.jsonl" 2> "$scratch/query.err"; then
-  echo "::error::bazel query '$wrappers_query' failed, so this check cannot say how the wrappers hold their inner tests:" >&2
-  cat "$scratch/query.err" >&2
-  exit 1
 fi
 
 # Each rule as its name, class and attributes; then one line for each problem of a ci-inner test,
@@ -290,9 +416,6 @@ def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
     (if ($wrappers | length) > 0 then empty else
        "\($inner.name) is tagged ci-inner, and no test that is not ci-inner holds it in its data, so nothing runs it: put it in the data of the test that wraps it, or drop the tag"
      end),
-    (if tagged("daily-compare") then
-       "\($inner.name) is tagged ci-inner and daily-compare: the daily comparison pairs only the tests it selects, so the tag goes on the test that wraps it\(if ($wrappers | length) > 0 then " (" + ([$wrappers[].name] | join(", ")) + ")" else "" end), never on its inner"
-     else empty end),
     ($wrappers[] as $wrapper
      | ($attrs | split(","))[] as $attr
      | ($inner.attrs[$attr] // {set: false, values: []}) as $i
@@ -322,118 +445,14 @@ else
   echo "each of the $inners inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not"
 fi
 
-# The lock inputs and bazel-diff's answers for the lock files (the header says each): one problem
-# a line on stdout, and a failing exit where there is any.
-read -r -d '' GRAPH_INPUTS <<'PY' || true
-import json
-import os
-import re
-import subprocess
-import sys
-from pathlib import Path
-
-sys.path.insert(0, "bazel")
-from bazel_patterns import QueryFailed, query  # noqa: E402
-
-BUN_RUNNER = "//bazel/bun:runner.sh"
-BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
-INSTALLING = f'{BUN_TARGETS} except attr(tags, "bun-no-install", tests(//...))'
-F1 = Path("bazel/testdata/f1")
-problems = []
-tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
-
-
-def ask(text):
-    """The labels bazel query prints for text, or None where it fails, which is a problem."""
-    try:
-        return query(text)
-    except QueryFailed as error:
-        problems.append(f"bazel query {text[:200]} fails: {error.reason}")
-        return None
-
-
-def label_of(path):
-    """The label of a tracked file: its name under the nearest directory with a BUILD file."""
-    parts = path.split("/")
-    for cut in range(len(parts) - 1, -1, -1):
-        package = "/".join(parts[:cut])
-        if cut == 0 or any(Path(package, name).is_file() for name in ("BUILD.bazel", "BUILD")):
-            return f"//{package}:{'/'.join(parts[cut:])}"
-
-
-def held_by(paths, universe, what):
-    """Each path is an input of every target of universe: one query asks it of every path at
-    once; only where some target misses one does a query a path say which."""
-    matched = []
-    for path in paths:
-        if path in tracked:
-            matched.append(path)
-        else:
-            problems.append(f"{path}: git tracks no such file, so {what} cannot hold it")
-    if not matched:
-        return
-    # Quoted: a file's name may hold a character the query language does not read bare (%).
-    every = " intersect ".join(f'rdeps($u, "{label_of(path)}")' for path in matched)
-    if ask(f"let u = {universe} in $u except ({every})") in ([], None):
-        return
-    for path in matched:
-        label = label_of(path)
-        for target in ask(f'({universe}) except rdeps({universe}, "{label}")') or []:
-            problems.append(f"{target}: {label} is no input of it, and {what} must hold it")
-
-
-def workspace_inputs():
-    root = json.loads(Path("package.json").read_text())
-    inputs = ["bun.lock", "package.json"]
-    for workspace in root.get("workspaces") or []:
-        manifest = f"{workspace}/package.json"
-        inputs.append(manifest)
-        data = json.loads(Path(manifest).read_text()) if Path(manifest).is_file() else {}
-        for field in ("dependencies", "devDependencies", "optionalDependencies"):
-            for spec in (data.get(field) or {}).values():
-                if isinstance(spec, str) and spec.startswith("file:"):
-                    inputs.append(os.path.normpath(f"{workspace}/{spec[len('file:'):]}"))
-    return inputs + sorted(path for path in tracked if path.startswith("patches/"))
-
-
-def f1(name):
-    """bazel-diff's answer in F1/<name> names each test its expect lines list."""
-    path = F1 / name
-    if not path.is_file():
-        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change)")
-        return
-    lines = path.read_text().splitlines()
-    changed = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("# changed:")), None)
-    if not changed:
-        problems.append(f"{path}: no '# changed: <path>' line says which file its change edits")
-        return
-    if changed not in tracked:
-        problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
-    expected = {line.split(":", 1)[1].strip() for line in lines if line.startswith("# expect:")}
-    answered = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
-    if not expected:
-        problems.append(f"{path}: no '# expect: <label>' line names a test the change to {changed} must reach, which tests nothing")
-    for target in sorted(expected - answered):
-        problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
-
-
-bun = ask(BUN_TARGETS)
-if bun == []:
-    problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
-elif bun is not None:
-    held_by(workspace_inputs(), INSTALLING, "every Bun test target that installs")
-for name in ("go-sum.txt", "module-bazel-lock.txt"):
-    f1(name)
-for problem in problems:
-    print(problem)
-sys.exit(1 if problems else 0)
-PY
-if graph_problems=$(BAZEL="$bazel" PYTHONDONTWRITEBYTECODE=1 python3 -c "$GRAPH_INPUTS" 2>&1); then
-  echo "every Bun test target that installs holds the lock inputs, and bazel-diff's answers for the lock files name the tests they expect"
-else
+# The lock inputs and bazel-diff's answers for the lock files (the header says each), which
+# READ_GRAPH wrote one problem a line.
+if [ -s "$scratch/graph-problems" ]; then
   while IFS= read -r problem; do
     echo "::error::$problem"
-  done <<< "$graph_problems"
+  done < "$scratch/graph-problems"
   failed=1
+else
+  echo "every Bun test target that installs holds the lock inputs, and bazel-diff's answers for the lock files name the tests they expect"
 fi
 exit "$failed"

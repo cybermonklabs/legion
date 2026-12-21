@@ -10,7 +10,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
     ],
 )
@@ -33,11 +33,9 @@ go_test(
         "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     },  # keep
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its listener tests start NATS containers through the runner's Docker (testnats).
+    # Its listener tests build this checkout's listener (testbuild.EnvoyBinary) and run it on
+    # testnats's in-process pool; they start no nats-server process.
     tags = [
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],  # keep
     deps = [

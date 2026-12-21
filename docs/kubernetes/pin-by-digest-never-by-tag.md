@@ -15,12 +15,12 @@ Where the digest is published:
 
 A run that pushes the worker image publishes its `sha-<12 hex of the built commit>` tag.
 This includes `release.yaml` runs and dispatched `Worker Image` runs.
-Every run with `publish` enabled other than a merge group reads that tag first.
+Every run with `publish` enabled reads that tag first.
 A non-release run that finds the tag reads only its digest, keeps that image and attests nothing: it reads no attestations or labels, even on `main`.
 Only a release's own build may move an existing tag.
 It keeps the image only when `main`'s attestation for that commit verifies under the command below and its `org.opencontainers.image.version` label equals the release's version; otherwise it builds, pushes and moves the tag.
 With no tag, a run builds, pushes and attests its own image, subject to release.yaml's plugin-pair gate.
-Registry and attestation read failures other than not found fail the job instead of causing a rebuild (`.github/ci-notes/ci-job-worker-image.md`, "Why the build keeps the image its commit's tag already names").
+Registry and attestation read failures other than not found fail the job instead of causing a rebuild.
 A release pushes its image before it attests it.
 A non-release run keeps that image even before its attestation exists, so it cannot replace the image in that interval.
 A merge group's build and the daily CI build publish no tag.

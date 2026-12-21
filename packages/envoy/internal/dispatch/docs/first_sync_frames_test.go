@@ -439,13 +439,14 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 		readToPong(t, connection, rung.room)
 		answers[i] = func() time.Duration {
 			// A collection's CPU time is the heap's and not the answer's: it marks everything the
-			// process holds, which in the package's CI jobs is every room the tests before this row
-			// left behind, and under GODEBUG=checkfinalizers=1, which envoy-go-docs-finalizers runs,
+			// process holds, which in the package's CI runs is every room the tests before this row
+			// left behind, and under GODEBUG=checkfinalizers=1, which docs_test and its parts set,
 			// each cycle adds partial stop-the-world collections on one processor. A cycle lands in
 			// the answer whose allocation trips it, and an answer at chainedClientsLarge allocates
 			// about eight times what one at chainedClientsSmall does (27 MiB against 3.2 MiB on a
-			// two-processor pod). That job's log prints a cycle every 35 to 70 ms all through this
-			// row, where an answer at the small rung took 3 to 6 ms of CPU and one at the large rung
+			// two-processor pod). The log of envoy-go-docs-finalizers, the native job that ran this
+			// row under that setting, printed a cycle every 35 to 70 ms all through it, where an
+			// answer at the small rung took 3 to 6 ms of CPU and one at the large rung
 			// tens of milliseconds, and a Linux runner's clock moves in steps far under a millisecond
 			// (cputest's resolution), so a window there holds a single answer: the fastest of three
 			// at the small rung is one a cycle missed, while an answer at the large rung spans about

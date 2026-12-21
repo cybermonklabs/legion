@@ -22,7 +22,10 @@
 #
 # No model provider, no credential and no container: `go` and `bun`. Every client reaches the
 # listener through a recording proxy of its own (scripts/role-takeover/listener-proxy.ts), so what
-# each client sent and what the listener answered it is read from a log rather than inferred.
+# each client sent and what the listener answered it is read from a log rather than inferred; and
+# the two hand-back rows record every write of the listener's role claim bucket as it happens
+# (scripts/role-takeover/kv-watch.ts), so they read a value the listener wrote and the role claim
+# reaper has since deleted.
 #
 # The listener runs with a live window of seconds (`session_live_window`), because every row now
 # turns on whether a claim's holder is still answering for it: a holder renews its claim by
@@ -46,8 +49,8 @@
 #             holds (409 naming the holder), is granted it once the holder stops renewing the
 #             claim and the window passes, and a release from the process that no longer holds
 #             the claim frees nothing. The Oh My Pi story drives all three; the Claude Code
-#             story drives the refusal, with the holder answering for its claim throughout, so
-#             the second server's asking again leaves the role where it is.
+#             story drives the refusal: the second server claims once, as it boots, while the
+#             holder answers for its claim, and is refused.
 #   R8 row 5  a claim naming a predecessor that is live inside another client instance is refused
 #             409 naming it, in Oh My Pi (A5 scenario 1) and in the Claude Code `/clear` handoff
 #             (A5 scenario 2).
@@ -124,9 +127,11 @@ readonly omp_pass_deadline_ms=30000
 #
 # ENVOY_SESSION_LIVE_WINDOW is how long a registration keeps a session live and, with it, how long
 # a claim stands renewed: the rows where a second process takes over wait it out, so it is seconds
-# rather than the five minutes a deployment runs. It is the whole budget between a holder's last
-# registration and a claimant's claim in the rows where the holder must still be answering, so it
-# is set well past what a Claude Code channel server costs to start.
+# rather than the five minutes a deployment runs. In the rows where the holder must still be
+# answering it is the budget between the holder's last registration and the claimant's claim, so
+# the holder registers right before that claim: before the command that makes it, or, where a
+# Claude Code channel server makes it as it boots, over and over until it has been answered
+# (start_claude_held_off), since a boot under load can take longer than the window.
 #
 # ENVOY_ROLE_CLAIM_REAP_INTERVAL is the role claim reaper's period, short so that every row is
 # swept several times. The one claim the reaper frees in this run is the one a hand-back marked:
@@ -259,15 +264,17 @@ required=(bun curl jq)
 for tool in "${required[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "${tool} is required"
 done
-for driver in listener-proxy.ts omp-client.ts host-stub.ts claude-client.ts; do
+for driver in listener-proxy.ts omp-client.ts host-stub.ts claude-client.ts kv-watch.ts; do
   [[ -r "${drivers}/${driver}" ]] || refuse "${drivers}/${driver} is not readable"
 done
 [[ -r "${repo_root}/packages/pi-envoy/extensions/envoy.ts" ]] ||
   refuse "the Oh My Pi extension under test is not readable"
 [[ -r "$channel_server" ]] ||
   refuse "the Claude Code channel server (${channel_server}) is not readable"
-[[ -f "${repo_root}/node_modules/nats/package.json" ]] ||
-  refuse "${repo_root}/node_modules has no nats package: run bun install in the checkout"
+# The drivers under scripts/role-takeover import nats from this workspace's own install: the root
+# manifest lists no runtime dependency, and Bun's isolated install links none into the root.
+[[ -f "${repo_root}/packages/pi-envoy/node_modules/nats/package.json" ]] ||
+  refuse "${repo_root}/packages/pi-envoy/node_modules has no nats package: run bun install in the checkout"
 
 # ---- scratch, processes and teardown ----------------------------------------------------------
 work="$(mktemp -d "${TMPDIR:-/tmp}/smoke-role-takeover.XXXXXX")"
@@ -569,6 +576,16 @@ row1_omp() {
 # the row proves is that it keeps asking — each heartbeat presses the record again — and is
 # granted the role one window later, rather than being left roleless for the life of the
 # process (dispatch://INFRA-783).
+#
+# The restarted server makes that first claim as it boots, at a moment its boot decides, so the
+# row lays the restart out as an overlap: the first server answers for its claim from before the
+# second starts until that claim has been answered (start_claude_held_off), and is killed once the
+# second is up. The listener weighs a claim under the holder's own id on the age of the standing
+# claim's renewal and nothing else (roleOwnSessionVerdict reads no session record), so the first
+# server still running while the claim is weighed changes nothing it decides; from the kill on
+# nothing renews its claim, as after a restart. That a crash leaves the server's registration
+# standing is read at the end, when the restarted server is killed too and nothing else registers
+# the session.
 row1_claude() {
   local role session state first second
   role="$(role_for r1cc)"
@@ -580,20 +597,14 @@ row1_claude() {
   send cc-restart-1 "$(jq -nc --arg r "$role" '{op:"tool",name:"envoy_role_set",args:{role:$r}}')"
   expect "the first channel server holds the role" "$(role_holder "$role")" "$session"
   first="$(instance_id cc-restart-1 "$session")"
-  # The claim is renewed at the last moment this server has: the window the restarted server
-  # must make its first claim inside starts here, and this row is about a claim made inside it.
-  renew_claude cc-restart-1
-  send cc-restart-1 '{"op":"kill"}'
-  expect_true "the session is still registered after the server is gone" registered "$session"
 
   # On the short heartbeat: the row turns on the claim being pressed again, which is what each
-  # heartbeat does. Nothing renews the gone server's claim meanwhile — a registration renews
-  # only a claim its own process holds — so the window runs out under the restarted server's own
-  # registrations.
-  start_claude cc-restart-2 "$session" "$state" "$claude_heartbeat_ms"
-  # A listener that grants the claim and one that refuses it both answer it; a listener that
-  # never sees one leaves the status below empty, which is the row's failure to report.
-  wait_for "$listener_wait_timeout" made_claim cc-restart-2 "$session" "$session" || true
+  # heartbeat does.
+  start_claude_held_off cc-restart-2 "$session" "$state" "$claude_heartbeat_ms" cc-restart-1
+  # A crash, which sends no deregistration. Nothing renews the gone server's claim from here — a
+  # registration renews only a claim its own process holds — so the window runs out under the
+  # restarted server's own registrations.
+  send cc-restart-1 '{"op":"kill"}'
   second="$(instance_id cc-restart-2 "$session")"
   expect "the restarted server is another client instance" \
     "$([[ -n "$second" && "$second" != "$first" ]] && echo different || echo same)" "different"
@@ -608,7 +619,10 @@ row1_claude() {
     wait_for "$takeover_timeout" claim_granted
   expect "the session keeps the role" "$(role_holder "$role")" "$session"
   expect "the claim names the restarted server now" "$(role_instance "$role")" "$second"
-  evidence "${session} kept ${role} across a channel server restart from client instance ${first} to ${second}: refused 409 naming ${session} inside the ${session_live_window} live window, asked again on each heartbeat, and granted once nobody had renewed ${first}'s claim"
+  send cc-restart-2 '{"op":"kill"}'
+  expect_true "the session is still registered after the restarted server is killed too" \
+    registered "$session"
+  evidence "${session} kept ${role} across a channel server restart from client instance ${first} to ${second}: refused 409 naming ${session} inside the ${session_live_window} live window, asked again on each heartbeat, and granted once nobody had renewed ${first}'s claim; the session stayed registered after both servers were killed"
   end_row
   end_scenario
 }
@@ -718,8 +732,10 @@ row5_omp() {
     "$([[ "$(registered_at omp-b "$x")" -gt "$(registered_at omp-a "$x")" ]] && echo later || echo earlier)" "later"
   expect "process B's claim under X is refused" "$(claim_status omp-b "$x" "")" "409"
   expect "the refusal names X as the holder" "$(claim_holder omp-b "$x" "")" "$x"
-  expect "process A keeps the role" "$(role_holder "$role")" "$x"
-  expect "the listener names A's process as the one holding it" "$(role_instance "$role")" "$instance_a"
+  # The claim, live or lapsed (role_claim_holder): B's refusal is what this row reads, and under
+  # load A's renewal before B's claim can pass the live window before these reads.
+  expect "process A keeps the role" "$(role_claim_holder "$role")" "$x"
+  expect "the claim names A's process" "$(role_claim_instance "$role")" "$instance_a"
   evidence "${x} kept ${role} with client instance ${instance_a}, which answers for the claim; ${instance_b}, which resumed ${x} and registered it last, was refused 409 naming ${x}"
   end_row
 
@@ -753,8 +769,11 @@ row5_omp() {
   expect "the listener took the release" "$(release_status omp-a "$x" "$topic")" "200"
   expect "the release named A's process" "$(release_instance omp-a "$x" "$topic")" "$instance_a"
   expect "A's deregistration of X removed nothing either" "$(delete_answer omp-a "$x" deleted)" "false"
-  expect "the role is still held under X" "$(role_holder "$role")" "$x"
-  expect "process B still holds it" "$(role_instance "$role")" "$instance_b"
+  # The claim, live or lapsed (role_claim_holder): nothing has renewed B's claim since it was
+  # granted, so under load it can pass the live window before these reads, and a lapse is no work
+  # of the release. A release that freed the claim leaves no claim to name.
+  expect "the role's claim still names X" "$(role_claim_holder "$role")" "$x"
+  expect "and B's process" "$(role_claim_instance "$role")" "$instance_b"
   evidence "${instance_a} handed ${topic} back for ${x} and left the id; ${instance_b}'s claim of ${role} stood through it"
   end_row
   end_scenario
@@ -785,18 +804,25 @@ row6_predecessor() {
   instance_d="$(instance_id omp-d "$p")"
 
   start_omp omp-c
+  # C's start sends a soft claim of the role under P right after its first registration of P (its
+  # proxy log shows it), so D answers for its claim on a timer of its own through that start
+  # (tick_omp): the claim is weighed against D's inside the live window however long C's process
+  # and this script take.
+  tick_omp omp-d "$p"
   send omp-c "$(jq -nc --arg s "$p" '{op:"start",session:$s,roles:[]}')"
+  tick_omp_stop omp-d
   instance_c="$(instance_id omp-c "$p")"
   expect "process C is another client instance" \
     "$([[ -n "$instance_c" && "$instance_c" != "$instance_d" ]] && echo different || echo same)" "different"
-  # C registered P last, which is what a predecessor read would find; D answers again here, so
-  # the predecessor C is about to name is live and is D's.
-  renew_omp omp-d "$p"
+  # D answers on its timer again through C's fork, so the predecessor C names is live and is D's;
+  # D's registrations also leave P D's, which is what C's deregistration of P below meets.
+  tick_omp omp-d "$p"
   send omp-c "$(jq -nc --arg s "$z" --arg r "$role" '{op:"switch",session:$s,reason:"fork",roles:[$r]}')"
+  tick_omp_stop omp-d
   expect "process C's fork claim naming P is refused" "$(claim_status omp-c "$z" "$p")" "409"
   expect "the refusal names P as the holder" "$(claim_holder omp-c "$z" "$p")" "$p"
-  expect "process D keeps the role" "$(role_holder "$role")" "$p"
-  expect "the listener names D's process as the one holding it" "$(role_instance "$role")" "$instance_d"
+  expect "process D keeps the role" "$(role_claim_holder "$role")" "$p"
+  expect "the claim names D's process" "$(role_claim_instance "$role")" "$instance_d"
   evidence "${z} was refused ${role} (409 naming ${p}), whose entry is live inside client instance ${instance_d}; ${instance_c}, which had resumed ${p}, did not take it"
   end_row
 
@@ -811,10 +837,14 @@ row6_predecessor() {
   end_row
 
   begin_row "R8 row 5 — an Oh My Pi move in the refused process is refused too"
+  # D answers on its timer through C's move, so P is live inside D when the move's claim names it,
+  # however long the rows above took.
+  tick_omp omp-d "$p"
   send omp-c "$(jq -nc --arg s "$z2" --arg r "$role" '{op:"tree",session:$s,roles:[$r]}')"
+  tick_omp_stop omp-d
   expect "process C's move claim naming P is refused" "$(claim_status omp-c "$z2" "$p")" "409"
   expect "the refusal names P as the holder" "$(claim_holder omp-c "$z2" "$p")" "$p"
-  expect "process D keeps the role" "$(role_holder "$role")" "$p"
+  expect "process D keeps the role" "$(role_claim_holder "$role")" "$p"
   evidence "${z2} was refused ${role} (409 naming ${p}) in the same process that was refused for ${z}"
   end_row
 
@@ -831,10 +861,18 @@ row6_predecessor() {
   end_scenario
 }
 
-# INFRA-783 and R8 row 5 (A5 scenario 2), Claude Code. A holds the role under X and answers for
-# its claim; B, a second `claude` of the same user, resumes X, reads the role record A wrote and
-# is refused the role under that id; A then runs a `/clear` handoff whose claim names X, which B
-# registers now, and that claim is refused by the predecessor rule.
+# INFRA-783 and R8 row 5 (A5 scenario 2), Claude Code. A holds the role under X; B, a second
+# `claude` of the same user, resumes X, reads the role record A wrote and is refused the role
+# under that id; A then runs a `/clear` handoff whose claim names X, which B registers now, and
+# that claim is refused by the predecessor rule.
+#
+# Both servers run on the long heartbeat, so each registers only when the row has its client do
+# so, and B's server claims the role once, as it boots, and never again. A answers for its claim
+# from before B starts until B is up (start_claude_held_off), so that one claim is weighed inside
+# the live window; after it nothing asks for the role, and A's claim may lapse with nothing to
+# take it. For the handoff, B's client registers X on its own timers, so X stays live inside B and
+# B's registration is the last one A's deregistration meets, however long the steps take: two
+# servers heartbeating against each other would settle which registered last by coin toss.
 row5_claude() {
   local role x x2 state record instance_a instance_b
   role="$(role_for r5cc)"
@@ -848,34 +886,28 @@ row5_claude() {
   send cc-a "$(jq -nc --arg r "$role" '{op:"tool",name:"envoy_role_set",args:{role:$r}}')"
   expect "process A holds the role under X" "$(role_holder "$role")" "$x"
   instance_a="$(instance_id cc-a "$x")"
-  # A answers for its claim here rather than on a timer of its own: this row needs A's claim to
-  # be inside the live window when B claims, and the row below needs B to have registered X
-  # last, which two servers heartbeating against each other would settle by coin toss.
-  renew_claude cc-a
   # B shares A's plugin data directory, as two `claude` processes of one user do, so it reads the
   # role record A wrote for X and claims it back under that same id as it boots.
-  start_claude cc-b "$x" "$state" "$claude_heartbeat_ms"
-  wait_for "$listener_wait_timeout" made_claim cc-b "$x" "$x" || true
-  # A answers for its claim again, now that B has made its first: B asks again on each heartbeat
-  # from here, and this row is what happens while the holder is still answering — the role stays
-  # with A's process, and B's asking changes nothing.
-  renew_claude cc-a
+  start_claude_held_off cc-b "$x" "$state" "$claude_quiet_heartbeat_ms" cc-a
   instance_b="$(instance_id cc-b "$x")"
   expect "process B is another client instance" \
     "$([[ -n "$instance_b" && "$instance_b" != "$instance_a" ]] && echo different || echo same)" "different"
-  # B's first claim, read on its own: every later one it makes while A answers is refused the
-  # same way, and the row is about the first.
+  # B's first claim, which is its only one: on the long heartbeat its server claims nothing more.
   expect "process B's claim under X is refused" "$(first_claim_status cc-b "$x" "$x")" "409"
   expect "the refusal names X as the holder" "$(first_claim_holder cc-b "$x" "$x")" "$x"
-  expect "process A keeps the role" "$(role_holder "$role")" "$x"
-  expect "the listener names A's process as the one holding it" "$(role_instance "$role")" "$instance_a"
+  expect "process A keeps the role" "$(role_claim_holder "$role")" "$x"
+  expect "the claim names A's process" "$(role_claim_instance "$role")" "$instance_a"
   expect_true "the refused server kept the role record of X, which is the live holder's" test -f "$record"
   evidence "${x} kept ${role} with client instance ${instance_a}; ${instance_b}, which resumed ${x}, was refused 409 naming ${x} and left the record of ${x} where its writer can still use it"
   end_row
 
   begin_row "R8 row 5 (A5 scenario 2) — a Claude Code /clear handoff naming a predecessor live inside another client instance is refused"
+  send cc-b "$(jq -nc --arg t "notifications.team.smoke-takeover-${run_id}" \
+    '{op:"repeat",name:"envoy_subscribe",args:{topics:[$t]},everyMs:250}')"
+  # B's registration was sent after the answer to A's last came back, so the listener applied it
+  # last: of two in flight together, the one sent later can be applied first.
   registered_last() {
-    [[ "$(registered_at cc-b "$x")" -gt "$(registered_at cc-a "$x")" ]]
+    [[ "$(registered_at cc-b "$x")" -gt "$(registered_done_at cc-a "$x")" ]]
   }
   expect_true "process B registered X last" wait_for "$listener_wait_timeout" registered_last
   send cc-a "$(jq -nc --arg s "$x2" '{op:"clear",session:$s}')"
@@ -891,11 +923,193 @@ row5_claude() {
   expect "A's handoff claim naming X is refused" "$(claim_status cc-a "$x2" "$x")" "409"
   expect "the refusal names X as the holder" "$(claim_holder cc-a "$x2" "$x")" "$x"
   expect "A's re-assertion under its new id is refused too" "$(claim_status cc-a "$x2" "")" "409"
-  expect "the role stays under X" "$(role_holder "$role")" "$x"
+  expect "the role stays under X" "$(role_claim_holder "$role")" "$x"
   expect_true "the role record of X survived both refusals" test -f "$record"
   evidence "${x2} was refused ${role} twice (409 naming ${x}), whose entry is live inside client instance ${instance_b}; the claim of ${role} stayed under ${x}"
+  send cc-b '{"op":"repeat-stop"}'
+  send cc-b '{"op":"repeat-wait"}'
   end_row
   end_scenario
+}
+
+# start_kv_watch LABEL: role-takeover/kv-watch.ts over the listener's role claim bucket
+# (`envoy_roles`, bus.RoleClaimBucket in packages/envoy/internal/bus), recording every write of it
+# into kv_log, ${work}/kv-LABEL.jsonl, from the moment it returns until the scenario ends.
+kv_log=""
+start_kv_watch() {
+  kv_log="${work}/kv-$1.jsonl"
+  : >"$kv_log"
+  (exec env -i PATH="$PATH" HOME="${work}/bun-home" TMPDIR="${TMPDIR:-/tmp}" \
+    bun "${drivers}/kv-watch.ts" --nats "$nats_url" --bucket envoy_roles --out "$kv_log") \
+    >"${work}/logs/kv-$1.log" 2>&1 &
+  scenario_pids+=($!)
+  wait_for 30 grep -qx 'kv-watch ready' "${work}/logs/kv-$1.log" ||
+    refuse "the role bucket watch did not start: $(tail -n 5 "${work}/logs/kv-$1.log")"
+}
+
+# kv_deleted SESSION before|after: "yes" where the watch recorded a delete or purge of the key
+# SESSION's claim was written under, before or after the first write of that claim that carries
+# the mark, else "no".
+kv_deleted() {
+  jq -r -s --arg s "$1" --arg when "$2" '
+    (to_entries | map(select(.value.op == "PUT" and .value.record.holder_session_id == $s))) as $claims
+    | ($claims | map(select(.value.record.handed_back == true)) | first | .key) as $mark
+    | ($claims | first | .value.subject) as $key
+    | if $mark == null then "no" else
+        [to_entries[] | select(.value.subject == $key and (.value.op == "DEL" or .value.op == "PURGE"))
+          | select(if $when == "before" then .key < $mark else .key > $mark end)]
+        | if length > 0 then "yes" else "no" end
+      end' "$kv_log" 2>/dev/null
+}
+
+# kv_wrote SESSION INSTANCE MARKED: the watch recorded the listener writing a claim of SESSION's
+# naming process INSTANCE ("" for a claim that names none) whose hand-back mark is MARKED (true
+# or false).
+kv_wrote() {
+  jq -e -s --arg s "$1" --arg i "$2" --argjson marked "$3" \
+    'any(.[]; .op == "PUT" and .record.holder_session_id == $s
+      and (.record.client_instance_id // "") == $i and (.record.handed_back // false) == $marked)' \
+    "$kv_log" >/dev/null 2>&1
+}
+
+# kv_first_instance SESSION: the process the first claim of SESSION's the watch recorded names,
+# "" for none, "<none written>" where it recorded no claim of SESSION's.
+kv_first_instance() {
+  jq -r -s --arg s "$1" \
+    '[.[] | select(.op == "PUT" and .record.holder_session_id == $s)] | first
+     | if . == null then "<none written>" else (.record.client_instance_id // "") end' \
+    "$kv_log" 2>/dev/null
+}
+
+# expect_marked_or_reaped ROLE SESSION INSTANCE: after a hand-back the watch has recorded marking
+# SESSION's claim of ROLE, one lookup, read whole. A claim that stands, live or lapsed, carries the
+# mark and still names SESSION and process INSTANCE; a role the reaper has freed since answers
+# unclaimed, and the watch recorded that delete after the mark. Either way the watch shows that
+# nothing renewed the marked claim and nothing deleted it inside the live window of its last
+# renewal (kv_mark_outcome). A hand-back that freed the claim or left it unmarked shows neither.
+expect_marked_or_reaped() {
+  local looked marked_claim
+  looked="$(listener_get "/v1/roles/$1")"
+  marked_claim="$(jq -r --arg s "$2" --arg i "$3" \
+    'if .holder == $s and .client_instance_id == $i and .handed_back == true
+       and (.reason // "holder_lapsed") == "holder_lapsed" and (.claim_released // false) == false
+     then "marked" else (.reason // "") end' "${work}/answer.json")"
+  if [[ "$looked" == 404 && "$marked_claim" == unclaimed ]]; then
+    expect_true "the watch recorded the delete of the marked claim" \
+      wait_for "$listener_wait_timeout" kv_mark_settled "$2"
+  else
+    expect "the lookup reports the claim, still the holder's process's, with the hand-back" "$marked_claim" "marked"
+  fi
+  expect "nothing renewed the marked claim, and nothing freed it inside the live window of its last renewal" \
+    "$(kv_mark_kept "$2")" "kept"
+}
+
+# kv_mark_outcome SESSION: what the watch recorded of SESSION's claim from its first marked write
+# on, read from the listener's own records and the server's store times, so it does not turn on
+# how long this script took between steps:
+#   unmarked     no marked write of SESSION's claim;
+#   renewed      a later write of that same grant (its grant_id) moved its renewal (renewed_at),
+#                which no registration may do to a marked claim;
+#   early <ms>   the claim's key was deleted <ms> after the marked claim's last renewal, less than
+#                the live window: freed before its holder had stopped answering for a window;
+#   reaped <ms>  deleted <ms> after that renewal, one live window or more on, as the reaper frees it;
+#   held         neither renewed nor deleted so far.
+# The last renewal is the marked record's renewed_at, or claimed_at where it carries none
+# (RoleClaim.LastAnsweredAt). A later grant of the role writes a fresh record with a grant id of
+# its own, which is no renewal of the marked one.
+kv_mark_outcome() {
+  jq -r -s --arg s "$1" --argjson window "$((live_window_seconds * 1000))" '
+    to_entries as $all
+    | ($all | map(select(.value.op == "PUT" and .value.record.holder_session_id == $s
+        and .value.record.handed_back == true)) | first) as $mark
+    | if $mark == null then "unmarked" else
+        $mark.value.subject as $key
+        | ($mark.value.record.grant_id // "") as $grant
+        | ($mark.value.record.renewed_at // 0) as $renewed
+        | (if $renewed > 0 then $renewed else ($mark.value.record.claimed_at // 0) end) as $last
+        | ($all | map(select(.key > $mark.key and .value.subject == $key))) as $later
+        | if ($later | any(.value.op == "PUT" and (.value.record.grant_id // "") == $grant
+              and (.value.record.renewed_at // 0) != $renewed)) then "renewed"
+          else
+            ($later | map(select(.value.op == "DEL" or .value.op == "PURGE")) | first) as $deleted
+            | if $deleted == null then "held"
+              elif ($deleted.value.stored - $last) < $window then "early \($deleted.value.stored - $last)"
+              else "reaped \($deleted.value.stored - $last)" end
+          end
+      end' "$kv_log" 2>/dev/null
+}
+
+# kv_mark_settled SESSION: kv_mark_outcome has recorded a delete or a renewal of the marked
+# claim. A predicate wait_for drives: the watch appends what the stream stored a moment after the
+# listener answers, so a row that has just read the role unclaimed waits for the record.
+kv_mark_settled() {
+  case "$(kv_mark_outcome "$1")" in
+    reaped* | early* | renewed*) return 0 ;;
+  esac
+  return 1
+}
+
+# kv_mark_kept SESSION: "kept" where kv_mark_outcome is held or reaped, else that outcome.
+kv_mark_kept() {
+  local outcome
+  outcome="$(kv_mark_outcome "$1")"
+  case "$outcome" in
+    held | reaped*) printf 'kept' ;;
+    *) printf '%s' "$outcome" ;;
+  esac
+}
+
+# start_old_registrar SESSION INSTANCE LOG: old_register of SESSION, stating INSTANCE ("" for
+# none), every quarter second from a subshell of its own until stop_old_registrar, each answer's
+# code and time appended to LOG. Its answers go to a file of their own (answer_file), apart from
+# the row's. A row whose old client must stay registered across a span runs it, so whether the
+# client stayed live does not turn on how long this script takes between steps. It notes when it
+# started (old_registrar_started) and stop_old_registrar when it stopped (old_registrar_stopped),
+# the span registrations_kept reads.
+old_registrar=""
+old_registrar_started=0
+old_registrar_stopped=0
+start_old_registrar() {
+  local session="$1" instance="$2" log="$3"
+  old_registrar_started="$(date +%s%3N)"
+  (
+    answer_file="${log}.answer.json"
+    while :; do
+      printf '%s %s\n' "$(old_register "$session" "$instance")" "$(date +%s%3N)" >>"$log"
+      sleep 0.25
+    done
+  ) &
+  old_registrar=$!
+  scenario_pids+=("$old_registrar")
+}
+
+stop_old_registrar() {
+  old_registrar_stopped="$(date +%s%3N)"
+  stop_pid "$old_registrar"
+}
+
+# registrations_kept LOG: "kept" where start_old_registrar's LOG shows its session registered
+# from the moment the loop started to the moment it was stopped: every answer either taken (200)
+# or 503, the listener's "register again" for a registration that raced another write of the
+# session's record (session.ErrRecordWrittenSince), which renews nothing; and no span as long as
+# the live window without a taken registration, counting from the loop's start to the first taken
+# one, between taken ones, and from the last taken one to the loop's stop. Else it says which of
+# those failed. It reads the loop's own record of its answers and its own start and stop, so it
+# does not turn on how long this script took between them; it fails where the loop itself was
+# held for a window.
+registrations_kept() {
+  awk -v window="$((live_window_seconds * 1000))" -v start="$old_registrar_started" \
+    -v stop="$old_registrar_stopped" '
+    $1 == "200" { if ($2 - last > gap) gap = $2 - last; last = $2; taken++; next }
+    $1 != "503" { other++ }
+    BEGIN { last = start }
+    END {
+      if (stop - last > gap) gap = stop - last
+      if (taken == 0) print "no registration taken"
+      else if (other > 0) print other " answered neither 200 nor 503"
+      else if (gap >= window) print "a span of " gap " ms with no registration taken"
+      else print "kept"
+    }' "$1" 2>/dev/null
 }
 
 # INFRA-783, Oh My Pi: an older client's hand-back of a role a live process holds. A release
@@ -920,36 +1134,55 @@ row7_handback_mark() {
   start_omp omp-handback
   send omp-handback "$(jq -nc --arg s "$session" '{op:"start",session:$s,roles:[]}')"
   send omp-handback "$(jq -nc --arg r "$role" '{op:"tool",name:"envoy_role_set",args:{role:$r}}')"
-  expect "the holder holds the role" "$(role_holder "$role")" "$session"
+  expect "the holder holds the role" "$(role_claim_holder "$role")" "$session"
   instance="$(instance_id omp-handback "$session")"
-  # The holder answers for its claim immediately before the hand-back arrives, so what the row
-  # reads next is the mark and never a window that ran out beneath it.
+  # The mark is read from the listener's own write of it, which kv-watch.ts records from before
+  # the hand-back: the bucket keeps one value for each key, and the role claim reaper deletes a
+  # marked claim one live window after its last renewal, so on a slow machine the claim may be
+  # gone before the lookups below. Either outcome after the hand-back shows the mark, the claim
+  # still standing and marked, or the claim reaped after the mark was written; a hand-back that
+  # freed the claim, or one that left it unmarked, shows neither.
+  start_kv_watch r7
   renew_omp omp-handback "$session"
   claims="$(claim_count omp-handback "$session" "")"
   expect "the old client's hand-back of the role's lane topic is taken" \
     "$(old_handback "$session" "$topic")" "200"
   expect "it removed no topic: the lane topic is the live holder's" \
     "$(jq -c '.removed' "${work}/answer.json")" "[]"
-  expect "the claim stands" "$(role_holder "$role")" "$session"
-  expect "it is still the holder's own process's" "$(role_instance "$role")" "$instance"
-  expect "the lookup reports the hand-back" "$(role_handed_back "$role")" "true"
+  marked() {
+    kv_wrote "$session" "$instance" true
+  }
+  expect_true "the listener wrote the mark onto the holder's claim, which still names the holder's process" \
+    wait_for "$listener_wait_timeout" marked
+  expect "it deleted nothing of the claim before the mark" "$(kv_deleted "$session" before)" "no"
+  expect_marked_or_reaped "$role" "$session" "$instance"
 
   claimed_again() {
     [[ "$(claim_count omp-handback "$session" "")" -gt "$claims" ]]
   }
+  # The claim, live or lapsed (role_claim_holder): after the holder's claim it answers for that
+  # claim only on its next heartbeat, which this row drives, so under load the claim can pass the
+  # live window before these reads.
   unmarked() {
-    [[ -z "$(role_handed_back "$role")" ]]
+    [[ "$(role_claim_holder "$role")" == "$session" && "$(role_claim_field "$role" handed_back)" != true ]]
   }
   renew_omp omp-handback "$session"
   expect_true "the holder claimed the role again on that heartbeat" \
     wait_for "$listener_wait_timeout" claimed_again
   expect "that claim is granted" "$(claim_status omp-handback "$session" "")" "200"
   expect_true "the lookup no longer reports the mark" wait_for "$listener_wait_timeout" unmarked
-  expect "the holder's own process holds the role" "$(role_instance "$role")" "$instance"
+  expect "nothing renewed the marked claim, and nothing freed it inside the live window of its last renewal" \
+    "$(kv_mark_kept "$session")" "kept"
+  expect "the holder's own process holds the role" "$(role_claim_instance "$role")" "$instance"
+  # The lane forwards to a live holder only, so the holder's process registers on a timer of its
+  # own (tick_omp) from before the message until after it, however long this script takes to
+  # reach the call.
+  tick_omp omp-handback "$session"
   expect "a message on the role lane reaches that holder" \
     "$(listener_post /v1/messages/publish "$(jq -nc --arg t "$topic" \
       '{topic:$t,message:"a message for the role'"'"'s holder"}')")" "200"
   expect "the listener forwarded it to this holder" "$(jq -r '.holder // ""' "${work}/answer.json")" "$session"
+  tick_omp_stop omp-handback
   evidence "an old client's hand-back of ${topic} marked ${session}'s claim of ${role} handed back without freeing it, and client instance ${instance} claimed the role again on its next heartbeat, cleared the mark and took the lane's next message"
   end_row
   end_scenario
@@ -965,43 +1198,61 @@ row7_handback_mark() {
 # live window and up to one reap interval later though this client goes on registering the
 # whole time: nothing renews a marked claim again, and a marked claim is the one kind a pass
 # frees while the session its holder registered under is still alive.
+#
+# What the listener wrote is read from the role bucket's watch (start_kv_watch), and the client
+# registers from a loop of its own (r8_registrar) from before the hand-back to the end of the row,
+# so neither the reads nor the client's liveness turn on how long this script takes between
+# steps: under load the reaper can free the marked claim before the first lookup after the
+# hand-back, and a session whose registrations stopped would lose its claim to the reaper whether
+# or not it was marked.
 row8_handback_frees() {
-  local role session instance topic
+  local role session instance topic registrations
   role="$(role_for r8)"
   session="$(session_for r8)"
   instance="oldclient${run_id}"
   topic="notifications.role.${role}"
+  registrations="${work}/r8-registrations.txt"
   begin_row "INFRA-783 — an older client's hand-back frees the role a live window and up to one reap interval later while that client still runs"
+  start_kv_watch r8
   expect "the old client registers" "$(old_register "$session" "$instance")" "200"
   expect "its claim, which states no process, is granted" "$(old_claim "$session" "$role" "")" "200"
-  expect "the claim names no process yet" "$(role_instance "$role")" ""
+  written() {
+    [[ "$(kv_first_instance "$session")" != "<none written>" ]]
+  }
+  expect_true "the listener wrote the claim" wait_for "$listener_wait_timeout" written
+  expect "the claim it wrote names no process" "$(kv_first_instance "$session")" ""
   expect "its next registration is taken" "$(old_register "$session" "$instance")" "200"
   adopted() {
-    [[ "$(role_instance "$role")" == "$instance" ]]
+    kv_wrote "$session" "$instance" false
   }
   expect_true "that registration adopted the claim for its own process" \
     wait_for "$listener_wait_timeout" adopted
+  start_old_registrar "$session" "$instance" "$registrations"
   expect "the hand-back of the role's lane topic is taken" "$(old_handback "$session" "$topic")" "200"
   expect "it removed no topic: the claim names a process this release cannot be" \
     "$(jq -c '.removed' "${work}/answer.json")" "[]"
-  expect "the claim stands, marked handed back" "$(role_handed_back "$role")" "true"
-  expect "the role is still held meanwhile" "$(role_holder "$role")" "$session"
-
-  # free_after_registering: the role where the lookup already reports no claim on it, and one
-  # more registration from this client where it does not. It is a predicate `poll_until` drives,
-  # so the client keeps registering for as long as the wait runs: its session is live throughout
-  # and only the claim's own renewal — which no registration moves now — decides.
-  free_after_registering() {
-    [[ "$(role_reason "$role")" == "unclaimed" ]] && return 0
-    old_register "$session" "$instance" >/dev/null
-    return 1
+  marked() {
+    kv_wrote "$session" "$instance" true
   }
-  expect_true "the role came free a live window and up to one reap interval after the hand-back" \
-    poll_until "$takeover_timeout" 1 free_after_registering
-  expect "the lookup answers a role no record claims" "$(role_reason "$role")" "unclaimed"
+  expect_true "the listener wrote the mark onto the claim, which still names the client's process" \
+    wait_for "$listener_wait_timeout" marked
+  expect "it deleted nothing of the claim before the mark" "$(kv_deleted "$session" before)" "no"
+  expect_marked_or_reaped "$role" "$session" "$instance"
+
+  role_freed() {
+    [[ "$(role_reason "$role")" == "unclaimed" ]]
+  }
+  expect_true "the role came free after the hand-back while the client went on registering" \
+    poll_until "$takeover_timeout" 1 role_freed
+  expect_true "the watch recorded the delete of the marked claim" \
+    wait_for "$listener_wait_timeout" kv_mark_settled "$session"
+  expect "the reaper deleted the marked claim one live window or more after its last renewal, and nothing renewed it first" \
+    "$(kv_mark_outcome "$session" | cut -d ' ' -f 1)" "reaped"
   expect "it names no holder" "$(role_holder "$role")" ""
   expect_true "the old client is registering still" registered "$session"
-  evidence "${session}, registering as client instance ${instance} throughout, lost ${role} within the ${session_live_window} live window of the hand-back of ${topic} that marked its claim and the ${role_claim_reap_interval} reap interval after it; the lookup answers unclaimed with that session still in the registry"
+  stop_old_registrar
+  expect "the old client's own loop kept its session registered throughout" "$(registrations_kept "$registrations")" "kept"
+  evidence "${session}, registering as client instance ${instance} throughout ($(awk '$1 == "200"' "$registrations" | wc -l) registrations of its own loop taken, $(awk '$1 == "503"' "$registrations" | wc -l) answered register again), lost ${role} after the hand-back of ${topic} marked its claim: the watch recorded the mark, then the reaper's delete $(kv_mark_outcome "$session" | cut -d ' ' -f 2) ms after the claim's last renewal (live window ${session_live_window}, reap interval ${role_claim_reap_interval}), and no renewal of the marked claim between"
   end_row
 }
 
@@ -1010,25 +1261,33 @@ row8_handback_frees() {
 # registration that states none renews exactly the claims of its own session that name none, so
 # the role stands through live window after live window of such registrations. Nothing adopts
 # the claim meanwhile, because an absent instance names no process to adopt it with.
+#
+# The client registers from a loop of its own (start_old_registrar) through the three windows, so
+# whether the role stays held turns on the listener renewing that claim from those
+# registrations, not on how long this script takes between its reads.
 row9_no_instance() {
-  local role session held index
+  local role session held index registrations
   role="$(role_for r9)"
   session="$(session_for r9)"
+  registrations="${work}/r9-registrations.txt"
   begin_row "INFRA-783 — a client that states no process keeps its role across several live windows"
   expect "the old client registers with no client_instance_id" "$(old_register "$session" "")" "200"
   expect "its claim, which states no process either, is granted" "$(old_claim "$session" "$role" "")" "200"
-  expect "the claim names no process" "$(role_instance "$role")" ""
+  expect "the claim is this session's" "$(role_claim_holder "$role")" "$session"
+  expect "the claim names no process" "$(role_claim_instance "$role")" ""
+  start_old_registrar "$session" "" "$registrations"
   held=held
   for ((index = 0; index < 3 * live_window_seconds; index++)); do
-    old_register "$session" "" >/dev/null
     sleep 1
     [[ "$(role_holder "$role")" == "$session" ]] || held=lost
   done
   expect "the role was held at every second of three live windows" "$held" "held"
   expect "the role is still this session's" "$(role_holder "$role")" "$session"
-  expect "its claim still names no process" "$(role_instance "$role")" ""
-  expect "no hand-back marked it" "$(role_handed_back "$role")" ""
-  evidence "${session} held ${role} through $((3 * live_window_seconds))s, three ${session_live_window} live windows, of registrations that state no client_instance_id at all, its claim naming no process throughout"
+  stop_old_registrar
+  expect "the client's own loop kept its session registered throughout" "$(registrations_kept "$registrations")" "kept"
+  expect "its claim still names no process" "$(role_claim_instance "$role")" ""
+  expect "no hand-back marked it" "$(role_claim_field "$role" handed_back)" ""
+  evidence "${session} held ${role} through $((3 * live_window_seconds))s, three ${session_live_window} live windows, of registrations that state no client_instance_id at all ($(awk '$1 == "200"' "$registrations" | wc -l) of its own loop taken), its claim naming no process throughout"
   end_row
 }
 

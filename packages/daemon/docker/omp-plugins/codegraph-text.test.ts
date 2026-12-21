@@ -1,4 +1,9 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+// worker.Dockerfile's codegraph-text-check stage runs this file. It sets TMPDIR to a scratch
+// directory and its EXIT trap removes that directory; the test makes its own scratch directory
+// inside TMPDIR and does not remove it. A hand run sets TMPDIR to a scratch directory of its own
+// and removes it afterwards: a run leaves about 1,100 files there.
+import { Database } from "bun:sqlite";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -169,6 +174,11 @@ test("B — help documents all 14 actions without maintenance examples", async (
   }
 });
 
+// The scratch directory is made in the caller's TMPDIR, and the caller removes it with TMPDIR:
+// worker.Dockerfile's codegraph-text-check RUN deletes its scratch directory when it exits. The
+// test does not remove this directory itself. By the end the H rows have left about 1,100 files
+// there (fixture projects, their indexes and Git directories, and the CLI's Node compile cache),
+// and an afterAll hook that removed them ran past Bun's 5 s hook deadline on loaded CI runners.
 let scratch: string;
 let stubDir: string;
 let argvLog: string;
@@ -188,10 +198,6 @@ exit "\${CG_TEST_EXIT:-0}"
 `,
     { mode: 0o755 }
   );
-});
-
-afterAll(() => {
-  if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
 async function withEnv<T>(
@@ -1787,21 +1793,63 @@ const exclusions: Exclusion[] = [
 // Lex the installed JavaScript without adding a parser dependency to the image.
 // Mask comments and regexp literals, and follow interpolation bodies recursively
 // so a quoted string therein is checked independently from its template text.
+// Row I lexes the whole bundle (342 files, 6.9 MB at CodeGraph 1.6.4) inside Bun's 5 s test
+// deadline on a busy runner, so each step skips a whole stretch: code up to the next quote, slash
+// or (in an interpolation) brace, and a string up to its next quote, backslash or `$`. A stretch's
+// last token, read back from its end, decides whether a `/` after it opens a regexp, as the token a
+// left-to-right read ends the stretch with would.
 function* literals(source: string): Generator<{ start: number; text: string }> {
-  const word = /(?:[$\w]+|=>|\?\.|\+\+|--)/y;
+  const plain = /[^'"`/]+/y;
+  const plainInInterpolation = /[^'"`/{}]+/y;
   const regex = /\/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/y;
+  const stops: Record<string, RegExp> = { "'": /['\\]/g, '"': /["\\]/g, "`": /[`\\$]/g };
+  const regexAfter =
+    /^(?:[({[=,:;!~+*?%&|^<>-]|=>|return|throw|case|yield|await|typeof|void|delete|in|of|instanceof)$/;
+  const space = /\s/;
+  // /\s/, with no regexp call for an ASCII code unit.
+  const isSpace = (c: number) =>
+    c === 32 || (c >= 9 && c <= 13) || (c > 127 && space.test(String.fromCharCode(c)));
+  // /[$\w]/: ASCII letters, digits, `_` and `$`.
+  const isWord = (c: number) =>
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 36;
   let at = 0;
+  // Whether a `/` may open a regexp after source[from, to): the answer regexAfter gives for the
+  // token a left-to-right read would end that stretch with, undefined for white space alone. The
+  // token is a word or a run of `+` or `-`, which pairs off from its start (`+` allows a regexp
+  // and `++` does not); for every other token the last character answers as the whole token does,
+  // `=>` as `>` and `?.` as `.`.
+  function regexFollows(from: number, to: number): boolean | undefined {
+    let end = to;
+    while (end > from && isSpace(source.charCodeAt(end - 1))) end--;
+    if (end === from) return undefined;
+    const ch = source[end - 1] ?? "";
+    let begin = end - 1;
+    if (isWord(source.charCodeAt(begin))) {
+      while (begin > from && isWord(source.charCodeAt(begin - 1))) begin--;
+    } else if (ch === "+" || ch === "-") {
+      while (begin > from && source[begin - 1] === ch) begin--;
+      return (end - begin) % 2 !== 0 && regexAfter.test(ch);
+    }
+    return regexAfter.test(source.slice(begin, end));
+  }
   function* string(quote: string): Generator<{ start: number; text: string }> {
     const start = ++at;
+    const stop = stops[quote] as RegExp;
     let cursor = start;
     let text = "";
     while (at < source.length) {
-      const ch = source[at];
-      if (ch === "\\") at += 2;
-      else if (ch === quote) {
+      stop.lastIndex = at;
+      const found = stop.exec(source);
+      if (!found) {
+        at = source.length;
+        return;
+      }
+      at = found.index;
+      if (source[at] === "\\") at += 2;
+      else if (source[at] === quote) {
         yield { start, text: text + source.slice(cursor, at++) };
         return;
-      } else if (quote === "`" && ch === "$" && source[at + 1] === "{") {
+      } else if (source[at + 1] === "{") {
         text += source.slice(cursor, at);
         const startOfExpression = at;
         at += 2;
@@ -1812,13 +1860,25 @@ function* literals(source: string): Generator<{ start: number; text: string }> {
     }
   }
   function* code(interpolation = false): Generator<{ start: number; text: string }> {
+    // Outside an interpolation a brace only ends a stretch's last token, so the stretch takes it.
+    const run = interpolation ? plainInInterpolation : plain;
     let braces = 0;
     let regexAllowed = true;
+    if (at === 0 && source.startsWith("#!")) {
+      const nl = source.indexOf("\n");
+      at = nl === -1 ? source.length : nl + 1;
+    }
     while (at < source.length) {
+      run.lastIndex = at;
+      if (run.test(source)) {
+        const follows = regexFollows(at, run.lastIndex);
+        if (follows !== undefined) regexAllowed = follows;
+        at = run.lastIndex;
+        continue;
+      }
       const ch = source[at] ?? "";
       const next = source[at + 1];
-      if (/\s/.test(ch)) at++;
-      else if ((ch === "/" && next === "/") || (at === 0 && source.startsWith("#!"))) {
+      if (ch === "/" && next === "/") {
         const nl = source.indexOf("\n", at);
         at = nl === -1 ? source.length : nl + 1;
       } else if (ch === "/" && next === "*") {
@@ -1838,13 +1898,8 @@ function* literals(source: string): Generator<{ start: number; text: string }> {
         }
         if (ch === "{") braces++;
         if (ch === "}") braces--;
-        word.lastIndex = at;
-        const token = word.exec(source)?.[0] ?? ch;
-        at += token.length;
-        regexAllowed =
-          /^(?:[({[=,:;!~+*?%&|^<>-]|=>|return|throw|case|yield|await|typeof|void|delete|in|of|instanceof)$/.test(
-            token
-          );
+        at++;
+        regexAllowed = regexAfter.test(ch);
       }
     }
   }
@@ -1886,13 +1941,16 @@ test("I — every bundle advice literal is claimed by ADVICE_ENTRIES or explicit
     const file = relative(dist, filename);
     const source = readFileSync(filename, "utf8");
     files.set(file, source);
-    const lines = source.split("\n");
+    // Split only a file that has a match: 30 of the 342 at CodeGraph 1.6.4.
+    let lines: string[] | undefined;
     const coverage = [...claims, ...exclusions].filter((claim) => claim.file === file);
     const unclaimed = new Map<number, Set<string>>();
     for (const { start, text } of literals(source)) {
       for (const { lineNumber, match } of findForbiddenMatches(text)) {
         const number = source.slice(0, start).split("\n").length + lineNumber - 1;
-        if (coverage.some(({ fragment }) => lines[number - 1]?.includes(fragment))) continue;
+        lines ??= source.split("\n");
+        const line = lines[number - 1];
+        if (coverage.some(({ fragment }) => line?.includes(fragment))) continue;
         const matches = unclaimed.get(number) ?? new Set<string>();
         matches.add(match);
         unclaimed.set(number, matches);
@@ -2051,9 +2109,15 @@ describe("worker checkpoint warm-up lease", () => {
       const db = join(dir, "codegraph.db");
       const lease = join(dir, "legion-warm.lock");
       const log = join(dir, "flush.jsonl");
-      const create =
-        'const { DatabaseSync } = require("node:sqlite"); const c = new DatabaseSync(process.argv[1]); c.exec("PRAGMA journal_mode=WAL; CREATE TABLE t (x); INSERT INTO t VALUES (1)"); c.close();';
-      expect(spawnSync(node, ["-e", create, db]).status).toBe(0);
+      // The database the flush script opens, made here rather than by a second Node process, and
+      // with synchronous=OFF: the commit and the checkpoint on close then wait for no fsync. On the
+      // build cluster that Node process took 0.6 s at the median and up to 4.4 s, while the flush
+      // script's own process took at most 0.7 s; only the flush script is under test.
+      const created = new Database(db);
+      created.exec(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; CREATE TABLE t (x); INSERT INTO t VALUES (1)"
+      );
+      created.close();
       const st = statSync(db, { bigint: true });
       const anchor = 'const passive = con.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();';
       expect(WAL_FLUSH_SCRIPT).toContain(anchor);

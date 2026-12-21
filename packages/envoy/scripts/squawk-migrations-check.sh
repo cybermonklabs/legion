@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/squawk-migrations-check.sh
 #
-# envoy-go-build's step "Lint the migrations this change adds with Squawk"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it: BASE=<base>
-# .github/scripts/squawk-migrations.sh, with SQUAWK the Squawk image run through Docker with no
-# network and the checkout mounted read-only at /data. The image is .github/ci-images.yaml's squawk
-# row by digest, the row the step's literal reference names; the script reads it from that file, so
-# the row is the one source of the digest.
+# The Squawk lint of the migrations a change adds, which //packages/envoy:squawk_migrations runs:
+# BASE=<base> .github/scripts/squawk-migrations.sh, with SQUAWK the Squawk image run through Docker
+# with no network and the checkout mounted read-only at /data. The image is .github/ci-images.yaml's
+# squawk row by digest; the script reads it from that file, so the row is the one source of the
+# digest.
 #
 # Usage, from anywhere in the checkout: squawk-migrations-check.sh <base>
 #   <base>  the commit the change lands onto (.github/scripts/edited-migrations-base.sh), which

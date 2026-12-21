@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# gazelle:build_tags gcplive
+
+# The rows whose bound is on time, which run alone (exclusive) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestGcloudLoginListAtItsDeadlineKillsGcloudsChild",
@@ -61,6 +63,7 @@ go_test(
     name = "gcp_test",
     srcs = [
         "backend_test.go",
+        "broker_writer_test.go",
         "client_errors_test.go",
         "export_test.go",
         "gcloud_linux_test.go",
@@ -86,11 +89,11 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
+    check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/cipherclient:all_files",  # keep
     ],
     embed = [":gcp"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/policy",
@@ -146,6 +149,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 600,
     tags = ["exclusive"],
 )
