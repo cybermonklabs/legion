@@ -14,6 +14,7 @@
 package proxy
 
 import (
+	"encoding/base64"
 	"net/http"
 	"slices"
 	"strings"
@@ -223,6 +224,99 @@ func TestAStoredTokenSendsAGraphQLMutationOnlyInsideItsServes(t *testing.T) {
 		calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
 		answer, body := rr.call(http.MethodPost, "/graphql", row.body, held, row.headers...)
 		checkTokenRefused(t, rr, row.what, calls, seen, answer, body, row.says)
+	}
+}
+
+// TestAStoredTokenCarriesMarkdownThatIsNotALegacyID covers both input variables and literals.
+func TestAStoredTokenCarriesMarkdownThatIsNotALegacyID(t *testing.T) {
+	rr := tokenGrantRig(t)
+	held := rr.holder(routedPublic, "")
+	pullID := proxyrulestest.GitHubNodeID("PR", 303, 1)
+	repository := proxyrulestest.GitHubRepositoryNodeID(303)
+	// Legacy base64 decoding gives the first string a leading 2 and a colon, but no type name.
+	const markdown = "Moved to [`docs/testing/which-tests-a-ci-job-ran.md`](testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran)."
+	rows := []struct{ name, request string }{
+		{"comment body in an input variable", graphQL(`mutation($input:AddCommentInput!){addComment(input:$input){clientMutationId}}`,
+			`{"input":{"subjectId":"`+pullID+`","body":"`+markdown+`"}}`)},
+		{"issue title in a document literal", graphQL(`mutation($r:ID!){createIssue(input:{repositoryId:$r,title:"Make Oil changes"}){issue{url}}}`,
+			`{"r":"`+repository+`"}`)},
+	}
+	for _, decoded := range []string{"99:Issue9", "06:Issue9", "05:issue9", "02:I!9", "02:Issue9"} {
+		text := base64.StdEncoding.EncodeToString([]byte(decoded))
+		rows = append(rows, struct{ name, request string }{decoded, graphQL(`mutation($r:ID!,$title:String!){createIssue(input:{repositoryId:$r,title:$title}){issue{url}}}`,
+			`{"r":"`+repository+`","title":"`+text+`"}`)})
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
+			answer, body := rr.call(http.MethodPost, "/graphql", row.request, held)
+			checkTokenCarried(t, rr, row.name, calls, seen, "/graphql", "node-id", answer, body)
+		})
+	}
+}
+
+// TestAStoredTokenRefusalDoesNotQuoteLegacyIDs checks both broker output surfaces.
+func TestAStoredTokenRefusalDoesNotQuoteLegacyIDs(t *testing.T) {
+	rr := tokenGrantRig(t)
+	held := rr.holder(routedPublic, "")
+	const unread = "MDQ6.VXNl.cjEyMw==UNREAD_CANARY"
+	const readable = "MDEwOlJlcG9zaXRvcnkzMDM=READABLE_CANARY"
+	repository := proxyrulestest.GitHubRepositoryNodeID(303)
+	for _, row := range []struct{ name, request, raw, marker, reason, field string }{
+		{"unread input variable", graphQL(`mutation($r:ID!,$a:ID!){createIssue(input:{repositoryId:$r,title:"x",assigneeIds:[$a]}){issue{url}}}`,
+			`{"r":"`+repository+`","a":"`+unread+`"}`), unread, "UNREAD_CANARY", "does not read", "GraphQL input"},
+		{"unread document literal", graphQL(`mutation($r:ID!){createIssue(input:{repositoryId:$r,title:"`+unread+`"}){issue{url}}}`,
+			`{"r":"`+repository+`"}`), unread, "UNREAD_CANARY", "does not read", "GraphQL input"},
+		{"unexpected root literal", graphQL(`mutation($r:ID!){createIssue(input:{repositoryId:$r,title:"x"}){issue{url}} "`+unread+`"}`,
+			`{"r":"`+repository+`"}`), unread, "UNREAD_CANARY", "does not read", "mutation's root"},
+		{"readable branch update target", graphQL(`mutation($id:ID!){updatePullRequestBranch(input:{pullRequestId:$id}){clientMutationId}}`,
+			`{"id":"`+readable+`"}`), readable, "READABLE_CANARY", "head repository", "target"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
+			answer, body := rr.call(http.MethodPost, "/graphql", row.request, held)
+			checkTokenRefused(t, rr, row.name, calls, seen, answer, body, row.reason, row.field)
+			if strings.Contains(body, row.raw) || strings.Contains(body, row.marker) {
+				t.Error("the HTTP refusal quotes the input value")
+			}
+			logs := rr.logs.refusals()
+			if len(logs) == 0 {
+				t.Fatal("no refusal log")
+			}
+			reason, _ := logs[len(logs)-1].fields["reason"].(string)
+			if !strings.Contains(reason, row.reason) || !strings.Contains(reason, row.field) {
+				t.Error("the refusal log does not name the reason and field")
+			}
+			if strings.Contains(reason, row.raw) || strings.Contains(reason, row.marker) {
+				t.Error("the refusal log quotes the input value")
+			}
+		})
+	}
+}
+
+// TestStoredTokenClassifiesGraphQLStringsOnce measures only the stored-token check, not parsing.
+func TestStoredTokenClassifiesGraphQLStringsOnce(t *testing.T) {
+	pull := proxyrulestest.GitHubNodeID("PR", 303, 1)
+	request := parseGitHubGraphQL([]byte(graphQL(`mutation($id:ID!,$text:[String!]!){addComment(input:{subjectId:$id,body:"x",clientMutationId:$text}){clientMutationId}}`,
+		`{"id":"`+pull+`","text":[]}`)))
+	allocs := func(request githubGraphQL) float64 {
+		return testing.AllocsPerRun(20, func() {
+			reason, write := graphQLStoredTokenRefusal(request)
+			if reason != "" || len(write.targets) != 1 || len(write.others) != 0 {
+				t.Fatalf("want only one target and no refusal; got %q, %d targets, %d other ids", reason, len(write.targets), len(write.others))
+			}
+		})
+	}
+	without := allocs(request)
+	const count = 24
+	text := make([]any, count)
+	for i := range text {
+		// Decodes to leading digits without a colon, so the legacy decoder must rule it out.
+		text[i] = strings.Repeat("MDAw", 256)
+	}
+	request.variables["text"] = text
+	if added := allocs(request) - without; added > count {
+		t.Errorf("%g additional allocations for %d strings; want at most one per string", added, count)
 	}
 }
 
