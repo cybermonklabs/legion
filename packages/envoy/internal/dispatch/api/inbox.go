@@ -19,6 +19,7 @@ import (
 type inboxIssue struct {
 	Key      string  `json:"key"`
 	Title    string  `json:"title"`
+	Status   string  `json:"status,omitempty"`
 	Assignee *string `json:"assignee"`
 }
 
@@ -176,7 +177,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			where `+inboxListedAsks+`
 		), `+refs.IssuePriorityTerms+`
 		select `+askReadColumns+`,
-		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
+		       i.key, i.title, i.status::text, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
 		`+askReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
@@ -195,10 +196,10 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	asks := []inboxAsk{}
 	for rows.Next() {
 		var ask inboxAsk
-		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
+		var issueKey, issueTitle, issueStatus, issueAssignee, documentProject, documentSlug, documentName *string
 		var snoozedUntil *time.Time
 		var scope *string
-		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil, &scope)
+		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueStatus, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil, &scope)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -214,7 +215,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			ask.SnoozedUntil = &stamp
 		}
 		if issueKey != nil {
-			ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
+			ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Status: *issueStatus, Assignee: issueAssignee}
 		}
 		if documentProject != nil {
 			ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}

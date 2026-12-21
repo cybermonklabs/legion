@@ -241,7 +241,7 @@ func myRepliesPageRestFor(param string) string {
 	         end
 	         else '/issues/' || i.key || '/messages/' || p.thread_id::text
 	       end,
-	       i.key, i.title, ar.project_key, ar.slug, ar.name,
+	       i.key, i.title, i.status::text, ar.project_key, ar.slug, ar.name,
 	       coalesce(a.question, root.body, mroot.body, ''),
 	       coalesce(root.edited_at, mroot.edited_at),
 	       coalesce(root.deleted_at, mroot.deleted_at), coalesce(root.deleted_by, mroot.deleted_by),
@@ -882,6 +882,13 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 				kind = "comment"
 			}
 			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
+			replyKind := kind
+			if row.Reply.Kind == "answer" {
+				replyKind = "ask"
+			} else if kind == "ask" {
+				replyKind = "comment"
+			}
+			reader.firstLineIn(texttrees.ModeOfKind(replyKind), &row.Reply.FirstLineTree, row.Reply.FirstLine, row.Reply.FirstLinePiece)
 		}
 	})
 	for index := range response.Rows {
@@ -955,7 +962,7 @@ func (s *server) readMyReplyRows(
 	var answered []int
 	for rows.Next() {
 		var row displaymodel.MyReplyRow
-		var issueKey, issueTitle, project, slug, name, replyID, askType *string
+		var issueKey, issueTitle, issueStatus, project, slug, name, replyID, askType *string
 		var subject, body string
 		var author, rootAuthor, anchor, subjectDeletedBy, replyDeletedBy []byte
 		var subjectEditedAt, subjectDeletedAt, replyDeletedAt *time.Time
@@ -968,7 +975,7 @@ func (s *server) readMyReplyRows(
 		var rootScope, replyScope *string
 		if err := rows.Scan(
 			&row.ThreadID, &row.Kind, &row.Ref,
-			&issueKey, &issueTitle, &project, &slug, &name,
+			&issueKey, &issueTitle, &issueStatus, &project, &slug, &name,
 			&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 			&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
@@ -995,7 +1002,7 @@ func (s *server) readMyReplyRows(
 			answered = append(answered, len(read))
 		}
 		if issueKey != nil {
-			row.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
+			row.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle, Status: *issueStatus}
 		} else if project != nil {
 			row.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
 		}
@@ -1024,7 +1031,7 @@ func (s *server) readMyReplyRows(
 			}
 			row.Anchor = &value
 		}
-		row.Reply.FirstLine, _ = refs.FirstLine(body, s.deps.Origins)
+		row.Reply.FirstLine, row.Reply.FirstLinePiece = refs.FirstLine(body, s.deps.Origins)
 		row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(rootScope))
 		row.Reply.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(replyScope))
 		read = append(read, row)
@@ -1088,7 +1095,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReply
 		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
 			line = append(line, *ask.Answer.Text)
 		}
-		reply.FirstLine, _ = refs.FirstLine(strings.Join(line, " - "), origins)
+		reply.FirstLine, reply.FirstLinePiece = refs.FirstLine(strings.Join(line, " - "), origins)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)

@@ -227,6 +227,7 @@ export const askFields = {
     .strictObject({
       key: issueFields.key,
       title: issueFields.title,
+      status: issueFields.status.optional(),
       assignee: issueFields.assignee,
     })
     .readonly()

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Inbox reads carry the issue's status. The replies read also carries a display tree for the
+  newest reply's first line when the client asks for display trees.
+time: 2026-12-21T07:01:12Z
+custom:
+  Issue: INFRA-6758

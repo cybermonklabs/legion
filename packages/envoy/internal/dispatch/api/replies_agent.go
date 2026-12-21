@@ -349,7 +349,7 @@ func (s *server) readMyAgentRows(
 	read := []displaymodel.MyReplyRow{}
 	total := 0
 	for rows.Next() {
-		row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
+		row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: displaymodel.MyReplyReply{Kind: "reply"}}
 		var session, subject, body string
 		var author []byte
 		var repliedAt time.Time
@@ -369,7 +369,7 @@ func (s *server) readMyAgentRows(
 		}
 		row.Ref = "/agents/" + session + "/live"
 		row.Subject, row.SubjectPiece = refs.FirstLine(subject, s.deps.Origins)
-		row.Reply.FirstLine, _ = refs.FirstLine(body, s.deps.Origins)
+		row.Reply.FirstLine, row.Reply.FirstLinePiece = refs.FirstLine(body, s.deps.Origins)
 		// An Agent row's root and its replies are direct messages, on no issue (myAgentRootFilter),
 		// and a message on no issue resolves against no document for any reader (refs.ScopeOf).
 		row.NamedDocument = model.NamedDocumentOf(model.TextScope{Named: true})
