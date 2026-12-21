@@ -115,10 +115,11 @@ const (
 	// (CopiedBuckets). It is in no list of the buckets a static grant reaches (ListenerBuckets):
 	// only the auth service grants its calls (natsgrant.PrivateProjectsWrite to Dispatch,
 	// natsgrant.PrivateProjectsRead to the listeners), so a hub whose clients connect as static
-	// users refuses both Dispatch's write and a listener's read. A listener reads that refusal, a
-	// bucket that is missing and one with no completion marker as a failed read: until a read lists
-	// the bucket it acts for no project a token does not name, and after one it keeps its last list
-	// for a bounded time. Dispatch logs the refusal and asks again.
+	// users refuses both Dispatch's write and a listener's read. A listener that has never seen the
+	// bucket exist reads a missing one as absent, no project private; once it has seen the bucket,
+	// it reads a missing one, like a refusal and one with no completion marker, as a failed read:
+	// until a read lists the bucket it acts for no project a token does not name, and after one it
+	// keeps its last list for a bounded time. Dispatch logs the refusal and asks again.
 	PrivateProjectsBucket = "envoy_private_projects"
 )
 

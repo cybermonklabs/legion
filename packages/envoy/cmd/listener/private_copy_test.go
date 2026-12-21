@@ -1,10 +1,12 @@
 package main
 
 // private_copy_test.go holds what the listener's copy of the private projects (privateProjects)
-// makes of a missing bucket and a refused read once it has listed the bucket.
+// makes of an absent bucket, a missing bucket and a refused read, before and after it has listed
+// the bucket.
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,14 +14,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// A copy that has listed the bucket holding PRIV reads a bucket deleted since, and a read its grant
-// refuses since, as failed reads: it keeps [PRIV] while that list is within the stale bound, and
-// holds no list once it is older, the refusal's backoff refreshing nothing. A copy that never
-// listed the bucket holds no list over either, through the refusal's backoff too.
+// A copy that has never seen the bucket exist reads a bucket no program created as absent: no
+// project private, envoy_private_projects_absent 1 and envoy_private_projects_unknown 0, with one
+// WARN for each change into that state however many reads find it. An absent reading is no list a
+// failed read keeps: a refused read, a read with no connection, a bucket Dispatch's writer has not
+// finished and a bucket deleted after the copy saw it each leave no list, the absent gauge 0 and the
+// unknown one 1. A copy that has listed the bucket holding PRIV reads a bucket deleted since, and a
+// read its grant refuses since, as failed reads: it keeps [PRIV] while that list is within the stale
+// bound, and holds no list once it is older, the refusal's backoff refreshing nothing. A copy that
+// never listed the bucket holds no list over a refused read, through the refusal's backoff too.
 func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerPublic := testnats.User(t)
@@ -73,14 +81,58 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 			t.Errorf("%s: the copy acts on %v, want no list", what, projects)
 		}
 	}
+	requireGauges := func(what string, copied *privateProjects, absent, unknown int64) {
+		t.Helper()
+		if got := copied.absent(); got != absent {
+			t.Errorf("%s: envoy_private_projects_absent reads %d, want %d", what, got, absent)
+		}
+		if got := copied.unknown(); got != unknown {
+			t.Errorf("%s: envoy_private_projects_unknown reads %d, want %d", what, got, unknown)
+		}
+	}
 
 	t.Run("a copy that never listed the bucket", func(t *testing.T) {
 		// The hub holds no bucket yet: no program has created it.
 		clock := time.Now()
 		on := writer
+		logs := &logtest.Buffer{}
 		copied := newCopy(&on, &clock)
+		copied.logger = logging.NewWithWriter("test", logs)
 		copied.refresh(t.Context())
-		requireNoList("a missing bucket", copied)
+		copied.refresh(t.Context())
+		requireList("an absent bucket", copied, nil)
+		requireGauges("an absent bucket", copied, 1, 0)
+		if got := strings.Count(logs.String(), privateProjectsAbsentLine); got != 1 {
+			t.Errorf("two reads of an absent bucket logged the absent line %d times, want once", got)
+		}
+		on = refused
+		copied.refresh(t.Context())
+		requireNoList("a refused read after an absent reading", copied)
+		requireGauges("a refused read after an absent reading", copied, 0, 1)
+		var none *natsgo.Conn
+		unconnected := newCopy(&none, &clock)
+		unconnected.refresh(t.Context())
+		requireNoList("a read with no connection", unconnected)
+		requireGauges("a read with no connection", unconnected, 0, 1)
+		on = writer
+		copied.refresh(t.Context())
+		requireList("an absent bucket again", copied, nil)
+		if got := strings.Count(logs.String(), privateProjectsAbsentLine); got != 2 {
+			t.Errorf("the change back into the absent state logged the absent line %d times in all, want twice", got)
+		}
+		// Dispatch's writer creates the bucket and has not finished its pass: no completion marker.
+		if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
+			t.Fatalf("create %s as Dispatch's writer does: %v", bus.PrivateProjectsBucket, err)
+		}
+		copied.refresh(t.Context())
+		requireNoList("a bucket with no completion marker", copied)
+		requireGauges("a bucket with no completion marker", copied, 0, 1)
+		if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+			t.Fatal(err)
+		}
+		copied.refresh(t.Context())
+		requireNoList("a bucket deleted after the copy saw it", copied)
+		requireGauges("a bucket deleted after the copy saw it", copied, 0, 1)
 		create()
 		on = refused
 		unlisted := newCopy(&on, &clock)

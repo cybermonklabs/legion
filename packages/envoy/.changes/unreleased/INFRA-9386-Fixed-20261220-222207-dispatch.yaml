@@ -19,9 +19,9 @@ body: |-
   bucket's writes (`natsgrant.PrivateProjectsWrite`) and a listener and a webhook listener with its
   reads (`natsgrant.PrivateProjectsRead`); no static grant holds either, so on a hub whose clients
   connect as static users Dispatch logs the refusal once at INFO, asks again after a one-minute
-  backoff and serves on. Deploy Dispatch before the listeners on a new hub, and wait for `synced`
-  (`nats kv get envoy_private_projects synced`): until a listener reads it, it acts for no project a
-  broker token does not name.
+  backoff and serves on. Dispatch and the listeners roll out in any order: a listener acts as before
+  while the bucket does not exist, fails closed once it exists, and enforces once a read finds
+  `synced` (`nats kv get envoy_private_projects synced`).
 time: 2026-12-20T22:22:07Z
 custom:
     Issue: INFRA-9386

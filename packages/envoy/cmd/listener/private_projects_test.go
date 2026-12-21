@@ -701,14 +701,15 @@ func TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt(t *tes
 	})
 }
 
-// What the copy reads from each bucket a hub can hold: a bucket no program created and a bucket
-// the reader's grant refuses each leave it no list it may act on, before any listing, and a bucket
-// its grant reads gives its keys. A copy that connects as a static user reads no project private
-// with no read at all. The grants are the auth service's for a listener (natsgrant.Listener with
-// natsgrant.PrivateProjectsRead, which serviceGrant adds) and a static listener user's
-// (natsgrant.Listener alone), on one server whose bucket holds PRIV, so the refused read and the
-// granted one read the same bucket.
-func TestTheCopyHoldsNoListOverAMissingOrRefusedBucket(t *testing.T) {
+// What the copy reads from each bucket a hub can hold: a bucket no program created reads as no
+// project private, as before the private projects (absent); a bucket the writer has not finished
+// and a bucket the reader's grant refuses each leave it no list it may act on, before any listing;
+// and a bucket its grant reads gives its keys. A copy that connects as a static user reads no
+// project private with no read at all. The grants are the auth service's for a listener
+// (natsgrant.Listener with natsgrant.PrivateProjectsRead, which serviceGrant adds) and a static
+// listener user's (natsgrant.Listener alone), on one server whose bucket holds PRIV, so the refused
+// read and the granted one read the same bucket.
+func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerPublic := testnats.User(t)
 	staticSeed, staticPublic := testnats.User(t)
@@ -744,8 +745,8 @@ func TestTheCopyHoldsNoListOverAMissingOrRefusedBucket(t *testing.T) {
 		return private.current()
 	}
 	writer := connect(writerSeed)
-	if projects, ok := read(writer, false); ok {
-		t.Errorf("a missing bucket gives a list it may act on, %v, want none", projects)
+	if projects, ok := read(writer, false); !ok || len(projects) != 0 {
+		t.Errorf("a bucket no program created reads as private projects %v (a list: %t), want none private", projects, ok)
 	}
 	js, err := writer.JetStream()
 	if err != nil {
@@ -781,68 +782,83 @@ func TestTheCopyHoldsNoListOverAMissingOrRefusedBucket(t *testing.T) {
 	}
 }
 
-// A listener that starts before Dispatch has created the private projects' bucket holds no list:
-// a broker token naming INFRA that claims a role of PUB, public on every hub, is answered 503
-// private_projects_unknown, Retry-After 1, with the reason that the list has not been read yet,
-// envoy_private_projects_unknown reads 1, and the listener logs that it holds no list. Once Dispatch's
-// writer has created the bucket but not finished its pass, no completion marker in it, the listing
-// is still no list and the claim still the 503. Controls: the same token's claim of a role of
-// INFRA, its own project, and the shared bearer's claim of PUB's role are taken; and once the
-// writer's marker lands and the copy's next read lists it, the cross-project claim of PUB's role is
-// taken, the gauge reads 0, and the marker reads as no project.
-func TestAColdListenerActsForNoUnnamedProjectUntilItListsTheBucket(t *testing.T) {
+// A listener that starts before Dispatch has created the private projects' bucket finds it absent
+// and acts as before the private projects: a broker token naming INFRA that claims a role of PUB
+// is served, envoy_private_projects_absent reads 1, envoy_private_projects_unknown 0, and the
+// listener logs that it finds no bucket once, however many reads find it so. Once Dispatch's writer
+// has created the bucket and not finished its pass, no completion marker in it, the listener holds
+// no list: the same token's claim of another PUB role is 503 private_projects_unknown, Retry-After
+// 1, the absent gauge reads 0 and the unknown one 1. A bucket deleted after the listener saw it
+// exist is no absent bucket but the same failed read and the same 503. Controls: the same token's
+// claim of a role of INFRA, its own project, and the shared bearer's claim of a PUB role are taken
+// while the listener holds no list; and once the writer's marker lands and the copy's next read
+// lists it, the cross-project claim is taken, both gauges read 0, and the marker reads as no
+// project.
+func TestAColdListenerActsAsBeforeUntilTheBucketExistsAndThenWaitsForItsList(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
 	logs := &logtest.Buffer{}
 	rig.private.logger = logging.NewWithWriter("test", logs)
+	requireGauges := func(what string, absent, unknown int64) {
+		t.Helper()
+		if got := rig.private.absent(); got != absent {
+			t.Errorf("%s: envoy_private_projects_absent reads %d, want %d", what, got, absent)
+		}
+		if got := rig.private.unknown(); got != unknown {
+			t.Errorf("%s: envoy_private_projects_unknown reads %d, want %d", what, got, unknown)
+		}
+	}
+	requireUnknown := func(answer *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		requireStatus(t, answer, http.StatusServiceUnavailable, what)
+		if !strings.Contains(answer.Body.String(), privateProjectsUnknown) || answer.Header().Get("Retry-After") != "1" {
+			t.Errorf("%s answered %s (Retry-After %q), want private_projects_unknown, Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
+		}
+	}
 	rig.private.refresh(t.Context())
-	if projects, ok := rig.private.current(); ok {
-		t.Fatalf("the copy over a missing bucket holds %v, want no list", projects)
+	rig.private.refresh(t.Context())
+	if projects, ok := rig.private.current(); !ok || len(projects) != 0 {
+		t.Fatalf("the copy over an absent bucket holds %v (a list it may act on: %t), want no project private", projects, ok)
 	}
-	if got := rig.private.unknown(); got != 1 {
-		t.Errorf("envoy_private_projects_unknown reads %d over a missing bucket, want 1", got)
+	requireGauges("an absent bucket", 1, 0)
+	if got := strings.Count(logs.String(), privateProjectsAbsentLine); got != 1 {
+		t.Errorf("two reads of an absent bucket logged %q %d times, want once:\n%s", privateProjectsAbsentLine, got, logs.String())
 	}
-	if !strings.Contains(logs.String(), privateProjectsUnknownLine) {
-		t.Errorf("the copy over a missing bucket logged %q, want %q", logs.String(), privateProjectsUnknownLine)
-	}
-	const pubRole, infraRole = "legion-pub-pub-1-architect", "legion-infra-infra-1-architect"
 	const claimant, service = "ses_cold_claimant", "ses_cold_service"
 	token := rig.namedToken(claimant, "INFRA")
 	requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
-	refused := rig.claimAs(t, token, claimant, pubRole)
-	requireStatus(t, refused, http.StatusServiceUnavailable, "the INFRA token's claim of PUB's role")
-	if !strings.Contains(refused.Body.String(), privateProjectsUnknown) || !strings.Contains(refused.Body.String(), "has not read the list of private projects yet") || refused.Header().Get("Retry-After") != "1" {
-		t.Errorf("the INFRA token's claim of PUB's role answered %s (Retry-After %q), want private_projects_unknown saying the list has not been read yet, Retry-After 1",
-			refused.Body.String(), refused.Header().Get("Retry-After"))
-	}
-	requireStatus(t, rig.claimAs(t, token, claimant, infraRole), http.StatusOK, "control: the INFRA token's claim of INFRA's role")
+	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-1-architect"), http.StatusOK, "the INFRA token's claim of a PUB role over an absent bucket")
 	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(service, "epoch-1")), http.StatusOK, "the service's registration")
-	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, pubRole)), http.StatusOK, "control: the shared bearer's claim of PUB's role")
 	// Dispatch's writer creates the bucket and has not finished its pass: no completion marker. The
-	// listing is no list, so the cross-project claim is still the 503.
-	unfinished, err := rig.harness.client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage})
-	if err != nil {
+	// listing is no list, so the cross-project claim is the 503.
+	if _, err := rig.harness.client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
 		t.Fatalf("create %s as Dispatch's writer does: %v", bus.PrivateProjectsBucket, err)
 	}
 	rig.private.refresh(t.Context())
 	if projects, ok := rig.private.current(); ok {
 		t.Errorf("the copy over a bucket with no completion marker holds %v, want no list", projects)
 	}
-	if got := rig.private.unknown(); got != 1 {
-		t.Errorf("envoy_private_projects_unknown reads %d over a bucket with no completion marker, want 1", got)
+	requireGauges("a bucket with no completion marker", 0, 1)
+	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-2-architect"), "the INFRA token's claim of a PUB role over an unfinished bucket")
+	requireStatus(t, rig.claimAs(t, token, claimant, "legion-infra-infra-1-architect"), http.StatusOK, "control: the INFRA token's claim of INFRA's role")
+	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, "legion-pub-pub-3-architect")), http.StatusOK, "control: the shared bearer's claim of a PUB role")
+	// The bucket is deleted after the copy saw it exist: a failed read, never absent again.
+	if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+		t.Fatalf("delete %s: %v", bus.PrivateProjectsBucket, err)
 	}
-	requireStatus(t, rig.claimAs(t, token, claimant, pubRole), http.StatusServiceUnavailable, "the INFRA token's claim of PUB's role over an unfinished bucket")
-	if _, err := unfinished.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
-		t.Fatalf("put the completion marker: %v", err)
+	rig.private.refresh(t.Context())
+	if projects, ok := rig.private.current(); ok {
+		t.Errorf("the copy over a bucket deleted after it saw it holds %v, want no list", projects)
 	}
+	requireGauges("a bucket deleted after the copy saw it", 0, 1)
+	requireUnknown(rig.claimAs(t, token, claimant, "legion-pub-pub-4-architect"), "the INFRA token's claim of a PUB role over a bucket deleted after the copy saw it")
+	createSyncedBucket(t, rig.harness.client.JS())
 	rig.read(t)
-	if got := rig.private.unknown(); got != 0 {
-		t.Errorf("envoy_private_projects_unknown reads %d after the copy listed the finished bucket, want 0", got)
-	}
+	requireGauges("a finished bucket", 0, 0)
 	if projects, _ := rig.private.current(); len(projects) != 0 {
 		t.Errorf("the copy reads private projects %v, want none: the completion marker is no project", projects)
 	}
-	requireStatus(t, rig.claimAs(t, token, claimant, pubRole), http.StatusOK, "the INFRA token's claim of PUB's role once the bucket is finished")
+	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-5-architect"), http.StatusOK, "the INFRA token's claim of a PUB role once the bucket is finished")
 }
 
 // The wildcard rule: a topic reaches a project's subjects where its project token is the project

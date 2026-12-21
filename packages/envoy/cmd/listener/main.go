@@ -2406,16 +2406,18 @@ func main() {
 	}
 	// Every listener but an edge one holds a broker token to the private projects it names, from
 	// Dispatch's list of them, read once before /v1 serves and then on each tick of its refresh
-	// loop. Until a read lists the bucket there is no list - a missing bucket and a grant that
-	// refuses the read included, so a listener started before Dispatch's writer and the auth
-	// service fails closed - and each request that would act for a project its token does not name
-	// is answered 503 until a read answers; envoy_private_projects_unknown reads 1 meanwhile. A
-	// listener that connects as a static NATS user reads nothing: only the auth service grants the
-	// bucket's read, and no project is private on a hub that runs none. The loop starts here, with
-	// /v1, and not with the loops below that wait for the durable binding: a rolling deploy holds
-	// that binding for most
-	// of a minute, longer than a list may age before the rules stop acting on it, while /v1
-	// already serves. The shutdown ends it with the other parts (stopListener).
+	// loop. While the bucket does not exist and this listener has never seen it exist, no project
+	// is private, as before the private projects, and envoy_private_projects_absent reads 1: a
+	// listener rolled out before the Dispatch that creates the bucket acts as before. Once the
+	// bucket exists there is no list until a read lists it holding the writer's completion marker -
+	// an unfinished bucket, a grant that refuses the read and a bucket missing after it existed
+	// included - and each request that would act for a project its token does not name is answered
+	// 503 until a read answers; envoy_private_projects_unknown reads 1 meanwhile. A listener that
+	// connects as a static NATS user reads nothing: only the auth service grants the bucket's read,
+	// and no project is private on a hub that runs none. The loop starts here, with /v1, and not
+	// with the loops below that wait for the durable binding: a rolling deploy holds that binding
+	// for most of a minute, longer than a list may age before the rules stop acting on it, while
+	// /v1 already serves. The shutdown ends it with the other parts (stopListener).
 	var private *privateProjects
 	var stopPrivate func()
 	var privateDone chan struct{}
@@ -2436,8 +2438,11 @@ func main() {
 		// with (private_frames.go), from the first frame it relays.
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet, a missing bucket or a refused read before its first listing among them, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
+		met.NewGaugeFunc("envoy_private_projects_absent",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise",
+			private.absent)
 	}
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
