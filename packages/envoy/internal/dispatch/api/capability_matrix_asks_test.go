@@ -415,12 +415,12 @@ var _ = capabilityMatrixStates{
 	"PUT /api/v2/asks/{id}/state api.actingPersonOf":                     {noInput: "the going call sends no session parameter for actingPersonOf to hold to the credential's session"},
 	"PUT /api/v2/asks/{id}/followers/{session_id} api.actingPersonOf":    {noInput: "the going call sends no session parameter for actingPersonOf to hold to the credential's session"},
 	"DELETE /api/v2/asks/{id}/followers/{session_id} api.actingPersonOf": {noInput: "the going call sends no session parameter for actingPersonOf to hold to the credential's session"},
-	"PATCH /api/v2/asks/{id} api.personScopeRefusal": {noInput: "dispatch_edit_ask declares no asked_of, the hand-on the person scope gates, " +
+	"PATCH /api/v2/asks/{id} api.routeScopeRefusal": {noInput: "dispatch_edit_ask declares no asked_of, the hand-on the person scope gates, " +
 		"and a reword resolves the person only for a credential that holds that scope"},
-	"PUT /api/v2/asks/{id}/state api.personScopeRefusal": {noInput: "dispatch_resolve_ask sends state resolved or retracted, never answered or declined"},
-	"PUT /api/v2/asks/{id}/followers/{session_id} api.personScopeRefusal": {noFixture: "a follow resolves the person only for a credential " +
+	"PUT /api/v2/asks/{id}/state api.routeScopeRefusal": {noInput: "dispatch_resolve_ask sends state resolved or retracted, never answered or declined"},
+	"PUT /api/v2/asks/{id}/followers/{session_id} api.routeScopeRefusal": {noFixture: "a follow resolves the person only for a credential " +
 		"that holds the person scope (askFollowerActor)"},
-	"DELETE /api/v2/asks/{id}/followers/{session_id} api.personScopeRefusal": {noFixture: "an unfollow resolves the person only for a credential " +
+	"DELETE /api/v2/asks/{id}/followers/{session_id} api.routeScopeRefusal": {noFixture: "an unfollow resolves the person only for a credential " +
 		"that holds the person scope (askFollowerActor)"},
 	"POST /api/v2/issues/{key}/asks api.allowedLogin":   {noInput: "dispatch_ask declares no asked_of, the login allowedLogin holds to a signed-in person"},
 	"POST /api/v2/artifacts/{id}/asks api.allowedLogin": {noInput: "dispatch_ask declares no asked_of, the login allowedLogin holds to a signed-in person"},

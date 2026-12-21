@@ -32,29 +32,21 @@ const (
 	gapRouteNotChosen   gapReason = "ROUTE_NOT_CHOSEN"
 )
 
-// capabilityGap is a part of a call no declared step covers: why, the input or the command it
-// names, and the words that say so.
-type capabilityGap struct {
-	reason  gapReason
-	input   string
-	message string
-}
-
 // noDeclarationGap is a command, or a step's route, that no declaration covers, and why.
-func noDeclarationGap(command, why string) capabilityGap {
-	return capabilityGap{reason: gapNoDeclaration, input: command, message: why}
+func noDeclarationGap(command, why string) capabilityGapAnswer {
+	return capabilityGapAnswer{Reason: gapNoDeclaration, Input: command, Message: why}
 }
 
 // inputNotDeclaredGap is an input of the call that no declared step reads.
-func inputNotDeclaredGap(input string) capabilityGap {
-	return capabilityGap{reason: gapInputNotDeclared, input: input,
-		message: input + " is an input no declared step of the call reads, so no verdict here says what the call does with it"}
+func inputNotDeclaredGap(input string) capabilityGapAnswer {
+	return capabilityGapAnswer{Reason: gapInputNotDeclared, Input: input,
+		Message: input + " is an input no declared step of the call reads, so no verdict here says what the call does with it"}
 }
 
 // routeNotChosenGap is a call whose arguments fill no route of its command, and what each route
 // wanted.
-func routeNotChosenGap(wanted string) capabilityGap {
-	return capabilityGap{reason: gapRouteNotChosen, message: wanted}
+func routeNotChosenGap(wanted string) capabilityGapAnswer {
+	return capabilityGapAnswer{Reason: gapRouteNotChosen, Message: wanted}
 }
 
 // planCapabilitySteps plans the steps of request's call for caller: actor, taken out of the
@@ -63,8 +55,12 @@ func routeNotChosenGap(wanted string) capabilityGap {
 // space is a route's command binding path (cliBindingSteps), any other a tool of the going
 // catalogue (goingSteps), and one neither holds is a NO_DECLARATION gap saying why. A step of a
 // route no judge covers (declareCapabilityJudge) is no step but a NO_DECLARATION gap naming the
-// route. actor goes into each step whose body declares it, and into no other.
-func (s *server) planCapabilitySteps(ctx context.Context, q queryer, caller ruleCaller, request capabilityCheckRequest) ([]plannedStep, []capabilityGap, error) {
+// route. actor goes into each step whose body declares it, and into no other; an actor in targets
+// is refused 400 INVALID_BODY, so the acting session has one source.
+func (s *server) planCapabilitySteps(ctx context.Context, q queryer, caller ruleCaller, request capabilityCheckRequest) ([]plannedStep, []capabilityGapAnswer, error) {
+	if _, named := request.Targets["actor"]; named {
+		return nil, nil, errorf(apicode.InvalidBody, "actor is named in targets: the acting session is policy.actor, so name it there alone")
+	}
 	arguments := make(map[string]any, len(request.Targets)+len(request.Policy))
 	for name, target := range request.Targets {
 		arguments[name] = target
@@ -79,16 +75,16 @@ func (s *server) planCapabilitySteps(ctx context.Context, q queryer, caller rule
 		arguments[name] = request.Policy[name]
 	}
 	var steps []plannedStep
-	var gaps []capabilityGap
+	var gaps []capabilityGapAnswer
 	if strings.Contains(request.Command, " ") {
 		var held bool
 		if steps, gaps, held = cliBindingSteps(s.capabilityRoutes, request.Command, arguments); !held {
-			return nil, []capabilityGap{noDeclarationGap(request.Command, noDeclarationReason(request.Command))}, nil
+			return nil, []capabilityGapAnswer{noDeclarationGap(request.Command, noDeclarationReason(request.Command))}, nil
 		}
 	} else {
 		entry, held := s.goingV2.Lookup(request.Command)
 		if !held {
-			return nil, []capabilityGap{noDeclarationGap(request.Command, noDeclarationReason(request.Command))}, nil
+			return nil, []capabilityGapAnswer{noDeclarationGap(request.Command, noDeclarationReason(request.Command))}, nil
 		}
 		var err error
 		if steps, gaps, err = goingSteps(s.capabilityRoutes, entry, arguments, caller.session); err != nil {
@@ -134,24 +130,24 @@ func noDeclarationReason(command string) string {
 
 // goingSteps is the step a call of entry, the going catalogue's action, with arguments takes, as
 // GoingCaller.Do sends it for a caller acting as session ("" for none): each argument the tool
-// spec does not declare is an INPUT_NOT_DECLARED gap, and so is remove_external_link on
-// dispatch_issue_update, which Do leaves to the command line; a value the spec refuses, and a call
-// checkGoingOneOf refuses, are 400 INVALID_BODY, as Do refuses them before it sends anything; a
-// required argument left out is no refusal, since a client sends no prose and no file bytes to a
-// check. The arguments that fill no row are a ROUTE_NOT_CHOSEN gap. The step's body is
-// goingRequestBody's; each argument it leaves out, one the row sends nowhere (goingMember.Unsent)
-// or one that joins an object no other argument of the call started (goingMember.Joins), is an
-// INPUT_NOT_DECLARED gap, and so is each member of the body the step's decoder does not declare.
-func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, session string) ([]plannedStep, []capabilityGap, error) {
+// spec does not declare is an INPUT_NOT_DECLARED gap, and so is an argument only the command line
+// performs (goingCLIOnly); a value the spec refuses, and a call checkGoingOneOf refuses, are 400
+// INVALID_BODY, as Do refuses them before it sends anything; a required argument left out is no
+// refusal, since a client sends no prose and no file bytes to a check. The arguments that fill no
+// row are a ROUTE_NOT_CHOSEN gap. The step's body is goingRequestBody's; each argument it leaves
+// out, one the row sends nowhere (goingMember.Unsent) or one that joins an object no other argument
+// of the call started (goingMember.Joins), is an INPUT_NOT_DECLARED gap, and so is each member of
+// the body the step's decoder does not declare.
+func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, session string) ([]plannedStep, []capabilityGapAnswer, error) {
 	declared := make(map[string]toolspec.ToolField, len(entry.Request))
 	for _, field := range entry.Request {
 		declared[field.Name] = field
 	}
-	var gaps []capabilityGap
+	var gaps []capabilityGapAnswer
 	called := make(map[string]any, len(arguments))
 	for _, name := range slices.Sorted(maps.Keys(arguments)) {
 		field, takes := declared[name]
-		if !takes || (entry.Action == "dispatch_issue_update" && name == "remove_external_link") {
+		if !takes || (entry.Action == goingCLIOnly.action && name == goingCLIOnly.argument) {
 			gaps = append(gaps, inputNotDeclaredGap(name))
 			continue
 		}
@@ -254,7 +250,7 @@ func withStepActor(step plannedStep, actor any) ([]byte, error) {
 // more than one is a ROUTE_NOT_CHOSEN gap, and so is a wildcard no argument fills. The step takes
 // the binding's fixed inputs and the inputs its binds name; each other argument is an
 // INPUT_NOT_DECLARED gap. A binding of a GET is a read, which no step judges: a NO_DECLARATION gap.
-func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any) ([]plannedStep, []capabilityGap, bool) {
+func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any) ([]plannedStep, []capabilityGapAnswer, bool) {
 	type binding struct {
 		route *apiRoute
 		cliBinding
@@ -298,11 +294,11 @@ func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any
 			}
 			wants = append(wants, want)
 		}
-		return nil, []capabilityGap{routeNotChosenGap("these arguments name no one route of " + command + ": " + strings.Join(wants, "; "))}, true
+		return nil, []capabilityGapAnswer{routeNotChosenGap("these arguments name no one route of " + command + ": " + strings.Join(wants, "; "))}, true
 	}
 	taken := chosen[0]
 	if taken.route.Method == http.MethodGet {
-		return nil, []capabilityGap{noDeclarationGap(command, command+" is a read, which no step of a capability check judges")}, true
+		return nil, []capabilityGapAnswer{noDeclarationGap(command, command+" is a read, which no step of a capability check judges")}, true
 	}
 	path, values, query, body := taken.route.Pattern, stepPath{}, url.Values{}, map[string]any{}
 	place := func(input cliInput, value any) {
@@ -330,7 +326,7 @@ func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any
 			place(bind.cliInput, value)
 		}
 	}
-	var gaps []capabilityGap
+	var gaps []capabilityGapAnswer
 	for _, name := range slices.Sorted(maps.Keys(arguments)) {
 		if !bound[name] {
 			gaps = append(gaps, inputNotDeclaredGap(name))

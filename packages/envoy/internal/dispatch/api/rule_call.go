@@ -95,3 +95,21 @@ type ruleStep struct {
 	path    pathValues
 	decoded *v2Request
 }
+
+// memberSent reports whether the step's body names member. A client sends a check no prose, so a
+// rule over a member the step leaves out is judged as the call that sends it may pass it, or named
+// at-call where the rule reads the member.
+func (step ruleStep) memberSent(member string) bool {
+	_, sent := step.decoded.members[member]
+	return sent
+}
+
+// stepActingPerson is the person actingPerson resolves for caller on step: its refusal of a
+// credential without the person scope (routeScopeRefusal), then the person it acts for, held to
+// the session parameter the step sends (actingPersonOf).
+func stepActingPerson(caller ruleCaller, step ruleStep) (model.Actor, error) {
+	if err := routeScopeRefusal(caller.credential, routeScopeSet{model.ScopePerson}); err != nil {
+		return model.Actor{}, err
+	}
+	return actingPersonOf(caller.actor, step.decoded.sessionSent())
+}

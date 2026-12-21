@@ -26,10 +26,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"holds, or a step's route no judge covers, INPUT_NOT_DECLARED for an argument no step reads, and " +
 			"ROUTE_NOT_CHOSEN where the arguments fill no route. decision is denied if a step is denied, else " +
 			"at-call if a step is at-call or a gap exists, else allowed. A value the tool spec refuses, a call naming " +
-			"more or fewer than one of a set of arguments it takes one of, and a name in both targets and policy are " +
-			"400 INVALID_BODY, with no verdict. A required argument left out is judged as the call's body without it. " +
-			"Every credential class gets an answer; the answer is advice and authorizes no call. The route writes " +
-			"nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
+			"more or fewer than one of a set of arguments it takes one of, a name in both targets and policy, and an " +
+			"actor in targets are 400 INVALID_BODY, with no verdict. A required argument left out is judged as the " +
+			"call's body without it. Every credential class gets an answer; the answer is advice and authorizes no " +
+			"call. The route writes nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
 		Handler: s.postCapabilityCheck,
 		Body:    requestBody{Kind: bodyJSON, Type: capabilityCheckRequest{}},
 		Shape:   routeShape{Status: http.StatusOK, Response: capabilityCheckAnswer{}},

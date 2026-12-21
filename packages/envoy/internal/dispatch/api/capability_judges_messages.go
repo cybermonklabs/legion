@@ -38,26 +38,23 @@ func (s *server) judgeIssueMessage(ctx context.Context, q queryer, caller ruleCa
 		}
 	}
 	key := step.path.PathValue("key")
-	return nil, s.judgeMessageCreate(ctx, q, actor, &key, input, messageMemberSent(step, "body"))
+	return nil, s.judgeMessageCreate(ctx, q, actor, &key, input, step.memberSent("body"))
 }
 
 // judgeAgentMessage judges a step of POST /api/v2/agents/{session_id}/messages as
-// createAgentMessageV2 answers it: the person the caller acts for (actingPerson), then the send's
-// create (judgeMessageCreate). A delivery the check leaves out is one of the modes the tool's
-// schema holds the call to, each of which validateMessageRouting takes alike.
+// createAgentMessageV2 answers it: the person the caller acts for (actingPerson, stepActingPerson),
+// then the send's create (judgeMessageCreate). A delivery the check leaves out is one of the modes
+// the tool's schema holds the call to, each of which validateMessageRouting takes alike.
 func (s *server) judgeAgentMessage(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	if err := personScopeRefusal(caller.credential); err != nil {
-		return nil, err
-	}
-	actor, err := actingPersonOf(caller.actor, messageSessionSent(step))
+	actor, err := stepActingPerson(caller, step)
 	if err != nil {
 		return nil, err
 	}
 	input := step.decoded.body.(createAgentMessageInput)
-	if !messageMemberSent(step, "delivery") {
+	if !step.memberSent("delivery") {
 		input.Delivery = "btw"
 	}
-	return nil, s.judgeMessageCreate(ctx, q, actor, nil, input.messageTo(step.path.PathValue("session_id")), messageMemberSent(step, "body"))
+	return nil, s.judgeMessageCreate(ctx, q, actor, nil, input.messageTo(step.path.PathValue("session_id")), step.memberSent("body"))
 }
 
 // judgeMessageCreate judges the create createStoredMessage makes of input, by actor, on the issue
@@ -118,7 +115,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 		return nil, err
 	}
 	actor := writer.actor
-	body := input.Body != nil || !messageMemberSent(step, "body")
+	body := input.Body != nil || !step.memberSent("body")
 	if err := deliveryReplyRefusal(actor, input.Attempt, body, input.Error != nil); err != nil {
 		return nil, err
 	}
@@ -192,11 +189,11 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 // the message (messageCorrectionRefusal), then the index the new body is planned into.
 func (s *server) judgeMessageEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(editMessageInput)
-	actor, err := correctionActorOf(caller.actor, caller.human, input.Actor, messageSessionSent(step))
+	actor, err := correctionActorOf(caller.actor, caller.human, input.Actor, step.decoded.sessionSent())
 	if err != nil {
 		return nil, err
 	}
-	bodySent := messageMemberSent(step, "body")
+	bodySent := step.memberSent("body")
 	if bodySent {
 		if input.Body, err = messageBody(input.Body, apicode.InvalidMessage); err != nil {
 			return nil, err
@@ -222,7 +219,7 @@ func (s *server) judgeMessageEdit(ctx context.Context, q queryer, caller ruleCal
 // (messageCorrectionRefusal).
 func (s *server) judgeMessageDelete(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input, _ := step.decoded.body.(actorInput)
-	actor, err := correctionActorOf(caller.actor, caller.human, input.Actor, messageSessionSent(step))
+	actor, err := correctionActorOf(caller.actor, caller.human, input.Actor, step.decoded.sessionSent())
 	if err != nil {
 		return nil, err
 	}
@@ -239,19 +236,4 @@ func (s *server) judgeMessageDelete(ctx context.Context, q queryer, caller ruleC
 func messageIndexRefusal(body string, origins text.Origins) error {
 	_, err := refs.PlanItemIndex(refs.ItemIndex{}, refs.ItemMessage, "", body, origins, time.Time{}, nil, nil)
 	return err
-}
-
-// messageMemberSent is whether the step's body names member.
-func messageMemberSent(step ruleStep, member string) bool {
-	_, sent := step.decoded.members[member]
-	return sent
-}
-
-// messageSessionSent is the session parameter as the step sends it, as requestSessionSent reads
-// a request's.
-func messageSessionSent(step ruleStep) string {
-	if values := step.decoded.values["session"]; len(values) > 0 {
-		return values[0]
-	}
-	return ""
 }

@@ -1029,13 +1029,14 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	for _, action := range catalogue.Actions() {
 		// A call takes the first row whose path it fills, so a call that takes a later row names
 		// no argument an earlier row's path takes, and a call names one argument of a set the
-		// tool takes one of (goingOneOfArguments).
+		// tool takes one of (goingOneOfArguments). No call names the argument only the command
+		// line performs, which GoingCaller.Do refuses before it builds a body (goingCLIOnly).
 		taken := map[string]bool{}
 		for _, row := range action.Routes {
 			route := routes[row.Method+" "+row.Pattern]
 			arguments := map[string]any{}
 			for _, field := range action.Request {
-				if !taken[field.Name] {
+				if !taken[field.Name] && (action.Action != goingCLIOnly.action || field.Name != goingCLIOnly.argument) {
 					arguments[field.Name] = field.Name
 				}
 			}
@@ -1214,10 +1215,10 @@ func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 			}
 			var inputs []string
 			for _, gap := range gaps {
-				if gap.reason != gapInputNotDeclared {
+				if gap.Reason != gapInputNotDeclared {
 					t.Errorf("the check answered the gap %+v, want only INPUT_NOT_DECLARED gaps", gap)
 				}
-				inputs = append(inputs, gap.input)
+				inputs = append(inputs, gap.Input)
 			}
 			if !slices.Equal(inputs, call.gaps) {
 				t.Errorf("the check answered INPUT_NOT_DECLARED for %v, want %v", inputs, call.gaps)

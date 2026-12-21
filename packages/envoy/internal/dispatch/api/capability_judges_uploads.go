@@ -75,7 +75,7 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 	if err != nil {
 		return nil, err
 	}
-	_, sent := step.decoded.members["content"]
+	sent := step.memberSent("content")
 	if refusal := blankUploadRefusal(destination, input.name, kind); refusal != nil {
 		if !sent {
 			return blankUploadAtCall(destination), nil

@@ -360,8 +360,8 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 	for _, sent := range []struct {
 		method, pattern, key, forward string
 	}{
-		{http.MethodGet, "/api/v1/whoami", "", "prefix"},
-		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-1", "prefix"},
+		{http.MethodGet, "/api/v1/whoami", "", "handler error"},
+		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-1", "handler error"},
 		{http.MethodGet, "/api/v1/whoami", "", "text refusal"},
 		{http.MethodGet, "/api/v1/whoami", "", "broker lookup"},
 		{http.MethodGet, "/api/v1/whoami", "", "query decoder"},
@@ -389,8 +389,8 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				pc, _, first, _ := runtime.Caller(0)
 				siteFunction, firstLine = path.Base(runtime.FuncForPC(pc).Name()), first
 				switch sent.forward {
-				case "prefix":
-					served.writeIDPrefixError(w, r, failure)
+				case "handler error":
+					served.writeHandlerError(w, r, failure)
 				case "text refusal":
 					served.writeTextRefusal(w, r, failure)
 				case "broker lookup":

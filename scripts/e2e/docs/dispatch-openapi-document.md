@@ -17,6 +17,7 @@ Its `index-docs` subtest reads the head's `/api/v2` guide name and compares `/ap
 When the base answers `404 NO_ROUTE` for `GET /api/v2/openapi`, the test also checks the base's old `/api/v2` guide name and absence of the service-description links.
 When the base already serves the document route, the test logs that fact and does not check those old answers.
 
+The run is [`lib/dispatch-live-test.sh`](./lib/dispatch-live-test.md#libdispatch-live-testsh)'s, which [`dispatch-capability-checks.sh`](./dispatch-capability-checks.md#dispatch-capability-checkssh) shares.
 The script builds the checkout's `envoy-dispatch` and `dev-oidc-issuer` unless `DISPATCH_BIN` or `ISSUER_BIN` supplies the corresponding executable.
 By default it reads the merge base of `main` and the checkout's commit with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), fetches that commit from `origin` only if the checkout lacks it, and builds it in a directory of its own.
 Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without reading, fetching or building it.

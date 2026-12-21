@@ -154,6 +154,7 @@ go_library(
         "issue_collaborators.go",
         "issue_components.go",
         "issue_create.go",
+        "issue_create_read.go",
         "issue_create_scope.go",
         "issue_design_gates.go",
         "issue_due_date.go",

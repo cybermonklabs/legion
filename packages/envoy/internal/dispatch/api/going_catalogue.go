@@ -127,6 +127,15 @@ var goingPathNamed = goingMember{Unsent: "the row's path names the object it nam
 // goingNoPictures is a tool's images, which a client uploads and links in the text itself.
 var goingNoPictures = goingMember{Unsent: "a call carries no file bytes: a client uploads its pictures and links each in the text itself"}
 
+// goingCLIOnly is the one argument of a tool that only the dispatch command performs, and that
+// command's line: dispatch_issue_update's remove_external_link, which the command reads, filters
+// and fences against the links that remain. GoingCaller.Do refuses a call that names it 400
+// GOING_INPUT before any request, and a capability check answers it as an input no step reads
+// (goingSteps).
+var goingCLIOnly = struct{ action, argument, command string }{
+	action: "dispatch_issue_update", argument: "remove_external_link", command: "dispatch issue-update --remove-external-link",
+}
+
 // goingToolsLeftOut is every dispatch tool that writes and that the catalogue leaves out on
 // purpose, each with its reason, in the order the descriptions name them: the loop that proposes
 // operations on Dispatch's graph must never propose any of them, so goingToolRoutes names no row
@@ -489,8 +498,6 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			"before": {To: "rank.before"},
 			"after":  {To: "rank.after"},
 			"reason": {Unsent: "the route's body declares no reason"},
-			"remove_external_link": {Unsent: "the command line keeps it: it reads, filters and fences the remaining links, " +
-				"and GoingCaller.Do refuses it 400 GOING_INPUT"},
 		},
 	}},
 	"dispatch_claim": {
@@ -1104,17 +1111,17 @@ func (e GoingArgumentError) Error() string {
 // argument said. The /api/v1 rows are sent every argument their
 // path does not take, as they always were.
 //
-// remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
-// The catalogue refuses it with 400 before any request instead of forwarding an ignored field.
+// An argument only the dispatch command performs (goingCLIOnly) is refused 400 GOING_INPUT before
+// any request instead of being forwarded as a field the route ignores.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {
 		return nil, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
 	}
-	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
+	if _, named := arguments[goingCLIOnly.argument]; action == goingCLIOnly.action && named {
 		response := httptest.NewRecorder()
 		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0,
-			"remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.")
+			goingCLIOnly.argument+" is CLI-only. Use "+goingCLIOnly.command+".")
 		return response.Result(), nil
 	}
 	if reason := checkGoingArguments(entry.Request, arguments); reason != "" {

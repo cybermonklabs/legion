@@ -278,12 +278,19 @@ func requestSession(r *http.Request) string {
 // before a trim could remove it (actingPerson).
 func requestSessionSent(r *http.Request) string {
 	if request, decoded := decodedV2(r); decoded {
-		if values := request.values["session"]; len(values) > 0 {
-			return values[0]
-		}
-		return ""
+		return request.sessionSent()
 	}
 	return r.URL.Query().Get("session")
+}
+
+// sessionSent is the `session` query parameter the decoder read, as the caller sent it: its first
+// value, "" where the request named none. requestSessionSent reads a request's through it, and a
+// capability check's judge a planned step's.
+func (request *v2Request) sessionSent() string {
+	if values := request.values["session"]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
 }
 
 // v2Bound reports whether the rules of /api/v2 bind route: a routeRow's mount at /api/v2, but a

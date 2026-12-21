@@ -51,12 +51,11 @@ func (s *server) judgeDocumentComment(ctx context.Context, q queryer, caller rul
 // writer, the visibility it asks for, its own body where the step carries one (a client sends no
 // prose to a check), the reply's quote and its parties, the owner as the write's lock reads it
 // (openOwnerRefusal, with no lock), the thread check's read part (normalizeCommentThreadTarget,
-// whose owed repair only the write queues), and its turn. An anchor is judged on the transaction up
-// to its document (anchorDocument), and its mark is at-call: only the live document finds the quote
-// or the mark it names, and a suggestion's mark, which the write reads again for its kind
-// (suggestionMarkRefusal). A reply that reopens its root reads the document the root's anchor names
-// (commentAnchorDocument), and a reply to an anchored root is at-call, since its margin record is
-// written into the live document. Past those, the index of the body the step carries.
+// whose owed repair only the write queues), and its turn. An anchor is judged up to its document,
+// and its mark is at-call, a suggestion's as its write reads it (anchorAtCall). A reply that
+// reopens its root reads the document the root's anchor names (commentAnchorDocument), and a reply
+// to an anchored root is at-call, since its margin record is written into the live document. Past
+// those, the index of the body the step carries.
 func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, owner owner) (*ruleAtCall, error) {
 	input := step.decoded.body.(commentInput)
 	input.Body = pmdoc.LineFeeds(input.Body)
@@ -69,7 +68,7 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 			return nil, err
 		}
 	}
-	_, prose := step.decoded.members["body"]
+	prose := step.memberSent("body")
 	if prose {
 		if err := commentBodyRefusal(input); err != nil {
 			return nil, err
@@ -99,21 +98,7 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 		return nil, err
 	}
 	if input.Anchor != nil {
-		if _, err := s.anchorDocument(ctx, q, owner, input.Anchor); err != nil {
-			return nil, err
-		}
-		if input.Anchor.Quote != nil {
-			return ruleAtCallOf(apicode.TargetNotFound,
-				"the anchor's quote is marked in the live document, which only the call itself reads", (*docs.Service).MarkQuote), nil
-		}
-		const markFound = "the anchor's mark is found in the live document, which only the call itself reads"
-		// A suggestion's write reads its mark again for its kind (suggestionMarkRefusal), which
-		// refuses a missing mark as VerifyMark does, so its at-call names that read and keeps
-		// VerifyMark's code and words.
-		if input.Suggestion != nil {
-			return ruleAtCallOf(apicode.AnchorMissing, markFound, suggestionMarkRefusal), nil
-		}
-		return ruleAtCallOf(apicode.AnchorMissing, markFound, (*docs.Service).VerifyMark), nil
+		return s.anchorAtCall(ctx, q, owner, input.Anchor, input.Suggestion != nil)
 	}
 	if root := thread.ReplyRoot; root != nil {
 		if replyReopensRoot(*root) {
@@ -153,7 +138,7 @@ func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCal
 		return nil, err
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
-	_, prose := step.decoded.members["body"]
+	prose := step.memberSent("body")
 	if prose {
 		if err := editCommentRefusal(input, false); err != nil {
 			return nil, err
@@ -333,4 +318,25 @@ func projectMarkAtCall() *ruleAtCall {
 func anchorDocumentAtCall() *ruleAtCall {
 	return ruleAtCallOf(apicode.NotFound,
 		"the document the comment's anchor names has no row the check finds, and only the call's own read says whether it stands", commentAnchorDocument)
+}
+
+// anchorAtCall judges anchor, which a write puts on owner's document, as the write does up to that
+// document (anchorDocument), then names at-call its mark, which only the live document holds: the
+// mark of its quote (docs.Service.MarkQuote) or the mark it names (docs.Service.VerifyMark). A
+// suggestion's write reads that mark again for its kind (suggestionMarkRefusal), which refuses a
+// missing mark as VerifyMark does, so a suggestion's at-call names that read with VerifyMark's code
+// and words.
+func (s *server) anchorAtCall(ctx context.Context, q queryer, owner owner, anchor *model.AnchorInput, suggestion bool) (*ruleAtCall, error) {
+	if _, err := s.anchorDocument(ctx, q, owner, anchor); err != nil {
+		return nil, err
+	}
+	const markFound = "the anchor's mark is found in the live document, which only the call itself reads"
+	switch {
+	case anchor.Quote != nil:
+		return ruleAtCallOf(apicode.TargetNotFound,
+			"the anchor's quote is marked in the live document, which only the call itself writes", (*docs.Service).MarkQuote), nil
+	case suggestion:
+		return ruleAtCallOf(apicode.AnchorMissing, markFound, suggestionMarkRefusal), nil
+	}
+	return ruleAtCallOf(apicode.AnchorMissing, markFound, (*docs.Service).VerifyMark), nil
 }

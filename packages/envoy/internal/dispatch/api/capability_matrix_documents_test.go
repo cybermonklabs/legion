@@ -423,7 +423,7 @@ var _ = capabilityMatrixStates{
 	"api.artifactIsUntouched":       {cases: []string{"dispatch_artifact_delete/written"}},
 	"DELETE /api/v2/artifacts/{id} api.ownerStatus": {noFixture: "the removal's owner is the issue its document's row names (issueOwner), " +
 		"so ownerStatus never meets an owner that names neither an issue nor a document, or both, which its 400 OWNER_INVALID refuses"},
-	"DELETE /api/v2/artifacts/{id} api.personScopeRefusal": {noFixture: "the row's OAuthScopes require the person scope, " +
+	"DELETE /api/v2/artifacts/{id} api.routeScopeRefusal": {noFixture: "the row's OAuthScopes require the person scope, " +
 		"which judgeStep's layer refuses 403 OAUTH_SCOPE_REQUIRED before the handler's own check (actingPerson) can"},
 	"DELETE /api/v2/artifacts/{id} api.actingPersonOf": {noInput: "dispatch_artifact_delete's binding sends no session parameter, " +
 		"so actingPersonOf never meets one naming another session than the credential proved"},
