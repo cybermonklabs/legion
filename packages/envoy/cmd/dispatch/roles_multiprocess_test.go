@@ -1998,6 +1998,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobDecisionStep, wait: 2 * docs.BlockIndexReconcileInterval, seed: (*workerAloneRig).seedDecisionStep,
 		check: (*workerAloneRig).checkDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
+	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
 	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
@@ -2209,6 +2210,7 @@ type workerAloneRig struct {
 	subs                                                               []*natsgo.Subscription
 	redelivery                                                         int64
 	owed                                                               deliveryUnderTest
+	keptAsk                                                            string
 }
 
 // forRow bounds one row's check from the moment it runs: a parallel subtest can wait for a free
@@ -2510,6 +2512,16 @@ func (r *workerAloneRig) seedRefsForms() {
 
 func (r *workerAloneRig) checkRefsForms() {
 	r.waitSQL(`select not exists (select from refs_forms_owed where kind = 'artifact' and id = $1)`, r.refsForms)
+}
+
+// seedKeptCount opens an ask that holds no kept count, which the worker's first unit fills.
+func (r *workerAloneRig) seedKeptCount() {
+	r.scan(`insert into asks (issue_key, author, question) values ('ACME-2', $1, 'Is this ask counted?')
+		returning id::text`, []any{model.Actor{Kind: "session", ID: "worker-alone-asker"}}, &r.keptAsk)
+}
+
+func (r *workerAloneRig) checkKeptCount() {
+	r.waitSQL(`select exists (select from backlink_counts where target_kind = 'ask' and target_id = $1)`, r.keptAsk)
 }
 
 func (r *workerAloneRig) seedAsk() {

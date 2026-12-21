@@ -18,15 +18,16 @@ import (
 
 // An ask's inbound count is kept across requests: migrations 20261221015400 to 20261221015412
 // mark, in the writer's own transaction, each ask whose count a write may change, and a worker in
-// each process (KeptCounts) counts every marked ask again with the read's own statement and stores
-// the count in parts, one for a reader who sees no node reserved for its author and one for each
-// reader key whose own such nodes change it. QueueAskBacklinkCounts answers the stored count only
+// each process whose roles include worker (KeptCounts, cmd/dispatch's job table) counts every
+// marked ask again with the read's own statement and stores the count in parts, one for a reader
+// who sees no node reserved for its author and one for each reader key whose own such nodes
+// change it. QueueAskBacklinkCounts answers the stored count only
 // where it is exact in the read's own snapshot, and otherwise runs the statement as before, so a
 // missed or late count costs a read its speed and never its bytes. The first migration's header
 // gives the tables and the marks.
 
 // KeptCountsChannel is the channel the marking triggers notify at their writer's commit, which
-// wakes each process's worker.
+// wakes the worker of each process whose roles include worker.
 const KeptCountsChannel = "dispatch_backlink_marks"
 
 // keptCountedRelations is every relation the ask's count reads, through its arms and the two
