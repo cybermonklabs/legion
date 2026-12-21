@@ -841,10 +841,13 @@ class QualityReport(unittest.TestCase):
 
 class QualityReportPost(unittest.TestCase):
     @staticmethod
-    def context(event="pull_request", conclusion="success", repository="cybermonklabs/legion"):
-        return {"github": {"repository": "cybermonklabs/legion", "event": {"workflow_run": {
+    def context(event="pull_request", conclusion="success", repository="cybermonklabs/legion", variables=None):
+        context = {"github": {"repository": "cybermonklabs/legion", "event": {"workflow_run": {
             "event": event, "conclusion": conclusion, "head_repository": {"full_name": repository},
         }}}}
+        if variables is not None:
+            context["vars"] = variables
+        return context
 
     @staticmethod
     def job():
@@ -860,6 +863,14 @@ class QualityReportPost(unittest.TestCase):
                         self.context(event="push"), self.context(repository="other/legion")):
             with self.subTest(context=context):
                 self.assertFalse(runs(job, Evaluator(context), "post"))
+
+    def test_no_job_starts_while_the_report_is_off(self):
+        # QUALITY_REPORT=off uploads no artifact (QualityReport above), so a job would find none.
+        job = self.job()
+        self.assertFalse(runs(job, Evaluator(self.context(variables={"QUALITY_REPORT": "off"})), "post"))
+        for variables in (None, {}, {"QUALITY_REPORT": "on"}):
+            with self.subTest(variables=variables):
+                self.assertTrue(runs(job, Evaluator(self.context(variables=variables)), "post"))
 
 
 class QualityGoCache(unittest.TestCase):

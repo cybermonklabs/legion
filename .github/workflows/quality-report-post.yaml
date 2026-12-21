@@ -8,7 +8,9 @@ name: Quality Report Post
 # never run, and it is posted only where its provenance.json names the run id, the attempt and the
 # head this event names (.github/scripts/quality-report-post.sh, whose test is
 # .github/scripts/quality-report-post.test.sh).
-# Cancelled or skipped CI runs start no posting job.
+# Cancelled or skipped CI runs start no posting job, and no run does while the repository variable
+# QUALITY_REPORT is `off`: pr-title then uploads no `quality-report` artifact (ci.yaml's upload
+# step reads the same variable), so a job would only find none.
 on:
   workflow_run:
     workflows: [CI]
@@ -18,12 +20,14 @@ permissions: {}
 
 jobs:
   post:
-    # Only a non-cancelled, non-skipped pull request run from this repository can post a check.
+    # Only a non-cancelled, non-skipped pull request run from this repository can post a check, and
+    # none while QUALITY_REPORT is `off` (the header says why).
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.conclusion != 'cancelled' &&
-      github.event.workflow_run.conclusion != 'skipped'
+      github.event.workflow_run.conclusion != 'skipped' &&
+      vars.QUALITY_REPORT != 'off'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # checks: write posts the check run, actions: read lists and downloads the triggering run's
