@@ -135,6 +135,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
+	occupyAsRun(&s)
 	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
@@ -252,6 +253,26 @@ func occupantPlace(lines []line, step record.RunningStep) int64 {
 		place = step.At
 	}
 	return l.place(place)
+}
+
+// occupyAsRun gives each running step of s (State.RunningAgents) the agent of the claim its open
+// run of the issue's generation at that place stores (State.OpenRuns), where one does: a run keeps
+// the claim it started on, which can name another agent than its plan step (record.PlaceAgents),
+// as a retro or a merge run on a task's own claim does, and that claim's agent is the one the run
+// occupies until it ends (startIdentity), as the engine's own read of its running steps takes it
+// (workflow's Engine.running). A step with no open run keeps the claim its start would run on.
+func occupyAsRun(s *workflow.State) {
+	for i, o := range s.RunningAgents {
+		at := slices.IndexFunc(s.OpenRuns, func(r workflow.OpenRun) bool {
+			return r.Generation == s.Generation && r.Task == o.Task && r.Place > 0 && r.Place == o.Place
+		})
+		if at < 0 {
+			continue
+		}
+		if _, agent, ok := claim.Token(s.OpenRuns[at].Claim).Cut(); ok {
+			s.RunningAgents[i].ClaimAgent = string(agent)
+		}
+	}
 }
 
 // reportTask is the task r is of, as the core scopes a report: the task it names; else the task of
