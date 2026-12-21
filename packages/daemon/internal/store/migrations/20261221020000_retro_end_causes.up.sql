@@ -17,7 +17,7 @@
 -- alter table run_retros drop constraint if exists run_retros_ended_by_check;
 -- alter table run_retros add constraint run_retros_ended_by_check
 --   check (ended_by in ('', 'report', 'bound', 'todo', 'return', 'next_change'));
--- delete from schema_version where version = 20261220065920;
+-- delete from schema_version where version = 20261221020000;
 -- commit;
 alter table run_retros drop constraint if exists run_retros_ended_by_check;
 alter table run_retros add constraint run_retros_ended_by_check

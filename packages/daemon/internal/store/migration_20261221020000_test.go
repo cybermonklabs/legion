@@ -10,15 +10,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// retroEndCausesVersion is the version of 20261220065920_retro_end_causes.
-const retroEndCausesVersion = 20261220065920
+// retroEndCausesVersion is the version of 20261221020000_retro_end_causes.
+const retroEndCausesVersion = 20261221020000
 
 // insertEndedRetro is a run_retros row of issue's run 1, opened and ended stopped by cause, as the
 // workflow's end of a retro beside the merge writes it.
 const insertEndedRetro = `insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by)
 	values ($1, 1, $1, now(), now(), now(), now(), 'legion-legion-legion-208-implementer', now(), 'stopped', $2)`
 
-// run_retros takes the two ends of a retro beside the merge that 20261220065920_retro_end_causes
+// run_retros takes the two ends of a retro beside the merge that 20261221020000_retro_end_causes
 // adds, 'restart' and 'merge_moved', beside the causes before it, and refuses a cause no release
 // writes (the control that the check reads the cause at all). Its way back, run on that seeded
 // database, reads each row ended by one of the two as ended by the merger's return, keeps every
