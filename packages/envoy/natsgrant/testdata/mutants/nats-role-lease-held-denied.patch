@@ -7,7 +7,7 @@
  func operatorGrant(phase OperatorPhase, publish []string) Permissions {
  	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
  	if phase == OperatorPhaseHeld {
--		return withRoleLeaseKeyDeny(grant, grant.Publish)
+-		return withRoleLeaseKeyDeny(grant, RoleLeaseKeys())
 +		return WithRoleLeaseKeyDeny(grant)
  	}
  	return WithRoleLeaseKeyDeny(grant)

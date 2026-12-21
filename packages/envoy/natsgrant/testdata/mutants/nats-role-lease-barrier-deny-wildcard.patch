@@ -4,10 +4,10 @@
 # must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/hold-barrier
 --- a/packages/envoy/natsgrant/role_leases.go
 +++ b/packages/envoy/natsgrant/role_leases.go
-@@ -47,6 +47,9 @@
+@@ -50,6 +50,9 @@
  			continue
  		}
- 		if len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, overlaps) {
+ 		if len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, selects) {
 +			if key == bus.RoleLeaseHoldBarrierKey {
 +				key = "$KV.*.hold.barrier"
 +			}

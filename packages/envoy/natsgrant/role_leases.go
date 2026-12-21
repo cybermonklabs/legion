@@ -31,22 +31,25 @@ func WithRoleLeaseKeyDeny(p Permissions) Permissions {
 	return withRoleLeaseKeyDeny(p, nil)
 }
 
-// withRoleLeaseKeyDeny is WithRoleLeaseKeyDeny leaving out each key that an entry of held lies
-// inside, which SubjectsMeet answers with the entry unchanged: the held operator's row on that key,
-// which the key's deny would override. An entry of held that is wider than a key, the lease
-// bucket's, $KV.*.hold.barrier, $KV.> or >, is no row on it and leaves its deny in place.
+// withRoleLeaseKeyDeny is WithRoleLeaseKeyDeny with the held-row exception for each key of held,
+// the keys under a hold, judged entry by entry: an allow entry that lies inside such a key
+// (insideKey) is the held operator's row on it and selects no deny of it, since the deny would
+// override it, while any other entry that overlaps the key, the lease bucket's,
+// $KV.*.hold.barrier, $KV.> or >, selects the deny, beside a held row on that key too.
 func withRoleLeaseKeyDeny(p Permissions, held []string) Permissions {
 	var missing []string
 	for _, key := range RoleLeaseKeys() {
-		overlaps := func(entry string) bool { return SubjectsOverlap(entry, key) }
-		inside := func(entry string) bool {
-			meet, _ := SubjectsMeet(entry, key)
-			return meet == entry
+		excepted := slices.Contains(held, key)
+		selects := func(entry string) bool {
+			if !SubjectsOverlap(entry, key) {
+				return false
+			}
+			return !excepted || !insideKey(entry, key)
 		}
-		if slices.ContainsFunc(held, inside) || slices.Contains(p.PublishDeny, key) {
+		if slices.Contains(p.PublishDeny, key) {
 			continue
 		}
-		if len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, overlaps) {
+		if len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, selects) {
 			missing = append(missing, key)
 		}
 	}
@@ -54,4 +57,11 @@ func withRoleLeaseKeyDeny(p Permissions, held []string) Permissions {
 		p.PublishDeny = slices.Concat(p.PublishDeny, missing)
 	}
 	return p
+}
+
+// insideKey reports whether every subject entry matches, key matches too: SubjectsMeet answers
+// the entry unchanged.
+func insideKey(entry, key string) bool {
+	meet, _ := SubjectsMeet(entry, key)
+	return meet == entry
 }

@@ -82,22 +82,18 @@ var roleLeaseAllows = map[string]string{
 
 // Every grant this package builds refuses each role-lease key its publish allow overlaps, by a
 // deny of exactly that key, judged by the server's subject matcher. The held operator's grant
-// under a hold is the one exception, for a key one of its allows lies inside: a held row on that
-// key, which a deny would override. An allow wider than a key, the lease bucket's or every
-// subject's, leaves the key's deny in place under a hold too, and the operator's released and
-// prepared grants, and a phase outside the three, stay under the rule.
+// under a hold is the one exception, entry by entry: an allow that lies inside a key is a held row
+// on that key, which selects no deny of it, since the deny would override it. An allow wider than a
+// key, the lease bucket's or every subject's, selects the key's deny under a hold too, beside a
+// held row on that key as well; the operator's released and prepared grants, and a phase outside
+// the three, take no exception.
 func TestEveryBuiltGrantRefusesTheRoleLeaseKeys(t *testing.T) {
 	t.Parallel()
 	t.Run("census", func(t *testing.T) {
 		t.Parallel()
-		grants := grantTable(t)
-		// The held grant with an entry wider than every key beside its rows: that entry is no held
-		// row, so the grant carries each key's deny.
-		const beside = "OperatorGrant(held, Operator(held) and the lease bucket)"
-		grants[beside] = natsgrant.OperatorGrant(natsgrant.OperatorPhaseHeld, append(natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish, "$KV.envoy_role_leases.>"))
-		for name, grant := range grants {
+		for name, grant := range grantTable(t) {
 			admitted := admittedRoleLeaseKeys(grant)
-			if heldOperator(name) || name == beside {
+			if heldOperator(name) {
 				rows := insideRoleLeaseKeys(grant.Publish)
 				for _, key := range rows {
 					require.NotContains(t, grant.PublishDeny, key, "%s denies %s, which its held row lies inside", name, key)
@@ -150,6 +146,10 @@ func TestEveryBuiltGrantRefusesTheRoleLeaseKeys(t *testing.T) {
 				})
 			}
 			if phase == natsgrant.OperatorPhaseHeld {
+				t.Run("held-row-and-broad", func(t *testing.T) {
+					grant := natsgrant.OperatorGrant(phase, []string{accountsMoved, "$KV.envoy_role_leases.>"})
+					require.Subset(t, grant.PublishDeny, natsgrant.RoleLeaseKeys(), "Operator(held) with a held row on %s beside the lease bucket's entry, which is no held row, lacks a key's deny", accountsMoved)
+				})
 				t.Run("held-broad-beside-row", func(t *testing.T) {
 					grant := natsgrant.OperatorGrant(phase, append(natsgrant.Operator(phase).Publish, "$KV.envoy_role_leases.>"))
 					require.Subset(t, grant.PublishDeny, natsgrant.RoleLeaseKeys(), "Operator(held) beside the lease bucket's entry, which is no held row, lacks a key's deny")

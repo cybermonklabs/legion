@@ -6,10 +6,10 @@
 +++ b/packages/envoy/natsgrant/natsgrant.go
 @@ -1518,7 +1518,7 @@
  	if phase == OperatorPhaseHeld {
- 		return withRoleLeaseKeyDeny(grant, grant.Publish)
+ 		return withRoleLeaseKeyDeny(grant, RoleLeaseKeys())
  	}
 -	return WithRoleLeaseKeyDeny(grant)
-+	return withRoleLeaseKeyDeny(grant, slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { meet, _ := SubjectsMeet(entry, bus.RoleLeaseHoldBarrierKey); return meet != entry }))
++	return withRoleLeaseKeyDeny(grant, []string{bus.RoleLeaseHoldBarrierKey})
  }
  
  // holdProbeSubject is the hold probe's one subject, which nothing else uses.
