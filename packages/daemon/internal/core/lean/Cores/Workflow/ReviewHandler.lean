@@ -32,7 +32,8 @@ engine's refusal of a rejection whose task's own work is on main, below). `revie
 5. The settle (`settleReview`, `review.go:1737-1809`): a rejection is applied where `rejectedAttestation` says so
    (`workflow/attestation.go:480-544`, `review.go:1757-1762`), and returns the work (`transition`,
    `workflow/engine_transition.go:47-49`, its body `transitionReporting` `:56-354`); an approval attests
-   (`approveAttestation`, `attestation.go:157-203`) and moves on; a round stuck on the merge state writes its told
+   (`approveAttestation`, `attestation.go:157-203`) and moves on, save that an approval of a step GitHub does not decide
+   moves nothing before the reviewer's completion (below); a round stuck on the merge state writes its told
    marks and tells (`tellStuckMergeState`, `review.go:1830-1861`, `markStuckTold` `:1867-1877`); a round stuck
    undecided clears a deferral of another head (`clearDeferredReview`, `workflow/deferred_review.go:80-88`,
    `review.go:1784-1793`), and tells unless it is stuck as before (`:1800-1806`, `tellStuckReview`
@@ -85,6 +86,13 @@ ways R7 names, as the core's `onMain` does (INFRA-6532 t-g1-f3): the round's own
 head (Go `passedHeadOnBase`, the record's `passed_head_on_base`; the copy's `passedHeadOnMain`), Go's `ownWorkOnMain`
 and `onMain`. No write of this path records a defect: a request for changes records none, and a fail of the step's
 completion records the defect of each failed task on main (the core's `recordMergedDefects`, plan task t-g1-wom).
+
+No approval on GitHub passes such a step either (INFRA-6532 t-g1-wom phase 2; Go `settleReview`, `roundApproved`,
+`review.go:1827-1838` at infra-6532/t-g1-wom-p2-go b2fe64dd): where the reviewer's row holds no completion (Go
+`PhaseRow.Completed`: a commit or a record) and GitHub does not decide the step (`engineGithubDecides`; Go
+`githubDecides`, `attestation.go:529-538`: the task's own work is on main), the settle moves no step, attests nothing and
+tells no one, as the core's settle waits for the report (`settleAttestations`' early wait, `Step.lean`). The decision
+stays on the reviewer's row, and the step's completion decides.
 
 What the copy's state cannot hold is carried by the fact (`ReviewFact`), each field the value of the engine's own
 reading: the author and submission (`byReviewApp`, `byReviewer`, `reviewersAnswer`, `reviewHead`, `RefusesRound`), the
@@ -319,6 +327,13 @@ none of them can go back, each one's work being on main (`returnable` `:446-459`
 `onMainFailure` reads it. -/
 def engineFailureOnMain (s : State) (failed : List String) : Bool :=
   !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
+
+/-- The engine's `githubDecides` (`attestation.go:529-538`): a review on GitHub, an approval or a request for changes,
+counts in the review step of `t` unless `t`'s own work is already on main (`ownWorkOnMain`: the round's own pull request
+merged, or the base of its branch holds its passed head; the copy's `onMain`). Where it does not, the report of the
+step's agent alone decides the step (INFRA-3570 spec v135, "A review round"; LEGION's ruling of 2026-12-20 12:06Z), as
+the core's `githubDecides` reads it. -/
+def engineGithubDecides (t : Task) : Bool := !onMain t
 
 /-- The engine's `rejectionReturnsWork` (`attestation.go:611-650`): a rejection whose failure is not main's is applied;
 one whose failure is main's is not, and the reviewer is told once, under the processed mark
@@ -615,7 +630,10 @@ a rejection is applied by `engineRejectedAttestation` (`:1757-1762`), which runs
 and, on any plan, for a task whose own work is on main (`ownWorkOnMain`: the round's own pull request merged, or the
 base of its branch holds its passed head; the copy's `onMain`), the rejected linked pull request with it (`r.other`),
 and returns the work (`engineReturnWork`,
-`:1766`); an approval attests (the copy's `approveAttestation`, whose engine twin's linger guard the holds' note
+`:1766`); an approval of a step GitHub does not decide (`engineGithubDecides` false) whose reviewer's row holds no
+completion (Go `!row.Completed()`) moves nothing, attests nothing and tells no one (Go `review.go:1827-1838` at
+infra-6532/t-g1-wom-p2-go b2fe64dd: the report of the step's agent alone decides it, INFRA-3570 spec v135, "A review
+round"); any other approval attests (the copy's `approveAttestation`, whose engine twin's linger guard the holds' note
 deletes, `attestation.go:166-168`) and moves on (`engineMoveOn`, `review.go:1775`). The rejection's linger guard
 (`review.go:1754-1756`) is deleted by the holds' note (LEGION 2026-12-17 22:45Z). `none` where Go errs, so the fact's
 transaction rolls back. -/
@@ -632,6 +650,8 @@ def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (
       st := failedAt
     return (← engineReturnWork st ti row)
   else if r.outcome == .roundApproved then
+    if !(row.commit != "" || row.record != "") && !engineGithubDecides t then
+      return st
     let (ready, approved) := approveAttestation st t row
     if !ready then
       return approved

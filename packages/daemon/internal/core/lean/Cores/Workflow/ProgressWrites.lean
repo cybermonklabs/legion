@@ -1757,8 +1757,9 @@ theorem moves_engineReturnWork {s : State} {y : Stepping} {ti : Nat} {row : Row}
 
 /-- **The engine's settle of a review round moves as `Moves` says**, its task loaded: a round that rejects or approves
 is open, so its task runs at a step (`running_of_open`); a rejection writes the evidence alone and returns the work
-(`moves_engineReturnWork`), an approval writes the evidence alone and moves the task on (`moves_engineMoveOn`); a stuck
-round writes rows, linked decisions and the engine's tells alone. -/
+(`moves_engineReturnWork`), an approval of a step GitHub does not decide before its reviewer's completion writes
+nothing, any other approval writes the evidence alone and moves the task on (`moves_engineMoveOn`); a stuck round writes
+rows, linked decisions and the engine's tells alone. -/
 theorem moves_engineSettleReview {s : State} {y : Stepping} {ti : Nat} {row : Row} {before : Round}
     {said : String} {answered : Bool} (h : Moves s y.s) (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
     (hl : LoadedState (y.s.tasks.getD ti default)) :
@@ -1787,6 +1788,8 @@ theorem moves_engineSettleReview {s : State} {y : Stepping} {ti : Nat} {row : Ro
       obtain ⟨hr, hs⟩ := hrun (Or.inr (by simpa using hap))
       have he := (approveAttestation_shape y (y.s.tasks.getD ti default) row).1
       have ht : (approveAttestation y (y.s.tasks.getD ti default) row).2.s.tasks = y.s.tasks := by rw [he.2]
+      split
+      · exact opt_pure h
       split
       · exact opt_pure (h.evidence he)
       · exact moves_engineMoveOn (h.evidence he) (by rw [ht]; exact hr) (by rw [ht]; exact hs)

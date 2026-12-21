@@ -351,8 +351,10 @@ def handedOff (s s' : State) : List (String × Int64) := (idleSteps s').filter f
 (`settleRound`, `workflow/review.go:1733-1735`, its body `settleReview` at `:1737-1809`, at main e3ffe20cd5ea), on
 the engine's own copy of that body (`engineSettleReview`, `ReviewHandler.lean`): where the round is
 open, a request for changes rejects it (the engine's `rejectedAttestation` for a task on an attesting plan, then the
-return), an approval passes the review step and moves the task on, and a stuck round writes its told marks or clears its
-deferral. The engine settles a round so after a push, a draft change or a merge (`reaskRound`,
+return), an approval passes the review step and moves the task on, save one of a step GitHub does not decide before its
+reviewer's completion, which moves nothing (`engineGithubDecides`; Go `settleReview` at infra-6532/t-g1-wom-p2-go
+b2fe64dd), and a stuck round writes its told marks or clears its deferral. The engine settles a round so after a push,
+a draft change or a merge (`reaskRound`,
 `workflow/pullrequest.go:799-830`, called at `:627`, `:629`, `:710`, `:739`, `:1077`, `:1144` and
 `workflow/links.go:605`), after a held batch (`settleRoundsAfter`, `pullrequest.go:873-905`, called at `:663`, `:1886`
 and `workflow/resume.go:229`), at the read of a merge state (`review.go:433`, `:1354`) and at a retry in reviewing
@@ -587,7 +589,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `engineWait`; Go `attestation.go:257-259`, `waitAttestation` `:331-345`), and the core's settle rejoins it on its
   rejected or unreported row (`settleAttestations`, `Step.lean`). An approval moves
   no task that waits (trigger (2b): `approveAttestation` answers false while any wait stands, Go `attestation.go:169`,
-  the copy's `Review.lean` `approveAttestation`). On main the review path still has the linger guards, the children's
+  the copy's `Review.lean` `approveAttestation`), and none of a step GitHub does not decide before its reviewer's
+  completion (`engineGithubDecides`; Go `settleReview`, INFRA-6532 t-g1-wom phase 2). On main the review path still has
+  the linger guards, the children's
   hold of a returned input and the stop of a task with no step to return to, which `ReviewHandler.lean` drops as
   decided, pending t-g1-ho; a write of theirs leaves a hold or changes nothing, and the handler's write is main's
   elsewhere. -/
