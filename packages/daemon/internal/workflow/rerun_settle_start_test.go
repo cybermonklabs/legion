@@ -1,0 +1,79 @@
+package workflow
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// settleStartGuard is the core's door with each SettleStart checked before it goes through: one the
+// engine raises for a place its task does not stand at must find a start the core owes or holds
+// there (an open obligation of that task and place, core_live_obligations). offPlace counts those it
+// checked, so a run that raised none reads as an empty check, not a pass; bad names each that found
+// none.
+type settleStartGuard struct {
+	CoreEvents
+	offPlace int
+	bad      []string
+}
+
+func (g *settleStartGuard) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error {
+	var kind string
+	var position int
+	err := tx.QueryRow(ctx, `select t.running_kind, t.position from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+		where t.issue = $1 and t.task = $2`, issue, task).Scan(&kind, &position)
+	if err != nil {
+		return fmt.Errorf("read where task %s of %s stands: %w", task, issue, err)
+	}
+	if kind != string(place.Kind) || position != place.Position {
+		g.offPlace++
+		var open int
+		if err := tx.QueryRow(ctx, `select count(*) from core_live_obligations where core = $1 and issue = $2 and subject like $3`,
+			workflowcore.Name, issue, fmt.Sprintf("%s/%s/%d/%%", issue, task, place.Position)).Scan(&open); err != nil {
+			return fmt.Errorf("read the obligations of task %s of %s at %d: %w", task, issue, place.Position, err)
+		}
+		if open == 0 {
+			g.bad = append(g.bad, fmt.Sprintf("%s task %s at %s/%d (it stands at %s/%d)", issue, task, place.Kind, place.Position, kind, position))
+		}
+	}
+	return g.CoreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role)
+}
+
+// No SettleStart is raised for a place its task does not stand at unless the workflow core owes or
+// holds a start there (CHECK's S3OnMain item D, the copy's HandOffCarried site): the settle before a
+// start ends the runs of that place that are over, so one raised for a stale step's place at the
+// merge with nothing owed there would leave that rerun with no owe, no held start and no open run,
+// the lost-rerun stall. Of the engine's four sources only giveStarts' hand-off of an owed start can
+// raise one off the task's place: the rerun's start owed at the reviewer's place while the task
+// stands at its merge. The test drives that rerun (a dismissal at the merge) through the engine with
+// every SettleStart checked, and wants at least one raised off the task's place, each with its
+// start owed. Its plant, s3-d-plant.patch, has giveStarts also settle the place before the handed
+// one, where nothing is owed.
+func TestNoSettleStartOffItsTasksPlaceWithoutAStartThere(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	r := approvedAtItsMerge(t, key)
+	guard := &settleStartGuard{CoreEvents: r.engine.coreEvents}
+	r.engine.coreEvents = guard
+	r.at(time.Hour)
+	if result := r.apply("dismissal", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 999, State: "dismissed",
+		Author: "a-person", SubmittedAt: r.engine.Now()}); result.Refusal != nil {
+		t.Fatalf("the dismissal was refused: %+v", result.Refusal)
+	}
+	if task := taskOf(t, r.pool, r.engine, key); len(task.Reruns) != 1 {
+		t.Fatalf("premise: task a after the dismissal has reruns %v, want the reviewer's one", task.Reruns)
+	}
+	if guard.offPlace == 0 {
+		t.Fatalf("no SettleStart was raised off its task's place, so the check saw nothing: the rerun's start should be one")
+	}
+	if len(guard.bad) != 0 {
+		t.Fatalf("SettleStart raised off its task's place with no start owed or held there: %v", guard.bad)
+	}
+}
