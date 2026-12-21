@@ -168,6 +168,58 @@ function resultShown(
 export const RESULT_SHOWN_SCRIPT = `window.__resultShown = (results, visible) => (${resultShown.toString()})(results, visible, ${JSON.stringify(PANE_HEAD)});`;
 
 /**
+ * The replies a thread's shut fold holds, by its label as `EarlierReplies.tsx` draws it
+ * (**Show N earlier replies**), or null for any other control: **Show fewer replies**, the
+ * Referenced by toggle and every other button that counts something in its label.
+ *
+ * Serialized into the page (`DRAWN_THREAD_SCRIPT`, `RESULT_COUNTS_SCRIPT`), so it names nothing
+ * outside its argument.
+ */
+function earlierRepliesFolded(label: string): number | null {
+  const shut = /^Show (\d+) earlier repl(?:y|ies)$/.exec(label.trim());
+  return shut === null ? null : Number(shut[1]);
+}
+
+/**
+ * What the result whose pieces are `results` holds, each element once: the replies behind its
+ * shut earlier-replies folds (`folded` by `earlier`), each turn of a thread it draws (`turns`)
+ * and each stand-in for replies still to draw (`standIn`). A piece that another piece contains,
+ * as an ask's thread stands inside its open card or a decision's block, adds nothing of its own.
+ *
+ * Serialized into the page (`RESULT_COUNTS_SCRIPT`), so it names nothing outside its arguments.
+ */
+function resultCounts(
+  results: readonly Element[],
+  standIn: string,
+  earlier: typeof earlierRepliesFolded
+): { folded: number; standIns: number; turns: string[] } {
+  const outermost = results.filter(
+    (result) => !results.some((other) => other !== result && other.contains(result))
+  );
+  let folded = 0;
+  let standIns = 0;
+  const turns: string[] = [];
+  for (const result of outermost) {
+    for (const fold of result.querySelectorAll('button[aria-controls][aria-expanded="false"]')) {
+      folded += earlier(fold.textContent ?? "") ?? 0;
+    }
+    for (const turn of result.querySelectorAll("[data-inbox-thread-turn]")) {
+      turns.push(turn.getAttribute("data-inbox-thread-turn") ?? "");
+    }
+    standIns += result.querySelectorAll(standIn).length;
+  }
+  return { folded, standIns, turns };
+}
+
+/** The source text that installs `resultCounts` in a page as `window.__resultCounts(results)`,
+ *  for an init script. */
+export const RESULT_COUNTS_SCRIPT = `{
+  const counts = ${resultCounts.toString()};
+  window.__resultCounts = (results) =>
+    counts(results, ${JSON.stringify(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)}, ${earlierRepliesFolded.toString()});
+}`;
+
+/**
  * Whether the Inbox open mark the page sent at `at`, by its own clock, with `context`, is the mark
  * of an open pressed at or after `since`, on that clock: its own press, `press_to_mark_ms` back
  * from `at`, stands at `since` or after it, less 2 ms. A harness takes its press's mark by it: an
@@ -1746,12 +1798,13 @@ export function threadRowOf(body: unknown, threadId: string): ThreadRowSeen | nu
 }
 
 /** Serialized into the page, so this reader must name nothing outside itself: the shared in-view
- *  rule comes in as `shown`. */
+ *  rule comes in as `shown`, and the fold's label rule as `earlier`. */
 function drawnThread(
   result: Element,
   every: boolean,
   standIn: string,
-  shown: typeof inboxOpenInView
+  shown: typeof inboxOpenInView,
+  earlier: typeof earlierRepliesFolded
 ): ThreadView | null {
   const ask = result.querySelector("[data-ask-thread]");
   const section =
@@ -1777,10 +1830,10 @@ function drawnThread(
   const folds: { count: number | null; open: boolean; list: Element | null }[] = [];
   for (const button of section.querySelectorAll("button[aria-controls][aria-expanded]")) {
     const label = (button.textContent ?? "").trim();
-    const shut = /^Show (\d+) earlier repl(?:y|ies)$/.exec(label);
-    if (shut === null && label !== "Show fewer replies") continue;
+    const count = earlier(label);
+    if (count === null && label !== "Show fewer replies") continue;
     folds.push({
-      count: shut === null ? null : Number(shut[1]),
+      count,
       list: document.getElementById(button.getAttribute("aria-controls") ?? ""),
       open: button.getAttribute("aria-expanded") === "true",
     });
@@ -1829,11 +1882,12 @@ function drawnThread(
 }
 
 /** The source text that installs `drawnThread` in a page as `window.__drawnThread(result, every)`,
- *  with the shared in-view rule, for an init script, which the page runs before its own scripts. */
+ *  with the shared in-view rule and the fold's label rule, for an init script, which the page runs
+ *  before its own scripts. */
 export const DRAWN_THREAD_SCRIPT = `{
   const read = ${drawnThread.toString()};
   window.__drawnThread = (result, every) =>
-    read(result, every, ${JSON.stringify(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)}, ${inboxOpenInView.toString()});
+    read(result, every, ${JSON.stringify(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)}, ${inboxOpenInView.toString()}, ${earlierRepliesFolded.toString()});
 }`;
 
 /** A text's letters and digits alone, in lower case: a drawn reply and the read's words of it are
