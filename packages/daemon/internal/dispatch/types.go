@@ -355,13 +355,13 @@ func CarriesLegionLabel(labels []string) bool {
 // client boundary, from the raw labels Dispatch's list route answers, and every decision acts on
 // this bool; Labels is the raw list itself, whose one reader is the copy of Dispatch's issues.
 type IssueSummary struct {
-	Key        string
-	Title      string
-	Status     string
+	Key               string
+	Title             string
+	Status            string
 	AncestorInBacklog *bool
-	Parent     *string
-	Rank       string
-	HandedOver bool
+	Parent            *string
+	Rank              string
+	HandedOver        bool
 	// Priority is the issue's own priority as Dispatch serves it: 0 for P0 to 3 for P3, nil for
 	// none. The workflow record keeps it as record.Priority (intake's ListedIssue).
 	Priority *int

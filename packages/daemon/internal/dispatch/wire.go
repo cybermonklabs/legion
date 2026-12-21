@@ -17,15 +17,15 @@ type issueSummaryResponse struct {
 	Priority *int    `json:"priority"`
 	// ResolvedPriority is raw so that an absent field, a Dispatch release that resolves no
 	// priority, reads apart from a present null (resolvedPriority).
-	ResolvedPriority json.RawMessage `json:"resolved_priority"`
-	PriorityFrom     *string         `json:"priority_from"`
-	Labels           []string        `json:"labels"`
-	AncestorInBacklog *bool `json:"ancestor_in_backlog"`
-	LastSeq          int64           `json:"last_seq"`
-	RankRevision     *int64          `json:"rank_revision"`
-	ResolvedRepo     *string         `json:"resolved_repo"`
-	BlockedBy        []string        `json:"blocked_by"`
-	Claim            *claimResponse  `json:"claim"`
+	ResolvedPriority  json.RawMessage `json:"resolved_priority"`
+	PriorityFrom      *string         `json:"priority_from"`
+	Labels            []string        `json:"labels"`
+	AncestorInBacklog *bool           `json:"ancestor_in_backlog"`
+	LastSeq           int64           `json:"last_seq"`
+	RankRevision      *int64          `json:"rank_revision"`
+	ResolvedRepo      *string         `json:"resolved_repo"`
+	BlockedBy         []string        `json:"blocked_by"`
+	Claim             *claimResponse  `json:"claim"`
 	// PrimaryArtifactID is the issue's spec, "" for an issue that holds none.
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 }

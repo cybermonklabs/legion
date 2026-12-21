@@ -16,7 +16,7 @@ import (
 type StatusChange struct {
 	// Seq is the event's place in its issue's event log.
 	Seq int64
-	At time.Time
+	At  time.Time
 	// Changed is true for an issue.closed, and for an issue.updated whose payload.changed holds
 	// "status" (statusChanged, the rule the decoder reads the same event by). Every other event is
 	// false: a comment, a message, a document version, a claim, an issue.created, and an

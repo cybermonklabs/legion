@@ -111,7 +111,7 @@ type outbox struct {
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
-	project      string
+	project              string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
 	// is shared, and another project's rows are another daemon's.
 	dispatchProject string
@@ -311,14 +311,14 @@ type outbox struct {
 	// between Run's start and its stop, laneCtx is Run's context, which every lane runs under, and
 	// lanes is each live lane by its key. wg counts the lane goroutines, so Run returns only once
 	// every lane has.
-	mu        sync.Mutex
-	running   bool
-	laneCtx   context.Context
-	lanes     map[record.LaneKey]*outboxLane
-	laneCount func(int)
-	permits   *lanePermits
+	mu             sync.Mutex
+	running        bool
+	laneCtx        context.Context
+	lanes          map[record.LaneKey]*outboxLane
+	laneCount      func(int)
+	permits        *lanePermits
 	backlogPermits *lanePermits
-	wg        sync.WaitGroup
+	wg             sync.WaitGroup
 }
 
 // outboxNotices is the Envoy listener as the outbox uses it: its publishes (notify.Publisher) and

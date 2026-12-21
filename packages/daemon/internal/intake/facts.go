@@ -70,7 +70,7 @@ type DispatchIssue struct {
 	Parent       string
 	Rank         string
 	// HandedOver is whether the event's own labels carried dispatch.LegionLabel.
-	HandedOver bool
+	HandedOver        bool
 	AncestorInBacklog *bool
 	// Priority is the issue's own Dispatch priority as the observation showed it: an event's
 	// payload, the listing's or the detail's (record.DispatchPriority over Dispatch's 0 to 3 or
@@ -3389,7 +3389,6 @@ func PlanStaleGeneration(issue string, given, now uint64) *Refusal {
 	return &Refusal{Status: 409, Code: "PLAN_STALE_GENERATION", Message: fmt.Sprintf(
 		"the plan was given for generation %d of %s, and %s is on generation %d now. Give the plan again. This plan changed nothing.", given, issue, issue, now)}
 }
-
 
 // staleGeneration is the 409 refusal code of request, an architect's request on issue that its
 // route read at generation given, where issue is on generation now (ArchitectRequest's
