@@ -109,12 +109,12 @@ def w : Task := { (default : Task) with id := "w", line := [stepW], «at» := 1,
 def waitOf (x : Task) (step : LineStep) (ep : Int64) : AgentWaiter :=
   { (default : AgentWaiter) with
     generation := 3, task := x.id, place := 1, role := step.role, claim := step.claim, agent := step.agent,
-    claimAgent := step.claim, episode := ep, childrenHeld := false,
+    claimAgent := step.claim, episode := ep,
     start := { (default : Owe) with task := x.id, place := 1, role := step.role, claim := step.claim,
                                     phase := step.phase } }
 
 /-- `w`'s running step, as agent `z` and claim agent `cu`. -/
-def occW : AgentOccupant := { task := "w", place := 1, agent := "z", claimAgent := "cu", childrenHeld := false }
+def occW : AgentOccupant := { task := "w", place := 1, agent := "z", claimAgent := "cu" }
 
 /-- `u` holds its start (episode 1) for `{x, cu}`, `t` (episode 2) for `{x, ct}`; `w` runs, waiting for its join, as
 `{z, cu}`. -/

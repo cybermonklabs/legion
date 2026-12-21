@@ -56,11 +56,8 @@ const (
 	// OutboxKindTaskCopyRemove removes the working copy of a task that a later version of the
 	// plan removed (TaskCopyRemove).
 	OutboxKindTaskCopyRemove OutboxKind = "task_copy_remove"
-	// OutboxKindPhaseEnded tells the worker of a parent the admission pass moved into
-	// awaiting_children that its phase ended (PhaseEnded).
-	OutboxKindPhaseEnded OutboxKind = "phase_ended"
-	OutboxKindHookPrompt OutboxKind = "hook_prompt"
-	OutboxKindUpdateAsk  OutboxKind = "update_ask"
+	OutboxKindHookPrompt     OutboxKind = "hook_prompt"
+	OutboxKindUpdateAsk      OutboxKind = "update_ask"
 	// OutboxKindIssueBundle is the kind of the idle release's workspace check
 	// (IssueWorkspaceCheck). The check replaced the release's save of a bundle, and its kind keeps
 	// the save's stored name, which this identifier spells: a row either release queued reads as
@@ -164,9 +161,8 @@ const (
 // the deployment's gated-steps publish too, addressed like each state row (LaneState) to the bare
 // project key, so that write runs on a board lane of the project's own, behind none of any
 // issue's rows and holding none of them back. The role-message lane runs the kinds the daemon
-// addresses to one role of the issue on that role's own topic: the end of a parent's phase that
-// its open children stopped, which goes to that phase's worker (phase_ended), a hook's words,
-// which go to a phase worker (hook_prompt), a kept prompt to one agent of a task, the review round
+// addresses to one role of the issue on that role's own topic: a hook prompt,
+// a kept prompt to one agent of a task, the review round
 // cap's among them (cap_prompt), the message that tells the merger its pull request left the merge
 // queue (merge_queue_removal), the messages of a merge forward, which go to the
 // role asked to merge and to the worker of the phase the issue stays in
@@ -253,7 +249,7 @@ const (
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
-	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
+	LaneRoleMessage:  {OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord},
@@ -288,7 +284,7 @@ func OutboxLanes() []OutboxLane {
 // topic (WaitsForRole).
 var roleWaitKinds = []OutboxKind{
 	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval, OutboxKindMergeForward,
-	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
+	OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
 }
 
 // WaitsForRole is whether a row of kind publishes a message to one role's Envoy topic: an
@@ -335,8 +331,8 @@ type pauseHold struct {
 // pauseHolds is the one list of the rows a project's pause holds: every row that launches a role,
 // hands it a task or a message, or starts or ends a production check's look.
 // Those are a supervise row whose op is `start`, an architect's
-// notice (which resumes a released architect, the daemon's wakeForDelivery), the seven messages to
-// one role (phase_ended, hook_prompt, cap_prompt, role_message, update_ask, merge_forward, and
+// notice (which resumes a released architect, the daemon's wakeForDelivery), the messages to
+// one role (hook_prompt, cap_prompt, role_message, update_ask, merge_forward, and
 // agent_message), the merger's merge-queue message, the three rows of a production check
 // (check_wake, check_look, check_bound), and the time of a worker's declared wait (wait_due), whose
 // fact hands the worker
@@ -344,8 +340,8 @@ type pauseHold struct {
 // waits for the resume, as each task and notice of such a role does, and the wait stands until
 // then. Every other row runs while the project is paused: the stops (a supervise row of
 // any other op, issue_suspend, issue_release, and the bound of a retro after a close, retro_bound,
-// which ends a retro nobody reported and starts no turn), a supervise row that takes back a
-// stopped phase's task (`retire_task`) or an ended look's task (`retire_look`), the reads and
+// which ends a retro nobody reported and starts no turn), a supervise row that retires a check
+// look's task, the reads and
 // writes of Dispatch (the gate, pending-basis and re-parent seeds among them), the reconcile of a
 // tree's news of its approved design (design_changes), which reads Dispatch and writes the news
 // record and tells a role only by a news-only start, which is a start this list holds, the
@@ -367,7 +363,6 @@ type pauseHold struct {
 var pauseHolds = []pauseHold{
 	{kind: OutboxKindSupervise, op: "start"},
 	{kind: OutboxKindNotice},
-	{kind: OutboxKindPhaseEnded},
 	{kind: OutboxKindHookPrompt},
 	{kind: OutboxKindCapPrompt},
 	{kind: OutboxKindRoleMessage},
@@ -1050,12 +1045,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindRetroBound:
 		value := RetroBound{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindPhaseEnded:
-		value := PhaseEnded{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

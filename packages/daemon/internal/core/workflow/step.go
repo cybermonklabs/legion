@@ -38,6 +38,8 @@ func Step(s State, e Event) (State, []Effect) {
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
+	case EventSignOff:
+		return signOff(s, e.At, e.SignOffTask)
 	}
 	return s, nil
 }
@@ -543,7 +545,7 @@ func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agent
 	}
 	if s.RunningAgentsKnown {
 		for _, w := range s.AgentWaiters {
-			if w.Task != t.ID && w.Generation == s.Generation && !w.ChildrenHeld &&
+			if w.Task != t.ID && w.Generation == s.Generation && s.ChildrenWait.Owner != w.Task &&
 				invalidAgentWait(s, w) == "" && agentsMatch(identity, agentIdentity{planned: w.Agent, claim: w.ClaimAgent}) {
 				return true
 			}
@@ -552,7 +554,7 @@ func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agent
 	}
 	for _, u := range s.Tasks {
 		other, ok := stepAt(u, u.At)
-		if u.ID != t.ID && ok && u.State == TaskRunning && u.Wait == WaitAgent && !u.AgentHeldByChildren &&
+		if u.ID != t.ID && ok && u.State == TaskRunning && u.Wait == WaitAgent &&
 			agentsMatch(identity, agentOfStep(other, claimOf(s, u, u.At))) {
 			return true
 		}
@@ -820,6 +822,12 @@ func ranUnreported(row Row, entry Run, claim string) bool {
 }
 
 func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
+	if t.State == TaskAwaitingChildren && s.ChildrenWait.Owner == t.ID &&
+		(s.ChildrenWait.Start == Retro || s.ChildrenWait.Start == Merging) {
+		// Approval can finish the last review before the reviewer submits its report.
+		return r.Role == Reviewer && entry.Place == stepCount(t) && entry.Place+1 == t.At &&
+			ranUnreported(row, entry, r.Claim)
+	}
 	at := stoodAt(t)
 	if r.Role == Merger && at == Verifying && s.MergerOwed {
 		return ranUnreported(row, entry, r.Claim)

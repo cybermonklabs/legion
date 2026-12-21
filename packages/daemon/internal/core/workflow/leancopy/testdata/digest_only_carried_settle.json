@@ -113,7 +113,6 @@
         "Withdrawn": false
       },
       "PullMergedIntoIssueBase": false,
-      "AgentHeldByChildren": false,
       "PassedHeadOnMain": false,
       "ReadCompared": null,
       "ReadComparedKnown": true,
@@ -185,7 +184,6 @@
         "Withdrawn": false
       },
       "PullMergedIntoIssueBase": false,
-      "AgentHeldByChildren": false,
       "PassedHeadOnMain": false,
       "ReadCompared": null,
       "ReadComparedKnown": false,
@@ -282,6 +280,7 @@
     "Children": null
   },
   "ChildrenWaitedAt": 0,
+  "ExplicitPlan": false,
   "OpenChildren": null,
   "Beneath": null,
   "Resting": null,

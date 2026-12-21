@@ -64,11 +64,9 @@ labelled `legion`.
 
 Do not label a child issue under a parent of its own project: it runs under its tree once the root
 is admitted. An issue under a parent of another project is the top of a tree of its own, and runs
-only with its own `legion` label, in its own project. The children do
-the work first: an issue starts no phase of its own while Dispatch shows an open child under it,
-so a parent's own pull request is built and merged after its children's. A child filed under an
-issue already at work stops that issue's phase. The issue waits, shown `in_progress`, and goes on
-by itself once its children are done ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
+only with its own `legion` label, in its own project.
+An open child does not interrupt a running step.
+The parent's default task can wait for that child at its next start or completion, but a task in an explicit plan does not wait on a child it does not use ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
 
 ## Ask Legion in Slack
 

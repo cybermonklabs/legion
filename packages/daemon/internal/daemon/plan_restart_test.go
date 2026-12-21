@@ -322,15 +322,9 @@ func (r *ownerStepsRig) startsQueued(key string) int {
 	return count
 }
 
-// A merger reports after the last step passed, before the merge, and the owner stops the task. Both
-// selections of stopsEnded restart the fixing work, a changed task keeping its ID or a new task
-// replacing it, directly or held for an open Dispatch child, and the restart carries the report and
-// names it, and neither unrelated open reason, in the held task and in the start task. Where the
-// owner stops the restarted task again, before its implementer takes that start or after, and a later
-// version restarts it (the retained task changed again, the replacement replaced by a third ID), the
-// second restart's start task names the report the same way, as does its held task where a second
-// open child holds it. The merge marks the report merged, and the next change carries only the
-// unrelated reasons.
+// A stopped owner's task carries its defect into a changed or replacement task, even while an
+// unbound child is open. Stopping the restart before or after the worker takes it still leaves
+// the later restart responsible for the same defect. The merge resolves only that defect.
 func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 	t.Parallel()
 	for _, selection := range []struct {
@@ -342,14 +336,14 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 	} {
 		t.Run(selection.name, func(t *testing.T) {
 			for _, row := range []struct {
-				name               string
-				held, stops, taken bool
+				name                    string
+				openChild, stops, taken bool
 			}{
 				{name: "direct restart"},
-				{name: "awaiting children", held: true},
+				{name: "restart with an unbound child", openChild: true},
 				{name: "direct restart stopped again before the start is taken", stops: true},
 				{name: "direct restart stopped again after the start is taken", stops: true, taken: true},
-				{name: "awaiting children stopped again before the start is taken", held: true, stops: true},
+				{name: "restart with an unbound child stopped again before the start is taken", openChild: true, stops: true},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					t.Parallel()
@@ -425,6 +419,10 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					stopTask("a")
 					suspended(merger)
 					mergerLaunches := len(r.launchesOfRole(claim.RoleMerger))
+					var child string
+					if row.openChild {
+						child = r.restartChild("An unbound child of the restarting issue")
+					}
 					// A report's line names its id beside its kind and text (workflow's reasonLines); the id
 					// alone, here a single digit, would match the task's other numbers.
 					reportLine := reported.Defect + " (defect) " + text
@@ -436,10 +434,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					}
 					restart := func(what string, version int, markdown, task string, pass int) {
 						t.Helper()
-						var child string
-						if row.held {
-							child = r.restartChild("An open child holding the " + what)
-						}
 						revised := r.upload("plan.md", markdown, r.live(artifact).Token)
 						if revised.id != artifact || revised.version != version {
 							t.Fatalf("the plan of the %s = %+v, want version %d of %s", what, revised, version, artifact)
@@ -463,13 +457,8 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 							t.Fatalf("the issue after the %s = %+v with tasks %+v, want generation %d unchanged, task %s pass %d",
 								what, after.issue, after.plan.Tasks, before.issue.Generation, task, pass)
 						}
-						if row.held {
-							if after.issue.Phase != phase.AwaitingChildren || after.issue.ChildrenWait == nil ||
-								after.issue.ChildrenWait.Start != phase.Implementing || r.startsQueued(r.key) != 0 {
-								t.Fatalf("the %s held for %s = %+v, want awaiting_children holding implementing with no worker start queued", what, child, after.issue)
-							}
-							discloses("the "+what+"'s held task", after.issue.ChildrenWait.Task)
-							r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "done"}, http.StatusOK, nil)
+						if after.issue.ChildrenWait != nil {
+							t.Fatalf("the %s waited on an unbound child: %+v", what, after.issue.ChildrenWait)
 						}
 						r.waitPhase(phase.Implementing)
 					}
@@ -522,6 +511,9 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 						take("second restart")
 					} else {
 						take("first restart")
+					}
+					if child != "" {
+						r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "done"}, http.StatusOK, nil)
 					}
 					r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "the reported retry is fixed", Commit: stepRecordsHead}, phase.Merging)
 					// The restart keeps the issue generation, whose retro already reported.
@@ -681,12 +673,11 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 				r.restartWith(func() { r.cfg.AdmissionCap = 1 })
 				r.waitBoots(2)
 			}
-			r.givePlan("implementer", "reviewer")
 			r.openGate(phase.Implementing)
 			if held {
 				root := r.key
-				r.restartChild("An open sibling holding the parent's implementation")
-				r.waitPhaseOf(root, phase.AwaitingChildren)
+				r.restartChild("An open child holding the parent's next start")
+				r.runStep("implementer", answerPass, phase.AwaitingChildren)
 				r.on(r.issues[1].key)
 				r.givePlan("implementer", "reviewer")
 				r.openGate(phase.Implementing)

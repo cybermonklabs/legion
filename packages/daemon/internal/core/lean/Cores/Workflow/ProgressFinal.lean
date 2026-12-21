@@ -1,7 +1,6 @@
 import Cores.Workflow.ProgressFact
 import Cores.Workflow.ProgressReport
 import Cores.Workflow.ProgressEventsWhole
-import Cores.Workflow.ProgressRequests
 
 /-!
 # Guarantee 1 and 8a for #10082's `step`
@@ -32,8 +31,7 @@ theorem fact_keeps_inv_step : FactKeepsInv step :=
   fact_keeps_progress_step_of ProgressReport.reportKeeps ProgressEvents.eventKeeps_delivered
     ProgressEventsWhole.eventKeeps_pullRequest ProgressEventsWhole.eventKeeps_agentAvailable
     ProgressEventsWhole.eventKeeps_awaitAgent ProgressEventsWhole.eventKeeps_settle
-    ProgressSettle.eventKeeps_settleStart ProgressEventsWhole.eventKeeps_workPoint
-    ProgressRequests.eventKeeps_backward ProgressRequests.eventKeeps_retry ProgressRequests.eventKeeps_workerLost
+    ProgressSettle.eventKeeps_settleStart ProgressEventsWhole.eventKeeps_workPoint ProgressSignOff.eventKeeps_signOff
 
 /-- **Guarantee 1 over every fact of #10082's core.** -/
 theorem fact_keeps_progress_step : FactKeepsProgress step := by

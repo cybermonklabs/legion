@@ -22,6 +22,7 @@ func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, words...)
+	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
@@ -49,7 +50,7 @@ func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key s
 }
 
 // A held start of testing, reviewing or accepting comes back as the first step of the issue's walk
-// after the implementer's (record.ReturnStep, dispatch://INFRA-3320 R12). The plan `implementer
+// after the implementer's (Walk.returnPlace, dispatch://INFRA-3320 R12). The plan `implementer
 // reviewer` holds no testing step, so its held reviewing comes back as reviewing, the start it
 // held: the task stays at step 2, where it stood through the wait, the reviewer is started, and
 // nobody else, on the return's own task, which names the step it starts, the held start and its
@@ -116,7 +117,7 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 }
 
 // A held reviewing that comes back on an open pull request returns to the first step of the walk
-// after the implementer's (record.ReturnStep), and on the plan `implementer checker reviewer` that
+// after the implementer's (Walk.returnPlace), and on the plan `implementer checker reviewer` that
 // step is the checker's, a role the deployment defines, which runs as step. The return moves the
 // task from the place of the held reviewing, step 3, to step 2, starts the checker there once, on
 // the return's own task, and clears the handoff the checker reported for its last round, as a
@@ -159,33 +160,25 @@ func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T)
 	}
 }
 
-// The owner's stop_task of a parent waiting in awaiting_children is refused WAITING_ON_CHILDREN,
-// naming its open children and ending with the architect's levers over them, as its sign-off and
-// its move back are (waitingRefusal, dispatch://INFRA-3320 R11), and writes nothing: no hold is
-// from awaiting_children (issues_held_from_check), so the stop's hold could not stand there. The
-// task keeps running at the place of the start the parent holds, and the outbox is as it was.
-func TestAStopOfAWaitingParentsTaskIsRefused(t *testing.T) {
+// An explicit stop discards the default task's saved start without stopping a worker.
+func TestTheOwnerCanStopTheDefaultTaskAtItsChildWait(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	waiting := waitsOnItsChild(t, pool, engine, "implementer", "tester")
-	outbox := outboxRowsOf(t, pool, waiting.Key)
+	stops := len(superviseRowsOf(t, pool, waiting.Key, "step_stop"))
 
-	result := applyFacts(t, pool, engine)("stop", ownersStop(t, waiting, "a"))
+	mustTake(t, "stop the waiting default task", applyFacts(t, pool, engine)("stop", ownersStop(t, waiting, "a")))
 
-	message := refusedWith(t, result, waitingOnChildren, cwChild+" (todo)")
-	for _, want := range []string{
-		"It stands in no phase that stop_task acts on, so this stop_task changed nothing",
-		"goes back to testing, the start it holds, by itself",
-		record.StatusNotTakenYet + " " + record.EndChildRule,
-	} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal %q does not say %q", message, want)
-		}
+	got := issueOf(t, pool, engine, waiting.Key)
+	if got.ChildrenWait != nil || got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Testing {
+		t.Fatalf("after the stop: phase %s, hold %+v, saved start %+v; want held from testing and no saved start", got.Phase, got.Hold, got.ChildrenWait)
 	}
-	assertWalksAt(t, pool, engine, waiting.Key, phase.AwaitingChildren, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
-	if got := outboxRowsOf(t, pool, waiting.Key); got != outbox {
-		t.Fatalf("the refused stop wrote %d outbox rows, want none", got-outbox)
+	if task := taskOf(t, pool, engine, waiting.Key); task.State != record.TaskStopped || task.Place != stepPlace(2) {
+		t.Fatalf("after the stop: task %s at %+v; want stopped at step 2", task.State, task.Place)
+	}
+	if count := len(superviseRowsOf(t, pool, waiting.Key, "step_stop")); count != stops {
+		t.Fatalf("stopping a saved start wrote %d new worker stops, want none", count-stops)
 	}
 }
 
@@ -201,6 +194,7 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stoppedAtTesting(t, pool, engine)
+	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 	implementers, statuses := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)), len(statusWrites(t, pool, root.Key))
 
@@ -274,6 +268,7 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	engine := deploymentEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "reviewer")
+	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
@@ -309,6 +304,7 @@ func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
 	engine := deploymentEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "linter")
+	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, record.TaskPlace{Kind: record.PlaceStep, Position: 2})

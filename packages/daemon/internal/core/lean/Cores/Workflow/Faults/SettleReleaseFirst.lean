@@ -24,17 +24,20 @@ theorem joinedAgain_prefix {C D : Stepping} (h : JoinedAgain C D) : ∃ l, D.eff
   · rw [h.2 hl]; exact ⟨_, rfl⟩
   · rw [h.1 hl]; exact ⟨[], by simp⟩
 
-/-- Every `Settle` the four passes give, in the rule's order, of `settleState` writes the stopped `end_step` of `a`'s
+/-- Every `Settle` the five passes give, in the rule's order, of `settleState` writes the stopped `end_step` of `a`'s
 retro run; the fault writes none. -/
 theorem refutes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-      ∃ A B C D : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ settle s t = (D.s, D.effects) := by
+      ∃ A A' B C D : Stepping,
+        AttestationsSettled { s, effects := [], «at» := t } A ∧ SettlePasses.SignOffsRested A A' ∧
+          RunsEnded none A' B ∧ HeldReleased B C ∧ JoinedAgain C D ∧ settle s t = (D.s, D.effects) := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h settleState 300 (by decide)
+  obtain ⟨A, A', B, C, D, hA, hA', hB, hC, hD, hS⟩ := h settleState 300 (by decide)
   have hA0 := hA.2.1 (Or.inl rfl)
   subst hA0
+  have hA'0 : A' = { s := settleState, effects := [], «at» := 300 } :=
+    signOffsRested_none hA' (by decide +kernel)
+  subst hA'0
   have hE : (runEnds settleState [] none).1.any (fun e => e.kind == EffectEndStep) = true := by decide +kernel
   have hF : (settle settleState 300).2.any (fun e => e.kind == EffectEndStep) = false := by decide +kernel
   obtain ⟨e, he, hk⟩ := List.any_eq_true.mp hE

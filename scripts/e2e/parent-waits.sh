@@ -1,20 +1,10 @@
 #!/usr/bin/env bash
-# The live proof that a parent starts no phase while a Dispatch child of it is open
-# (dispatch://INFRA-3320's check k14, R9 to R12): a root implementing in its slot, whose architect
-# releases a child under it with release_children, stands in awaiting_children at the next
-# admission pass, in admission.blocked naming the child and not in admission.active; its
-# implementer, in the middle of the phase, gets one message on its own Envoy role topic naming the
-# child and saying the phase ended, and its architect one awaiting-children notice; the
-# implementer's completion of the ended phase is refused HANDOFF_NOT_CURRENT_PHASE and the root
-# stays where it is; and once the child's pull request has merged and the child is done, the root
-# stands in implementing again, and its implementer gets a start whose task names the child that
-# merged and asks for no merge of the default branch.
-# A second run seeds the child at merging, then drives GitHub's merge to verifying and the
-# daemon's checks close while the mirror still shows testing. Repeated real
-# admission passes must keep the parent's phase, phase entry, slot and confirmed worker task,
-# with no retirement or children-wait effect in the durable history before and after the echo.
-# A newer reopen already in the mirror must hold the parent before and after it reaches the
-# child record, and a filed child that was never released must hold it too.
+# A released child does not stop its parent's implementer. The implementer completes, and the
+# default task's next start waits without a slot. The child closes; testing resumes with the
+# merged child's pull request named in the task.
+# Other runs check child close echoes, restarts and genuine reopens. A reopen can hold the default
+# task at a later boundary, not at the time of the mirror read.
+
 # A third run seeds the child at merging too and drives its merge to verifying. The daemon's
 # checks close then commits after the daemon wrote testing but before the child's record applied
 # that testing echo, while the mirror already shows testing. Three real admission passes must
@@ -94,9 +84,9 @@
 # GitHub, so it runs in a Legion pod, in CI and on a devbox alike. Ten negative controls each change
 # the daemon and run the whole script; the separate retry, held-person, retry keep-rule,
 # applied-reopen and todo source controls are in docs/parent-waits.md.
-# With record.ChildOpen (packages/daemon/internal/record/children_first.go)
-# made to answer false for every child, the run fails at the driver's second step, since no
-# message reaches the implementer's role topic after the release. With the ChildOpen branch whose
+# With record.ChildOpen made to answer false for every child, the default task's next start
+# enters testing instead of waiting at the driver's second step.
+# With the ChildOpen branch whose
 # condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the testing-echo run
 # fails, because the mirrored testing, newer than the record's retro, reads as a reopen of the
 # committed close. The close-before-echo run passes under that mutation: its mirror shows testing

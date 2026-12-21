@@ -98,8 +98,7 @@ theorem keeps_keepAttestations {st : Stepping} (h : ProgressEntry.Keeps P st) (t
 /-! ## The refusals -/
 
 theorem invAt_refuse {st : Stepping} (h : ProgressEntry.Keeps P st) {status : Int64} {code words : String}
-    {unspent : Bool} (hp : IdsPositive (refuse st status code words unspent).2) :
-    InvAt P (refuse st status code words unspent).1 :=
+    (hp : IdsPositive (refuse st status code words).2) : InvAt P (refuse st status code words).1 :=
   ProgressEntry.Keeps.invAt (keeps_emit h _) hp
 
 theorem invAt_refuseSpent {st : Stepping} (h : ProgressEntry.Keeps P st) {r : Report} {code words : String}

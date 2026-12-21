@@ -22,9 +22,7 @@ import (
 // architect gives.
 const owArtifact = "plan-artifact-300"
 
-// owReason is the reason of the wait the owned-wait cases seed, as the admission pass's stop of a
-// parent's implementing writes it.
-const owReason = "the admission pass stopped the implementer's implementing phase, while these Dispatch children of LEGION-300 were open: LEGION-301 (todo)"
+const owReason = "the start of implementing waited while its child was open"
 
 // owAdmission is an admission of one slot over testProject whose engine runs rule, which the pass
 // reads through it (workflow.Engine.SlotRule), as do the engine's table and the slot mark of each
@@ -129,13 +127,6 @@ func owSlots(t *testing.T, pool *pgxpool.Pool) int {
 	return held
 }
 
-// owSameWait says whether got is want, the same wait of the same owner on the same start, with the
-// same task text, reason and moment.
-func owSameWait(got *record.ChildrenWait, want record.ChildrenWait) bool {
-	return got != nil && got.Owner == want.Owner && got.Start == want.Start && got.Task == want.Task && got.Reason == want.Reason &&
-		got.Since.Equal(want.Since)
-}
-
 // owTask is task of spParent's plan at generation 1, which the test fails without.
 func owTask(t *testing.T, pool *pgxpool.Pool, task string) record.PlanTask {
 	t.Helper()
@@ -177,36 +168,38 @@ func owKept(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, at phase.Pha
 	return 0
 }
 
-// owAdmitted is the state the subcases of
-// TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren go on from, on a pool of its own
-// and an admission whose engine runs rule (owAdmission): spParent waiting on its open child, holding
-// the start of a's implementing (owSeedWaiting), and its architect's version 2 taken (owAddedTasks),
-// with the joins of b and c ended (owJoinsEnd).
-// Its post-setup observations (aggregate and wait, starts, slots) each run as their own subtest,
-// so a failure of one leaves the others reached and reported.
-// It answers the pool, the admission and a's wait as seeded.
-func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission, record.ChildrenWait) {
+// owAdmitted adds two independent tasks to a plan with a legacy child wait on task a.
+func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission) {
 	t.Helper()
 	pool := migratedPool(t)
 	admission := owAdmission(t, rule)
 	wait := owSeedWaiting(t, pool)
 
 	applyOwnersCall(t, pool, admission, "version-2", owAddedTasks(t))
-	// b and c each start on a branch of their own, so each waits for its join, which the
-	// outbox's task_branch row ends before the step's start goes out.
-	owJoinsEnd(t, pool, admission, "b", "c")
+	// New branches must settle their joins before the outbox owes the corresponding start.
+	owJoinsEnd(t, pool, admission, "a", "b", "c")
 
 	t.Run("admitted-aggregate", func(t *testing.T) {
 		got := issue(t, pool, spParent)
-		if got.Phase != phase.Implementing || !owSameWait(got.ChildrenWait, wait) {
-			t.Fatalf("%s after version 2 = phase %s holding %+v, want implementing, where b and c put it, a's wait unchanged: %+v",
-				spParent, got.Phase, got.ChildrenWait, wait)
+		if got.Phase != phase.Implementing || got.ChildrenWait != nil {
+			t.Fatalf("%s after version 2 = phase %s holding %+v, want implementing without the legacy wait",
+				spParent, got.Phase, got.ChildrenWait)
 		}
 	})
 	t.Run("admitted-starts", func(t *testing.T) {
-		if starts := owStarts(t, pool); starts["a"] != 0 || starts["b"] != 1 || starts["c"] != 1 {
-			t.Fatalf("the implementer's starts of each task of %s = %v, want one of b and one of c, and none of a, whose start the wait holds",
-				spParent, starts)
+		if starts := owStarts(t, pool); len(starts) != 3 || starts["a"] != 1 || starts["b"] != 1 || starts["c"] != 1 {
+			t.Fatalf("implementer starts of %s = %v, want one each for a, b and c", spParent, starts)
+		}
+		for _, start := range workerStartsOf(t, pool, spParent) {
+			if start.PlanTask == "a" && start.Task != wait.Task {
+				t.Fatalf("task a's returned start = %q, want its saved task %q", start.Task, wait.Task)
+			}
+		}
+		if got := owTask(t, pool, "z"); got.State != record.TaskWaiting {
+			t.Fatalf("task z = %+v, want it still waiting for its declared prerequisites", got)
+		}
+		if status := dispatchStatuses(t, pool)[spChild]; status != "todo" {
+			t.Fatalf("child status = %q, want it still open when the legacy wait is released", status)
 		}
 	})
 	t.Run("admitted-slots", func(t *testing.T) {
@@ -214,45 +207,20 @@ func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission, 
 			t.Fatalf("the slots %s holds in implementing under %q = %d, want %d, the rule's, counted once", spParent, rule.Name, held, want)
 		}
 	})
-	return pool, admission, wait
+	return pool, admission
 }
 
-// A task its issue's wait on open Dispatch children does not hold keeps admission while the task the
-// wait holds waits. spParent, a released parent of one task,
-// waits in awaiting_children with no slot on its open child, holding the start of its task a's
-// implementing, a the wait's owner (owSeedWaiting). Its architect's version 2 adds b and c, each
-// running at implementing on an agent of its own, the phase of a's held start among them: each
-// starts once through the admission pass, the issue stands in implementing, where they put it, and
-// holds the one slot the slot rule gives an issue there, counted once, while a's wait stands
-// unchanged and a starts nothing (owAdmitted).
-//
-//   - sibling-completion: c's implementer completes c, a free task, as the completion route
-//     applies a completion (the pull request open on c's branch at the completion's commit, then
-//     the completion of c's one step under the claim and the entry of its run). c ends at its step,
-//     and the wait and its owner stand as they stood, b still at work and the issue where b puts
-//     it. c's end would change what the next two subcases read, so it runs on a pool of its own.
-//   - sibling-leave: the owner's stop of c, a free task, leaves the wait and its owner as they
-//     stand, b still at work and the issue where b puts it.
-//   - last-free-task-ends: the stop of b, the last free task, leaves a unfinished, still the wait's
-//     owner, and the issue back in awaiting_children, never done, verifying or admitted, holding
-//     the slot the rule gives an issue there: none under record.MainRule.
-//
-// Each runs under record.MainRule and under the existing rule with awaiting_children's keep of a
-// slot flipped (flippingSlotIn), so the slot each standing holds is the rule's.
-//
-// The faults it catches: the whole issue classified as slotless awaiting_children while its free
-// tasks need admission; the owner's wait cleared on a free sibling's leave or completion; and the
-// owned waiter ignored when the last free task ends.
-func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing.T) {
+// Retiring a legacy wait must not change the capacity or starts of other tasks in the owner's plan.
+func TestIndependentTasksKeepAdmissionWhenALegacyOwnerPlanWaitReturns(t *testing.T) {
 	t.Parallel()
 	for _, rule := range []record.SlotRule{record.MainRule, flippingSlotIn(phase.AwaitingChildren)} {
 		t.Run(rule.Name, func(t *testing.T) {
 			t.Parallel()
-			pool, admission, wait := owAdmitted(t, rule)
+			pool, admission := owAdmitted(t, rule)
 			keeps := func(at phase.Phase) int { return owKept(t, pool, rule, at) }
 
 			t.Run("later-independent-task", func(t *testing.T) {
-				pool, admission, wait := owAdmitted(t, rule)
+				pool, admission := owAdmitted(t, rule)
 				applyOwnersCall(t, pool, admission, "version-3", intake.PlanGiven{Issue: spParent, Generation: 1,
 					GivenBy: architectClaim(t, spParent), Plan: plan.Plan{ArtifactID: owArtifact, Version: 3,
 						Tasks: []plan.Task{
@@ -272,8 +240,8 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 					}
 				})
 				t.Run("queued-starts", func(t *testing.T) {
-					if starts := owStarts(t, pool); starts["a"] != 0 || starts["b"] != 1 || starts["c"] != 1 || starts["d"] != 1 {
-						t.Fatalf("the implementer's starts of each task of %s after version 3 = %v, want a0/b1/c1/d1", spParent, starts)
+					if starts := owStarts(t, pool); len(starts) != 4 || starts["a"] != 1 || starts["b"] != 1 || starts["c"] != 1 || starts["d"] != 1 {
+						t.Fatalf("the implementer's starts of each task of %s after version 3 = %v, want a1/b1/c1/d1", spParent, starts)
 					}
 				})
 				var request record.SuperviseRequest
@@ -288,12 +256,12 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 						t.Fatalf("task d's start of %s = %+v, want its own implementer's implementing request marked NeedsSlot", spParent, request)
 					}
 				})
-				t.Run("owned-wait", func(t *testing.T) {
-					if got := issue(t, pool, spParent); !owSameWait(got.ChildrenWait, wait) {
-						t.Fatalf("%s after version 3 holds %+v, want a's unchanged owned wait: %+v", spParent, got.ChildrenWait, wait)
+				t.Run("released-start", func(t *testing.T) {
+					if got := issue(t, pool, spParent); got.ChildrenWait != nil {
+						t.Fatalf("%s after version 3 holds %+v, want the legacy wait to stay cleared", spParent, got.ChildrenWait)
 					}
 					if a := owTask(t, pool, "a"); a.State != record.TaskRunning || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-						t.Fatalf("task a of %s after version 3 = %+v, want it running at its held step 1", spParent, a)
+						t.Fatalf("task a of %s after version 3 = %+v, want it running at step 1", spParent, a)
 					}
 				})
 				t.Run("aggregate", func(t *testing.T) {
@@ -325,7 +293,7 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 			t.Run("sibling-completion", func(t *testing.T) {
 				// c's completion ends c, which the two subcases after this one stop and read on the
 				// pool they share, so this one goes on from the same state on a pool of its own.
-				pool, admission, wait := owAdmitted(t, rule)
+				pool, admission := owAdmitted(t, rule)
 				// The open run of c's one step names the claim that works it and the entry its start
 				// raised, which the completion route reads from that claim.
 				var run record.Run
@@ -360,18 +328,18 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 					t.Fatalf("task c of %s after its implementer's completion = %+v, want it past its one step, at step 1", spParent, c)
 				}
 				got := issue(t, pool, spParent)
-				if got.Phase != phase.Implementing || !owSameWait(got.ChildrenWait, wait) {
-					t.Fatalf("%s after c's completion = phase %s holding %+v, want implementing, where b puts it, and a's wait as it stood: %+v",
-						spParent, got.Phase, got.ChildrenWait, wait)
+				if got.Phase != phase.Implementing || got.ChildrenWait != nil {
+					t.Fatalf("%s after c's completion = phase %s holding %+v, want implementing without the legacy wait",
+						spParent, got.Phase, got.ChildrenWait)
 				}
 				if a := owTask(t, pool, "a"); a.State != record.TaskRunning || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-					t.Fatalf("task a of %s after c's completion = %+v, want it running at its held step 1", spParent, a)
+					t.Fatalf("task a of %s after c's completion = %+v, want it still at work at step 1", spParent, a)
 				}
 				if b := owTask(t, pool, "b"); b.State != record.TaskRunning || b.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
 					t.Fatalf("task b of %s after c's completion = %+v, want it still at work at its step 1", spParent, b)
 				}
-				if starts := owStarts(t, pool); starts["a"] != 0 || starts["b"] != 1 {
-					t.Fatalf("the implementer's starts of %s after c's completion = %v, want b's one and none of a, whose start the wait holds",
+				if starts := owStarts(t, pool); starts["a"] != 1 || starts["b"] != 1 {
+					t.Fatalf("the implementer's starts of %s after c's completion = %v, want one each for a and b",
 						spParent, starts)
 				}
 				if held, want := owSlots(t, pool), owKept(t, pool, rule, phase.Implementing); held != want {
@@ -383,20 +351,19 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 				applyOwnersCall(t, pool, admission, "stop-c", intake.TaskStopped{Issue: spParent, Task: "c", By: architectClaim(t, spParent), Generation: 1})
 
 				got := issue(t, pool, spParent)
-				if got.Phase != phase.Implementing || !owSameWait(got.ChildrenWait, wait) {
-					t.Fatalf("%s after c's stop = phase %s holding %+v, want implementing, where b puts it, and a's wait as it stood: %+v",
-						spParent, got.Phase, got.ChildrenWait, wait)
+				if got.Phase != phase.Implementing || got.ChildrenWait != nil {
+					t.Fatalf("%s after c's stop = phase %s holding %+v, want implementing without the legacy wait",
+						spParent, got.Phase, got.ChildrenWait)
 				}
 				if c := owTask(t, pool, "c"); c.State != record.TaskStopped {
 					t.Fatalf("task c of %s after its stop = %+v, want it stopped", spParent, c)
 				}
 				if a := owTask(t, pool, "a"); a.State != record.TaskRunning || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-					t.Fatalf("task a of %s after c's stop = %+v, want it running at its held step 1", spParent, a)
+					t.Fatalf("task a of %s after c's stop = %+v, want it still at work at step 1", spParent, a)
 				}
-				// Admission finishes an undelivered start whose task stopped. The stored runs
-				// still prove that b and c each started once and a never started.
-				if starts := owStarts(t, pool); starts["a"] != 0 || starts["b"] != 1 || starts["c"] != 0 {
-					t.Fatalf("the starts still queued after c's stop = %v, want b's alone and none of a or stopped c", starts)
+				// Admission finishes c's undelivered start, without replacing either remaining start.
+				if starts := owStarts(t, pool); starts["a"] != 1 || starts["b"] != 1 || starts["c"] != 0 {
+					t.Fatalf("the starts still queued after c's stop = %v, want a and b's starts alone", starts)
 				}
 				inTx(t, pool, func(tx pgx.Tx) {
 					runs, err := record.NewStore().Runs(t.Context(), tx, []string{spParent})
@@ -409,8 +376,8 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 							counts[run.Ref.Task().String()] += run.Ref.Starts()
 						}
 					}
-					if counts["a"] != 0 || counts["b"] != 1 || counts["c"] != 1 {
-						t.Fatalf("the recorded implementer starts after c's stop = %v, want b's and c's one each and none of a", counts)
+					if counts["a"] != 1 || counts["b"] != 1 || counts["c"] != 1 {
+						t.Fatalf("the recorded implementer starts after c's stop = %v, want a, b and c's one each", counts)
 					}
 				})
 				if held, want := owSlots(t, pool), keeps(phase.Implementing); held != want {
@@ -418,22 +385,22 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 				}
 			})
 
-			t.Run("last-free-task-ends", func(t *testing.T) {
+			t.Run("last-added-task-stops", func(t *testing.T) {
 				applyOwnersCall(t, pool, admission, "stop-b", intake.TaskStopped{Issue: spParent, Task: "b", By: architectClaim(t, spParent), Generation: 1})
 
 				got := issue(t, pool, spParent)
-				if got.Phase != phase.AwaitingChildren || !owSameWait(got.ChildrenWait, wait) {
-					t.Errorf("%s after its last free task's stop = phase %s holding %+v, want awaiting_children, not done, verifying or admitted, "+
-						"its owner a still waiting: %+v", spParent, got.Phase, got.ChildrenWait, wait)
+				if got.Phase != phase.Implementing || got.ChildrenWait != nil {
+					t.Fatalf("%s after its last added task stops = phase %s holding %+v, want a's implementation to keep running",
+						spParent, got.Phase, got.ChildrenWait)
 				}
 				if a := owTask(t, pool, "a"); a.State != record.TaskRunning || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-					t.Fatalf("task a of %s after the last free task's stop = %+v, want it unfinished, running at its held step 1", spParent, a)
+					t.Fatalf("task a of %s after the last added task stops = %+v, want it still at work at step 1", spParent, a)
 				}
-				if starts := owStarts(t, pool); starts["a"] != 0 {
-					t.Fatalf("the implementer's starts of a after the last free task's stop = %d, want none while its child is open", starts["a"])
+				if starts := owStarts(t, pool); len(starts) != 1 || starts["a"] != 1 {
+					t.Fatalf("the implementer's starts after the last added task stops = %v, want a's one start", starts)
 				}
-				if held, want := owSlots(t, pool), keeps(phase.AwaitingChildren); held != want {
-					t.Fatalf("the slots %s holds back in awaiting_children under %q = %d, want %d, the rule's: released under the daemon's own",
+				if held, want := owSlots(t, pool), keeps(phase.Implementing); held != want {
+					t.Fatalf("the slots %s retains in implementing under %q = %d, want %d",
 						spParent, rule.Name, held, want)
 				}
 			})

@@ -4,9 +4,9 @@
 // then makes a child of a live tree, joins that tree and runs there, rather than running as a tree
 // of its own. Its first phase waits for a slot of its own, as every issue the daemon starts does
 // (INFRA-980), and its own architect starts with that phase, as every child's does (INFRA-3915).
-// The live tree's root holds no slot while a Dispatch child of it is open and takes one again once
-// none is (dispatch://INFRA-3320 R9, R11, R12), so the child admission's sweep adopts runs on the
-// slot its joining frees, and each child a release adopts waits in the line for a slot of its own.
+// The live tree's root starts with a saved wait on an open child. Once the sweep adopts the queued
+// root, it waits for its own slot until a person parks the seeded child. The adopted child keeps
+// the parent's saved wait open until it leaves, at which point the parent takes a slot again.
 // Admission's sweep adopts it once its recorded parent is in the live tree
 // (admit's adoptQueuedRoots); an architect's release_children adopts it from the Dispatch chain it
 // reads, from todo, from backlog, and from the state INFRA-214 reached, before it answers
@@ -45,10 +45,10 @@
 // repository's default branch and takes each issue branch the workflow creates. No agent runs:
 // every claim is launched by the package's fake runtime, which provisions each claim's workspace in
 // its own pod (fake.Runtime.InPod), so no host clone is made; the tree's architect is brought to
-// ready over the daemon's own worker stream and HTTP routes. The live tree, the slots a second and
-// a third tree hold, step 7's parked root, step 9's run of a root of its own, step 10's parked
-// member and step 11's other tree are seeded through the store, as every daemon test seeds its
-// fixture; every issue the change acts on is recorded by the daemon from its own envelopes.
+// ready over the daemon's own worker stream and HTTP routes. The live tree, its first slotted
+// child, the slots of two other trees, step 7's parked root, step 9's run of a root of its own, step
+// 10's parked member and step 11's other tree are seeded through the store. Every issue the test
+// adopts is recorded by the daemon from its own envelopes.
 package daemon
 
 import (
@@ -82,14 +82,11 @@ import (
 const (
 	// childAdoptionCap is the admission cap. It counts every issue the daemon has started, a
 	// child's first phase among them (INFRA-980), so a child that joins the live tree takes a slot
-	// of its own as a queued root does, and waits in the line while none is free. The live tree
-	// holds one slot and two other trees the others, so each queued root waits in the line. The
-	// live tree gives its slot back while a child of it is open (dispatch://INFRA-3320 R9, R11), so
-	// step 1's child takes that slot as it joins; step 2 frees the third tree's slot for its child;
-	// each child after takes the slot of the one before it, which T's architect moves to backlog in
-	// its step; step 4 moves step 1's child to backlog last, and T, with no child of it open, comes
-	// back on a slot (R12); and step 5 frees the second tree's slot, so steps 6 and 7 have two
-	// slots free for the children they start.
+	// of its own as a queued root does, and waits in the line while none is free.
+	// The live tree's existing child and two other trees initially fill the cap. Step 1 parks
+	// that child after adoption, and step 2 parks the third tree. Later children take the slots
+	// of children the architect moves to backlog. When step 4 parks the last open child, the
+	// live root takes a slot for its held start. Step 5 frees the second tree's slot.
 	childAdoptionCap = 3
 	// childAdoptionLinger is how long a tree that left the workflow lingers: long enough for step
 	// 4 to release a root inside its linger, as INFRA-214's release came, and short enough for the
@@ -108,11 +105,10 @@ type childAdoptionLive struct {
 	liveProof
 	rt    *fake.Runtime
 	built *built
-	// tree is the live tree's root, T, whose design gate is approved, so a todo child that joins
-	// it starts planning once it has a slot; T holds a slot while no child of it is open and none
-	// while one is (dispatch://INFRA-3320 R9, R11). filler, X, is a second tree holding a slot
-	// until step 5 parks it, and spare, Y, a third holding the last slot until step 2 parks it.
-	tree, filler, spare string
+	// tree is the live tree's root, T, with an approved design gate; initialChild holds a slot
+	// until step 1 parks it. filler, X, holds a slot until step 5 parks it; spare, Y, holds
+	// the last slot until step 2 parks it.
+	tree, initialChild, filler, spare string
 	// architect is T's architect session, registered once over the daemon's own routes.
 	architect *childAdoptionArchitect
 	// seq is the Dispatch sequence the next envelope the driver publishes carries.
@@ -138,8 +134,8 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	r.step("release-refuses", r.releaseRefuses)
 }
 
-// newChildAdoptionLive boots the daemon over the script's broker with the live tree and the two
-// other slotted trees recorded, and registers the live tree's architect.
+// newChildAdoptionLive boots the daemon over the script's broker with the live tree and two other
+// trees recorded, and registers the live tree's architect.
 func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	t.Helper()
 	proof := newLiveProof(t, "scripts/e2e/child-adoption.sh")
@@ -149,7 +145,8 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	rt.InPod = true
 	r := &childAdoptionLive{
 		liveProof: proof, rt: rt, built: &built{},
-		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24", seq: 1,
+		tree: proof.cfg.Project + "-1", initialChild: proof.cfg.Project + "-25",
+		filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24", seq: 1,
 	}
 	r.seedTrees()
 	proof.board.approve(childAdoptionGate, 1, 1)
@@ -187,14 +184,13 @@ func childAdoptionGitHub(t *testing.T) string {
 	}})
 }
 
-// seedTrees records the three trees admission's cap holds as the daemon would hold them mid-run: T
-// in planning with its slot, which it gives back once step 1's child joins it, its approved design
-// gate, the version of that design its planner and its architect took (the baselines its planning
-// start and its gate's opening write, so T's return in step 4 owes neither of them news and asks
-// nothing of Dispatch's review history, which the stand-in does not serve), its lifecycle open
-// under the workflow and its architect claim as a launch a previous daemon began and never
-// recorded, which the boot relaunches; and X and Y, two more roots in planning holding the other
-// slots.
+// seedTrees records T with a saved wait on an open child, and all slots taken by that child
+// and the other two trees. T's approved design and the planner's and architect's baselines
+// let the held planning start return without owing design news. The daemon relaunches T's
+// architect from its unfinished launch.
+//
+// The saved wait belongs to the default task. Adoption must work without interrupting a
+// running parent to free a slot, and the held start must still return when its last child leaves.
 func (r *childAdoptionLive) seedTrees() {
 	t := r.t
 	t.Helper()
@@ -203,18 +199,36 @@ func (r *childAdoptionLive) seedTrees() {
 	for _, key := range trees {
 		r.board.show(key, "in_progress")
 	}
+	r.board.place(r.initialChild, "in_progress", r.tree, false)
 	approved := 1
-	r.write("the live tree and the two other slotted trees", func(tx pgx.Tx) error {
-		for i, key := range trees {
-			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
+	r.write("the live tree's saved wait and all three slotted issues", func(tx pgx.Tx) error {
+		for i, key := range []string{r.tree, r.filler, r.spare, r.initialChild} {
+			issue := record.Issue{
 				Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
 				Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: fmt.Sprintf("A%d", i),
 				LastDispatchSeq: r.seq, HandedOver: true,
-			}, phase.Planning); err != nil {
+			}
+			switch key {
+			case r.tree:
+				issue.Phase = phase.AwaitingChildren
+				issue.SetChildrenWait(&record.ChildrenWait{
+					Start: phase.Planning, Task: "Continue planning " + r.tree + ".",
+					Reason: r.initialChild + " is open.", Since: time.Now(), Children: []string{r.initialChild},
+				})
+			case r.initialChild:
+				issue.Tree, issue.Parent, issue.HandedOver = r.tree, &r.tree, false
+			}
+			if _, err := seedIssueAt(ctx, tx, r.records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
-		if err := r.admit(ctx, tx, trees...); err != nil {
+		if err := r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+			Key: r.initialChild, Project: r.cfg.Project, Seq: r.seq,
+			Status: record.Carry("in_progress"), Parent: record.Carry(r.tree),
+		}); err != nil {
+			return err
+		}
+		if err := r.admit(ctx, tx, r.initialChild, r.filler, r.spare); err != nil {
 			return err
 		}
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.tree, ArtifactID: childAdoptionGate, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
@@ -512,8 +526,8 @@ func (r *childAdoptionLive) waitsForASlot(key string) {
 // route shows running in T (runsInTheArchitectsTree). The driver delivers the write's event as
 // Dispatch would, with the architect's registered session as its actor. The daemon takes the
 // write of the architect that owns key as it takes a person's move, so key leaves the workflow and
-// the slot its first phase took is freed: the child waiting next in T takes it, or T itself once no
-// child of it is open (R12), or it stands free for the next step.
+// the slot its first phase took is freed: the child waiting next in T takes it, or T takes it for
+// its held start once no child of it is open, or it stands free for the next step.
 func (r *childAdoptionLive) backlogAndFree(key string) {
 	r.t.Helper()
 	r.runsInTheArchitectsTree(key)
@@ -562,12 +576,10 @@ func (r *childAdoptionLive) outboxRows(key string, mark int64, where string) int
 // key is this run's issue n.
 func (r *childAdoptionLive) key(n int) string { return fmt.Sprintf("%s-%d", r.cfg.Project, n) }
 
-// Step 1 (AC1). C, a labelled todo root with no parent, queues in admission while every slot is
-// held. A person makes it a child of T, and Dispatch's event says so: C joins T, and T's architect
-// is told. T, in planning, now has an open child, so it moves to awaiting_children and gives its
-// slot back (dispatch://INFRA-3320 R9, R11): C takes that slot, while X and Y keep theirs, and
-// plans under T's open gate with its own architect, which its first phase start starts in T, and
-// keeps running there.
+// Step 1 (AC1). C, a labelled todo root with no parent, queues while every slot is held. Its
+// re-parent event makes C join T and tells T's architect. C still needs a slot; a person parks the
+// existing child, and C takes its slot while X and Y keep theirs. C starts planning with its own
+// architect under T's approved design and keeps running there. T still holds its planning start.
 func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	t := r.t
 	c := r.key(3)
@@ -582,16 +594,22 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	})
 	recorded := r.inTree(c, r.tree)
 	r.note("read back: the daemon records %s in the tree of %s at generation %d, parent %s", c, recorded.Tree, recorded.Generation, *recorded.Parent)
+	r.waitsForASlot(c)
+	r.publishIssue(r.initialChild, "backlog", r.tree, false, false)
+	r.note("drove %s, the seeded child of %s, to backlog to free its slot", r.initialChild, r.tree)
+	r.waitFor(r.initialChild+" parked with its slot freed", r.initialChild, func(got api.Issue) bool {
+		return got.Phase == phase.Done && got.Slot == nil
+	})
+	got := r.runsInTree(c)
 	held := r.waitFor(r.tree+" in awaiting_children holding no slot", r.tree, func(got api.Issue) bool {
 		return got.Phase == phase.AwaitingChildren && got.Slot == nil
 	})
-	r.note("read back: %s, with %s an open child of it, is in %s and holds no slot (dispatch://INFRA-3320 R9, R11)", r.tree, c, held.Phase)
-	got := r.runsInTree(c)
+	r.note("read back: %s's saved wait for its open children is still in %s with no slot after %s was parked", r.tree, held.Phase, r.initialChild)
 	state := r.state()
 	if active, want := slices.Sorted(slices.Values(state.Admission.Active)), slices.Sorted(slices.Values([]string{c, r.filler, r.spare})); !slices.Equal(active, want) {
-		t.Fatalf("admission.active is %v, want %v: %s on the slot %s gave back, beside the slots of %s and %s", state.Admission.Active, want, c, r.tree, r.filler, r.spare)
+		t.Fatalf("admission.active is %v, want %v: %s replaces the parked %s, beside %s and %s", state.Admission.Active, want, c, r.initialChild, r.filler, r.spare)
 	}
-	r.note("read back: admission.active %v of cap %d: %s on the slot %s gave back, %s and %s still on theirs", state.Admission.Active, state.Admission.Cap, c, r.tree, r.filler, r.spare)
+	r.note("read back: admission.active %v of cap %d: %s replaced the parked %s, %s and %s kept their slots", state.Admission.Active, state.Admission.Cap, c, r.initialChild, r.filler, r.spare)
 	if got.Generation != recorded.Generation {
 		t.Fatalf("the state shows %s at generation %d and the record at %d", c, got.Generation, recorded.Generation)
 	}
@@ -705,8 +723,8 @@ func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 // the line for a slot of its own until T's architect moves F, step 3's child, to backlog, and then
 // planning on F's slot; once its old linger's deadline passes, the linger's close stops none of it.
 // T's architect then moves E to backlog, and then C, step 1's child, so no child of T holds a slot
-// when step 5 begins: with no child of it open, T comes back to planning on a slot
-// (dispatch://INFRA-3320 R12), and T and X hold the only slots.
+// when step 5 begins: with no child open, T takes a slot for its held planning start, and T and X
+// hold the only slots.
 func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	t := r.t
 	e := r.key(6)
@@ -772,10 +790,10 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	r.note("read back: the fake runtime was asked to suspend, release or clean up nothing of %s", e)
 	r.backlogAndFree(e)
 	r.backlogAndFree(r.key(3))
-	back := r.waitFor(r.tree+" back in planning on a slot, with no child of it open", r.tree, func(got api.Issue) bool {
+	back := r.waitFor(r.tree+" on a slot for its held planning start", r.tree, func(got api.Issue) bool {
 		return got.Phase == phase.Planning && got.Slot != nil
 	})
-	r.note("read back: with no child of it open, %s is back in %s on admission slot %d (dispatch://INFRA-3320 R12)", r.tree, back.Phase, back.Slot.Index)
+	r.note("read back: with no child open, %s is back in %s on admission slot %d", r.tree, back.Phase, back.Slot.Index)
 }
 
 // Step 5 (D2). P is a child of T on Dispatch alone, in backlog, never released and never recorded.
@@ -837,7 +855,7 @@ func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 // slot or an architect. T's architect's release of K3 alone is refused 409 CHILD_IN_OTHER_TREE,
 // naming K3 and H3, and changes nothing. T's architect then releases H3: H3 joins T, and K3 moves
 // with it. K3 plans on one of the two free slots, while H3, whose own child is open, waits out of
-// the line with no slot and no architect, as every parent waits for its open children (admit's
+// the line with no slot and no architect at its default task's first start (admit's
 // children first). Once T's architect moves K3 to backlog, H3 plans on a slot of its own, and T's
 // architect moves it to backlog too.
 func (r *childAdoptionLive) childOfAnAncestryHeldRootWaitsWithIt() {
@@ -1056,8 +1074,8 @@ func (r *childAdoptionLive) takesTheFreeSlot(key string) {
 	r.note("read back: the daemon records %s in its own tree, its Dispatch chain %v, which holds no %s", key, recorded.Ancestry, r.tree)
 }
 
-// frees moves key, the root which says a previous step slotted, to backlog under parent by
-// envelope, as a person's move from the Dispatch dashboard, and waits for its slot to be freed.
+// frees moves a root a previous step slotted to backlog under parent by a person's envelope and
+// waits for its slot to be freed.
 func (r *childAdoptionLive) frees(key, parent, which string) {
 	r.t.Helper()
 	r.publishIssue(key, "backlog", parent, true, false)

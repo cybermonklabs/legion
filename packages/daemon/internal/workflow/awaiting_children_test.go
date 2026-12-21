@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
+	coreflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -79,12 +80,27 @@ func cwSeedWaiting(t *testing.T, pool *pgxpool.Pool, key string, start phase.Pha
 func cwSeedWaitingOn(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, ownPlan func()) record.Issue {
 	t.Helper()
 	waited := cwAt.Add(-time.Hour)
-	return cwSeedParentOn(t, pool, key, phase.AwaitingChildren, 42, ownPlan, func(issue *record.Issue) {
+	issue := cwSeedParentOn(t, pool, key, phase.AwaitingChildren, 42, ownPlan, func(issue *record.Issue) {
 		issue.Status = "in_progress"
 		issue.ChildrenWait = &record.ChildrenWait{Start: start, Task: "Continue parent. Issue: " + key + ". Phase: " + string(start) + ".",
 			Reason: "the tester completed testing, while these Dispatch children of " + key + " were open: " + cwChild + " (todo)", Since: waited}
 		issue.ChildrenWaitedAt = &waited
 	})
+	if ownPlan != nil {
+		useDefaultPlanSource(t, pool, key, issue.Generation)
+	}
+	return issue
+}
+
+// useDefaultPlanSource treats a single custom test walk as the project's default integration
+// plan. The stored source, not the task's name or count, determines whether it waits.
+func useDefaultPlanSource(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	updated, err := pool.Exec(t.Context(), "update issue_plans set source = $1 where issue = $2 and generation = $3",
+		record.PlanSourceDefault, key, int64(generation))
+	if err != nil || updated.RowsAffected() != 1 {
+		t.Fatalf("set the default plan source on %s at generation %d: %d rows, %v", key, generation, updated.RowsAffected(), err)
+	}
 }
 
 // cwTransition applies one transition of key on trigger toward target, with handoff the row the
@@ -122,20 +138,6 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 	}
 }
 
-// cwPhaseEnded is every phase-ended message queued for key, oldest first.
-func cwPhaseEnded(t *testing.T, pool *pgxpool.Pool, key string) []record.PhaseEnded {
-	t.Helper()
-	var ended []record.PhaseEnded
-	for _, row := range issueOutboxOf(t, pool, key, string(record.OutboxKindPhaseEnded)) {
-		var message record.PhaseEnded
-		if err := json.Unmarshal(row.payload, &message); err != nil {
-			t.Fatalf("decode phase-ended row %d: %v", row.id, err)
-		}
-		ended = append(ended, message)
-	}
-	return ended
-}
-
 // cwVerdict is the verdict a tester's completion carries for trigger, and "" for every other.
 func cwVerdict(trigger TriggerKind) string {
 	switch trigger {
@@ -162,7 +164,7 @@ func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.
 	held := map[phase.Phase]bool{}
 	n := 0
 	for _, row := range Table {
-		if !record.OpenChildHolds(row.From) || !record.OpenChildHolds(row.To) {
+		if !childwait.StartPhase(string(row.From)) || !childwait.StartPhase(string(row.To)) {
 			continue
 		}
 		n++
@@ -355,11 +357,7 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 		"once it has the legion label, and its own architect or a person moves it."
 	open := []record.OpenChild{{Key: "OTHR-9", Status: "todo"}, {Key: cwChild, Status: "backlog"}}
 	held := acceptanceHold{code: signOffChildOpen, names: openChildNames(open)}
-	signOff, refused := held.refusal(actSignOff, cwParent, "")
-	if !refused || signOff.Refusal == nil {
-		t.Fatalf("the sign-off over open children = %+v, want it refused", signOff)
-	}
-	closeRoot, closeRefused := held.refusal(actCloseRoot, cwParent, "")
+	closeRoot, closeRefused := held.refusal(cwParent)
 	if !closeRefused || closeRoot.Refusal == nil {
 		t.Fatalf("the close over open children = %+v, want it refused", closeRoot)
 	}
@@ -367,7 +365,7 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 		"children-first": ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Reason,
 		"awaiting_children": awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
 			todaysWalk().childrenReturn(phase.Reviewing)).Reason,
-		"sign-off refusal":                       signOff.Refusal.Message,
+		"sign-off refusal":                       signOffOpenChildRefusal(t, cwParent, open),
 		"close refusal":                          closeRoot.Refusal.Message,
 		"retro-held over an open Dispatch child": retroHeldNotice(cwParent, held, false, phase.Retro).Reason,
 		"retro-held over an open Dispatch child, before its merge": retroHeldNotice(cwParent, held, false, phase.Merging).Reason,
@@ -399,6 +397,23 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 			}
 		}
 	})
+}
+
+// signOffOpenChildRefusal is the words of the workflow core's refusal of a sign-off of parent at
+// its acceptance while open, its open Dispatch children, are open (SIGNOFF_CHILD_OPEN).
+func signOffOpenChildRefusal(t *testing.T, parent string, open []record.OpenChild) string {
+	t.Helper()
+	children := make([]coreflow.OpenChild, len(open))
+	for i, child := range open {
+		children[i] = coreflow.OpenChild{Key: child.Key, Status: child.Status}
+	}
+	s := coreflow.State{Issue: parent, OpenChildren: children, Tasks: []coreflow.Task{{ID: "a", At: 2, State: coreflow.TaskRunning,
+		Line: []coreflow.LineStep{{Phase: coreflow.Implementing, Role: "implementer"}, {Phase: coreflow.Accepting, Role: "architect"}}}}}
+	refusal, _ := coreflow.SignOffJudgement(s, "")
+	if refusal == nil || refusal.Code != signOffChildOpen {
+		t.Fatalf("the core's sign-off over open children = %+v, want %s", refusal, signOffChildOpen)
+	}
+	return refusal.Words
 }
 
 // The move writes what the return reads: the held start with the task the start would have given
@@ -471,7 +486,7 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 			return err
 		}
 		return engine.awaitChildren(ctx, tx, s, s.at(), childrenHold{Start: phase.Implementing, Task: "another task", Cause: "a later pass",
-			Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}, Ended: claim.RoleTester})
+			Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}})
 	}); err != nil {
 		t.Fatalf("the second move: %v", err)
 	}
@@ -629,9 +644,6 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	if starts := superviseRowsOf(t, pool, cwParent, "start"); len(starts) != 0 {
 		t.Fatalf("start rows = %+v, want none", starts)
 	}
-	if ended := cwPhaseEnded(t, pool, cwParent); len(ended) != 0 {
-		t.Fatalf("phase-ended messages = %+v, want none", ended)
-	}
 }
 
 // Each release of a hold is a phase start (R9): the architect's retry and a todo on a held root
@@ -768,11 +780,9 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 		"no Dispatch child of it is open now: at the next admission pass it "+back)
 }
 
-// A completion of a phase the wait stopped is refused while the parent waits and after it comes
-// back: a role whose phase entry was raised before the parent's last move into awaiting_children
-// reports work the wait ended, which the return starts again on an entry of its own; a completion
-// of an entry raised after that move is recorded as a left phase's always is.
-func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
+// A late completion of an entry from before a saved child wait is refused, including after the
+// return. A completion of an entry raised after the wait can still report work that already ended.
+func TestAnEntryFromBeforeAStoredChildWaitIsRefused(t *testing.T) {
 	t.Parallel()
 	waited := cwAt.Add(-time.Hour)
 	tester := wakeTokenOf(t, cwParent, claim.RoleTester)
@@ -828,8 +838,7 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 // stands on an entry a move out of retro raised and the linter's on none, the child holds the
 // start: the issue waits in awaiting_children holding step, and no linter is started. Where the
 // linter's run stands on such an entry and the checker's on none, R9 leaves the start alone, and
-// the linter is started again while the child is open. An unbound child holds no start of a plan
-// of several tasks (unboundChildrenHold), so the two steps are one task's.
+// the linter is started again while the child is open. Both steps belong to the default task.
 //
 // The fault it catches is the exemption read for the role the phase alone names, the first step at
 // step on the task's line, not the role of the step at the task's place (its control:
@@ -853,6 +862,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 			root := stepRoot(t, pool, phase.Step)
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"checker", "linter"}, agents: []claim.Agent{"checker", "linter"}, state: record.TaskHeld, place: stepPlace(2)})
+			useDefaultPlanSource(t, pool, root.Key, root.Generation)
 			for place, role := range []claim.Role{"checker", "linter"} {
 				token := agentClaim(t, root.Key, claim.Agent(role))
 				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: token, StepTask: "a", StepPlace: place + 1})

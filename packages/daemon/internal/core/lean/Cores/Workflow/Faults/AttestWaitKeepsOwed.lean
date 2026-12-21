@@ -38,8 +38,8 @@ Task `a` stands at the tester step (place 2) of an attesting plan whose line mer
 shut (`Witnesses.gatedState`). The core owes `a` its tester start at place 2, not yet delivered; `a` runs with no wait,
 under its own occupant. -/
 
-def occA : AgentOccupant := { task := "a", place := 2, agent := "", claimAgent := "t", childrenHeld := false }
-def occZ : AgentOccupant := { task := "z", place := 1, agent := "", claimAgent := "q", childrenHeld := false }
+def occA : AgentOccupant := { task := "a", place := 2, agent := "", claimAgent := "t" }
+def occZ : AgentOccupant := { task := "z", place := 1, agent := "", claimAgent := "q" }
 
 /-- The core owes `a` its tester start at place 2 (entry 1), not yet delivered. -/
 def owedA : Owed := { (default : Owed) with effect := 1, claim := "t", task := "a", place := 2, role := Tester, entry := 1 }
@@ -132,11 +132,7 @@ def passOld (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }

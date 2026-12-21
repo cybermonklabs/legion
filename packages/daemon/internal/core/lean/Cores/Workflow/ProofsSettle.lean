@@ -1,5 +1,6 @@
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.ProofsAttest
+import Cores.Workflow.AcceptedMark
 import Cores.Workflow.SettleRepeat
 
 /-!
@@ -537,11 +538,7 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -577,11 +574,7 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -593,7 +586,7 @@ theorem recordThen_eq {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool 
   unfold recordThen passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 theorem passAttested_eq (st : Stepping) (ti : Nat) :
@@ -606,7 +599,7 @@ theorem passRecorded_id (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 theorem passRecorded_state (st : Stepping) (ti : Nat) :
@@ -614,7 +607,7 @@ theorem passRecorded_state (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 theorem passGate_eq (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool) :
@@ -717,8 +710,7 @@ theorem frame_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
     exact frame_set _ _ _ hid
 
 theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
-    {reason : String} (hid : (st.s.tasks.getD ti default).id = t.id) :
-    Frame ti st (awaitChildren st ti t mb c n reason) := by
+    (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (awaitChildren st ti t mb c n) := by
   unfold awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -727,9 +719,9 @@ theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
     refine Frame.same ?_ (same_emit _ _)
     exact frame_of_set { t with state := TaskAwaitingChildren } rfl hid rfl rfl ⟨[], by simp⟩
 
-theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
+theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
     (hf : (taskIndex st.s.tasks t.id).2 = true) :
-    Frame (taskIndex st.s.tasks t.id).1 st (holdsStart st t mb c n reason).2 := by
+    Frame (taskIndex st.s.tasks t.id).1 st (holdsStart st t mb c n).2 := by
   have hid := taskIndex_found hf
   unfold holdsStart
   dsimp only [Id.run, pure, bind]
@@ -749,7 +741,7 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
 theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) (j : Nat)
     (hti : taskIndex st.s.tasks t.id = (j, true)) :
-    Frame j st (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
+    Frame j st (enterReady st t step claim mb c reason n fromAgent failed) := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' frame_split
@@ -762,17 +754,16 @@ theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
 
 set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
-    (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) (fresh : Bool := false) :
-    Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n fresh) := by
+    (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n) := by
   have hid := taskIndex_found hf
-  have hH : Frame (taskIndex st.s.tasks t.id).1 st (holdsStart (forgetRunningAgent st t.id) t mb c n reason).2 := by
-    have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c n (reason := reason)
-      (by rw [forgetRunningAgent_tasks]; exact hf)
+  have hH : Frame (taskIndex st.s.tasks t.id).1 st (holdsStart (forgetRunningAgent st t.id) t mb c n).2 := by
+    have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c n (by rw [forgetRunningAgent_tasks]; exact hf)
     rw [forgetRunningAgent_tasks] at h
     exact ((same_forgetRunningAgent st t.id).whole.frame _).trans h
   unfold enter
   dsimp only [Id.run, pure, bind]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n reason = p at hH ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hH ⊢
   obtain ⟨b, st'⟩ := p
   cases b
   · dsimp only at hH ⊢
@@ -976,6 +967,53 @@ theorem Inv.step {st0 x y : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n
     exact hn m l hl (hM j)
   · exact (hM j).done (hrest j hj) l
 
+theorem Inv.len {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x) :
+    st0.effects.length ≤ x.effects.length := by
+  obtain ⟨⟨-, -, -, m, hm, -⟩, -⟩ := h
+  rw [hm, List.length_append]
+  exact Nat.le_add_right _ _
+
+/-- The mark of a sign-off's accepted place (`markAccepted`) on the effects after `st0`'s keeps the invariant: it writes
+no task and keeps each effect's kind, step and join. -/
+theorem Inv.marked {st0 y : Stepping} {S : List Task} {n k : Nat} (h : Inv st0 S n y)
+    (hk : st0.effects.length ≤ k) (id : String) (a : Int64) :
+    Inv st0 S n { y with effects := markAccepted y.effects k id a } := by
+  obtain ⟨⟨ha, hmv, hid, m, hm, hM⟩, hpos⟩ := h
+  refine ⟨⟨ha, hmv, hid, markAccepted m (k - st0.effects.length) id a, ?_, fun j => ?_⟩, hpos⟩
+  · show markAccepted y.effects k id a = _
+    rw [hm, markAccepted_append_le _ _ _ hk]
+  · rcases hM j with h | h | ⟨hp, h⟩
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · refine Or.inr (Or.inr ⟨hp, ?_⟩)
+      rcases h with h | ⟨f, hf, h⟩
+      · exact Or.inl h
+      · obtain ⟨g, hg, he⟩ := mem_of_markAccepted (n := k - st0.effects.length) (id := id) (a := a) hf
+        obtain ⟨hk', -, hs, hj, -⟩ := unaccepted_fields he
+        refine Or.inr ⟨g, hg, ?_⟩
+        rw [hk', hs, hj]
+        exact h
+
+/-- The attestation settle's sign-off move (`acceptedMove`) keeps the invariant. -/
+theorem Inv.acceptedMove {st0 y : Stepping} {S : List Task} {n k : Nat} (h : Inv st0 S n y)
+    (hk : st0.effects.length ≤ k) (p : Phase) (t : Task) : Inv st0 S n (acceptedMove p t k y) := by
+  rcases acceptedMove_cases p t k y with e | ⟨-, e⟩ <;> rw [e]
+  · exact h
+  · exact h.marked hk _ _
+
+/-- The sign-off's move (`acceptedMove`), marking from `a`'s effects on, keeps a frame from `a`. -/
+theorem Frame.acceptedMove {j k : Nat} {a b : Stepping} (h : Frame j a b) (hk : a.effects.length ≤ k) (p : Phase)
+    (t : Task) : Frame j a (acceptedMove p t k b) := by
+  obtain ⟨⟨ha, hm, hi, l, hl⟩, hd⟩ := h
+  rw [acceptedMove_eq]
+  refine ⟨⟨ha, hm, hi, ?_⟩, hd⟩
+  show ∃ l', acceptedEffects p t k b.effects = a.effects ++ l'
+  rw [hl]
+  unfold acceptedEffects
+  split
+  · exact ⟨_, markAccepted_append_le _ _ _ hk _ _⟩
+  · exact ⟨l, rfl⟩
+
 theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x) :
     Inv st0 S (n + 1) (rejoinAttester x n) := by
   obtain ⟨hF, hr⟩ := rejoin_frame x n
@@ -1030,6 +1068,13 @@ theorem endingOf_task (s : State) (t : Task) (p : Phase) (row : Row) (entry : Ru
   dsimp only [Id.run, pure, bind]
   split <;> rfl
 
+theorem moveEnding_snd (s : State) (t : Task) (p : Phase) (row : Row) (entry : Run) :
+    (moveEnding s t p row entry).2 = (endingOf s t p row entry).2 := rfl
+
+theorem moveEnding_task (s : State) (t : Task) (p : Phase) (row : Row) (entry : Run) :
+    (moveEnding s t p row entry).2.task = t.id :=
+  endingOf_task s t p row entry
+
 /-- One pass of the settle meets `Settled`. -/
 theorem settled_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Settled st (settlePass st) := by
@@ -1068,7 +1113,8 @@ theorem settled_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     all_goals first
       | with_reducible exact hx.skip
       | with_reducible exact rejoin_step hx
-      | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _)
+      | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)
+      | exact (move_step hx hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hx.len _ _
 
 theorem pass_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settlePass st = st := by
   unfold settlePass

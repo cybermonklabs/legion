@@ -42,7 +42,7 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
-  let (ended, worked) := endingOf st.s t step.phase row entry
+  let (ended, worked) := moveEnding st.s t step.phase row entry
   return .yield (move st ti t { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                 body := row.report } ended worked)
