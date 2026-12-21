@@ -513,7 +513,8 @@ each issue's pod (every role of it alike) and the image probe's.
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues normally run the project's `default_steps`.
   The owner of a `default` issue can edit only the text of a running task; other `register_plan` calls and `stop_task` are answered `409 PLAN_NOT_TAKEN`.
-  The first step passes over an earlier plan without implementation work. If that would drop unmerged work, it keeps the plan instead.
+  The first step passes over an earlier plan without implementation work.
+  If that would drop unmerged work, it keeps the plan instead.
   The `plan-not-taken` notice explains the choice.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at most one experiment of a project sets it;
   the loader refuses an arm that names none beside one that does, such an experiment at `unit: tree`, a second experiment of the project that sets it, a word other than those two, and `owner-alone`, the owner doing the whole issue itself in one step, which this release does not carry out.
@@ -535,7 +536,8 @@ each issue's pod (every role of it alike) and the image probe's.
   for each experiment of unit `tree` that tree held a row for, that row's arm, mode and instant verbatim, marked carried, and no arm at all for each experiment that tree held no tree row for and the child holds no row of its own for, which is an answer and is never drawn for later.
   A unit opened before an experiment was declared holds no row for it and runs in no arm of it.
   For a default draw, `GET /legion/v1/state` and the issue record add `ownerPlanSelected: true` once a first step selects an owner's plan.
-  A pending offer does not count. The marker is set at selection, before a worker starts, and stays set if later generations take the default steps.
+  A pending offer does not count.
+  The marker is set at selection, before a worker starts, and stays set if later generations take the default steps.
   `legion state` leaves that issue out of the default-plan count, without changing its counts for other experiments.
   An operator's spawn whose tree has no issue record records no answer and runs in no arm; nothing is refused and no record is invented.
   The launch follows the record, not the mode:
