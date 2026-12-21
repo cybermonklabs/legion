@@ -43,9 +43,6 @@ go_test(
     # reuse their result.
     data = glob(["testdata/**"]) + [
         "//:dispatch_architecture",  # keep
-        # A note claims the CI checks map; a claimed path absent from the sandbox reads as a
-        # directory (readClaim), whose name's "." the directory rule refuses.
-        "//:.dispatch/ci-checks.yaml",  # keep
         "//:go_work",  # keep
     ],
     embed = [":tables"],
@@ -73,6 +70,9 @@ go_test_part(
     ],
     data = [
         "//:dispatch_architecture",
+        # A note claims the CI checks map; a claimed path absent from the sandbox reads as a
+        # directory (readClaim), whose name's "." the directory rule refuses.
+        "//:.dispatch/ci-checks.yaml",
         "//:go_work",
         "//packages/envoy:tree",
     ],
