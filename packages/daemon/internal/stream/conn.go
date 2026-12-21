@@ -762,7 +762,7 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 // reader hands every answer it takes over before it moves on, or ends (answer, answerShim): a
 // success or a refusal that came as the wait ended is not lost. Otherwise nothing waits on the
 // request any more, and a prompt whose wait ran out (unansweredWait) is marked so its first
-// response can report an Unanswered LateRefusal (answer).
+// refusal can report an Unanswered LateRefusal (answer).
 func (c *Conn) waitEnded(frame shimwire.Frame, id, deliveryID string, answer <-chan shimwire.Frame, cause error) (shimwire.Frame, error) {
 	c.mu.Lock()
 	_, waiting := c.pending[id]
