@@ -1921,7 +1921,10 @@ func wtobWB4aObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 // The keyed layer's own refusals, KEY_REUSED, KEY_COMMITTED and KEY_IN_FLIGHT (writeKeyInFlight,
 // api/request_keys.go:1448-1456 at B), are written by refuseKeyed, which skips keyedAnswer's Vary
-// merge (:246-252,2069-2078), so they are in no state of this entry.
+// merge (:246-252,2069-2078), so they are in no state of this entry. A B-created replay of a
+// route whose replay re-reads its post copies the headers the key's row stored onto the answer
+// unmerged (replayAnswer, api/request_keys.go:1495-1502 at 58d974a3; writeRefreshed, :318-353), so
+// its Vary is the stored handler's lines as stored (wtobWB4bReplayVary).
 func wtobWB4bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Origin != wtobReplayFresh && c.Origin != wtobReplayBCreated {
 		return nil
@@ -1933,7 +1936,11 @@ func wtobWB4bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 		return nil
 	}
 	rule := wtobRule("WB-4b")
-	rule.HeaderChecks["Vary"] = wtobHeader("WB-4b", "Vary", wtobVaryLines, wtobVaryMerged)
+	bVary, err := wtobWB4bReplayVary(c)
+	if err != nil {
+		return err
+	}
+	rule.HeaderChecks["Vary"] = wtobHeader("WB-4b", "Vary", wtobVaryLines, bVary)
 	if c.Origin == wtobReplayBCreated {
 		rule.HeaderChecks["Idempotency-Replayed"] = wtobHeader("WB-4b", "Idempotency-Replayed", wtobReplayedLine, wtobReplayedLine)
 	}
