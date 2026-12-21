@@ -29,10 +29,6 @@ const (
 	// NativePodReadyBound is how long, from the submission, the launcher waits for the run's pod to
 	// be Ready; the Job's wait-for-pods-ready annotation gives Kueue the same bound.
 	NativePodReadyBound = 30 * time.Minute
-	// nativeFanoutNATSRoundTrip is the round trip each replica's delay proxy adds between fan-out
-	// and each NATS server: the deciding run's recorded delay, the route from fan-out's zone to the
-	// hub's.
-	nativeFanoutNATSRoundTrip = 45 * time.Millisecond
 	// benchmarkNATSImage and benchmarkNATSVersion are a native run's NATS image and version where
 	// the render is given none: testnats.HubImage, the clustered hub's next image, which the fence
 	// proof runs on too (TestANativeRunsNATSImageDefaultsToTheHubImage holds them equal). The
@@ -69,24 +65,22 @@ func ClusterPrefix(folder, run string) string {
 }
 
 // NativeJobsRecord is a native run's record of its Job and its pod (the record's
-// cluster.native_jobs): the round trip each replica's delay proxy adds between fan-out and each
-// NATS server; production's reading of each route link's round trip, which the route delay proxy
-// of the rig's link adds; each route's round trip as its server's /routez read it once the cluster
-// served, and each link those routes cross as the gate reads it (routeGate); the run's pod;
-// production's spread and served NATS version as the launcher read them; whether the run was
+// cluster.native_jobs): production's reading of each route link's round trip, which the route
+// delay proxy of the rig's link adds; each route's round trip as its server's /routez read it once
+// the cluster served, and each link those routes cross as the gate reads it (routeGate); the run's
+// pod; production's spread and served NATS version as the launcher read them; whether the run was
 // gate-only; each reach of a NATS server's addresses (reachNATSServers); and the launcher's record
 // of the Job's admission, null where the cluster folder holds none. The record holds each part read
 // before a failure, whatever failed.
 type NativeJobsRecord struct {
-	FanoutNATSRoundTripMS float64             `json:"fanout_nats_round_trip_ms"`
-	ProductionRouteRTT    *ProductionRouteRTT `json:"production_route_rtt"`
-	Routes                []NATSRouteRTT      `json:"routes"`
-	Links                 []NATSLinkRTT       `json:"links"`
-	Pod                   NativePod           `json:"pod"`
-	Production            *ProductionSpread   `json:"production"`
-	GateOnly              bool                `json:"gate_only"`
-	Reach                 []NATSReach         `json:"reach"`
-	Admission             *AdmissionRecord    `json:"admission"`
+	ProductionRouteRTT *ProductionRouteRTT `json:"production_route_rtt"`
+	Routes             []NATSRouteRTT      `json:"routes"`
+	Links              []NATSLinkRTT       `json:"links"`
+	Pod                NativePod           `json:"pod"`
+	Production         *ProductionSpread   `json:"production"`
+	GateOnly           bool                `json:"gate_only"`
+	Reach              []NATSReach         `json:"reach"`
+	Admission          *AdmissionRecord    `json:"admission"`
 }
 
 // NativePod is the run's pod as the downward API names it to the driver: its name and UID, its
@@ -177,8 +171,7 @@ func checkServerVersion(cmd *exec.Cmd, bin, want string) (string, error) {
 // nativeJobsRecord is the record's cluster.native_jobs of what the run has read, with admission.
 // w.recordMu is held.
 func (w *loadWorkload) nativeJobsRecord(admission *AdmissionRecord) NativeJobsRecord {
-	return NativeJobsRecord{FanoutNATSRoundTripMS: float64(nativeFanoutNATSRoundTrip) / float64(time.Millisecond),
-		ProductionRouteRTT: w.native.run.RouteRTT, Routes: nonNilSlice(w.natsRoutes), Links: nonNilSlice(w.natsLinks), Pod: w.nativePod, Production: w.production,
+	return NativeJobsRecord{ProductionRouteRTT: w.native.run.RouteRTT, Routes: nonNilSlice(w.natsRoutes), Links: nonNilSlice(w.natsLinks), Pod: w.nativePod, Production: w.production,
 		GateOnly: w.native.run.GateOnly, Reach: nonNilSlice(w.natsReach), Admission: admission}
 }
 

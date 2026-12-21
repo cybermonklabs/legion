@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The native load run adds no delay between fan-out and NATS: each replica's proxy only records the
+  request trace, and the record no longer carries `fanout_nats_round_trip_ms`. A native GitHub
+  source names its repository in its payload, as the edge listener's envelope does. After each
+  native step, each lost delivery records whether fan-out's copy is in the recipient's mailbox
+  (`lost_deliveries[].copy`, `lost_copies`), and a GitHub delivery that fan-out withheld with a
+  `repository_withheld` marker counts as `withheld` rather than lost where the stored pass records
+  show no fresh pass covered its source.
+time: 2026-12-21T04:30:00Z
+custom:
+    Issue: INFRA-8633

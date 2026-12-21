@@ -27,14 +27,15 @@ const delayProxyMaxLine = 4096
 // each direction, as a route to a NATS server in another zone does: each chunk it reads is written
 // on half the round trip after its read, the chunks of a direction in the order they were read, and
 // a chunk waiting for its time stops no later read from being queued behind it. It is what each
-// fan-out replica's container puts between fan-out and each NATS server it dials, and what each
-// NATS server of a native run puts between its peers' routes and its cluster port.
+// fan-out replica's container puts between fan-out and each NATS server it dials, with no round
+// trip, so it relays each chunk as it reads it, and what each NATS server of a native run puts
+// between its peers' routes and its cluster port.
 //
 // A proxy of a client's connections reads the NATS client protocol. Once it records (Record), it
 // keeps each publish a client sends through it, PUB or HPUB, with its subject and the time it read
 // it, and the time it read the server's first message to the publish's reply subject, which is the
-// request's answer, with that answer's header status; Take hands them over. It holds each chunk on
-// Go's timer, whose millisecond late is small beside fan-out's 45 ms.
+// request's answer, with that answer's header status; Take hands them over. It holds each chunk of
+// a round trip it is given on Go's timer, which wakes about a millisecond late.
 //
 // A proxy of routes reads no protocol and keeps nothing. Production's route links run at about half
 // a millisecond, which Go's timer cannot hold, so it holds each chunk with a shortSleeper and counts

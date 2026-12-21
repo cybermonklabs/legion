@@ -618,8 +618,7 @@ func (n *nativeEventContext) fillMailboxes(ctx context.Context, e *EventContext,
 		batch: batch, hold: hold, drainBound: bound,
 		publish: func(ctx context.Context, subject string) (uint64, error) {
 			id := fmt.Sprintf("load-burst-%d", w.readID.Add(1))
-			return w.publishOfferedSeq(ctx, subject, listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
-				Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "full-store burst"})
+			return w.publishOfferedSeq(ctx, subject, nativeSource(id, subject, "full-store burst"))
 		},
 		reach: func(subject string) []uint32 {
 			reached := map[uint32]bool{}

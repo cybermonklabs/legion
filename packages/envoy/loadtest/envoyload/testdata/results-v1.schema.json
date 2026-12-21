@@ -924,11 +924,10 @@
       "oneOf": [{ "type": "null" }, { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } }]
     },
     "native_jobs": {
-      "$comment": "A native run's one Job and its one pod, whose containers share the pod's network: the round trip each fan-out replica's delay proxy adds between fan-out and each NATS server; production's reading of the round trip of each ordered link of its hub (production_route_rtt: the PromQL query, its window, the hub pod each of the rig's servers stands for, in order, and each link's median), which the route delay proxy of the rig's link adds; each route's round trip as its server's /routez read it once the cluster served; the run's pod; production's hub and listener as the launcher read them before the submission (production; the run refuses a NATS version production does not serve); whether the run was gate-only; each reach of a NATS server's client, cluster, route proxy and control addresses from the driver and from each replica's supervisor, through its delay proxy and directly (reach); and the launcher's record of the Job's admission and Ready times with its node's class and machine type (admission, null where the cluster folder holds none). The record holds each part read before a failure.",
+      "$comment": "A native run's one Job and its one pod, whose containers share the pod's network: production's reading of the round trip of each ordered link of its hub (production_route_rtt: the PromQL query, its window, the hub pod each of the rig's servers stands for, in order, and each link's median), which the route delay proxy of the rig's link adds; each route's round trip as its server's /routez read it once the cluster served; the run's pod; production's hub and listener as the launcher read them before the submission (production; the run refuses a NATS version production does not serve); whether the run was gate-only; each reach of a NATS server's client, cluster, route proxy and control addresses from the driver and from each replica's supervisor, through its proxy and directly (reach); and the launcher's record of the Job's admission and Ready times with its node's class and machine type (admission, null where the cluster folder holds none). The record holds each part read before a failure.",
       "type": "object",
-      "required": ["fanout_nats_round_trip_ms", "production_route_rtt", "routes", "pod", "production", "gate_only", "reach", "admission"],
+      "required": ["production_route_rtt", "routes", "pod", "production", "gate_only", "reach", "admission"],
       "properties": {
-        "fanout_nats_round_trip_ms": { "type": "number", "minimum": 0 },
         "production_route_rtt": {
           "oneOf": [
             { "type": "null" },
@@ -1273,6 +1272,22 @@
           "type": "array",
           "items": { "$ref": "#/$defs/lost_delivery" }
         },
+        "lost_copies": {
+          "$comment": "A native step's lost_deliveries counted by the state of each one's copy as the guard read it (lost_delivery.copy.state); null on a run on the listener, which has no guard. Optional, so a record without it stays valid.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["stored", "absent", "unreadable"],
+              "additionalProperties": false,
+              "properties": {
+                "stored": { "$ref": "#/$defs/count" },
+                "absent": { "$ref": "#/$defs/count" },
+                "unreadable": { "$ref": "#/$defs/count" }
+              }
+            }
+          ]
+        },
         "settled_at": {
           "$comment": "When the step's drain and settle ended; null where the step ended before them, as at a failure, so its count holds what was owed at comparison_cut_at, not what was lost.",
           "$ref": "#/$defs/nullable_time"
@@ -1312,7 +1327,7 @@
       }
     },
     "lost_delivery": {
-      "$comment": "One delivery a count found lost: the recipient's session, and the stored message's stream sequence, subject and storage time from the harness's ordered consumer, whose record holds no stream id.",
+      "$comment": "One delivery a count found lost: the recipient's session, and the stored message's stream sequence, subject and storage time from the harness's ordered consumer, whose record holds no stream id; on a native step, copy, what its guard read of the recipient's mailbox once the step settled.",
       "type": "object",
       "required": ["session_id", "stream_seq", "subject", "stored_at"],
       "additionalProperties": false,
@@ -1320,7 +1335,28 @@
         "session_id": { "type": "string", "minLength": 1 },
         "stream_seq": { "$ref": "#/$defs/count" },
         "subject": { "type": "string", "minLength": 1 },
-        "stored_at": { "$ref": "#/$defs/time" }
+        "stored_at": { "$ref": "#/$defs/time" },
+        "copy": {
+          "$comment": "The guard's read of the recipient context's mailbox at ENVOY_MAILBOXES' leader: whether it holds fan-out's copy of the source (stored, with the copy's mailbox_seq and stored_at), holds none (absent), or could not be read (unreadable, with its error); withheld_marker_seq, the sequence of fan-out's repository_withheld marker of the source there, where it holds one; and error too where the pass records that decide whether a marked GitHub delivery counts withheld could not be read, so it counts lost. Absent on a run on the listener.",
+          "type": "object",
+          "required": ["state"],
+          "additionalProperties": false,
+          "properties": {
+            "state": { "enum": ["stored", "absent", "unreadable"] },
+            "mailbox_seq": { "type": "integer", "minimum": 1 },
+            "stored_at": { "$ref": "#/$defs/time" },
+            "withheld_marker_seq": { "type": "integer", "minimum": 1 },
+            "error": { "type": "string", "minLength": 1 }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "state": { "const": "stored" } } },
+              "then": { "required": ["mailbox_seq", "stored_at"] },
+              "else": { "not": { "anyOf": [{ "required": ["mailbox_seq"] }, { "required": ["stored_at"] }] } }
+            },
+            { "if": { "properties": { "state": { "const": "unreadable" } } }, "then": { "required": ["error"] } }
+          ]
+        }
       }
     },
     "connection_gap": {
@@ -1541,7 +1577,7 @@
       }
     },
     "counts": {
-      "$comment": "R3's counts. A delivery is one pair of a stored message and an eligible recipient. owed, present only on the full-store phase's count, is the deliveries with no frame at its settle whose source was above its partition's committed checkpoint, or the router's, where the drain did not finish; it is not required, so a record without it stays valid.",
+      "$comment": "R3's counts. A delivery is one pair of a stored message and an eligible recipient. owed, present only on the full-store phase's count, is the deliveries with no frame at its settle whose source was above its partition's committed checkpoint, or the router's, where the drain did not finish. withheld, present only on a native step's count, is the GitHub deliveries with no frame whose recipient context holds fan-out's repository_withheld marker of the source where ENVOY_NOTIFICATIONS' pass records show no pass fresh enough for any project through which the context takes it; any other marked delivery is lost. Neither is required, so a record without them stays valid.",
       "type": "object",
       "required": [
         "stored",
@@ -1556,6 +1592,7 @@
       "properties": {
         "stored": { "$ref": "#/$defs/count" },
         "owed": { "$ref": "#/$defs/count" },
+        "withheld": { "$ref": "#/$defs/count" },
         "eligible": { "$ref": "#/$defs/count" },
         "delivered": { "$ref": "#/$defs/count" },
         "delivered_twice": { "$ref": "#/$defs/count" },

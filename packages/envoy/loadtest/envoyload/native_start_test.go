@@ -18,7 +18,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -260,6 +262,42 @@ func TestEachFamilysNativeSubjectIsOneTheNotificationStreamStores(t *testing.T) 
 		}
 		if family := bus.SubjectFamily(m.Subject); family != m.Family {
 			t.Errorf("%s goes on %s, of family %s", m.Family, m.Subject, family)
+		}
+	}
+}
+
+// A native run stores each GitHub source as the edge listener stores a push
+// (contracts.GithubEnvelope): from the github source, on its subject, with a payload whose repo is
+// the audience repository its subject names, the repository fan-out reads as the event's own
+// (githubevent.Repository). A step's message and a full-store burst store the same envelope
+// (nativeSource), on the step plan's subjects and its routed subjects.
+func TestANativeGitHubSourceNamesTheRepositoryOfItsSubjectInItsPayload(t *testing.T) {
+	t.Parallel()
+	one, four := 1, 4
+	schedule := Schedule{Sessions: []ProfileSession{{ID: 0, Contexts: 4}, {ID: 1, Contexts: 4}}}
+	for range nativeAudienceGroups {
+		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: nativeGitHubFamily, FamilyRecipients: &one},
+			ProfileMessage{Family: nativeGitHubFamily, FamilyRecipients: &four})
+	}
+	plan, err := planNative(&schedule, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjects := slices.Clone(plan.routed)
+	for _, m := range schedule.Messages {
+		subjects = append(subjects, m.Subject)
+	}
+	slices.Sort(subjects)
+	if subjects = slices.Compact(subjects); len(subjects) != 2*nativeAudienceGroups {
+		t.Fatalf("the plan's GitHub subjects are %v, want one for each audience repository", subjects)
+	}
+	for _, subject := range subjects {
+		_, want, _ := contracts.SubjectProject(subject)
+		envelope := nativeSource("load-1", subject, "Load workload")
+		owner, name, named, err := githubevent.Repository(workloadRaw(envelope))
+		if err != nil || !named || owner+"/"+name != want || envelope.Source != "github" || envelope.Topic != subject {
+			t.Errorf("the source stored on %s is from %q on %q and names the repository %s/%s (%t, %v), want one from github on its subject that names %s",
+				subject, envelope.Source, envelope.Topic, owner, name, named, err, want)
 		}
 	}
 }

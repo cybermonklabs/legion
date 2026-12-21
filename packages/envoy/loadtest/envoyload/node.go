@@ -78,6 +78,11 @@ type replicaProxyRoute struct {
 	RoundTripMS float64 `json:"round_trip_ms,omitempty"`
 }
 
+// roundTrip is the round trip the proxy of route adds: its own, else the file's.
+func (c replicaProxyConfig) roundTrip(route replicaProxyRoute) time.Duration {
+	return time.Duration(cmp.Or(route.RoundTripMS, c.RoundTripMS) * float64(time.Millisecond))
+}
+
 // replicaProxy is one running delay proxy and the server it relays to.
 type replicaProxy struct {
 	server string
@@ -158,7 +163,7 @@ func startReplicaProxies(path string) ([]replicaProxy, error) {
 		if config.Cluster {
 			start = startRouteDelayProxy
 		}
-		proxy, err := start(route.Listen, route.Target, time.Duration(cmp.Or(route.RoundTripMS, config.RoundTripMS)*float64(time.Millisecond)))
+		proxy, err := start(route.Listen, route.Target, config.roundTrip(route))
 		if err != nil {
 			for _, started := range proxies {
 				_ = started.proxy.Close()

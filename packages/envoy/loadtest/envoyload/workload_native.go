@@ -521,11 +521,11 @@ func (w *loadWorkload) traceAcquisition(ctx context.Context, window *traceWindow
 // shares the driver's pod's network.
 const replicaProxyBasePort = 24220
 
-// replicaProxies is replica i's proxy file, a delay proxy of nativeFanoutNATSRoundTrip to each
-// server, which keeps every request from the program's first start for the run's trace
-// (startRequestTrace), and the URLs its program dials, one for each proxy.
+// replicaProxies is replica i's proxy file, a proxy to each server that adds no delay and keeps
+// every request from the program's first start for the run's trace (startRequestTrace), and the
+// URLs its program dials, one for each proxy.
 func (w *loadWorkload) replicaProxies(i int) (replicaProxyConfig, []string) {
-	config := replicaProxyConfig{RoundTripMS: float64(nativeFanoutNATSRoundTrip) / float64(time.Millisecond), Record: true}
+	config := replicaProxyConfig{Record: true}
 	urls := make([]string, 0, len(w.opts.Servers))
 	for j, server := range w.opts.Servers {
 		listen := net.JoinHostPort(loopbackHost, strconv.Itoa(replicaProxyBasePort+10*i+j))
@@ -1068,6 +1068,23 @@ func nativeUnroutedSubject(family, id string) string {
 	return "notifications.load.other." + id
 }
 
+// nativeSource is the envelope a native run stores on subject as a source of ENVOY_NOTIFICATIONS,
+// under id, with summary. A GitHub event is the edge listener's envelope of a push to the
+// repository subject names (contracts.GithubEnvelope), on subject: fan-out reads a GitHub event's
+// repository from its payload alone (githubevent.Repository), and the ledger from its subject. Any
+// other is the workload's own envelope from the agent source.
+func nativeSource(id, subject, summary string) listenerwire.Envelope {
+	if bus.SubjectFamily(subject) == nativeGitHubFamily {
+		_, repository, _ := contracts.SubjectProject(subject)
+		envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "push", Delivery: id, EventID: id, TraceID: id,
+			Body: map[string]any{"ref": "refs/heads/main", "repository": map[string]any{"full_name": repository}}})
+		envelope.Topic, envelope.PayloadSummary = subject, summary
+		return envelope
+	}
+	return listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
+		Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: summary}
+}
+
 // fnvString is the 32-bit FNV-1a of s.
 func fnvString(s string) uint32 {
 	h := fnv.New32a()
@@ -1458,11 +1475,6 @@ func (n *nativeEventContext) killDeliveringReplica(ctx context.Context, e *Event
 		return err
 	}
 	e.retire(target.InstanceID)
-	// The target's last renewal can still sit in its delay proxy, which holds each chunk half the
-	// round trip; the keys are read once that has passed, seconds before a survivor can renew one.
-	if err := e.sleep(ctx, killed.Add(nativeFanoutNATSRoundTrip).Sub(e.now())); err != nil {
-		return err
-	}
 	liveness, mailboxes := &bus.Client{Conn: w.native.storeConnection(fanoutLivenessStream)}, &bus.Client{Conn: w.native.storeConnection(native.MailboxStream)}
 	renewals, err := readRenewals(ctx, liveness, mailboxes, kill.killed)
 	if err != nil {

@@ -142,7 +142,9 @@ func TestWriteNativeRunFiles(t *testing.T) {
 // them. The first load file of seed 20903 at each count holds, after its ten-times phase, the
 // full-store phase: one-times load with no ramp for 11 minutes, its fill_mailboxes event at its
 // start holding the store full for a minute with a drain bound of 10, and no fault; no other file
-// holds one.
+// holds one. Each replica's proxy file the driver writes for the run adds no delay between fan-out
+// and any server, and each server's route proxy file adds production's reading of its link alone;
+// the driver writes both from the run alone, so every phase runs through the same proxies.
 func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	t.Parallel()
 	type phase struct {
@@ -191,6 +193,28 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 			for _, b := range eff.Builds {
 				if b.Program == programFanout && b.Commit != nativeTestBenchmarkCommit {
 					t.Errorf("fanoutproto builds from %q, want the benchmark commit", b.Commit)
+				}
+			}
+			w := clusterTestWorkload(t, t.TempDir(), eff.Native.RouteRTT)
+			w.native.run = eff.Native
+			if eff.Native.Settings.Replicas < 1 {
+				t.Fatalf("the rendered run has %d replicas", eff.Native.Settings.Replicas)
+			}
+			for i := range eff.Native.Settings.Replicas {
+				proxies, _ := w.replicaProxies(i)
+				for _, route := range proxies.Routes {
+					if delay := proxies.roundTrip(route); delay != 0 || !proxies.Record {
+						t.Errorf("replica %d's proxy to %s adds %s and records %t, want no delay and every request kept", i, route.Server, delay, proxies.Record)
+					}
+				}
+			}
+			for _, server := range w.opts.Servers {
+				proxies := w.routeProxyConfig(server)
+				for _, route := range proxies.Routes {
+					link, _ := eff.Native.RouteRTT.link(route.From, route.Server)
+					if want := time.Duration(link.RoundTripMS * float64(time.Millisecond)); proxies.roundTrip(route) != want {
+						t.Errorf("%s's route proxy for %s adds %s, want production's reading of the link, %s", server.Name, route.From, proxies.roundTrip(route), want)
+					}
 				}
 			}
 			if len(eff.Phases) != len(c.phases) {

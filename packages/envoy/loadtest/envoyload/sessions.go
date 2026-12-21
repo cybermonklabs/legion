@@ -306,6 +306,9 @@ type StorageToReceiptSummary struct {
 	// Owed is the deliveries with no frame that DeliveryAccounting.Owed takes as owed rather than
 	// lost, nil where the count has no such rule.
 	Owed *int `json:"owed,omitempty"`
+	// Withheld is the deliveries with no frame that DeliveryAccounting.Withheld takes as withheld
+	// rather than lost, nil where the count has no such rule.
+	Withheld *int `json:"withheld,omitempty"`
 	// Absent is the deliveries to intentionally absent recipients.
 	Absent int `json:"absent"`
 	// Gaps is the gap notices, counted as the client reads them (GapTracker).
@@ -320,21 +323,26 @@ type StorageToReceiptSummary struct {
 // identities in its phase record, and the settle's polls, which count only to wait, leave it nil.
 // Owed, nil for none, takes each delivery with no frame and answers whether it is owed, which the
 // count then counts as owed and not lost: the full-store phase's where its drain did not finish
-// (FullStoreDrain.owes).
+// (FullStoreDrain.owes). Withheld, nil for none, takes each delivery with no frame that is not owed
+// and answers whether fan-out withheld it as its rule allows, which the count then counts as
+// withheld and not lost: a native step's GitHub delivery under no fresh pass (countNativeDeliveries).
 type DeliveryAccounting struct {
 	Registrations []RegistrationTranscript
 	OnLost        func(LostDelivery)
 	Owed          func(LostDelivery) bool
+	Withheld      func(LostDelivery) bool
 }
 
 // LostDelivery is one delivery CountStorageToReceipt counted lost: the recipient's session, and the
 // stored message's stream sequence, subject and storage time from the harness's own record of what
-// the stream stored (StoredMessage). That record holds no stream id, so neither does this.
+// the stream stored (StoredMessage). That record holds no stream id, so neither does this. Copy is
+// what a native step's guard read of the recipient's mailbox at the step's end, nil elsewhere.
 type LostDelivery struct {
 	SessionID string    `json:"session_id"`
 	StreamSeq uint64    `json:"stream_seq"`
 	Subject   string    `json:"subject"`
 	StoredAt  time.Time `json:"stored_at"`
+	Copy      *LostCopy `json:"copy,omitempty"`
 }
 
 // eligibility is the harness's own record of who may receive each stored message: the listener's
@@ -378,7 +386,7 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 	}
 	s := StorageToReceiptSummary{Stored: len(stored)}
 	var latencies []float64
-	owed := 0
+	owed, withheld := 0, 0
 	for _, m := range stored {
 		for _, recipient := range ledger.EligibleRecipients(m).Recipients {
 			session, ok := receivingSession(recipient)
@@ -393,13 +401,16 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 			r, received := receipts[delivery{session, m.StreamSeq}]
 			if !received {
 				lost := LostDelivery{SessionID: session, StreamSeq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt}
-				if a.Owed != nil && a.Owed(lost) {
+				switch {
+				case a.Owed != nil && a.Owed(lost):
 					owed++
-					continue
-				}
-				s.Lost++
-				if a.OnLost != nil {
-					a.OnLost(lost)
+				case a.Withheld != nil && a.Withheld(lost):
+					withheld++
+				default:
+					s.Lost++
+					if a.OnLost != nil {
+						a.OnLost(lost)
+					}
 				}
 				continue
 			}
@@ -413,6 +424,9 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 	s.StorageToReceipt = latencySummary(latencies)
 	if a.Owed != nil {
 		s.Owed = &owed
+	}
+	if a.Withheld != nil {
+		s.Withheld = &withheld
 	}
 	s.Gaps = countGapNotices(a.Registrations, frames)
 	return s

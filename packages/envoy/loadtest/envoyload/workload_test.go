@@ -4875,8 +4875,8 @@ func TestANativeReplicaStartsAndEndsThroughItsSupervisor(t *testing.T) {
 	pods := &loadWorkload{opts: WorkloadRuntimeOptions{Servers: []WorkloadServer{{Name: "nats-0", ClientPort: 14220}}}}
 	proxies, urls := pods.replicaProxies(1)
 	if want := []string{"nats://127.0.0.1:24230"}; !slices.Equal(urls, want) || len(proxies.Routes) != 1 || proxies.Routes[0].Target != "127.0.0.1:14220" ||
-		proxies.RoundTripMS != 45 || !proxies.Record || proxies.Cluster {
-		t.Errorf("replica 1's proxies are %+v with URLs %v, want one of 45 ms from %v to nats-0, recording from its start", proxies, urls, want)
+		proxies.roundTrip(proxies.Routes[0]) != 0 || !proxies.Record || proxies.Cluster {
+		t.Errorf("replica 1's proxies are %+v with URLs %v, want one with no delay from %v to nats-0, recording from its start", proxies, urls, want)
 	}
 	if err := w.startReplica(ctx, RunGeneration{InstanceID: id, NATSUser: "fanout-user"}, env, proxies); err != nil {
 		t.Fatal(err)

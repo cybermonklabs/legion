@@ -47,7 +47,7 @@ func clusterTestWorkload(t *testing.T, workDir string, rtt *ProductionRouteRTT) 
 // Three servers so configured form their cluster with every route at least its link's round trip,
 // as nats-server measures it, and the record keeps each server's routes as its /routez read them,
 // each with the link it crosses, from the server that dialed it, that link's reading and how far
-// above it the route measured, beside production's reading of each link and the delay to fan-out.
+// above it the route measured, beside production's reading of each link.
 // The record keeps each link those routes cross with the median and the most of their readings,
 // and the gate fails naming each link whose median is more than 0.15 ms above its reading, and no
 // other. A run on the listener dials its peers' cluster ports directly.
@@ -192,8 +192,8 @@ func TestTheNativeClusterRoutesCrossEachLinksRouteDelay(t *testing.T) {
 			}
 		}
 	}
-	if record.ProductionRouteRTT != reading || record.FanoutNATSRoundTripMS != 45 {
-		t.Errorf("the record's delays are %s on the routes and %v ms to fan-out, want production's reading of each link and the deciding run's 45", workloadRaw(record.ProductionRouteRTT), record.FanoutNATSRoundTripMS)
+	if record.ProductionRouteRTT != reading {
+		t.Errorf("the record's delays on the routes are %s, want production's reading of each link", workloadRaw(record.ProductionRouteRTT))
 	}
 
 	listener := &loadWorkload{opts: w.opts}
@@ -254,7 +254,7 @@ func TestTheRouteGateHoldsEachLinksMedianToProductionsReading(t *testing.T) {
 }
 
 // A native run's record is there from the start and keeps what the run read even where its gate
-// fails: the delay to fan-out and the route delay with production's reading of it, the pod, and
+// fails: the route delay with production's reading of it, the pod, and
 // whether the run was gate-only, with production's reading as the launcher wrote it, null where it
 // wrote none, and the launcher's admission of the pod, with its node's class and machine type,
 // null where it wrote none. The gate refuses a run with no reading of production, and one whose
@@ -300,7 +300,7 @@ func TestANativeRecordHoldsItsReadingsWhenTheGateFails(t *testing.T) {
 		t.Errorf("a gate with no reading of production answers %v, want a refusal naming it", err)
 	}
 	_, got := finish()
-	if got.Production != nil || got.Admission != nil || got.Pod != pod || !got.GateOnly || got.FanoutNATSRoundTripMS != 45 || got.ProductionRouteRTT == nil ||
+	if got.Production != nil || got.Admission != nil || got.Pod != pod || !got.GateOnly || got.ProductionRouteRTT == nil ||
 		len(got.ProductionRouteRTT.Links) != 6 || got.ProductionRouteRTT.Servers["nats-2"] != "envoy-nats-2" || got.ProductionRouteRTT.Query != nativeTestRouteRTT.Query {
 		t.Errorf("the record of a run with no reading of production is %s", workloadRaw(got))
 	}

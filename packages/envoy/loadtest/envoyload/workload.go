@@ -5042,13 +5042,24 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			eligibleByFamily[bus.SubjectFamily(message.Subject)] = append(eligibleByFamily[bus.SubjectFamily(message.Subject)], len(result.Recipients))
 		}
 		absent := sessions.absentSessions()
-		lost := []LostDelivery{}
-		accounting := DeliveryAccounting{Registrations: registrations, OnLost: func(l LostDelivery) { lost = append(lost, l) }}
+		accounting := DeliveryAccounting{Registrations: registrations}
 		if fill != nil && fill.store.record.Drain != nil {
 			drain, partitions := *fill.store.record.Drain, w.native.run.Setup.Partitions
 			accounting.Owed = func(l LostDelivery) bool { return drain.owes(l, partitions) }
 		}
-		counts := accounting.CountStorageToReceipt(stored, w.eligibility(), frames, absent)
+		var counts StorageToReceiptSummary
+		lost := []LostDelivery{}
+		var lostCopies *LostCopies
+		if w.native != nil {
+			readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), nativeLostReadBound)
+			var copies LostCopies
+			counts, lost, copies = w.countNativeDeliveries(readCtx, accounting, stored, frames, absent)
+			readCancel()
+			lostCopies = &copies
+		} else {
+			accounting.OnLost = func(l LostDelivery) { lost = append(lost, l) }
+			counts = accounting.CountStorageToReceipt(stored, w.eligibility(), frames, absent)
+		}
 		if fault != nil {
 			// The window's boundaries are the schedule's only once its clock started.
 			select {
@@ -5136,7 +5147,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"sessions": cameBy,
 			"offered":  w.phaseOffered(rampEnd, ended, eligibleByFamily), "counts": counts,
-			"lost_deliveries": lost, "settled_at": settledAt, "comparison_cut_at": comparisonCut,
+			"lost_deliveries": lost, "lost_copies": lostCopies, "settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": faultName, "session_stops": stops,
@@ -5232,8 +5243,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	options.Message = func(ctx context.Context, message ProfileMessage) error {
 		if w.native != nil {
 			id := fmt.Sprintf("load-%d", w.readID.Add(1))
-			return w.publishOffered(ctx, message.Subject, listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
-				Topic: message.Subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Load workload"})
+			return w.publishOffered(ctx, message.Subject, nativeSource(id, message.Subject, "Load workload"))
 		}
 		client, err := firstClient()
 		if err != nil {
