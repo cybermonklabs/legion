@@ -203,22 +203,26 @@ type Attestation struct {
 	ReadHead   string
 	Verdict    string
 	Report     string
-	// ReturnedFor names the fail the return this receipt is of was made for: the evidence row's
-	// entry and join attempt as they stood then (ReturnKey), written with the return (workflow's
-	// returnAttested, the workflow core's returnAttested); empty on a pass, a read and a fail that
-	// returned nothing. ReturnedKnown is false where the row keeps no record of a return, a row a
-	// release before 20261221115904 wrote, which reads by the rule of that release. A daemon of the
-	// release before writes another entry, attempt and report over a row and keeps the receipt, so a
-	// reader counts it only where it names the row's entry and attempt as they stand
-	// (core/workflow's returnedFailure).
+	// ReturnedFor is the receipt of what the return of this fail did, under the identity of the fail
+	// it answers: the row's entry and join attempt as they stood then, and whether a return was made
+	// (Receipt, "<entry>:<attempt>:returned" or "<entry>:<attempt>:none"). Both answers carry that
+	// identity, since a daemon of the release before writes another entry, attempt and report over a
+	// row and keeps the receipt as it stands: a reader takes a receipt whose identity is not the
+	// row's as no record, the reading of a row that keeps none (ReturnedKnown false, a row a release
+	// before 20261221115904 wrote), which is the rule of that release (core/workflow's
+	// returnedFailure).
 	ReturnedFor   string
 	ReturnedKnown bool
 }
 
-// ReturnKey names a fail of an attestation by the entry and join attempt it was of, the receipt a
-// return of that fail keeps (Attestation.ReturnedFor).
-func ReturnKey(entry int64, attempt int) string {
-	return fmt.Sprintf("%d:%d", entry, attempt)
+// Receipt is what an attestation's row keeps of the return of its fail: the entry and join attempt
+// the fail was of, and whether that fail returned the work it names.
+func Receipt(entry int64, attempt int, returned bool) string {
+	answer := "none"
+	if returned {
+		answer = "returned"
+	}
+	return fmt.Sprintf("%d:%d:%s", entry, attempt, answer)
 }
 
 // NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold
@@ -360,13 +364,21 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
 	}
+	// Every row this release writes carries a receipt under the identity of the fail it answers, so
+	// a row whose entry and attempt a daemon of the release before wrote over keeps a receipt its
+	// reader takes as no record (Receipt, Attestation.ReturnedFor). A row written with none takes
+	// the answer that its fail returned nothing.
+	receipt := a.ReturnedFor
+	if receipt == "" {
+		receipt = Receipt(a.Entry, a.Attempt, false)
+	}
 	_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, returned_for)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 		on conflict (issue, generation, task, attester, position) do update set entry = excluded.entry,
 		attempt = excluded.attempt, source_head = excluded.source_head, read_head = excluded.read_head,
 		verdict = excluded.verdict, report = excluded.report, returned_for = excluded.returned_for
 		where (excluded.attempt, excluded.entry) >= (task_attestations.attempt, task_attestations.entry)`,
-		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Report, a.ReturnedFor)
+		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Report, receipt)
 	if err != nil {
 		return fmt.Errorf("record attestation of task %s by %s step %d: %w", a.Task, a.Attester, a.Position, err)
 	}

@@ -67,10 +67,12 @@ func TestAMixedFailReturnsOnlyTheInputsOffMain(t *testing.T) {
 			wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: headOne,
 				text: fmt.Sprintf("Step 1 (reviewer) of task c of %s failed task a, whose work is already on main, so no return can take it back. Its report (%s): a breaks",
 					f.issue.Key, source)})
-			// The return keeps its receipt on the fail of the input it sends back and on no other: A's
-			// work is on main, which no return takes back (record.Attestation.ReturnedFor).
-			if got := receiptsOf(t, f, "c"); !reflect.DeepEqual(got, map[string]string{"a": "", "b": returnKeyOf(t, f, "b", "c")}) {
-				t.Fatalf("the receipts C's fails keep = %v; want one on B, naming its fail, and none on A", got)
+			// The return keeps the answer that it was made on the fail of the input it sends back, and
+			// on the other the answer that its fail returned nothing: A's work is on main, which no
+			// return takes back (record.Attestation.ReturnedFor, record.Receipt).
+			want := map[string]string{"a": receiptOf(t, f, "a", "c", false), "b": receiptOf(t, f, "b", "c", true)}
+			if got := receiptsOf(t, f, "c"); !reflect.DeepEqual(got, want) {
+				t.Fatalf("the receipts C's fails keep = %v, want %v: a return made on B's fail and none on A's", got, want)
 			}
 		})
 	}
@@ -89,13 +91,13 @@ func receiptsOf(t *testing.T, f *attestationFixture, attester string) map[string
 	return receipts
 }
 
-// returnKeyOf is the receipt a return of the fail of input by attester keeps: that fail's entry and
-// join attempt as the record holds them (record.ReturnKey).
-func returnKeyOf(t *testing.T, f *attestationFixture, input, attester string) string {
+// receiptOf is the receipt the fail of input by attester keeps where its return was made or not:
+// that fail's entry and join attempt as the record holds them, and the answer (record.Receipt).
+func receiptOf(t *testing.T, f *attestationFixture, input, attester string, returned bool) string {
 	t.Helper()
 	for _, a := range evidenceOn(t, f) {
 		if a.Task == input && a.Attester == attester {
-			return record.ReturnKey(a.Entry, a.Attempt)
+			return record.Receipt(a.Entry, a.Attempt, returned)
 		}
 	}
 	t.Fatalf("%s holds no evidence of %s by %s", f.issue.Key, input, attester)

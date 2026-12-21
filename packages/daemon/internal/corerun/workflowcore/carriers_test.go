@@ -333,7 +333,10 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 			Deferred: workflow.DeferredStuck{Repo: "sjawhar/legion", Number: 42, Head: "h4", Record: "rec-review", Version: 1},
 			ToldHead: "h3", ToldState: workflow.MergeStateBlocked, Told: []workflow.StuckTold{{State: workflow.MergeStateBlocked, Hold: "review_request"}}},
 		ReviewedHead: "h4", Reviews: []workflow.ReviewRead{{Claim: "legion-legion-legion-208-reviewer", Head: "h4", Entry: 1}}}
-	evidence := workflow.Attestation{Task: "default", Attester: "default", Position: 4, Entry: 1, SourceHead: "h1", ReadHead: "h4", Verdict: "pass", Report: "rec-review"}
+	// A row the step writes with no receipt of its own takes the answer that its fail returned
+	// nothing, under the identity of that fail (record.Receipt), which is what loads back.
+	evidence := workflow.Attestation{Task: "default", Attester: "default", Position: 4, Entry: 1, SourceHead: "h1", ReadHead: "h4", Verdict: "pass", Report: "rec-review",
+		ReturnedFor: record.Receipt(1, 0, false), ReturnedKnown: true}
 	told := workflow.Told{Kind: workflow.ToldInputHead, Key: "LEGION-208:7:default:b:h1:passed:h4"}
 	receipt := workflow.MergerReceipt{Claim: "legion-legion-legion-208-merger", Commit: "m1", Generation: 7, Entry: 2}
 	r.carry("fields", func(s *workflow.State) {

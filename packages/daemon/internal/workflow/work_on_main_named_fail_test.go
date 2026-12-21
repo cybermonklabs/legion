@@ -34,9 +34,9 @@ type attesterReport struct {
 	downstream   bool
 	keeps        bool
 	named        []string
-	// atWork is each input standing at work rather than passed, as another attester's return of it
-	// left it (record.TaskRunning at its implementation step).
-	atWork []string
+	// done is each input standing done rather than passed, which a return passes over: it starts no
+	// task that does not stand passed (record.TaskDone).
+	done []string
 }
 
 // attesterReported is a plan that attests: each of inputs (a, b, ...) implements and passed at
@@ -50,8 +50,8 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 	tasks := make([]planTask, 0, len(inputs)+1)
 	for _, id := range inputs {
 		state := record.TaskPassed
-		if slices.Contains(r.atWork, id) {
-			state = record.TaskRunning
+		if slices.Contains(r.done, id) {
+			state = record.TaskDone
 		}
 		tasks = append(tasks, planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("impl-" + id)},
 			state: state, place: stepPlace(1)})
