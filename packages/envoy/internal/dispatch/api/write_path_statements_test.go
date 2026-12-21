@@ -41,6 +41,8 @@ type writePathCount struct {
 // rows' first counts come from did (dispatch://INFRA-6722/artifact/write-path-research-md, its
 // sections 1 and 3). Each task of the write path that changes a write lowers its row here in its
 // own pull request, which states the counts before and after.
+// The graph protocol has its own exact count in measure, so it cannot hide additional work
+// in either the write itself or the protocol.
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
@@ -370,7 +372,20 @@ func (rig *writePathRig) measure(t *testing.T, name, method, path string, body a
 		t.Fatalf("%s: status=%d, want %d; body=%s", name, response.Code, status, response.Body.String())
 	}
 	awaitQuietDatabase(t, rig.database, false)
-	return trace.count(), response.Body.Bytes()
+	counted, graph := trace.count()
+	var wantGraph writePathCount
+	switch name {
+	case "create-title", "create-spec":
+		// The issue's inline write opens the transaction; its ledger batch locks again.
+		wantGraph = writePathCount{1, 5}
+	case "answer", "ask-reply", "close-asks-20", "close-asks-5", "comment", "decline":
+		wantGraph = writePathCount{1, 4}
+	}
+	if graph != wantGraph {
+		t.Errorf("%s: graph protocol sent %d additional round trips and %d statements; want %d and %d",
+			name, graph.roundTrips, graph.statements, wantGraph.roundTrips, wantGraph.statements)
+	}
+	return counted, response.Body.Bytes()
 }
 
 type writePathTraceKey struct{}
@@ -379,20 +394,27 @@ type writePathTraceKey struct{}
 type writePathTrace struct {
 	mu      sync.Mutex
 	counted writePathCount
+	graph   writePathCount
 }
 
-// sent records one round trip that carried statements statements.
-func (trace *writePathTrace) sent(statements int) {
+// sent splits one round trip by its work. A mixed batch already made the trip for the other
+// statements, so the graph protocol adds a round trip only when it sends a batch on its own.
+func (trace *writePathTrace) sent(statements, graph int) {
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
-	trace.counted.roundTrips++
-	trace.counted.statements += statements
+	trace.graph.statements += graph
+	if graph != 0 && statements == graph {
+		trace.graph.roundTrips++
+	} else {
+		trace.counted.roundTrips++
+		trace.counted.statements += statements - graph
+	}
 }
 
-func (trace *writePathTrace) count() writePathCount {
+func (trace *writePathTrace) count() (writePathCount, writePathCount) {
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
-	return trace.counted
+	return trace.counted, trace.graph
 }
 
 // writePathTracer records each query, copy and batch of a measured request that the access log
@@ -408,9 +430,13 @@ func writePathTraceOf(ctx context.Context) *writePathTrace {
 	return trace
 }
 
-func (writePathTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (writePathTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if trace := writePathTraceOf(ctx); trace != nil {
-		trace.sent(1)
+		graph := 0
+		if store.IsGraphProtocolStatementForTest(data.SQL) {
+			graph = 1
+		}
+		trace.sent(1, graph)
 	}
 	return ctx
 }
@@ -419,7 +445,13 @@ func (writePathTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryE
 
 func (writePathTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if trace := writePathTraceOf(ctx); trace != nil {
-		trace.sent(len(data.Batch.QueuedQueries))
+		graph := 0
+		for _, query := range data.Batch.QueuedQueries {
+			if store.IsGraphProtocolStatementForTest(query.SQL) {
+				graph++
+			}
+		}
+		trace.sent(len(data.Batch.QueuedQueries), graph)
 	}
 	return ctx
 }
@@ -430,7 +462,7 @@ func (writePathTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchE
 
 func (writePathTracer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
 	if trace := writePathTraceOf(ctx); trace != nil {
-		trace.sent(1)
+		trace.sent(1, 0)
 	}
 	return ctx
 }

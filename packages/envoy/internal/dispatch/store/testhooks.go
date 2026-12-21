@@ -20,6 +20,16 @@ func CountedArgumentBytesForTest(arg any) int {
 	return counted
 }
 
+// IsGraphProtocolStatementForTest identifies the graph protocol's own statements in a driver trace.
+func IsGraphProtocolStatementForTest(sql string) bool {
+	switch sql {
+	case graphOpenStatement, graphLockStatement, graphHeadsStatement, graphFlushStatement, graphSealStatement:
+		return true
+	default:
+		return false
+	}
+}
+
 // WithTransactionInstrumentForTest returns ctx naming wrap as the instrument of every transaction
 // the pool (Pool.Begin, Pool.BeginTx) or BeginOn begins under it. wrap is handed the driver
 // transaction right after its BEGIN, and the transaction it returns stands between the store's
