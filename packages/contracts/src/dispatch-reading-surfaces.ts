@@ -326,14 +326,15 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "agents-row-message",
   },
-  // A session's live conversation, or the command bar's short answer, which arrive as frames.
+  // A session's live conversation or a command-bar answer, which arrive as frames.
   {
     cannotCarry: NO_QUESTION_ID,
     files: [
       "packages/dispatch/web/src/features/agent-view/AgentThread.tsx",
+      "packages/dispatch/web/src/features/going/ConversationView.tsx",
       "packages/dispatch/web/src/features/going/card/AnswerPanel.tsx",
     ],
-    reach: "A live agent turn, or a model's short answer in the command bar",
+    reach: "A live agent turn, or a model's short or full answer in the command bar",
     reason:
       "These model turns are not addressable records in the reference graph. The text arrives as a stream of frames, and a question id in it has no source document.",
     record: false,

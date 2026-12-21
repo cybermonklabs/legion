@@ -1430,6 +1430,10 @@ registerText(
 export const scrollFadeTrailing =
   "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]";
 
+/** A 24 px fade at the top of the conversation when a turn scrolls under its header. Like
+ *  `scrollFadeTrailing`, this is an alpha mask and has no palette role. */
+export const scrollFadeTop = "[mask-image:linear-gradient(to_bottom,transparent,black_24px)]";
+
 // ---------------------------------------------------------------------------------------------
 // Spec block marks: editor decorations (`ProofEditorHandle.setBlockMarks`), never classes written
 // into the editor's DOM
