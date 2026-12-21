@@ -143,7 +143,7 @@ type searchItemSource struct {
 // the empty vector.
 //
 // The document source also reads an uploaded text file (INFRA-9261): an artifact of kind file
-// whose file_text row (migration 20261220184214) is in state text is a document item, its text the
+// whose file_text row (migration 20261221053011) is in state text is a document item, its text the
 // file's name, its slug and its file text, and its vector search_vector over search_document_text
 // of the file text, the function and bound a document's markdown goes through
 // (artifact_versions_search). Its time is its version's. One source holds both, so the fill's

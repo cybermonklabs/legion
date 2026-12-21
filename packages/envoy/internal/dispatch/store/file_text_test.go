@@ -22,8 +22,8 @@ import (
 // artifact_versions that owes each new file version its text and owes the latest version of each
 // file stored before it.
 const (
-	fileTextTableVersion   = 20261220184214
-	fileTextTriggerVersion = 20261220184215
+	fileTextTableVersion   = 20261221053011
+	fileTextTriggerVersion = 20261221053013
 	// fileTextSearchQueueVersion is the migration that queues a file's search item when its file
 	// text changes, and owes the item of each file whose text was written before it in
 	// file_text_search_owed, which the backlog lane queues one at a time.

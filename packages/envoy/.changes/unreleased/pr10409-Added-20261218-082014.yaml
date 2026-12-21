@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   Dispatch keeps the file text of the latest version of each file an issue or a project owns, for
-  search to read (`file_text`, migrations `20261220184214` and `20261220184215`); a file an agent's
+  search to read (`file_text`, migrations `20261221053011` and `20261221053013`); a file an agent's
   conversation owns has none. A file is text when all of its bytes are valid UTF-8 and none is
   NUL, whatever type its client declared, and its file text is its first 1 MiB, cut back to the
   last whole character. An upload writes the text in its version's transaction; a trigger marks

@@ -22,7 +22,7 @@ import (
 const fileTextExtractorInterval = 250 * time.Millisecond
 
 // RunFileTextExtractor writes the file text that uploads did not (store.ExtractFileTexts): the
-// version of each file stored before migration 20261220184215, and each version the release
+// version of each file stored before migration 20261221053013, and each version the release
 // before this one inserts during a roll. It runs two lanes at once until ctx ends
 // (store.FileTextLane), split at the moment it starts on the database's clock: the fresh lane
 // claims the rows owed since then, the backlog lane the rows owed before. So a version the release

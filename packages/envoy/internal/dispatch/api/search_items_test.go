@@ -142,7 +142,7 @@ func insertSearchFile(id, slug, text string) []searchItemsStatement {
 }
 
 // deleteSearchFile removes a file as the removal route does: its versions, then the artifact, whose
-// delete takes its file_text row (20261220184214's key cascades).
+// delete takes its file_text row (20261221053011's key cascades).
 func deleteSearchFile(id string) []searchItemsStatement {
 	return []searchItemsStatement{
 		searchItemsSQL(`delete from artifact_versions where artifact_id = $1`, id),

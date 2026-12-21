@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 )
 
-// file_text (migrations 20261220184214 and 20261220184215) holds the file text of the latest
+// file_text (migrations 20261221053011 and 20261221053013) holds the file text of the latest
 // version of each file an issue or a project owns: owed (pending) from the version's insert, by
 // the trigger on artifact_versions, until an upload of this build or the extractor writes it, in
 // state text or not_text. Every write of a result goes through WriteFileText, so a result is
@@ -57,7 +57,7 @@ const FileTextBatch = 16
 // backlog adds one item at a time to the search items queue, and api's RunFileTextExtractor waits
 // for the worker to write that item and then pauses by the size of its text before the next. A
 // file's item costs the search items worker in proportion to its text, under the lock every search
-// write waits for, and the backlog of the files stored before migration 20261220184215 is
+// write waits for, and the backlog of the files stored before migration 20261221053013 is
 // thousands of files at once.
 const FileTextBacklogBatch = 1
 
@@ -67,7 +67,7 @@ const FileTextBacklogBatch = 1
 // RunFileTextExtractor runs both lanes at once, Since the moment its extractor started on the
 // database's clock (FileTextLaneStart). So a version owed while it runs - one the release before
 // this one inserted during a roll - is claimed and read by the fresh lane, and never waits behind
-// the backlog lane's batches over the files stored before migration 20261220184215, each a read of
+// the backlog lane's batches over the files stored before migration 20261221053013, each a read of
 // the file store. The zero lane claims every owed row.
 type FileTextLane struct {
 	Since   time.Time

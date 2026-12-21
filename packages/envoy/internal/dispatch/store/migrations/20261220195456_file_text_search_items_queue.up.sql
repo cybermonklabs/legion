@@ -1,7 +1,7 @@
 -- 20261220195456_file_text_search_items_queue.up.sql
 --
 -- Owes the search table (20261201082431's search_items) the item of each file whose file text
--- changes (20261220184214's file_text), as 20261201082432 owes it each document whose
+-- changes (20261221053011's file_text), as 20261201082432 owes it each document whose
 -- document_search row changes (INFRA-9261 R1, R3).
 --
 -- file_text_search_items_queue runs after each insert or delete of a file_text row, and after each
@@ -12,7 +12,7 @@
 -- queues nothing: the extractor claims each owed row every time it reads it.
 --
 -- The files whose text a release without this trigger wrote (an upload, or the extractor over the
--- files stored before 20261220184215) are owed their item in file_text_search_owed, once, after
+-- files stored before 20261221053013) are owed their item in file_text_search_owed, once, after
 -- the trigger is created: create trigger holds every write of file_text from then to the commit,
 -- so no write falls between the two. They are not queued here: there may be thousands of them,
 -- each up to 1 MiB of text, and the worker writes the queue oldest first under the lock every
