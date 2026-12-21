@@ -474,14 +474,15 @@
       ]
     },
     {
-      "file": "features/inbox/PhoneReadingView.tsx",
-      "part": "list-frame",
-      "rule": "view-draws-frame",
-      "reason": "The phone's More menu.",
+      "file": "features/inbox/AskFrameHead.tsx",
+      "part": "controls",
+      "rule": "view-draws-control",
+      "reason": "The shared ask card's More menu holds actions for one card, not controls for a list.",
       "elements": [
         {
-          "kind": "JsxAttribute",
-          "text": "className={`absolute inset-x-0 ${selectionShown ? \"top-0\" : \"top-11\"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}"
+          "kind": "JsxOpeningElement",
+          "text": "<span aria-label={name} className={`${pageMenu} right-0 gap-1 text-sm ${pageInkText}`} data-ask-more-menu=\"\" hidden={!open} id={panelId} onKeyDown={(event) => { const { currentTarget, key, target } = event; if (key !== \"ArrowDown\" && key !== \"ArrowUp\") return; if (!(target instanceof HTMLElement) || !currentTarget.contains(target)) return; event.preventDefault(); roveFocus( [...currentTarget.querySelectorAll<HTMLElement>('[role=\"menuitem\"]')], target, key === \"ArrowDown\" ? 1 : -1 ); }} ref={panel} role=\"menu\" >",
+          "within": "AskMoreMenu"
         }
       ]
     },
