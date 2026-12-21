@@ -44,13 +44,22 @@ self.addEventListener("pushsubscriptionchange", (event) => {
 });
 
 async function saveSubscription(subscription) {
+  const identity = await fetch("/auth/whoami", {
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "manual",
+  });
+  if (!identity.ok) return;
+  const { kind, login, former } = await identity.json();
+  const enrollment = await self.dispatchPushLabel.read();
+  if (kind !== "user" || former || !enrollment || enrollment.login !== login) return;
   const { endpoint, keys } = subscription.toJSON();
   const response = await fetch("/api/v2/me/push-subscriptions", {
     method: "POST",
     credentials: "same-origin",
     redirect: "error",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ endpoint, keys, device_label: await self.dispatchPushLabel.read() }),
+    headers: { "Content-Type": "application/json", "Dispatch-Login": enrollment.login },
+    body: JSON.stringify({ endpoint, keys, device_label: enrollment.label }),
   });
   if (!response.ok)
     throw new Error(`Dispatch refused the replacement subscription (${response.status})`);

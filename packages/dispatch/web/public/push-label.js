@@ -11,26 +11,28 @@ function openPushSettings() {
   });
 }
 
-async function writeDeviceLabel(label) {
+async function writeEnrollment(enrollment) {
   const database = await openPushSettings();
   try {
     await new Promise((resolve, reject) => {
       const transaction = database.transaction(storeName, "readwrite");
       transaction.oncomplete = () => resolve();
       transaction.onabort = () => reject(transaction.error);
-      transaction.objectStore(storeName).put(label, labelKey);
+      const settings = transaction.objectStore(storeName);
+      if (enrollment === null) settings.delete(labelKey);
+      else settings.put(enrollment, labelKey);
     });
   } finally {
     database.close();
   }
 }
 
-async function readDeviceLabel() {
+async function readEnrollment() {
   const database = await openPushSettings();
   try {
     return await new Promise((resolve, reject) => {
       const request = database.transaction(storeName).objectStore(storeName).get(labelKey);
-      request.onsuccess = () => resolve(request.result ?? "");
+      request.onsuccess = () => resolve(request.result ?? null);
       request.onerror = () => reject(request.error);
     });
   } finally {
@@ -38,4 +40,4 @@ async function readDeviceLabel() {
   }
 }
 
-globalThis.dispatchPushLabel = { read: readDeviceLabel, write: writeDeviceLabel };
+globalThis.dispatchPushLabel = { read: readEnrollment, write: writeEnrollment };

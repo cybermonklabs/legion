@@ -2,7 +2,7 @@ import { PUSH_DEVICE_LABEL_MAX_RUNES } from "@legion/contracts/dispatch-api-limi
 import { stepCharacters } from "@legion/contracts/text-cut";
 import { queryOptions } from "@tanstack/react-query";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, isNoIdentity } from "../../api/client";
 
 const labelModule = "/push-label.js";
 export const permissionRefused = "Notification permission was refused.";
@@ -83,17 +83,27 @@ export interface PushDevice {
 
 const off = { subscription: null, on: false } satisfies PushDevice;
 
-async function storeSubscription(login: string, subscription: PushSubscription): Promise<void> {
-  const { keys } = subscription.toJSON();
-  if (!keys?.p256dh || !keys.auth) throw new Error("The browser did not supply its push keys.");
-  const label = await deviceLabel();
+interface PushEnrollment {
+  readonly login: string;
+  readonly label: string;
+}
+
+async function enrollmentStorage() {
   // The classic worker and page load the same public script, outside Vite's module graph.
   await import(/* @vite-ignore */ labelModule);
   const browser: typeof globalThis & {
-    dispatchPushLabel?: { write(label: string): Promise<void> };
+    dispatchPushLabel?: {
+      read(): Promise<PushEnrollment | null>;
+      write(enrollment: PushEnrollment | null): Promise<void>;
+    };
   } = globalThis;
   if (!browser.dispatchPushLabel) throw new Error("Could not load push device storage.");
-  await browser.dispatchPushLabel.write(label);
+  return browser.dispatchPushLabel;
+}
+
+async function storeSubscription({ label, login }: PushEnrollment, subscription: PushSubscription) {
+  const { keys } = subscription.toJSON();
+  if (!keys?.p256dh || !keys.auth) throw new Error("The browser did not supply its push keys.");
   await api.postPushSubscription(
     {
       endpoint: subscription.endpoint,
@@ -133,9 +143,12 @@ export const pushDeviceQuery = (login: string) =>
         }
         subscription = await registration.pushManager.getSubscription();
         if (!subscription) return { ...off, registration };
+        const storage = await enrollmentStorage();
+        const enrollment = await storage.read();
+        if (enrollment?.login !== login) return { ...off, registration };
         const { public_key: key } = await client.fetchQuery(pushConfigQuery());
         if (key === null) return { ...off, registration };
-        subscription = await subscribeForKey(registration, subscription, key, login);
+        subscription = await subscribeForKey(registration, subscription, key, enrollment, true);
         return { registration, subscription, on: true };
       } catch (error) {
         return { registration, subscription, on: false, error };
@@ -152,7 +165,23 @@ export async function enablePush(
   const permission = await Notification.requestPermission();
   if (permission !== "granted") throw new Error(permissionRefused);
   const existing = await registration.pushManager.getSubscription();
-  const subscription = await subscribeForKey(registration, existing, publicKey, login);
+  const storage = await enrollmentStorage();
+  const previous = existing ? await storage.read() : null;
+  const enrollment = { login, label: await deviceLabel() };
+  const subscription = await subscribeForKey(
+    registration,
+    existing,
+    publicKey,
+    enrollment,
+    previous?.login === login
+  );
+  try {
+    await storage.write(enrollment);
+  } catch (error) {
+    await removePushEndpoint(subscription.endpoint, login);
+    await subscription.unsubscribe();
+    throw error;
+  }
   return { registration, subscription, on: true };
 }
 
@@ -160,13 +189,15 @@ async function subscribeForKey(
   registration: ServiceWorkerRegistration,
   existing: PushSubscription | null,
   publicKey: string,
-  login: string
+  enrollment: PushEnrollment,
+  sameLogin: boolean
 ): Promise<PushSubscription> {
   const key = Uint8Array.from(atob(publicKey.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
     c.charCodeAt(0)
   );
   const currentKey = existing?.options.applicationServerKey;
   const reuse =
+    sameLogin &&
     currentKey &&
     currentKey.byteLength === key.byteLength &&
     new Uint8Array(currentKey).every((byte, index) => byte === key[index])
@@ -174,7 +205,7 @@ async function subscribeForKey(
       : null;
   if (existing && !reuse) {
     await existing.unsubscribe();
-    await removePushEndpoint(existing.endpoint, login);
+    await removePushEndpoint(existing.endpoint, enrollment.login);
   }
   const subscription =
     reuse ??
@@ -183,7 +214,7 @@ async function subscribeForKey(
       applicationServerKey: key,
     }));
   try {
-    await storeSubscription(login, subscription);
+    await storeSubscription(enrollment, subscription);
   } catch (error) {
     if (!reuse) await subscription.unsubscribe().catch(() => undefined);
     throw error;
@@ -196,6 +227,7 @@ export async function disablePush(
   subscription: PushSubscription,
   login: string
 ): Promise<PushDevice> {
+  await (await enrollmentStorage()).write(null);
   // The worker may have replaced the endpoint since Settings read it.
   const current = await registration.pushManager.getSubscription();
   await current?.unsubscribe();
@@ -209,8 +241,18 @@ export async function disablePush(
 
 export async function removePushForLogout(login: string): Promise<void> {
   const registration = await navigator.serviceWorker?.getRegistration("/");
-  const subscription = await registration?.pushManager?.getSubscription();
-  if (subscription) await removePushEndpoint(subscription.endpoint, login);
+  if (!registration) return;
+  await (await enrollmentStorage()).write(null);
+  const subscription = await registration.pushManager?.getSubscription();
+  if (subscription) {
+    try {
+      await removePushEndpoint(subscription.endpoint, login);
+    } catch (error) {
+      if (!isNoIdentity(error)) throw error;
+    }
+    await subscription.unsubscribe();
+  }
+  for (const notification of (await registration.getNotifications?.()) ?? []) notification.close();
 }
 
 async function removePushEndpoint(endpoint: string, login: string): Promise<void> {

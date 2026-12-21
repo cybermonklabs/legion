@@ -28,6 +28,8 @@ A notification tells you that a new ask is waiting for you.
 It shows the issue and the start of the question, which can be visible on your lock screen depending on your device settings.
 Tap the notification to open the ask in Dispatch.
 To stop notifications on this device, clear the checkbox in Settings.
+Signing out on this device turns notifications off here.
+If you sign in again after the session expires or is ended from another device, Dispatch restores notifications for the same account.
 
 ## The two columns
 

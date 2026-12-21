@@ -356,7 +356,23 @@ for (const stage of ["on page start", "on opt-in"]) {
             localStorage.setItem("dispatch-test-push-key", key);
           }
         };
-        if (stage === "on page start") await context.addInitScript(setOldKey, remembered);
+        if (stage === "on page start") {
+          await context.addInitScript(setOldKey, remembered);
+          const prepare = await context.newPage();
+          await prepare.goto(`${rig.origin}/push-label.js`);
+          await prepare.evaluate(async () => {
+            const script = "/push-label.js";
+            await import(script);
+            const scope: typeof globalThis & {
+              dispatchPushLabel?: {
+                write(record: { login: string; label: string }): Promise<void>;
+              };
+            } = globalThis;
+            if (!scope.dispatchPushLabel) throw new Error("The device storage script did not load");
+            await scope.dispatchPushLabel.write({ login: "alice", label: "Old device" });
+          });
+          await prepare.close();
+        }
         const page = await context.newPage();
         await page.goto(`${rig.origin}${settings}`);
         const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
@@ -541,11 +557,125 @@ pushTest(
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
       expect(signOutRequests).toEqual(["delete", "logout"]);
       expect(await subscriptionCount(rig.database)).toBe("0");
+      await signIn(context, rig.origin);
+      await page.goto(`${rig.origin}${settings}`);
+      await expect(toggle()).toBeEnabled();
+      await expect(toggle()).not.toBeChecked();
+      expect(await subscriptionCount(rig.database)).toBe("0");
     } finally {
       await context.close();
     }
   }
 );
+
+// SLOW(>=2s): Two people sign in to the same browser.
+pushTest(
+  "acceptance: a second person must opt in on a shared browser",
+  async ({ browser, rig }) => {
+    const context = await signInAt(browser, rig.origin);
+    try {
+      await context.grantPermissions(["notifications"], { origin: rig.origin });
+      await stubSubscribe(context, await newSubscription(rig.push));
+      const page = await context.newPage();
+      await page.goto(`${rig.origin}${settings}`);
+      const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
+      await toggle.click();
+      await expect(toggle).toBeChecked();
+      expect(await sqlAt(rig.database, ["select login from push_subscriptions"])).toBe("alice");
+
+      await page.getByRole("button", { name: "Sign out" }).click();
+      await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+      expect(await subscriptionCount(rig.database)).toBe("0");
+      const response = await context.request.get(new URL(devSignInPath("bob"), rig.origin).href, {
+        maxRedirects: 0,
+      });
+      expect(response.status(), await response.text()).toBe(302);
+      await page.goto(`${rig.origin}${settings}`);
+      await expect(toggle).toBeEnabled();
+      const subscriptions = await sqlAt(rig.database, [
+        "select coalesce(string_agg(login, ','), '') from push_subscriptions",
+      ]);
+      expect.soft(subscriptions).toBe("");
+      await expect(toggle).not.toBeChecked();
+      expect(
+        await page.evaluate(
+          async () =>
+            (await (await navigator.serviceWorker.ready).pushManager.getSubscription())?.endpoint ??
+            null
+        )
+      ).toBeNull();
+      expect(
+        await page.evaluate(async () => {
+          const script = "/push-label.js";
+          await import(script);
+          const scope: typeof globalThis & { dispatchPushLabel?: { read(): Promise<unknown> } } =
+            globalThis;
+          if (!scope.dispatchPushLabel) throw new Error("The device storage script did not load");
+          return scope.dispatchPushLabel.read();
+        })
+      ).toBeNull();
+      await toggle.click();
+      await expect(toggle).toBeChecked();
+      expect(await sqlAt(rig.database, ["select login from push_subscriptions"])).toBe("bob");
+    } finally {
+      await context.close();
+    }
+  }
+);
+
+// SLOW(>=2s): A session changes without running this browser's sign-out cleanup.
+pushTest(
+  "another login cannot restore or renew the opted-in person's subscription",
+  async ({ browser, rig }) => {
+    const context = await signInAt(browser, rig.origin);
+    try {
+      await context.grantPermissions(["notifications"], { origin: rig.origin });
+      const original = await newSubscription(rig.push);
+      await stubSubscribe(context, original);
+      let page = await context.newPage();
+      await page.goto(`${rig.origin}${settings}`);
+      const toggle = () => page.getByRole("checkbox", { name: "Notify me on this device" });
+      await toggle().click();
+      await expect(toggle()).toBeChecked();
+      const replaced = await newSubscription(rig.push);
+      await page.close();
+      const response = await context.request.get(new URL(devSignInPath("bob"), rig.origin).href, {
+        maxRedirects: 0,
+      });
+      expect(response.status(), await response.text()).toBe(302);
+      page = await context.newPage();
+      await page.goto(`${rig.origin}${settings}`);
+      await expect(toggle()).toBeEnabled();
+      await expect(toggle()).not.toBeChecked();
+      await renewInWorker(await registered(page), replaced);
+      expect(
+        await sqlAt(rig.database, ["select login || '|' || endpoint from push_subscriptions"])
+      ).toBe(`alice|${original.endpoint}`);
+      await signIn(context, rig.origin);
+      await page.reload();
+      await expect(toggle()).toBeChecked();
+      expect(
+        await sqlAt(rig.database, ["select login || '|' || endpoint from push_subscriptions"])
+      ).toBe(`alice|${original.endpoint}`);
+    } finally {
+      await context.close();
+    }
+  }
+);
+
+async function renewInWorker(worker: Worker, replacement: FakePushSubscription): Promise<void> {
+  await worker.evaluate(async (subscription) => {
+    const event = new Event("pushsubscriptionchange");
+    const waits: Promise<unknown>[] = [];
+    Object.assign(event, {
+      newSubscription: { toJSON: () => subscription },
+      waitUntil: (work: Promise<unknown>) => waits.push(work),
+    });
+    self.dispatchEvent(event);
+    if (waits.length !== 1) throw new Error("Expected the worker to handle subscription renewal");
+    await Promise.all(waits);
+  }, replacement);
+}
 
 // SLOW(>=2s): Waits for the Settings page to read its server key and settle the refused press.
 pushTest(
@@ -638,16 +768,7 @@ pushTest.describe("behind a cookie gate", () => {
 
         const replacement = await newSubscription(rig.push);
         const worker = await registered(page);
-        await worker.evaluate(async (subscription) => {
-          const event = new Event("pushsubscriptionchange");
-          const waits: Promise<unknown>[] = [];
-          Object.assign(event, {
-            newSubscription: { toJSON: () => subscription },
-            waitUntil: (work: Promise<unknown>) => waits.push(work),
-          });
-          self.dispatchEvent(event);
-          await Promise.all(waits);
-        }, replacement);
+        await renewInWorker(worker, replacement);
         expect(
           await sqlAt(rig.database, [
             `select device_label from push_subscriptions where endpoint = '${replacement.endpoint}'`,
