@@ -213,11 +213,14 @@ class AskBlockView implements NodeView {
  * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
  * right after it is created.
  *
- * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
- * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
- * that `anchoredBlock` names a slot for a thread and draws every other block of those types by
- * its own spec, exactly as the default view does. Without it nothing changes: the document's own
- * page installs no such view at all.
+ * With `anchoredBlock`, every plain block type of the editor's schema that nothing else draws -
+ * no node view above, of the view's props or of its plugins - takes `AnchoredBlockView`: a
+ * paragraph, a heading, a quote, a list. It gives the one block that `anchoredBlock` names a slot
+ * for a thread and draws every other block of those types by its own spec, exactly as the
+ * default view does. A type a plugin draws, such as the code block, which the Mermaid view draws,
+ * keeps that view, since ProseMirror takes a node view of the view's own props over a plugin's;
+ * a thread anchored to a block of such a type gets no slot.
+ * Without `anchoredBlock` nothing changes: the document's own page installs no such view at all.
  *
  * With `requirementSlots`, a `requirement` takes `RequirementBlockView`, which draws it as the
  * typed block's own view does and gives it the two slots the live spec's coverage marks are drawn
@@ -286,7 +289,7 @@ export function installTypedBlocks(
       if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
         continue;
       }
-      if (type.name in nodeViews) {
+      if (type.name in nodeViews || view.someProp("nodeViews", (views) => type.name in views)) {
         continue;
       }
       nodeViews[type.name] = anchored.nodeView;

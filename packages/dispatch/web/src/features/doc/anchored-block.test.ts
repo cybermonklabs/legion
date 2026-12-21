@@ -21,6 +21,8 @@ import {
 import { api } from "../../api/client";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { resetMermaidDiagrams } from "../refs/mermaid-diagrams";
+import { AddOnWorker } from "../refs/painted-holders-fixture";
 import { installTypedBlocks } from "./ask-block";
 import { createEditor, type EditorHandle } from "./editor";
 import { ProofDocument, type ProofDocumentProps } from "./ProofDocument";
@@ -64,11 +66,14 @@ function install(anchoredBlockId: string | undefined) {
   const props: { nodeViews?: Record<string, (node: ProseMirrorNode) => NodeView> } = {};
   const hosts: (AnchoredBlockHost | undefined)[] = [];
   // A stand-in for the editor's view: `installTypedBlocks` reads its DOM, its props and its
-  // schema, and writes its props back. Nothing of ProseMirror's own behaviour is under test here.
+  // schema, and writes its props back. It holds no plugins, so a prop is read from its own props
+  // alone. Nothing of ProseMirror's own behaviour is under test here.
   const view = {
     dom,
     props,
     setProps: (next: Record<string, unknown>) => Object.assign(props, next),
+    someProp: <T>(name: "nodeViews", read: (value: NonNullable<typeof props.nodeViews>) => T) =>
+      props[name] === undefined ? undefined : read(props[name]),
     state: { schema },
   } as unknown as EditorView;
   installTypedBlocks(
@@ -273,3 +278,88 @@ for (const next of ["b-2", undefined] as const) {
     }
   });
 }
+
+// The pane installs the anchored view for every document it draws, and the editor's code blocks
+// are drawn by a plugin's view, the Mermaid one, which the anchored view must leave in place.
+test("a decision's pane with no anchored thread draws its Mermaid block's diagram", async () => {
+  answerRequests(...documentSurfaceHandlers());
+  const source = "sequenceDiagram\n  Alice->>Bob: Hi";
+  const readText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: `\`\`\`mermaid\n${source}\n\`\`\`\n`,
+    token: "sha256:diagram",
+    unsettled: true,
+    version: null,
+  });
+  const pageWorker = globalThis.Worker;
+  globalThis.Worker = AddOnWorker as unknown as typeof Worker;
+  resetMermaidDiagrams();
+  const fake = fakeDocumentRuntime();
+  const editors: EditorHandle[] = [];
+  const runtime = {
+    ...fake.runtime,
+    createEditor: async (...args: Parameters<typeof createEditor>) => {
+      const editor = await createEditor(...args);
+      editors.push(editor);
+      return editor;
+    },
+  };
+  const client = createQueryClient();
+  const page = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(
+          DocumentRuntime.Provider,
+          { value: runtime },
+          createElement(
+            MarginProvider,
+            null,
+            createElement(ProofDocument, {
+              artifact,
+              highlight: undefined,
+              isClosed: false,
+              onVersionChange: () => {},
+              owner: { key: "CORE-1", kind: "issue" },
+              selectedDecision: { blockId: "ship_it", footer: undefined, threadId: "ask-1" },
+              showDiff: false,
+              surface: "pane",
+              user: { event_head: "0", kind: "user", login: "alice" },
+            } satisfies ProofDocumentProps)
+          )
+        )
+      )
+    )
+  );
+  try {
+    await waitFor(() => expect(fake.connections).toHaveLength(1));
+    await act(async () => {
+      const fragment = fake.connections[0]?.doc.getXmlFragment("prosemirror");
+      if (fragment === undefined) throw new Error("no document connection");
+      const block = new Y.XmlElement("code_block");
+      block.setAttribute("blockId", "diagram");
+      block.setAttribute("language", "mermaid");
+      block.insert(0, [new Y.XmlText(source)]);
+      fragment.insert(0, [block]);
+      fake.sync();
+    });
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const root = editors[0]?.view.dom;
+    await waitFor(() =>
+      expect(
+        root
+          ?.querySelector(".proof-mermaid-preview")
+          ?.shadowRoot?.querySelector('svg[role="img"][aria-label="Rendered Mermaid diagram"]') ??
+          null
+      ).not.toBeNull()
+    );
+  } finally {
+    await act(async () => page.unmount());
+    client.clear();
+    readText.mockRestore();
+    resetMermaidDiagrams();
+    globalThis.Worker = pageWorker;
+  }
+});
