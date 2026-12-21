@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // previousCLISpec is the spec the previous build writes: a paragraph of prose and four asks.
@@ -406,22 +407,24 @@ func (b *twoBuilds) liveProcesses(t *testing.T) int {
 }
 
 // waitForThePreviousBuildToLeaveTheFleet reads the registry until the current build's process is
-// the only live row. It polls rather than sleeps, and gives up at fleetDepartureBound. It fails
-// the test when the registry holds no live row, since the current build's process is in it.
+// the only live row. It reads every fleetPollInterval through testwait.UntilPolling, and gives up
+// at fleetDepartureBound. It fails the test when the registry holds no live row, since the current
+// build's process is in it.
 func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	started := time.Now()
-	for deadline := started.Add(fleetDepartureBound()); ; time.Sleep(fleetPollInterval) {
-		switch live := builds.liveProcesses(t); {
-		case live == 1:
-			return
+	deadline := started.Add(fleetDepartureBound())
+	testwait.UntilPolling(t, fleetPollInterval, "the current build's process is the only live row in the registry", func() (int, bool) {
+		live := builds.liveProcesses(t)
+		switch {
 		case live == 0:
 			t.Fatalf("the registry holds no live server process, though the %s serves", builds.currentName())
-		case time.Now().After(deadline):
+		case live != 1 && time.Now().After(deadline):
 			t.Fatalf("the %s still counts as live %s after it stopped: the registry still holds %d live rows, past a live window (%s), a heartbeat (%s) and %s of slack",
 				builds.previousName(), time.Since(started), live, processes.LiveWindow, processes.HeartbeatInterval, fleetDepartureSlack)
 		}
-	}
+		return live, live == 1
+	})
 }
 
 // latestVersionOf is the document's newest version, its number and its stored text, as p reads

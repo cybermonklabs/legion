@@ -33,6 +33,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "./keyed-write";
+import type { WritePick } from "./write-groups";
 import {
   isLive,
   plainWrite,
@@ -451,6 +452,10 @@ export interface OwnPresses {
   readonly lateOf: (row: Write) => boolean | undefined;
   /** Names what `lateOf` answers, for the store's selection: it changes whenever that does. */
   readonly lateName: string;
+  /** The writes `lateOf` answers for, as the store picks them (`WritePick`): what a surface drawn
+   *  for no subject reads for its late state, beside the kept write it retried. Left out, every
+   *  write past its deadline: the presses of an Inbox, which `owns` tells but cannot list. */
+  readonly lateWrites?: readonly WritePick[];
 }
 
 /** Whether the newest press of `write` ended with the reader's stop: its `error` is then that
@@ -693,9 +698,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       // synchronous turn, so the line names the write once; a throw in `onMutate` or while the
       // request is built leaves the row, with its Retry and Discard.
       const replaceStoppedRow = () => {
-        const stopped = writes
-          .rows()
-          .find((row) => isStoppedRow(row) && !row.claimed && row.key === key);
+        const stopped = writes.picked({ key }).find((row) => isStoppedRow(row) && !row.claimed);
         if (stopped !== undefined) writes.supersede(stopped.id);
       };
       let started: Promise<TData | null>;
@@ -842,6 +845,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     own: {
       lateName: lateKey ?? "",
       lateOf: (row) => (lateKey !== undefined && row.key === lateKey ? true : undefined),
+      lateWrites: lateKey === undefined ? [] : [{ key: lateKey }],
       owns,
     },
   });
@@ -970,10 +974,18 @@ export function useSubjectWrites<TData>({
     !own.owns(row.key) &&
     (drawnFor === undefined ? row.id === retriedKeptId : row.subject === drawnFor);
 
+  // What each selection below reads of the store, and is told of the changes of: the writes of
+  // `drawnFor` where the surface is drawn for a subject; else the kept write it retried
+  // (`keptOut`), and for its late state the presses `lateOf` answers for too.
+  const retried: readonly WritePick[] = retriedKeptId === undefined ? [] : [{ id: retriedKeptId }];
+  const ofSubject: readonly WritePick[] | undefined =
+    drawnFor === undefined ? undefined : [{ subject: drawnFor }];
+
   // The id of the kept write that is out (`keptOut`), a number, so the host is drawn again only
   // when that write changes, and not with each attempt of it.
   const keptPendingId = useWriteSelection(
     `kept-pending:${retriedKeptId ?? ""}:${drawnFor ?? ""}`,
+    ofSubject ?? retried,
     (rows) => rows.find(keptOut)?.id
   );
   const keptPending = keptPendingId !== undefined;
@@ -988,6 +1000,7 @@ export function useSubjectWrites<TData>({
   // announce twice.
   const lateRow = useWriteSelection(
     `late:${own.lateName}:${retriedKeptId ?? ""}:${drawnFor ?? ""}`,
+    ofSubject ?? [...(own.lateWrites ?? [{ late: true }]), ...retried],
     (rows) => {
       let quiet: Write | undefined;
       for (const row of rows) {
@@ -1028,22 +1041,26 @@ export function useSubjectWrites<TData>({
   // the one the hold holds for the subject, which every surface drawn for it shows, and else the
   // one whose Retry this surface pressed, which only this hook instance shows. No surface claims
   // it; a surface that pressed it says it through its own error (`stoppedNote`).
-  const keptRow = useWriteSelection(`kept:${drawnFor ?? ""}:${shownRefused?.id ?? ""}`, (rows) => {
-    if (drawnFor === undefined) return undefined;
-    for (let i = rows.length - 1; i >= 0; i -= 1) {
-      const row = rows[i];
-      if (
-        row !== undefined &&
-        keptRefusal(row, shownRefused) !== undefined &&
-        row.subject === drawnFor &&
-        !own.owns(row.key) &&
-        writes.requestOf(row.id) !== undefined
-      ) {
-        return row;
+  const keptRow = useWriteSelection(
+    `kept:${drawnFor ?? ""}:${shownRefused?.id ?? ""}`,
+    ofSubject ?? [],
+    (rows) => {
+      if (drawnFor === undefined) return undefined;
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        const row = rows[i];
+        if (
+          row !== undefined &&
+          keptRefusal(row, shownRefused) !== undefined &&
+          row.subject === drawnFor &&
+          !own.owns(row.key) &&
+          writes.requestOf(row.id) !== undefined
+        ) {
+          return row;
+        }
       }
+      return undefined;
     }
-    return undefined;
-  });
+  );
   const kept = useMemo<KeptSurfaceWrite | undefined>(() => {
     if (keptRow?.status !== "refused") return undefined;
     // `held` is what the store holds the write refused with as this surface shows it, which its
@@ -1068,7 +1085,7 @@ export function useSubjectWrites<TData>({
       alert: id === alertedKeptId || refusedAlert,
       body: keptRequest.body,
       discard: () => {
-        const row = writes.rows().find((candidate) => candidate.id === id);
+        const [row] = writes.picked({ id });
         if (row?.status !== "refused" || row.refusal !== held) return false;
         setAlertedKeptId(undefined);
         setRefusedRetry(undefined);

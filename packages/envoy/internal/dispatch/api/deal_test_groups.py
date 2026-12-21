@@ -13,8 +13,8 @@ test took. --targets are the modelled seconds the first two groups take;
 the last group holds the rest. PLACED puts the heaviest tests in their groups before the deal.
 
 It rewrites test_groups.bzl beside this file: the header, NO_DATABASE as the file holds it, and
-GROUPS. A test in NO_DATABASE, or in the BUILD file's REPOSITORY_WALKS or MODULE_SOURCE_GUARDS, is
-in no group. It prints each group's modelled time and size.
+GROUPS. A test in NO_DATABASE, or in the BUILD file's CORPUS_MEASUREMENTS, is in no group. It
+prints each group's modelled time and size.
 """
 import argparse
 import re
@@ -71,8 +71,7 @@ weighs the sum of its outermost parallel subtests' own times. The heaviest tests
 name (PLACED there), so no leg holds two of the long chains; the rest go heaviest first to the
 first two groups while each fits under its group's target, and every other test to the last.
 Each target is the modelled time that ends the three jobs together, at each leg's measured ratio
-of time to modelled time and its job's own time outside the tests. The tests that read the whole
-repository are in no group: they are REPOSITORY_WALKS of the package's BUILD.bazel.
+of time to modelled time and its job's own time outside the tests.
 
 {source}
 """
@@ -130,8 +129,7 @@ def main():
     groups_file = HERE / "test_groups.bzl"
     build = (HERE / "BUILD.bazel").read_text()
     no_database = sorted(set(bzl_names(groups_file.read_text(), "NO_DATABASE", r"\n\]")))
-    apart = set(no_database) | set(bzl_names(build, "REPOSITORY_WALKS", r"\]")) | set(
-        bzl_names(build, "MODULE_SOURCE_GUARDS", r"\]"))
+    apart = set(no_database) | set(bzl_names(build, "CORPUS_MEASUREMENTS", r"\]"))
     every = listed(args.list)
     if missing := [name for name in no_database if name not in every]:
         raise SystemExit(f"NO_DATABASE names no test of the list: {missing}")

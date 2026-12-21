@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# //packages/dispatch:e2e_multiprocess: two Playwright runs against the harness's Postgres in
-# Docker. First the dashboard against two server processes, both serving this tree's dashboard;
-# then a sign-in across them, which names its one spec: the same OIDC profile also selects the
-# verified GitHub specs, which //packages/dispatch:e2e_verified_github runs with the webhook
-# listener and the signed-IAP server they need.
+# //packages/dispatch:e2e_multiprocess: two independent one-worker dashboard shards, each
+# against two server processes serving this tree's dashboard and its own Postgres, followed
+# by a sign-in across two processes. The sign-in run names its one spec: the same OIDC
+# profile also selects the specs that //packages/dispatch:e2e_verified_github runs with
+# the webhook listener and signed-IAP server they need.
 #
 #   e2e/multiprocess-run.sh
 #
@@ -25,7 +25,49 @@ if [[ -z "${RUNNER_TEMP:-}" ]]; then
   export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
 fi
 
-bun run e2e:multiprocess:run -- --output "$output/two-processes"
+# Each dashboard shard is a separate Playwright run: its global setup starts two Dispatch
+# processes and its own Postgres. Playwright rejects two workers inside one two-process run.
+# Give each shard its own stall library directory, test output and Bazel report directory, so
+# neither can replace the other's files.
+stall_root=
+if [[ -n "${DISPATCH_E2E_PG_STALL_DIR:-}" ]]; then
+  mkdir -p "$DISPATCH_E2E_PG_STALL_DIR"
+  stall_root=$(mktemp -d "$DISPATCH_E2E_PG_STALL_DIR/multiprocess.XXXXXXXX")
+  mkdir -p "$stall_root/1" "$stall_root/2"
+fi
+pids=()
+cleanup_dashboard() {
+  for pid in "${pids[@]}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+  for pid in "${pids[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
+  if [[ -n "$stall_root" ]]; then rm -rf -- "$stall_root"; fi
+}
+trap cleanup_dashboard EXIT
+for shard in 1 2; do
+  shard_env=()
+  if [[ -n "$stall_root" ]]; then
+    shard_env+=("DISPATCH_E2E_PG_STALL_DIR=$stall_root/$shard")
+  fi
+  if [[ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]]; then
+    report_dir="$TEST_UNDECLARED_OUTPUTS_DIR/dashboard-shard-$shard"
+    mkdir -p "$report_dir"
+    shard_env+=("TEST_UNDECLARED_OUTPUTS_DIR=$report_dir")
+  fi
+  env "${shard_env[@]}" \
+    bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &
+  pids+=("$!")
+done
+dashboard_status=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || dashboard_status=1
+done
+pids=()
+cleanup_dashboard
+trap - EXIT
+if ((dashboard_status != 0)); then exit "$dashboard_status"; fi
 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
   NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
   bunx playwright test --config e2e/playwright.config.ts --output "$output/sign-in" \

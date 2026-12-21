@@ -4,16 +4,12 @@
 // that the builds migrated in production's order over rows the previous build wrote through its
 // own API between its migrations and this tree's (laneDatabase, seedThroughTheEarlierBuild in
 // twobuild_seed_test.go: the previous build boots on it, which is the SQL half of the rule in
-// cmd/dispatch/README.md) and one NATS server, with one signing key, and drives the surface the
-// other build's clients use: the CLI (twobuild_cli_test.go), the stored documents
-// (twobuild_documents_test.go), the messages and subscription settings on the bus
-// (twobuild_messages_test.go), what the previous build does with a read-only personal token this
-// tree mints (twobuild_read_token_test.go), the routes a personal token holding p0 keeps on each
-// build (twobuild_p0_token_test.go), the block rows each build writes for a comment or a message
-// whose body starts with U+FEFF (twobuild_item_blocks_test.go), and the board moves between equal
-// neighbours beside a release that takes its project's rank lock first
-// (twobuild_ranks_across_projects_test.go). This file is the harness every twobuild_*_test.go
-// starts its builds with.
+// internal/dispatch/store/README.md) and one NATS server, with one signing key, and drives the
+// other build's CLI (twobuild_cli_test.go) and stored documents (twobuild_documents_test.go).
+// It checks the bus in both directions (twobuild_messages_test.go), each build's token routes
+// (twobuild_read_token_test.go and twobuild_p0_token_test.go), stored block rows
+// (twobuild_item_blocks_test.go), and cross-project board moves
+// (twobuild_ranks_across_projects_test.go). This file starts the builds for those rows.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
