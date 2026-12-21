@@ -39,15 +39,12 @@ After the third round, as "Three rounds, then a step back" in "In an issue's pod
 
 ## Working with Legion
 
-- **Your blocks in `plan.md`.** Write each task as a `plan_task` block under your task's block, with `dispatch doc-edit`. That way, no edit of the architect is lost. Where the issue has no `plan.md`, make it with `dispatch artifact` first.
-  - Its `parent` is `dispatch://<issue>/artifact/plan-md#b-<task>`, exactly. `<task>` is the id of your `Task:` line, or `default`.
-  - Keep the owner's task block unchanged. Where your task is `default` and `plan.md` has no `default` block, first write `:::plan_task{#default}` with no `steps`. Give it the start task's text.
-  - Legion refuses a block under a task that names `steps`, `owner` or `merges`, so give none of your blocks those.
+- **Your blocks in `plan.md`.** Use `dispatch doc-edit` and the block rules of the `legion` tool's `handoff_complete`. That way, no edit of the architect is lost. Where the issue has no `plan.md`, make it with `dispatch artifact` first.
   - When a person asks for an estimate, put expected work time in the task's text, in minutes or hours.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |
-| `skill://writing-plans` | You write or change the plan. | The plan is `plan.md`, in the form above. Skip the skill's REQUIRED SUB-SKILL header and checkbox syntax. Write `:::plan_task` blocks instead. Its scope check makes independent tasks, not other plans. Its header's `Spec:` line links the spec at its agreed version. Its execution handoff does not apply: step 3 approves the plan, and no person reviews it. |
+| `skill://writing-plans` | You write or change the plan. | The plan is `plan.md`, with the `plan_task` blocks the `legion` tool describes. Skip the skill's REQUIRED SUB-SKILL header and checkbox syntax. Its scope check makes independent tasks, not other plans. Its header's `Spec:` line links the spec at its agreed version. Its execution handoff does not apply: step 3 approves the plan, and no person reviews it. |
 | `skill://legion-fast-feedback` | Before you design the tests (step 1). | |
 | `skill://legion-plan-review` | You finish a plan, or a later version that changes a task's steps or scope (step 3). | |
 | `skill://ce-doc-review` | `skill://legion-plan-review` runs it. | Run it in its non-interactive mode. |

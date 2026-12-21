@@ -36,6 +36,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import pkg from "../package.json";
+import { REQUEST_LABEL } from "./controller-open-records";
 import { createLegionTool, type LegionToolSession } from "./tools";
 
 /** The contract this build speaks, as `tools.ts` reads it (`daemonContract`): this checkout's. */
@@ -263,6 +264,34 @@ const toolFor = (active: LegionToolSession) =>
     dispatch: noDispatch,
     session: () => active,
   });
+
+test("the controller tool names the request reread label and the input the daemon admits", () => {
+  const { description } = toolFor(CONTROLLER_SESSION);
+  const status = description.indexOf("set_status (");
+  expect(status).toBeGreaterThanOrEqual(0);
+  expect(
+    namesMissing(description.slice(status), [`\`${REQUEST_LABEL}\``, "`legion`", "`todo`"])
+  ).toEqual([]);
+});
+
+test("the planner handoff tool names the plan element fields without repository role text", () => {
+  const { description } = toolFor(claimSession("planner"));
+  const start = description.indexOf("handoff_complete (");
+  const end = description.indexOf("ready_for_update ", start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  expect(
+    namesMissing(description.slice(start, end), [
+      "`plan_task`",
+      "`parent`",
+      "`dispatch://<issue>/artifact/plan-md#b-<task>`",
+      "`:::plan_task{#default}`",
+      "`steps`",
+      "`owner`",
+      "`merges`",
+    ])
+  ).toEqual([]);
+});
 
 // The daemon's refusals and notices over children carry its rules for ending a child
 // (record.EndChildRule) and its sentence on a status it has not taken yet
