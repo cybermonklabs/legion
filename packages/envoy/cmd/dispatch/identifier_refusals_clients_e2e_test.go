@@ -1321,7 +1321,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		testwait.Receive(t, label+": the CLI's retry to reach the proxy", retry.reached)
 		login := famKeyedKeyLogin(t, head.Pool, first.key)
 		head.quiesce(t, label)
-		rowBefore := famKeyedKeyRowDigest(t, head.Pool, login, first.key, true)
+		rowBefore := famKeyedKeyRowDigest(t, head.Pool, login, first.key)
 		versionsBefore, writeBefore := famKeyedArtifactWriteDigest(t, head.Pool, issueKey)
 		beforeLog := len(head.Process.Output.String())
 		beforeRetry := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, []string{"artifacts", "artifact_versions", "artifact_version_counts"})
@@ -1356,7 +1356,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		famClientCheckNoLeak(t, label, head, beforeLog, attempts[1], res, []identifierSideTokenPair{{FieldID: "name", Left: leftTok, Right: rightTok}})
 		assertEffectSnapshotEqual(t, label+"(post-attempt1)", beforeRetry, afterRetry)
-		if got := famKeyedKeyRowDigest(t, head.Pool, login, first.key, true); got != rowBefore {
+		if got := famKeyedKeyRowDigest(t, head.Pool, login, first.key); got != rowBefore {
 			t.Errorf("%s: B's held request_keys row changed on the H retry", label)
 		}
 		if versions, write := famKeyedArtifactWriteDigest(t, head.Pool, issueKey); versionsBefore != 1 || versions != 1 || write != writeBefore {

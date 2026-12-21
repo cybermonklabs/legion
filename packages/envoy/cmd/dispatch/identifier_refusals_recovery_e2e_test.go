@@ -2977,7 +2977,7 @@ func recoverySnapshotAllKeys(t *testing.T, pool *pgxpool.Pool) map[string]string
 	}
 	out := make(map[string]string, len(pairs))
 	for _, p := range pairs {
-		out[p.login+"|"+p.key] = famKeyedKeyRowDigest(t, pool, p.login, p.key, true)
+		out[p.login+"|"+p.key] = famKeyedKeyRowDigest(t, pool, p.login, p.key)
 	}
 	return out
 }
@@ -3528,7 +3528,7 @@ func recoverySeedAbandonedStatusChange(
 		UseAgentToken:      true,
 		ExpectStatusChange: true,
 		Stored:             recoveryReadStoredKey(t, pool, login, idemKey),
-		RowDigestBefore:    famKeyedKeyRowDigest(t, pool, login, idemKey, true),
+		RowDigestBefore:    famKeyedKeyRowDigest(t, pool, login, idemKey),
 		ParentKey:          parentKey,
 		ChildKey:           childKey,
 		StatusStart:        start,
@@ -4782,7 +4782,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			SideTokens:      []identifierSideTokenPair{{FieldID: "labels[]", Left: wLoneCRLabelLeft, Right: wLoneCRLabelRight}},
 			FirstAnswer:     wObjAns,
 			Stored:          recoveryReadStoredKey(t, pool, wObjLogin, wObjKey),
-			RowDigestBefore: famKeyedKeyRowDigest(t, pool, wObjLogin, wObjKey, true),
+			RowDigestBefore: famKeyedKeyRowDigest(t, pool, wObjLogin, wObjKey),
 			IssueKey:        issueKey,
 		})
 
@@ -4811,7 +4811,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			ExpectBodyExact: true,
 			FirstAnswer:     w204Ans,
 			Stored:          recoveryReadStoredKey(t, pool, w204Login, w204Key),
-			RowDigestBefore: famKeyedKeyRowDigest(t, pool, w204Login, w204Key, true),
+			RowDigestBefore: famKeyedKeyRowDigest(t, pool, w204Login, w204Key),
 		})
 
 		wArrPath := "/api/v1/projects/" + idRefRecoveryProject + "/architecture-sources/sync"
@@ -4836,7 +4836,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			ExpectBodyExact: true,
 			FirstAnswer:     wArrAns,
 			Stored:          recoveryReadStoredKey(t, pool, wArrLogin, wArrKey),
-			RowDigestBefore: famKeyedKeyRowDigest(t, pool, wArrLogin, wArrKey, true),
+			RowDigestBefore: famKeyedKeyRowDigest(t, pool, wArrLogin, wArrKey),
 		})
 
 		wUpPath := "/api/v1/issues/" + wLoneCRIssueKey + "/artifacts"
@@ -4877,7 +4877,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			SideTokens:      []identifierSideTokenPair{{FieldID: "name", Left: wLoneCRDocLeft, Right: wLoneCRDocRight}},
 			FirstAnswer:     wUpAns,
 			Stored:          recoveryReadStoredKey(t, pool, wUpLogin, wUpKey),
-			RowDigestBefore: famKeyedKeyRowDigest(t, pool, wUpLogin, wUpKey, true),
+			RowDigestBefore: famKeyedKeyRowDigest(t, pool, wUpLogin, wUpKey),
 			ArtifactID:      wLoneCRDocID,
 		})
 
@@ -4904,7 +4904,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			ExpectRereadBody: "W seeded comment after later edit.",
 			FirstAnswer:      wCmtAns,
 			Stored:           recoveryReadStoredKey(t, pool, wCmtLogin, wCmtKey),
-			RowDigestBefore:  famKeyedKeyRowDigest(t, pool, wCmtLogin, wCmtKey, true),
+			RowDigestBefore:  famKeyedKeyRowDigest(t, pool, wCmtLogin, wCmtKey),
 			CommentID:        wCmtID,
 		})
 
@@ -4941,7 +4941,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			ExpectRereadBody: "W seeded comment after later edit.",
 			FirstAnswer:      wEditAns,
 			Stored:           recoveryReadStoredKey(t, pool, wEditLogin, wEditKey),
-			RowDigestBefore:  famKeyedKeyRowDigest(t, pool, wEditLogin, wEditKey, true),
+			RowDigestBefore:  famKeyedKeyRowDigest(t, pool, wEditLogin, wEditKey),
 			CommentID:        wCmtID,
 		})
 
@@ -5008,7 +5008,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 				ExpectBodyExact: true,
 				FirstAnswer:     ans,
 				Stored:          recoveryReadStoredKey(t, pool, login, key),
-				RowDigestBefore: famKeyedKeyRowDigest(t, pool, login, key, true),
+				RowDigestBefore: famKeyedKeyRowDigest(t, pool, login, key),
 				IssueKey:        issueKey,
 			})
 		}
@@ -5056,7 +5056,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 				ExpectBodyExact: true,
 				FirstAnswer:     ans,
 				Stored:          stored,
-				RowDigestBefore: famKeyedKeyRowDigest(t, pool, login, key, true),
+				RowDigestBefore: famKeyedKeyRowDigest(t, pool, login, key),
 			})
 		}
 
@@ -5096,7 +5096,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 				ExpectBodyExact: true,
 				FirstAnswer:     ans,
 				Stored:          stored,
-				RowDigestBefore: famKeyedKeyRowDigest(t, pool, login, key, true),
+				RowDigestBefore: famKeyedKeyRowDigest(t, pool, login, key),
 			})
 		}
 
@@ -5129,7 +5129,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			ExpectBodyExact: true,
 			FirstAnswer:     hUpAns,
 			Stored:          recoveryReadStoredKey(t, pool, hUpLogin, hUpKey),
-			RowDigestBefore: famKeyedKeyRowDigest(t, pool, hUpLogin, hUpKey, true),
+			RowDigestBefore: famKeyedKeyRowDigest(t, pool, hUpLogin, hUpKey),
 		})
 
 		hCmtKey := "rec-h-recovery-comment"
@@ -5157,7 +5157,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			ExpectRereadBody: "H comment after later edit.",
 			FirstAnswer:      hCmtAns,
 			Stored:           recoveryReadStoredKey(t, pool, hCmtLogin, hCmtKey),
-			RowDigestBefore:  famKeyedKeyRowDigest(t, pool, hCmtLogin, hCmtKey, true),
+			RowDigestBefore:  famKeyedKeyRowDigest(t, pool, hCmtLogin, hCmtKey),
 			CommentID:        hCmtID,
 		})
 
@@ -5195,7 +5195,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			ExpectRereadBody: "H comment after later edit.",
 			FirstAnswer:      hEditAns,
 			Stored:           recoveryReadStoredKey(t, pool, hEditLogin, hEditKey),
-			RowDigestBefore:  famKeyedKeyRowDigest(t, pool, hEditLogin, hEditKey, true),
+			RowDigestBefore:  famKeyedKeyRowDigest(t, pool, hEditLogin, hEditKey),
 			CommentID:        hCmtID,
 		})
 
@@ -5240,7 +5240,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			UseHReference:   true,
 			FirstAnswer:     hFinAns,
 			Stored:          recoveryReadStoredKey(t, pool, hFinLogin, hFinKey),
-			RowDigestBefore: famKeyedKeyRowDigest(t, pool, hFinLogin, hFinKey, true),
+			RowDigestBefore: famKeyedKeyRowDigest(t, pool, hFinLogin, hFinKey),
 			ParentKey:       hFinParent,
 			ChildKey:        hFinChild,
 			StatusStart:     hFinStart,

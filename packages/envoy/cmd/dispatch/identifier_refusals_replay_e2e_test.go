@@ -411,7 +411,7 @@ func (r *famReplayRig) store(name, template, wantCode string, ex famReplayExchan
 			c.SeedErr = fmt.Sprintf("warning build stored %d request_keys rows for the refusal, want 1", keys)
 		} else {
 			c.Login = famKeyedKeyLogin(r.t, r.stack.Pool, key)
-			c.RowDigest = famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, key, true)
+			c.RowDigest = famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, key)
 		}
 	}
 	return c
@@ -460,7 +460,7 @@ func (r *famReplayRig) replay(c *famReplayCase) {
 	if rep := ans.header.Get(contracts.IdempotencyReplayedHeader); rep != "?1" {
 		r.t.Errorf("%s: W answered its own key's repeat %d with %s=%q, want ?1", c.Name, ans.status, contracts.IdempotencyReplayedHeader, rep)
 	}
-	if famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, c.Key, true) != c.RowDigest {
+	if famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, c.Key) != c.RowDigest {
 		r.t.Errorf("%s: W's repeat modified the held request_keys row", c.Name)
 	}
 	c.WReplay = &obs
@@ -1208,7 +1208,7 @@ func famReplaySeedSpecForm(r *famReplayRig) {
 				c.SeedErr = fmt.Sprintf("warning build answered %d %s, want stored refusal VERSION_NOT_FOUND", ans.status, ans.code())
 			} else {
 				c.Login = famKeyedKeyLogin(r.t, r.stack.Pool, key)
-				c.RowDigest = famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, key, true)
+				c.RowDigest = famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, key)
 			}
 			r.replay(&c)
 			r.record(c)
@@ -1239,7 +1239,7 @@ func famReplaySeedSpecForm(r *famReplayRig) {
 				c.SeedErr = fmt.Sprintf("warning build answered %d %s, want stored refusal SPEC_FORM", ans.status, ans.code())
 			} else {
 				c.Login = famKeyedKeyLogin(r.t, r.stack.Pool, key)
-				c.RowDigest = famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, key, true)
+				c.RowDigest = famKeyedKeyRowDigest(r.t, r.stack.Pool, c.Login, key)
 			}
 			r.replay(&c)
 			r.record(c)
