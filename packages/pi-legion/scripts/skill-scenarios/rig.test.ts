@@ -2146,6 +2146,40 @@ function fakeRelease(omp: string, version: string): FakeRelease {
   };
 }
 
+// Catches a rig that fetches the pinned release under bazel test, where no test reaches GitHub,
+// although the declared omp's release row names the very archive (rig.sh pinned_omp_sha256), and
+// one that trusts a row of another archive: that row falls through to the fetch, which the
+// unreachable release base fails.
+test("pinned_omp_sha256 answers from the declared omp's release row naming the pin and digest, and fetches otherwise", () => {
+  const dir = freshDir("pinned-omp-row");
+  const omp = path.join(dir, "bin/omp");
+  mkdirSync(path.dirname(omp));
+  writeFileSync(omp, "declared omp\n", { mode: 0o755 });
+  const pin = "github:example/oh-my-pi@1.2.3-4";
+  const digest = "a".repeat(64);
+  const row = path.join(dir, "row.txt");
+  const ask = (written: string) => {
+    writeFileSync(row, `${written}\n`);
+    return bash(
+      `${defs("fail", "pinned_omp_sha256")}\nwork=$1\npinned_omp_sha256 "$2" "$3"`,
+      [freshDir("pinned-omp-row-work"), pin, digest],
+      {
+        LEGION_TEST_OMP: omp,
+        LEGION_TEST_OMP_ROW: row,
+        SKILL_SCENARIOS_OMP_RELEASES: `file://${path.join(dir, "no-releases")}`,
+      }
+    );
+  };
+  const named = ask(`${pin} 1.2.3-4 ${digest}`);
+  expect({ code: named.code, stdout: named.stdout.trim() }).toEqual({
+    code: 0,
+    stdout: sha256(omp),
+  });
+  const other = ask(`${pin} 1.2.3-4 ${"b".repeat(64)}`);
+  expect(other.code).not.toBe(0);
+  expect(other.stderr).toContain("did not download");
+});
+
 /** git in DIR, with no user or system configuration and no signing; its stdout, as it printed it.
  * A failure throws with git's stderr. */
 function git(dir: string, ...args: string[]): string {

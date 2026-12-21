@@ -27,6 +27,9 @@ const tests = [
   ["daemon", "rig_daemon_test.go", "TestRigDaemon"],
   ["daemon", "rig_daemon_live_test.go", "TestRigDaemonLive"],
 ] as const;
+// The tests whose own cases build runs: the three that read a request. TestRigDaemonLive has none,
+// and TestRigDaemon is a check of its own (//packages/daemon/internal/daemon:daemon_test), never a
+// step of a label's build.
 const ownCases = tests.filter(
   ([, , name]) => name !== "TestRigDaemonLive" && name !== "TestRigDaemon"
 );
@@ -41,6 +44,7 @@ const HOST_TOOLS = { bash: hostTool("bash"), git: realGit };
 const hostBin = hostToolsBin("label-texts-tools", HOST_TOOLS);
 
 type Environment = Record<string, string | undefined>;
+type Test = (typeof tests)[number];
 
 /** A label holding label-texts.sh and nothing else, and its own home for git, with the host's own
  * bash and git first on its PATH. */
@@ -57,8 +61,8 @@ function bareLabel(): { label: string; script: string; env: Environment } {
   return { label, script, env };
 }
 
-/** Commits the label with the selected test files, copied from `checkout` when given. */
-function committedLabel(held: readonly (typeof tests)[number][] = tests, checkout?: string) {
+/** Commits the label with the listed test files, copied from `checkout` when given. */
+function committedLabel(held: readonly Test[] = tests, checkout?: string) {
   const { label, script, env } = bareLabel();
   for (const [pkg, file] of held) {
     const dir = path.join(label, "packages", "daemon", "internal", pkg);
@@ -93,12 +97,14 @@ function run(cwd: string, env: Environment, ...argv: string[]) {
   return { status: ran.exitCode, stdout: ran.stdout.toString(), stderr: ran.stderr.toString() };
 }
 
+/** Writes text as the executable file at file. */
 function plant(file: string, text: string) {
   writeFileSync(file, text);
   chmodSync(file, 0o755);
 }
 
-// With RIG_TEXTS_BIN set, another configuration error cannot pass this check by exiting 2.
+// RIG_TEXTS_BIN is set, outside the label, so require_tests alone can refuse the label: with it
+// unset, require_bin's own exit 2 would pass the row whatever require_tests does.
 test("build in a label without the five test files exits 2, naming each missing test", () => {
   requireHostTools("bash");
   const { label, script, env } = bareLabel();
@@ -112,7 +118,11 @@ test("build in a label without the five test files exits 2, naming each missing 
   }
 });
 
-// Copy the real files so moving a test in this checkout cannot leave the label's fixture green.
+// Catches: a label whose daemon moved the engine's package, as a refactor would, built as if the
+// entry's test were still there. The label holds this checkout's own five test files at their
+// own paths; with them all, the build gets past the tests' check to the compile (the planted go
+// fails it, exit 1); with internal/workflow moved, it stops at the check, exit 2, naming the file
+// and its test. A refactor of this checkout that moves a test file fails the copy below by name.
 test("a label whose engine's package moved is refused by name, and one with this checkout's five tests is not", () => {
   requireHostTools("bash", "git");
   const { label, script, env } = committedLabel(
@@ -155,7 +165,10 @@ test("a label that lacks rig_daemon_test.go exits 2 naming it", () => {
   }
 });
 
-// A Go binary can exit 0 when -test.run selects no test. The world verb must refuse that output.
+// A test binary exits 0 when -test.run selects nothing, printing a warning and PASS. The label
+// below holds the five test files, and its built world binary is such a binary: a planted
+// executable that prints what a Go test binary prints when it selects no test, so the row needs
+// no Go toolchain and controls exactly that output.
 test("world refuses a binary that ran no test, naming the missing PASS line", () => {
   requireHostTools("bash", "git");
   const { label, script, env, commit } = committedLabel();
@@ -186,7 +199,10 @@ test("world refuses a binary that ran no test, naming the missing PASS line", ()
   expect(world.status).toBe(1);
 });
 
-// The planted Go compiler records its arguments and creates binaries that record any execution.
+// A go that answers the entry's one compile, `go test -c ... -o <dir>/ <packages>`, with a
+// stand-in binary for each package, named as go names them, that prints the PASS line of the test
+// its -test.run names. The go writes its own argv to GO_ARGV_LOG, and each binary a line to
+// RAN_LOG when it runs, where those are set.
 const GO = `#!/bin/sh
 [ -z "$GO_ARGV_LOG" ] || printf '%s\\n' "$*" >>"$GO_ARGV_LOG"
 while [ "$#" -gt 0 ]; do
@@ -209,6 +225,7 @@ EOF
 done
 `;
 
+/** The environment of a label whose PATH starts with the planted go (GO). */
 function withPlantedGo(env: Environment): Environment {
   const tools = directory("go");
   writeFileSync(path.join(tools, "go"), GO, { mode: 0o755 });
@@ -217,6 +234,7 @@ function withPlantedGo(env: Environment): Environment {
 
 // A supplied binary must run the label's own cases and answer requests without consulting Go.
 // A different checkout must still compile its own tree, even when the caller supplies binaries.
+
 function checkPrebuiltTexts() {
   requireHostTools("bash", "git");
   const current = committedLabel();
@@ -352,7 +370,9 @@ echo "--- PASS: $name (0.00s)"
   expect(refusedChanged.stderr).not.toContain("go test -c");
   expect(existsSync(refusedLog)).toBe(false);
 }
-
+// Catches: a build that writes its binaries into the label's checkout, where git status lists them
+// and jj snapshots them into the developer's working-copy commit, and one that takes a directory
+// inside the checkout or none at all.
 test("build compiles into RIG_TEXTS_BIN and leaves the label's checkout as it was, and refuses a RIG_TEXTS_BIN inside it or unset", () => {
   checkPrebuiltTexts();
   requireHostTools("bash", "git");
@@ -368,7 +388,8 @@ test("build compiles into RIG_TEXTS_BIN and leaves the label's checkout as it wa
   });
   for (const [, , name] of ownCases) expect(built.stdout).toContain(`--- PASS: ${name} (`);
   expect(built.stdout).not.toContain("TestRigDaemonLive");
-  // A build that runs the daemon rig needs the label's shared NATS and route before either exists.
+  // Catches: a build that runs the daemon rig, whose shared NATS or missing route then makes a label
+  // that compiles read red.
   expect(built.stdout).not.toContain("--- PASS: TestRigDaemon (");
   expect(git("status", "--porcelain", "--untracked-files=all", "--ignored")).toBe("");
   expect(existsSync(path.join(out, commit, "built"))).toBe(true);
@@ -383,7 +404,9 @@ test("build compiles into RIG_TEXTS_BIN and leaves the label's checkout as it wa
   expect(existsSync(insideDir)).toBe(false);
 });
 
-// A compiled label must include its e2e test binary without running that test during setup.
+// Catches: a --compile that runs a test (the route case, which fails on a label without the
+// route, would stop a path check before its pane), and a compile that leaves the daemon binary
+// without its e2e-tagged test.
 test("build --compile makes the binaries and runs no test", () => {
   requireHostTools("bash", "git");
   const { label, script, env, commit } = committedLabel();
@@ -423,7 +446,8 @@ const DAEMON_URLS = {
   RIG_TEXTS_POSTGRES_URL: "postgres://rig@rig-pg.invalid:5432/postgres",
 } as const;
 
-/** A label whose built daemon binary is planted, with the four paths of its run. */
+/** A label whose built daemon binary is the planted text daemon, and the four files of its run.
+ * `verb` runs the daemon verb with DAEMON_URLS in its environment, but for each name in `unset`. */
 function daemonRun(daemon: string, extraEnv: Environment = {}) {
   const { label, script, env, commit } = committedLabel();
   const texts = directory("texts");
@@ -438,9 +462,9 @@ function daemonRun(daemon: string, extraEnv: Environment = {}) {
     record: path.join(work, "record.json"),
   };
   writeFileSync(files.request, "{}\n");
-  const verb = (unset?: keyof typeof DAEMON_URLS) => {
+  const verb = (unset: readonly (keyof typeof DAEMON_URLS)[] = []) => {
     const given: Environment = { ...env, ...extraEnv, RIG_TEXTS_BIN: texts, ...DAEMON_URLS };
-    if (unset !== undefined) delete given[unset];
+    for (const name of unset) delete given[name];
     return run(
       label,
       given,
@@ -456,6 +480,9 @@ function daemonRun(daemon: string, extraEnv: Environment = {}) {
   return { files, verb };
 }
 
+// The planted daemon binary of a whole run: it writes the three files, each holding what the
+// entry handed it (the database server and the NATS, its argv, the request's path), and prints its
+// PASS line.
 const WHOLE_RUN = `#!/bin/sh
 printf '%s\\n' "$LEGION_TEST_PG_DSN" "$RIG_TEXTS_NATS_URL" >"$RIG_TEXTS_READY"
 printf '%s\\n' "$*" >"$RIG_TEXTS_STATUS"
@@ -463,7 +490,8 @@ printf '%s\\n' "$RIG_TEXTS_REQUEST" >"$RIG_TEXTS_RECORD"
 echo "--- PASS: TestRigDaemonLive (0.01s)"
 `;
 
-// The outer Bazel test's environment must not reach the nested test binary.
+/** What a Bazel test action sets for its own test, which the Bun test that runs label-texts.sh
+ *  passes on and a rules_go test main would read: label-texts.sh must keep each from the binaries. */
 const OUTER_TEST_ENV = {
   TEST_TIMEOUT: "300",
   TESTBRIDGE_TEST_ONLY: "NoSuchOuterTest",
@@ -494,7 +522,6 @@ ${WHOLE_RUN.split("\n").slice(1).join("\n")}`,
   expect(result.stdout).toContain("--- PASS: TestRigDaemonLive (");
   expect(readFileSync(xml, "utf8")).toBe("outer test report");
 }
-
 test("the daemon verb needs the PASS line and its three files", () => {
   checkDaemonReport();
   requireHostTools("bash", "git");
@@ -534,7 +561,7 @@ test("the daemon verb refuses a run with RIG_TEXTS_NATS_URL or RIG_TEXTS_POSTGRE
   // One run serves both refusals: the verb refuses before it touches the run's directory.
   const lacking = daemonRun(WHOLE_RUN);
   for (const name of ["RIG_TEXTS_NATS_URL", "RIG_TEXTS_POSTGRES_URL"] as const) {
-    const refused = lacking.verb(name);
+    const refused = lacking.verb([name]);
     expect({ name, status: refused.status, ran: existsSync(lacking.files.ready) }).toEqual({
       name,
       status: 2,
@@ -545,7 +572,9 @@ test("the daemon verb refuses a run with RIG_TEXTS_NATS_URL or RIG_TEXTS_POSTGRE
   }
 });
 
-// The stand-in rejects an unknown request field as TestRigDaemonLive does.
+// The planted daemon binary refuses each request key it does not handle, naming it, as
+// TestRigDaemonLive does; the row shows the entry hands the binary the request's own path and
+// passes the refusal on.
 test("a request with an unknown field fails naming the field", () => {
   requireHostTools("bash", "git", "jq");
   const refusing = daemonRun(`#!/bin/sh

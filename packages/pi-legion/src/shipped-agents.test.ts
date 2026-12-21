@@ -18,6 +18,13 @@ function definition(file: string): { fields: Record<string, unknown>; body: stri
   };
 }
 
+// The tools that an agent's frontmatter lists, in its order.
+function toolsOf(fields: Record<string, unknown>): string[] {
+  return String(fields.tools)
+    .split(",")
+    .map((tool) => tool.trim());
+}
+
 // A prompt dispatches an agent by the name its frontmatter declares, and Oh My Pi finds it by that
 // name, not by its file's.
 test.each(agents)("%s declares the name of its file", (file) => {
@@ -71,4 +78,40 @@ test.each(agents)("%s autoloads exactly the skill:// names its body already has"
 // result, so no agent this package ships declares the field at all, true or false.
 test.each(agents)("%s declares no blocking field", (file) => {
   expect(definition(file).fields, `${file}'s frontmatter`).not.toHaveProperty("blocking");
+});
+
+// The planner's and the architect's two checks and the architect's red team: each runs on the
+// deployment's model role for its job. They change no file: no edit or write tool. They carry
+// bash to check live state themselves.
+test.each([
+  ["agents/spec-reviewer.md", "@oracle"],
+  ["agents/plan-reviewer.md", "@review"],
+  ["agents/goal-red-team.md", "@review"],
+])("%s checks on %s and edits no file, with bash among its tools", (file, model) => {
+  const { fields } = definition(file);
+  expect(fields.model).toEqual([model]);
+  const allowed: Record<string, true> = {
+    read: true,
+    glob: true,
+    grep: true,
+    find: true,
+    lsp: true,
+    ast_grep: true,
+    todo: true,
+    bash: true,
+  };
+  const tools = toolsOf(fields);
+  expect(
+    tools.filter((tool) => allowed[tool] !== true),
+    `${file} lists a mutation tool`
+  ).toEqual([]);
+  expect(tools).toContain("bash");
+});
+
+// The fresh reader a role starts for a cross-check runs on the deployment's review model role. It
+// answers from its brief and the files that the brief names, so it holds only tools that read files.
+test("agents/fresh-reader.md reads on @review with file tools alone", () => {
+  const { fields } = definition("agents/fresh-reader.md");
+  expect(fields.model).toEqual(["@review"]);
+  expect(toolsOf(fields)).toEqual(["read", "glob", "grep"]);
 });
