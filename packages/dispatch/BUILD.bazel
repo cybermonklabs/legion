@@ -221,7 +221,11 @@ bun_test(
     timeout = "moderate",
     srcs = _BLACKHOLE_TESTS,
     before = _SAME_TEST_SCRIPT,
-    bun_args = _BLACKHOLE_TESTS,
+    # The Dispatch census reads command arguments as literals.
+    bun_args = [
+        "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
+        "e2e/__tests__/outside-path-reach-blackhole.test.ts",
+    ],
     data = _LANE_DATA + [_BLACKHOLE_NETWORK],
     env = {"DISPATCH_REQUIRE_BLACKHOLE": "1"},
     script = "test:harness:blackhole",
