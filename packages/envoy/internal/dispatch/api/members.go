@@ -2,9 +2,10 @@ package api
 
 // members.go is the deployment's members, which its administrators (DISPATCH_ADMINS) alone read
 // and change: GET /members, every person Dispatch holds with their member kind, and PUT
-// /members/{email}, a person made a full or a restricted member, each a row served at /api/v1 and
-// /api/v2. A restricted member sees only the projects whose lists name them; a person's first
-// sign-in makes their row, and a full member is restricted only by an administrator here.
+// /members/{email}, a person made a full member, each a row served at /api/v1 and /api/v2. A
+// restricted member sees only the projects whose lists name them; a person's first sign-in makes
+// their row. No release before E6b's makes a person restricted through the route: until then most
+// reads do not yet hold a restricted member to their projects (INFRA-6168 slice 11).
 
 import (
 	"errors"
@@ -12,10 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type memberInput struct {
-	MemberKind string `json:"member_kind" enum:"full,restricted" required:"true"`
+	MemberKind string `json:"member_kind" enum:"full,restricted" required:"true" description:"full: sees every public project and each private one whose list names them. restricted: sees only the projects whose lists name them; refused 409 RESTRICTED_MEMBER_UNAVAILABLE in this release."`
 }
 
 // maxMemberPage is the most members one page of GET /members holds, and the page a request that
@@ -63,8 +65,10 @@ func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
 
 // putMember answers PUT /members/{email}: the person made the kind the body names
 // (access.SetMemberKind), whatever projects the administrator sees, and the person as the write left
-// them. A person who owns a project or a group is not made restricted: 409 MEMBER_OWNS names each
-// project the administrator sees and counts the others (writeMemberOwns).
+// them. The kind restricted is refused 409 RESTRICTED_MEMBER_UNAVAILABLE in this release, before
+// the write takes any lock or changes the person. Once E6b lifts that refusal, a person who owns a
+// project or a group is not made restricted: 409 MEMBER_OWNS names each project the administrator
+// sees and counts the others (writeMemberOwns).
 func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
@@ -72,6 +76,10 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	kind, err := access.ParseMemberKind(v2Body[memberInput](r).MemberKind)
 	if err != nil {
 		writeError(w, r, apicode.MemberInput, err.Error())
+		return
+	}
+	if kind == model.MemberRestricted {
+		writeError(w, r, apicode.RestrictedMemberUnavailable, "making a person a restricted member is not yet available in this release")
 		return
 	}
 	ctx := r.Context()

@@ -60,7 +60,9 @@ func accessTourSteps() []tourStep {
 			},
 		},
 		{
-			// A full member marked full is answered as they are.
+			// A full member marked full is answered as they are. The route refuses the kind restricted
+			// in this release, 409 RESTRICTED_MEMBER_UNAVAILABLE (TestMakingARestrictedMemberIsNotYetAvailable
+			// holds that).
 			Method: http.MethodPut, Pattern: "/members/{email}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				seedMember(t, tour.database, tour.served.deps, "member@example.com", "full", "")

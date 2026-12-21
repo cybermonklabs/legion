@@ -968,6 +968,9 @@ var (
 	TokenProjectsMissing = Condition{"restricted member's token lists no project"}
 	// PrivateSwitchOff is a switch of a project to private, refused in every release before E6b's.
 	PrivateSwitchOff = Condition{"switch to private not available"}
+	// RestrictedMemberOff is a person made a restricted member, refused in every release before
+	// E6b's.
+	RestrictedMemberOff = Condition{"restricted member not available"}
 )
 
 // Conditions specific to the lens write and its whole-chain read.

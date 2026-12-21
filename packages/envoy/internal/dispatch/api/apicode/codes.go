@@ -810,6 +810,9 @@ var (
 	// PrivateSwitchUnavailable refuses every switch of a project to private, which no release
 	// before E6b's makes.
 	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict)
+	// RestrictedMemberUnavailable refuses every making of a person into a restricted member, which
+	// no release before E6b's makes.
+	RestrictedMemberUnavailable = both("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict)
 )
 
 // The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a

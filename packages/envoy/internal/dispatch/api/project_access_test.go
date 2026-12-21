@@ -92,6 +92,20 @@ func (f accessFixture) makePrivate(t *testing.T, key string) {
 	}
 }
 
+// makeRestricted makes email a restricted member at the store, as E6b's route will (which refuses
+// the kind in this release, TestMakingARestrictedMemberIsNotYetAvailable), and stops the test
+// unless the stored kind reads restricted, so a later step never runs against a full member.
+func (f accessFixture) makeRestricted(t *testing.T, email string) {
+	t.Helper()
+	accessWrite(t, f.database, "make "+email+" restricted", func(tx pgx.Tx) error {
+		_, err := access.SetMemberKind(context.Background(), tx, email, model.MemberRestricted)
+		return err
+	})
+	if kind, err := access.MemberKind(context.Background(), f.database.Pool, email); err != nil || kind != model.MemberRestricted {
+		t.Fatalf("%s after the store made them restricted reads %q (%v), want restricted", email, kind, err)
+	}
+}
+
 // accessChangers is the person each project.access_changed of key names as its actor, oldest first.
 func (f accessFixture) accessChangers(t *testing.T, key string) []string {
 	t.Helper()
@@ -554,9 +568,63 @@ func TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusa
 	})
 }
 
-// An administrator makes a full member restricted, and back; nobody else may, and a person who
-// owns a project is not made restricted.
-func TestAnAdminMarksAPersonLimited(t *testing.T) {
+// No release before E6b makes a person a restricted member: the route refuses the kind restricted
+// to the administrator at both versions, before it writes, so the person's kind, the machine-login
+// revocations and the event log stay as they were. That holds for a person who owns a project too,
+// whose 409 MEMBER_OWNS comes back with E6b. Making a person full stands. E6b lifts the refusal,
+// and its test of an administrator making a person restricted comes with it.
+func TestMakingARestrictedMemberIsNotYetAvailable(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	f.project(t, "OPEN")
+	count := func(what, query string) int {
+		t.Helper()
+		var n int
+		if err := f.database.Pool.QueryRow(context.Background(), query).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", what, err)
+		}
+		return n
+	}
+	events := func() int { return count("the events", `select count(*) from events`) }
+	revocations := func() int {
+		return count("the machine-login revocations", `select count(*) from machine_login_revocations`)
+	}
+	kindOf := func(email string) model.MemberKind {
+		t.Helper()
+		kind, err := access.MemberKind(context.Background(), f.database.Pool, email)
+		if err != nil {
+			t.Fatalf("read %s's member kind: %v", email, err)
+		}
+		return kind
+	}
+	eventsBefore, revocationsBefore := events(), revocations()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, email := range []string{accessFull, accessOwner} {
+			wantAccess(t, version+" the administrator makes "+email+" restricted", f.send(t, http.MethodPut, version+"/members/"+email,
+				map[string]any{"member_kind": "restricted"}, accessAdmin), http.StatusConflict, apicode.RestrictedMemberUnavailable)
+			if kind := kindOf(email); kind != model.MemberFull {
+				t.Errorf("%s after the refused %s write reads %q, want full", email, version, kind)
+			}
+		}
+	}
+	if after := events(); after != eventsBefore {
+		t.Errorf("the refused writes moved the event log from %d events to %d", eventsBefore, after)
+	}
+	if after := revocations(); after != revocationsBefore {
+		t.Errorf("the refused writes moved the machine-login revocations from %d to %d", revocationsBefore, after)
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		wantAccess(t, version+" the administrator makes the restricted member full", f.send(t, http.MethodPut, version+"/members/"+accessRestricted,
+			map[string]any{"member_kind": "full"}, accessAdmin), http.StatusOK, apicode.Code{})
+		if kind := kindOf(accessRestricted); kind != model.MemberFull {
+			t.Errorf("%s after the %s write making them full reads %q, want full", accessRestricted, version, kind)
+		}
+	}
+}
+
+// An administrator lists a restricted member, made restricted at the store as E6b's route will
+// (makeRestricted), and makes them full again; nobody else may mark or list the members.
+func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
 	issue := f.project(t, "OPEN")
@@ -565,12 +633,8 @@ func TestAnAdminMarksAPersonLimited(t *testing.T) {
 	}
 	readIssue := func() int { return f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessFull).Code }
 	wantAccess(t, "a full member marks another", mark(accessOwner, accessFull, "restricted"), http.StatusForbidden, apicode.AdminRequired)
-	marked := mark(accessAdmin, accessFull, "restricted")
-	wantAccess(t, "the administrator makes the full member restricted", marked, http.StatusOK, apicode.Code{})
-	if member := decodeBody[model.Member](t, marked); member != (model.Member{Email: accessFull, MemberKind: "restricted"}) {
-		t.Errorf("the mark answered %+v, want %s restricted", member, accessFull)
-	}
-	// whoami and /api/v2/me answer the kind the mark left, which a client reads to tell a full
+	f.makeRestricted(t, accessFull)
+	// whoami and /api/v2/me answer the kind the store holds, which a client reads to tell a full
 	// member's sight of a public project from a restricted member's.
 	kindOf := func(target string) string {
 		return decodeBody[struct {
@@ -606,14 +670,6 @@ func TestAnAdminMarksAPersonLimited(t *testing.T) {
 		t.Errorf("whoami answers member_kind %q for the person made full again, want full", kind)
 	}
 	wantAccess(t, "a person nobody signed in as", mark(accessAdmin, "nobody@example.com", "full"), http.StatusNotFound, apicode.MemberNotFound)
-	owns := mark(accessAdmin, accessOwner, "restricted")
-	wantAccess(t, "the owner made restricted", owns, http.StatusConflict, apicode.MemberOwns)
-	if refusal := gateRefusalOf(owns); !strings.Contains(refusal.Error, "OPEN") {
-		t.Errorf("the refusal %q does not name OPEN, which the administrator sees", refusal.Error)
-	}
-	if kind, err := access.MemberKind(context.Background(), f.database.Pool, accessOwner); err != nil || kind != model.MemberFull {
-		t.Errorf("the owner's kind after the refusal = %q (%v), want full", kind, err)
-	}
 }
 
 // A restricted member's token lists the projects it reads, each one they see, and reads one of them
