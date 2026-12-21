@@ -322,9 +322,12 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 		if live := liveOf(r, workflow.ObligationRound); live != 0 {
 			t.Fatalf("the round waiting on GitHub opened %d timed obligations, want none", live)
 		}
-		// A second completion still sees the same merge-state finding and tells nobody again.
-		const again = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:again"
-		applyReviewCompletion(r, again, completion(again))
+		// A new review at the same head does not make the merge-state finding new.
+		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "review again", Given: "review again"})
+		const again = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:2:c3:pass"
+		report := completion(again)
+		report.Entry = 2
+		applyReviewCompletion(r, again, report)
 		n := effects[1].Notice
 		r.requireNotice(record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: n.Summary, Reason: n.Why, Topic: n.Topic})
 		messages := payloads[record.RoleMessage](r, record.OutboxKindRoleMessage)

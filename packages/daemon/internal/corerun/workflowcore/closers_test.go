@@ -5,9 +5,11 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // closer is the production event that ends an obligation kind the workflow core opens, the daemon
@@ -68,8 +70,11 @@ var closers = map[string]closer{
 			if live := liveEpisode(); live != 1 {
 				t.Fatalf("the first review report left %d live rows for %+v, want 1", live, id)
 			}
-			const again = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:again"
-			applyReviewCompletion(r, again, completion(again))
+			r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "review again", Given: "review again"})
+			const again = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:2:c3:pass"
+			report := completion(again)
+			report.Entry = 2
+			applyReviewCompletion(r, again, report)
 			return liveEpisode()
 		},
 	},

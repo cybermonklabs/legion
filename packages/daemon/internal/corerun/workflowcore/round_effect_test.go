@@ -52,7 +52,7 @@ func applyReviewCompletion(r *rig, key string, fact intake.HandoffComplete) {
 	r.t.Helper()
 	result, err := intake.ApplyFact(r.t.Context(), r.facts, "api", key, fact, workflowcore.Completion(r.runner(), key))
 	if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
-		r.t.Fatalf("apply review completion %s: result %+v, error %v", key, result, err)
+		r.t.Fatalf("apply review completion %s: result %+v, refusal %+v, error %v", key, result, result.Refusal, err)
 	}
 }
 
