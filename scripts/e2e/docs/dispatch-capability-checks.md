@@ -26,6 +26,7 @@ Its `read-only-message` subtest sends the read-only broker and personal tokens t
 Each answer must be `403 READ_ONLY_TOKEN` with one message, which names the GET routes Dispatch classes as reads and `POST /api/v2/me/capability-checks`.
 Its `base` subtest wants `404 NO_ROUTE` for the check from the base build, and a read-only refusal there that names no caller-introspection route.
 
+The run is [`lib/dispatch-live-test.sh`](./lib/dispatch-live-test.md#libdispatch-live-testsh)'s, which [`dispatch-openapi-document.sh`](./dispatch-openapi-document.md#dispatch-openapi-documentsh) shares.
 The script builds the checkout's `envoy-dispatch` and `dev-oidc-issuer` unless `DISPATCH_BIN` or `ISSUER_BIN` supplies the corresponding executable.
 By default it reads the merge base of `main` and the checkout's commit with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), fetches that commit from `origin` only if the checkout lacks it, and builds it in a directory of its own.
 Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without reading, fetching or building it.

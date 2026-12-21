@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2187,7 +2187,7 @@
+@@ -2096,7 +2096,7 @@
  			s.writeAuthenticationError(w, r, err)
  			return
  		}
@@ -9,12 +9,12 @@
  			s.writeHandlerError(w, r, err)
  			return
  		}
-@@ -2634,7 +2634,7 @@
+@@ -2542,7 +2542,7 @@
  		s.writeAuthenticationError(w, r, err)
  		return model.Actor{}, false
  	}
--	if err := personScopeRefusal(actor.Credential); err != nil {
-+	if err := personScopeRefusal(actor.Credential); err != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
+-	if err := routeScopeRefusal(actor.Credential, routeScopeSet{model.ScopePerson}); err != nil {
++	if err := routeScopeRefusal(actor.Credential, routeScopeSet{model.ScopePerson}); err != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
  		s.writeHandlerError(w, r, err)
  		return model.Actor{}, false
  	}

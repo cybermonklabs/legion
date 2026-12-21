@@ -199,24 +199,40 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 }
 
 // projectPathOf is the object a /api/v1 pattern names, read from its shape, which routes() copies
-// onto a v1 route's ProjectOf column (v1Route): the issue of /api/v1/issues/{key}, the project of
-// /api/v1/projects/{key}, and the artifact, ask, comment, message or check result of
-// /api/v1/<kind>/{id}, each with anything under it.
+// onto a v1 route's ProjectOf column (v1Route): the object its first collection and the wildcard
+// after it name (pathObjectOf), with anything under it.
 func projectPathOf(pattern string) projectPath {
+	rest, versioned := strings.CutPrefix(pattern, "/api/v1/")
+	if !versioned {
+		return projectPathNone
+	}
+	collection, rest, _ := strings.Cut(rest, "/")
+	wildcard, _, _ := strings.Cut(rest, "/")
+	return pathObjectOf(collection, wildcard)
+}
+
+// pathObjectOf is the object that a path's collection segment and the wildcard segment after it
+// name, whose project the project check resolves: the issue of issues/{key}, the project of
+// projects/{key}, and the artifact, ask, comment, message or check result of <kind>/{id}. It is
+// projectPathNone for any other two segments, a wildcard of another name among them, since each
+// object's resolver reads the path value of that name.
+func pathObjectOf(collection, wildcard string) projectPath {
 	switch {
-	case addresses(pattern, "/api/v1/issues/{key}"):
+	case collection == "issues" && wildcard == "{key}":
 		return projectPathIssue
-	case addresses(pattern, "/api/v1/projects/{key}"):
+	case collection == "projects" && wildcard == "{key}":
 		return projectPathProject
-	case addresses(pattern, "/api/v1/artifacts/{id}"):
+	case wildcard != "{id}":
+		return projectPathNone
+	case collection == "artifacts":
 		return projectPathArtifact
-	case addresses(pattern, "/api/v1/asks/{id}"):
+	case collection == "asks":
 		return projectPathAsk
-	case addresses(pattern, "/api/v1/comments/{id}"):
+	case collection == "comments":
 		return projectPathComment
-	case addresses(pattern, "/api/v1/messages/{id}"):
+	case collection == "messages":
 		return projectPathMessage
-	case addresses(pattern, "/api/v1/results/{id}"):
+	case collection == "results":
 		return projectPathResult
 	}
 	return projectPathNone
@@ -505,17 +521,19 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			handler(w, r)
 			return
 		}
-		// The document check behind reads the projects this reads (withRequestViewer).
+		// The document check behind reads the projects this reads (withRequestViewer), on the
+		// request the handler is then given.
+		viewed := r
 		viewer := func(context.Context) (model.Viewer, error) {
-			caller, _ := s.brokerCredentialActor(r)
-			r = requestWithViewer(r, caller)
-			return s.requestViewer(r.Context())
+			caller, _ := s.brokerCredentialActor(viewed)
+			viewed = requestWithViewer(viewed, caller)
+			return s.requestViewer(viewed.Context())
 		}
 		if err := s.projectScopeRefusal(r.Context(), s.deps.Store.Pool, covers, resolvedCredential(r.Context()), viewer, &mounted, r); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.writeHandlerError(w, viewed, err)
 			return
 		}
-		handler(w, r)
+		handler(w, viewed)
 	}
 }
 

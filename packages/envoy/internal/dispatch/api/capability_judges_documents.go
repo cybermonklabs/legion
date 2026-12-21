@@ -163,7 +163,7 @@ func (s *server) judgeDocumentRestore(ctx context.Context, q queryer, caller rul
 // answered with nothing removed; any other is held to its open issue, to what its row reads and to
 // what it holds (artifactIsUntouched), read with no room lock.
 func (s *server) judgeDocumentRemoval(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	if err := personScopeRefusal(caller.credential); err != nil {
+	if err := routeScopeRefusal(caller.credential, routeScopeSet{model.ScopePerson}); err != nil {
 		return nil, err
 	}
 	if _, err := actingPersonOf(caller.actor, ""); err != nil {

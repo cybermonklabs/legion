@@ -95,7 +95,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	owner := callerOf("the private project's owner", withPerson(brokerRequest(t, http.MethodPost, path, nil, "", ""), brokerTestPerson))
 
 	judge := &stubJudge{}
-	verdictOf := func(what string, caller ruleCaller, step plannedStep) stepVerdict {
+	verdictOf := func(what string, caller ruleCaller, step plannedStep) capabilityStepAnswer {
 		t.Helper()
 		verdict, err := rig.served.judgeStep(ctx, tx, capability, caller, step, judge.judge)
 		if err != nil {
@@ -103,7 +103,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 		}
 		return verdict
 	}
-	expect := func(what string, got, want stepVerdict) {
+	expect := func(what string, got, want capabilityStepAnswer) {
 		t.Helper()
 		if got != want {
 			t.Errorf("%s: the step is %+v, want %+v", what, got, want)
@@ -130,8 +130,8 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	refusedBody := `{"title":5}`
 	expect("a body the decoder refuses, on a target outside the token's project",
 		verdictOf("scoped refused body", scoped, planned(patch, stepPath{"key": private}, refusedBody)), outsideScope)
-	if got := verdictOf("refused body", scoped, planned(patch, stepPath{"key": open}, refusedBody)); got.verdict != verdictAtCall ||
-		got.reason != reasonInputRefused || got.input != "title" || got.code != apicode.InvalidJSON.Name() || got.message == "" {
+	if got := verdictOf("refused body", scoped, planned(patch, stepPath{"key": open}, refusedBody)); got.Verdict != verdictAtCall ||
+		got.Reason != reasonInputRefused || got.Input != "title" || got.Code != apicode.InvalidJSON.Name() || got.Message == "" {
 		t.Errorf("a body the decoder refuses, within the token's project: the step is %+v, want at-call INPUT_REFUSED %s naming title",
 			got, apicode.InvalidJSON.Name())
 	}

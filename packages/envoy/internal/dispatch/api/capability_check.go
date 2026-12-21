@@ -74,8 +74,11 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if gaps == nil {
+		gaps = []capabilityGapAnswer{}
+	}
 	answer := capabilityCheckAnswer{
-		Command: request.Command, Steps: make([]capabilityStepAnswer, 0, len(planned)), Gaps: make([]capabilityGapAnswer, 0, len(gaps)),
+		Command: request.Command, Steps: make([]capabilityStepAnswer, 0, len(planned)), Gaps: gaps,
 	}
 	for _, step := range planned {
 		verdict, err := s.judgeStep(ctx, tx, r, caller, step, capabilityJudges[step.route.Method+" "+step.route.Pattern])
@@ -89,24 +92,18 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("end the capability check's transaction: %w", err))
 		return
 	}
-	for _, gap := range gaps {
-		answer.Gaps = append(answer.Gaps, capabilityGapAnswer{Reason: gap.reason, Input: gap.input, Message: gap.message})
-	}
 	answer.Decision = capabilityDecision(answer.Steps, len(gaps) > 0)
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// stepAnswerOf is step's answer with its verdict: a step whose target the caller cannot read
-// names no path.
-func stepAnswerOf(step plannedStep, verdict stepVerdict) capabilityStepAnswer {
-	answer := capabilityStepAnswer{
-		Method: step.route.Method, Route: step.route.Pattern, Path: step.path, Verdict: verdict.verdict,
-		Code: verdict.code, Reason: verdict.reason, Input: verdict.input, Message: verdict.message,
+// stepAnswerOf is verdict, a step's answer as a constructor of judgeStep made it, with the route
+// its call takes and the path it fills: a step whose target the caller cannot read names no path.
+func stepAnswerOf(step plannedStep, verdict capabilityStepAnswer) capabilityStepAnswer {
+	verdict.Method, verdict.Route = step.route.Method, step.route.Pattern
+	if verdict.Reason != reasonTargetNotReadable {
+		verdict.Path = step.path
 	}
-	if verdict.reason == reasonTargetNotReadable {
-		answer.Path = ""
-	}
-	return answer
+	return verdict
 }
 
 // capabilityDecision is the command's decision: denied if a step is denied, else at-call if a step

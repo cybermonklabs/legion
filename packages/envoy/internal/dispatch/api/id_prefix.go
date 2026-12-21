@@ -161,7 +161,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		missing, err := s.resolveShortIDs(r.Context(), s.deps.Store.Pool, entry, r, r.SetPathValue, id, blockID, actor.Recorded(), viewer)
 		switch {
 		case err != nil:
-			s.writeIDPrefixError(w, r, err)
+			s.writeHandlerError(w, r, err)
 		case missing != nil:
 			s.writeHandlerError(w, r, missing)
 		default:
@@ -318,8 +318,9 @@ func (s *server) resolvePathValue(
 // "" for a prefix none of them carries, which each caller answers for itself: the prefix layer
 // with the 404 its route answers for a whole id of that kind (resolvePathValue), and the reference
 // reads by leaving the reference as written. An error is the answer the caller has to write rather
-// than one it can go on from, and writeIDPrefixError writes it: the 409 of a prefix two items or
-// more carry, or a database that could not be read.
+// than one it can go on from, as writeHandlerError writes it: the 409 of a prefix two items or more
+// carry, listing them with the trees the request asked for (writeAmbiguousID), or the 500 of a
+// database that could not be read.
 func (s *server) wholeID(
 	ctx context.Context,
 	q queryer,
@@ -337,13 +338,6 @@ func (s *server) wholeID(
 		return "", nil
 	}
 	return "", err
-}
-
-// writeIDPrefixError writes what wholeID could not resolve a prefix through, as writeHandlerError
-// writes every error: the 409 of a prefix two items or more carry, listing them with the trees r
-// asked for (writeAmbiguousID), and otherwise the 500 of a database that could not be read.
-func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err error) {
-	s.writeHandlerError(w, r, err)
 }
 
 // itemNotFound is the answer an item prefix that names nothing gets on the route entry

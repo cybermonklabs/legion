@@ -29,14 +29,6 @@ var (
 	_ = declareStepBodyTargets("POST /api/v2/issues/{key}/lenses", (*server).lensBodyTargetsHeld)
 )
 
-// sentMember is whether the step's body names member, which a check leaves out where the client
-// sends no prose: a rule over a member left out is judged as passing it, or named at-call where
-// it reads the member.
-func sentMember(step ruleStep, member string) bool {
-	_, sent := step.decoded.members[member]
-	return sent
-}
-
 // judgeResultRetraction judges a step of PUT /api/v2/results/{id}/state as putResultStateV2 and
 // retractCheckResultAs answer it: its writer, a reason of spaces, then on the result the project
 // check of its check's issue, who may retract it, and a retraction that stands. Where one stands
@@ -49,7 +41,7 @@ func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ru
 	if err != nil {
 		return nil, err
 	}
-	reasonSent := sentMember(step, "reason")
+	reasonSent := step.memberSent("reason")
 	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
 	if reasonSent {
 		if err := retractionReasonRefusal(body.Reason); err != nil {
@@ -124,12 +116,12 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 		return nil, err
 	}
 	key := strings.TrimSpace(input.Key)
-	if sentMember(step, "key") {
+	if step.memberSent("key") {
 		if err := projectKeyRefusal(key); err != nil {
 			return nil, err
 		}
 	}
-	if sentMember(step, "name") {
+	if step.memberSent("name") {
 		if err := projectNameRefusal(strings.TrimSpace(input.Name)); err != nil {
 			return nil, err
 		}
@@ -137,7 +129,7 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 	if _, err := projectDefaultAssigneeOf(ctx, q, writer.actor, input.DefaultAssignee); err != nil {
 		return nil, err
 	}
-	if !sentMember(step, "key") {
+	if !step.memberSent("key") {
 		return ruleAtCallOf(apicode.ProjectExists, "key names the project, which the check leaves out", heldProjectKeyRefusal), nil
 	}
 	return nil, heldProjectKeyRefusal(ctx, q, key)
@@ -164,7 +156,7 @@ func (s *server) judgeIssueHandoff(ctx context.Context, q queryer, caller ruleCa
 		return nil, err
 	}
 	input := step.decoded.body.(createHandoffV2Input)
-	if sentMember(step, "phase") && !handoffPhasePattern.MatchString(input.Phase) {
+	if step.memberSent("phase") && !handoffPhasePattern.MatchString(input.Phase) {
 		return nil, handoffPhaseError(input.Phase)
 	}
 	author, err := sessionActorOf(caller.actor, input.Actor)
@@ -175,7 +167,7 @@ func (s *server) judgeIssueHandoff(ctx context.Context, q queryer, caller ruleCa
 	if _, err := handoffStepSession(caller.actor, key, author, input.StepSession); err != nil {
 		return nil, err
 	}
-	if sentMember(step, "body") {
+	if step.memberSent("body") {
 		if _, err := handoffBodyText(input.Body); err != nil {
 			return nil, err
 		}
@@ -196,10 +188,10 @@ func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller rule
 		return nil, err
 	}
 	var kind, on *string
-	if sentMember(step, "kind") {
+	if step.memberSent("kind") {
 		kind = &input.Kind
 	}
-	if sentMember(step, "on") {
+	if step.memberSent("on") {
 		on = &input.On
 	}
 	if err := lensInvocationRefusal(kind, on, input.Findings, apiV2); err != nil {

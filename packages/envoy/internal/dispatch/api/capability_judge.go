@@ -59,43 +59,32 @@ func ruleAtCallOf(code apicode.Code, detail string, rule any) *ruleAtCall {
 	return &ruleAtCall{code: code, detail: detail, rule: rule}
 }
 
-// stepVerdict is what the check answers of one step. Its zero value states nothing: judgeStep
-// answers only a verdict one of the constructors below made, and fails on any other.
-type stepVerdict struct {
-	stated  bool
-	verdict string
-	reason  stepReason
-	code    string
-	input   string
-	message string
-}
-
 // allowedStep is a step whose call no check refuses.
-func allowedStep() stepVerdict {
-	return stepVerdict{stated: true, verdict: verdictAllowed}
+func allowedStep() capabilityStepAnswer {
+	return capabilityStepAnswer{Verdict: verdictAllowed}
 }
 
 // deniedStep is a step whose call is refused, with the code and message the call answers.
-func deniedStep(refusal handlerRefusal) stepVerdict {
-	return stepVerdict{stated: true, verdict: verdictDenied, code: refusal.code, message: refusal.message}
+func deniedStep(refusal handlerRefusal) capabilityStepAnswer {
+	return capabilityStepAnswer{Verdict: verdictDenied, Code: refusal.code, Message: refusal.message}
 }
 
 // unreadableTargetStep is a step whose target is missing or one the caller cannot read. It names
 // no code and no words, so it tells nothing more of the target than a missing one would.
-func unreadableTargetStep() stepVerdict {
-	return stepVerdict{stated: true, verdict: verdictAtCall, reason: reasonTargetNotReadable}
+func unreadableTargetStep() capabilityStepAnswer {
+	return capabilityStepAnswer{Verdict: verdictAtCall, Reason: reasonTargetNotReadable}
 }
 
 // inputRefusedStep is a step whose call's body the step's decoder refuses: the refusal, and the
 // call input it names, "" where it names none.
-func inputRefusedStep(refusal handlerRefusal, input string) stepVerdict {
-	return stepVerdict{stated: true, verdict: verdictAtCall, reason: reasonInputRefused, code: refusal.code, input: input, message: refusal.message}
+func inputRefusedStep(refusal handlerRefusal, input string) capabilityStepAnswer {
+	return capabilityStepAnswer{Verdict: verdictAtCall, Reason: reasonInputRefused, Code: refusal.code, Input: input, Message: refusal.message}
 }
 
 // atCallStep is a step whose call meets a rule the check cannot judge. Its code is that rule's, in
 // /api/v2's names, where the capability route is mounted alone.
-func atCallStep(atCall *ruleAtCall) stepVerdict {
-	return stepVerdict{stated: true, verdict: verdictAtCall, reason: reasonRuleAtCall, code: atCall.code.Name(), message: atCall.detail}
+func atCallStep(atCall *ruleAtCall) capabilityStepAnswer {
+	return capabilityStepAnswer{Verdict: verdictAtCall, Reason: reasonRuleAtCall, Code: atCall.code.Name(), Message: atCall.detail}
 }
 
 // capabilityJudge runs the rules a route's handler runs, in its order, for a step judgeStep has
@@ -221,25 +210,20 @@ func (unreadTargetBatch) Tx() pgx.Tx               { return nil }
 // and only a refusal it makes before its first read comes before that verdict. A refusal of 500 or
 // more is no verdict but the check's own failure, and so is a judge that answers both a rule at
 // call and an error.
-func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (verdict stepVerdict, err error) {
-	defer func() {
-		if err == nil && !verdict.stated {
-			verdict, err = stepVerdict{}, fmt.Errorf("the check of %s %s stated no verdict", planned.route.Method, planned.route.Pattern)
-		}
-	}()
+func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (capabilityStepAnswer, error) {
 	route := planned.route
 	step := ruleStep{route: route, path: planned.values}
-	refused := func(err error) (stepVerdict, error) {
+	refused := func(err error) (capabilityStepAnswer, error) {
 		refusal := s.handlerRefusalOf(r, err)
 		if refusal.status >= http.StatusInternalServerError {
-			return stepVerdict{}, err
+			return capabilityStepAnswer{}, err
 		}
 		return deniedStep(refusal), nil
 	}
-	inputRefused := func(err error) (stepVerdict, error) {
+	inputRefused := func(err error) (capabilityStepAnswer, error) {
 		refusal := s.handlerRefusalOf(r, err)
 		if refusal.status >= http.StatusInternalServerError {
-			return stepVerdict{}, err
+			return capabilityStepAnswer{}, err
 		}
 		var member *bodyInputRefusal
 		input := ""
@@ -258,7 +242,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		case errors.Is(err, errStepTargetUnreadable):
 			return unreadableTargetStep(), nil
 		case err != nil:
-			return stepVerdict{}, err
+			return capabilityStepAnswer{}, err
 		case judged.refusal != nil:
 			return refused(judged.refusal)
 		case judged.inputRefusal != nil:
@@ -274,7 +258,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 	atCall, err := judge(s, ctx, q, caller, step)
 	switch {
 	case atCall != nil && err != nil:
-		return stepVerdict{}, fmt.Errorf("the judge of %s %s answered a rule at call and an error: %w", route.Method, route.Pattern, err)
+		return capabilityStepAnswer{}, fmt.Errorf("the judge of %s %s answered a rule at call and an error: %w", route.Method, route.Pattern, err)
 	case errors.Is(err, errStepTargetUnreadable):
 		return unreadableTargetStep(), nil
 	case err != nil:
@@ -285,18 +269,6 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		return atCallStep(atCall), nil
 	}
 	return allowedStep(), nil
-}
-
-// stepTargetPaths are the objects a step's path can name whose read the call's handler makes
-// first, by the collection before the wildcard that names each.
-var stepTargetPaths = map[string]projectPath{
-	"issues":    projectPathIssue,
-	"projects":  projectPathProject,
-	"artifacts": projectPathArtifact,
-	"asks":      projectPathAsk,
-	"comments":  projectPathComment,
-	"messages":  projectPathMessage,
-	"results":   projectPathResult,
 }
 
 // stepTargetRead is readStepTargets' answer: whether the caller reads each target of a step, and
@@ -318,7 +290,7 @@ const (
 
 // readStepTargets reads the targets of step on q as its call's handler first reads them, and
 // answers whether caller reads each, and of one it does not, where the call answers it
-// (stepTargetRead): every object the path names (stepTargetPaths), the rows a body names that its
+// (stepTargetRead): every object the path names (pathObjectOf), the rows a body names that its
 // call answers as not found (stepBodyTargets), and the project a body names for a write of one
 // (scopeProjectInBody), read as the handler reads it but with no lock. Each
 // object's project is read first, through the project check's resolver, and one of a project the
@@ -347,9 +319,8 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 	document := documentPathOf(*step.route)
 	segments := strings.Split(step.route.Pattern, "/")
 	for index := 1; index < len(segments); index++ {
-		name, wildcard := strings.CutPrefix(segments[index], "{")
-		of, named := stepTargetPaths[segments[index-1]]
-		if !wildcard || !named {
+		of := pathObjectOf(segments[index-1], segments[index])
+		if of == projectPathNone {
 			continue
 		}
 		project, _, err := s.rowProjectResolver(of)(ctx, q, step.path)
@@ -360,7 +331,7 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 		if of == document && readsDocumentByID(*step.route, of) {
 			unread = targetUnreadInHandler
 		}
-		id := step.path.PathValue(strings.TrimSuffix(name, "}"))
+		id := step.path.PathValue(strings.Trim(segments[index], "{}"))
 		switch {
 		case project != "" && !viewerReads(viewer, project) && !hides && of != document:
 			return targetUnreadInHandler, nil
@@ -387,14 +358,18 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 	var body struct {
 		Project string `json:"project"`
 	}
-	if json.Unmarshal(step.decoded.raw, &body) != nil || body.Project == "" {
+	if json.Unmarshal(step.decoded.raw, &body) != nil {
 		return targetsRead, nil
 	}
-	_, found, err := projectVisibility(ctx, q, body.Project)
+	project := strings.TrimSpace(body.Project)
+	if project == "" {
+		return targetsRead, nil
+	}
+	_, found, err := projectVisibility(ctx, q, project)
 	if err != nil {
 		return targetUnread, err
 	}
-	if found && viewerReads(caller.viewer, body.Project) {
+	if found && viewerReads(caller.viewer, project) {
 		return targetsRead, nil
 	}
 	return targetUnread, nil

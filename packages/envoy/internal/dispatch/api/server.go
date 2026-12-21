@@ -2107,7 +2107,8 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 
 // routeScopeRefusal is 403 OAUTH_SCOPE_REQUIRED for the first of a route's scopes that credential
 // does not hold, in the order the row declares them, under the challenge refuseMissingScope gives
-// it (missingScopeError), and nil where it holds them all.
+// it (missingScopeError), and nil where it holds them all. A write that acts for a person asks it
+// of the person scope alone (actingPerson), as a capability check of such a write does.
 func routeScopeRefusal(credential *model.Credential, scopes routeScopeSet) error {
 	for _, scope := range scopes {
 		if !credential.Holds(scope) {
@@ -2541,7 +2542,7 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	if err := personScopeRefusal(actor.Credential); err != nil {
+	if err := routeScopeRefusal(actor.Credential, routeScopeSet{model.ScopePerson}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
@@ -2557,20 +2558,10 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	return person, true
 }
 
-// personScopeRefusal is actingPerson's refusal of a credential that does not hold the `person`
-// scope, which a capability check of a write that acts for a person makes too: 403
-// OAUTH_SCOPE_REQUIRED under the challenge of that scope (missingScopeError).
-func personScopeRefusal(credential *model.Credential) error {
-	if credential.Holds(model.ScopePerson) {
-		return nil
-	}
-	return missingScopeError(model.ScopePerson, fmt.Sprintf(
-		"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
-}
-
-// actingPersonOf is actingPerson's decision for actor, whose credential personScopeRefusal has
-// passed, and sent, the session parameter as the request sent it (requestSessionSent): the person
-// it acts for, or its refusal of a parameter naming another session than the credential proved.
+// actingPersonOf is actingPerson's decision for actor, whose credential holds the person scope
+// (routeScopeRefusal), and sent, the session parameter as the request sent it (requestSessionSent):
+// the person it acts for, or its refusal of a parameter naming another session than the credential
+// proved.
 func actingPersonOf(actor model.Actor, sent string) (model.Actor, error) {
 	credential := actor.Credential
 	person := actor.ID

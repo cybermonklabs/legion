@@ -195,7 +195,8 @@ var (
 	// CapabilityCallInvalid is a capability check whose call the going caller would refuse
 	// before it sends anything: a value its tool spec's schema refuses, a call naming more or
 	// fewer than one of a set of arguments its tool takes one of, or an argument named in both
-	// targets and policy (POST /api/v2/me/capability-checks).
+	// targets and policy; or a check that names actor in targets, since the acting session is
+	// policy.actor alone (POST /api/v2/me/capability-checks).
 	CapabilityCallInvalid = Condition{"capability call invalid"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
