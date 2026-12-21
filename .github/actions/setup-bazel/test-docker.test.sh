@@ -623,7 +623,7 @@ job=
 while IFS=: read -r id _ path; do
   [ "$id" != 0 ] || job=$path
 done < /proc/self/cgroup
-net=$job/legion-test-net
+net=${job%/}/legion-test-net
 tests=$net/tests
 dir=/sys/fs/cgroup$net
 containers=/legion-test-containers

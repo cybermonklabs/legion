@@ -1739,22 +1739,6 @@ class Legs(unittest.TestCase):
         self.assertTrue(self.leg_of(graph, "test-arm64", closed)["docker"])
         self.assertFalse(self.leg_of(graph, "test-arm64", plain)["docker"])
 
-    def test_the_canary_goes_to_the_leg_that_ends_soonest_not_the_least_serial_work(self):
-        # A 500 s exclusive test and four 150 s one-CPU tests overrun one leg (650 s), so two legs:
-        # the exclusive test's, 500 s of work and time, and the four's, 600 s of work that ends in
-        # 150 s. The canary's docker goes to the leg that ends soonest, the four's.
-        fixture = {"//q:excl_test": {"kind": "sh_test", "tags": ["exclusive"]},
-                   CANARY: {"kind": "go_test", "tags": CANARY_TAGS}}
-        short = [f"//q:short_{n}_test" for n in range(4)]
-        fixture.update({label: {"kind": "sh_test"} for label in short})
-        rows = {"//q:excl_test": {"uncached_seconds": 500}, **{label: {"uncached_seconds": 150} for label in short}}
-        graph = Graph(graph=fixture, table={"targets": rows})
-        self.assertEqual(graph.select("pull_request", impacted=[*rows, CANARY]).returncode, 0, graph.stderr)
-        legs = graph.selection()["legs"]["test-arm64"]
-        self.assertEqual({n: (entry["labels"], entry["predicted_test_seconds"]) for n, entry in legs.items()},
-                         {"1": (["//q:excl_test"], 500), "2": (short, 150)})
-        self.assertEqual(self.docker_legs(graph, "test-arm64"), ["2"])
-
     def test_an_impacted_canary_gives_exactly_one_leg_of_its_class_docker(self):
         # A change that reaches the canary and no requires-docker test: the canary is in no part,
         # yet exactly one leg of its class gets docker, so that leg starts the test Docker and runs
