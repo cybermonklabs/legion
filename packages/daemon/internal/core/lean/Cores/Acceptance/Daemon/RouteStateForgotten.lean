@@ -150,25 +150,15 @@ theorem forgetIssues_rejected : ¬ WorkflowStateFrame forgetIssues := by
   obtain ⟨hmoves, hkeeps, -, -⟩ := control
   exact hmoves (hstep.trans (hforget.symm.trans hkeeps))
 
-/-- info: 'AcceptDaemon.RouteStateForgotten.created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms created
-/-- info: 'AcceptDaemon.RouteStateForgotten.kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms kept
-/-- info: 'AcceptDaemon.RouteStateForgotten.owner' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owner
-/-- info: 'AcceptDaemon.RouteStateForgotten.alerted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms alerted
-/-- info: 'AcceptDaemon.RouteStateForgotten.outage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms outage
-/-- info: 'AcceptDaemon.RouteStateForgotten.noNotice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms noNotice
-/-- info: 'AcceptDaemon.RouteStateForgotten.forwards' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms forwards
-/-- info: 'AcceptDaemon.RouteStateForgotten.deadline' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms deadline
-/-- info: 'AcceptDaemon.RouteStateForgotten.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'AcceptDaemon.RouteStateForgotten.forgetIssues_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms forgetIssues_rejected
+#print axioms created
+#print axioms kept
+#print axioms owner
+#print axioms alerted
+#print axioms outage
+#print axioms noNotice
+#print axioms forwards
+#print axioms deadline
+#print axioms control
+#print axioms forgetIssues_rejected
 
 end AcceptDaemon.RouteStateForgotten

@@ -1,5 +1,6 @@
 import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.ProofsBase
+set_option maxErrors 100000
 
 /-!
 # The rules of a group of joined steps (R25), in the small design
@@ -317,8 +318,9 @@ theorem Decided.bools {st : Stepping} {ti : Nat} (h : Decided st ti) :
     simp only [h.arrived m hm, Bool.false_eq_true, not_false_eq_true]
 
 /-- Rule 2, a stale report: the decided group's settle is the rerun of its stale members (`rerunMembers`). -/
-theorem settleGroup_stale {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : staleAt st ti ≠ []) :
-    settleGroup st ti = rerunMembers st ti (reportsAt st ti) (staleAt st ti) (headAt st ti) := by
+theorem settleGroup_stale {st : Stepping} {ti : Nat} {inputWaiters : List AgentWaiter}
+    (h : Decided st ti) (hs : staleAt st ti ≠ []) :
+    settleGroup st ti inputWaiters = rerunMembers st ti (reportsAt st ti) (staleAt st ti) (headAt st ti) := by
   obtain ⟨c1, c2, c3⟩ := h.bools
   have c4 : (staleAt st ti).isEmpty = false := by
     cases hx : staleAt st ti with
@@ -382,7 +384,8 @@ of it, and one report failed, the settle is the group's return (`returnGroup`). 
 theorem settleGroup_return {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : staleAt st ti = [])
     (he : unreadyEarlier st.s (st.s.tasks.getD ti default) (headAt st ti) = 0)
     (hf : (reportsAt st ti).any (!·.passed) = true) :
-    settleGroup st ti = returnGroup st ti (reportsAt st ti) := by
+    ∀ inputWaiters, settleGroup st ti inputWaiters = returnGroup st ti (reportsAt st ti) := by
+  intro inputWaiters
   obtain ⟨c1, c2, c3⟩ := h.bools
   have c4 : (staleAt st ti).isEmpty = true := by rw [hs]; rfl
   have c5 : (unreadyEarlier st.s (st.s.tasks.getD ti default) (headAt st ti) != 0) = false := by
@@ -762,7 +765,9 @@ def testerDone (s : State) : State :=
   { s with owed := [], tasks := s.tasks.map fun t => { t with groupTaken := [2] } }
 
 /-- The start the reviewer gets once its agent is free, from the reloaded queue. -/
-def freed : Stepping := startWaitingMembers { s := testerDone (reloaded entered), effects := [], «at» := 300 } 0
+def freed : Stepping :=
+  let s := testerDone (reloaded entered)
+  startWaitingMembers { s, effects := [], «at» := 300 } 0 s.agentWaiters
 
 #eval ((awaits entered).map (·.owe.place), entered.s.agentWaiters.length, (entered.s.tasks.getD 0 default).wait,
   entered.effects.map (·.kind), invalidAgentWait entered.s (entered.s.agentWaiters.getD 0 default),
@@ -823,7 +828,7 @@ returns to the implementer (2): the group keeps the earliest, 1. -/
 def staleNamed : State :=
   groupState 1 [failRow 3 "checker" "c" "h2" 300, failRow 4 "critic" "r" "h1" 200]
 
-def settled (s : State) : Stepping := settleGroup { s := s, effects := [], «at» := 400 } 0
+def settled (s : State) : Stepping := settleGroup { s, effects := [], «at» := 400 } 0 s.agentWaiters
 
 /-- The members a stepping starts again: the place of each task it owes. -/
 def owedPlaces (st : Stepping) : List Int64 :=
@@ -1007,7 +1012,7 @@ def twoStale : State :=
                    task := "a", place := 3, role := Reviewer, claim := "v", entry := 1, generation := 1 }] }
 
 /-- The settle of the pull request's move to `h2`: both reports are of another head, so both members run again. -/
-def twoStaleSettled : Stepping := settleGroup { s := twoStale, effects := [], «at» := 400 } 0
+def twoStaleSettled : Stepping := settled twoStale
 
 /-- The agent-available fact after it. -/
 def twoStaleAvailable : State × List Effect := agentAvailable twoStaleSettled.s 500 1 none

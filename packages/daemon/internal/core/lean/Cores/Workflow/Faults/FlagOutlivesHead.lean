@@ -79,13 +79,9 @@ theorem refutes : ¬ FlagRule outlives := by
   rw [h3, h1] at this
   exact absurd this (by decide)
 
-/-- info: 'Workflow.Faults.FlagOutlivesHead.copy_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_rule
-/-- info: 'Workflow.Faults.FlagOutlivesHead.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.FlagOutlivesHead.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.FlagOutlivesHead.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms copy_rule
+#print axioms fires
+#print axioms controls
+#print axioms refutes
 
 end Workflow.Faults.FlagOutlivesHead

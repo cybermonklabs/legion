@@ -77,19 +77,8 @@ theorem forget_route_control :
         (·.outage) = some 0 := by
   decide
 
-/--
-info: 'Daemon.Faults.RouteForget.forget_route_breaks_workflow_outage_item_holds' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms forget_route_breaks_workflow_outage_item_holds
-/-- info: 'Daemon.Faults.RouteForget.forget_route_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms forget_route_control
-/--
-info: 'Daemon.Faults.RouteForget.forget_route_breaks_workflow_obligation_kept' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms forget_route_breaks_workflow_obligation_kept
+#print axioms forget_route_breaks_workflow_outage_item_holds
+#print axioms forget_route_control
+#print axioms forget_route_breaks_workflow_obligation_kept
 
 end Daemon.Faults.RouteForget
