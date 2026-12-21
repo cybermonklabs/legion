@@ -30,39 +30,54 @@ daemon_go_results() {
   ' "$log"
 }
 
-# daemon_go_nats_server <dir> [<config>]: puts at <dir>/nats-server the nats-server release CI pins.
-# Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the binary
-# the client took out of the pinned release tarball and keeps in the build bucket, held to the
-# SHA-256 the client read, so the Job fetches nothing through the cluster's NAT.
-# Otherwise it runs the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
-# nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
-# set), fetches the release tarball from its primary under the row's max_time, falls back to its
-# second source, refuses a tarball of another digest, and takes the binary out of it.
-# scripts/e2e/daemon-go-job.sh puts that file, ci-tools.sh and the manifest in the Job's tools.tar
-# beside this runner, so the fetch is this runner's own and not REF's, which may predate it. It
-# runs as a program, not sourced: ci-tools.sh picks its fetch function at run time by a name the
-# source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources.
-# What it says goes to standard output where it succeeds and to standard error where it fails.
+# The client stages the x86_64 release binary so the pod never needs a release fetch.
 daemon_go_nats_server() {
-  local dir=$1 config=${2:-} said fetch copy=''
-  [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
-  if [ -n "$copy" ] && [ "$(uname -m)" = x86_64 ]; then
-    if ! bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$(jq -r '.object' <<<"$copy")" "$(jq -r '.generation' <<<"$copy")" "$(jq -r '.sha256' <<<"$copy")" "$dir/nats-server.part"; then
-      echo "the nats-server copy is not the binary of sha256 $(jq -r '.sha256' <<<"$copy") that the client read" >&2
-      return 1
-    fi
-    chmod 0555 "$dir/nats-server.part"
-    mv -f "$dir/nats-server.part" "$dir/nats-server"
-    echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
-    return 0
-  fi
-  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
-  if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
-    printf '%s\n' "$said" >&2
-    echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2
+  local dir=$1 copy machine
+  copy=$(jq -c '.nats_server // empty' "$2") || return 1
+  if [ -z "$copy" ]; then
+    echo "no staged nats-server copy; stage it with the daemon Go Job client or use --no-nats" >&2
     return 1
   fi
-  printf '%s\n' "$said"
+  machine=$(uname -m) || return 1
+  if [ "$machine" != x86_64 ]; then
+    echo "the staged nats-server is for x86_64, not $machine" >&2
+    return 1
+  fi
+  if ! bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$(jq -r '.object' <<<"$copy")" "$(jq -r '.generation' <<<"$copy")" "$(jq -r '.sha256' <<<"$copy")" "$dir/nats-server.part"; then
+    echo "the nats-server copy is not the binary of sha256 $(jq -r '.sha256' <<<"$copy") that the client read" >&2
+    return 1
+  fi
+  chmod 0555 "$dir/nats-server.part" && mv -f "$dir/nats-server.part" "$dir/nats-server" || return 1
+  echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
+}
+
+daemon_go_jj_matches() {
+  local file=$1 sha=$2 version=$3 reported
+  [ -f "$file" ] && [ -x "$file" ] || return 1
+  printf '%s  %s\n' "$sha" "$file" | sha256sum --check --status || return 1
+  reported=$(timeout 10s "$file" --version) || return 1
+  [ "$reported" != "jj $version" ] || return 0
+  [[ $reported = "jj $version-"* && ${reported#"jj $version-"} =~ ^[a-f0-9]{7,40}$ ]]
+}
+
+daemon_go_jj() {
+  local pin=$1 dest=$2 dir sha version
+  local -a path_dirs
+  sha=$(jq -er '.sha256' <<<"$pin") || return 1
+  version=$(jq -er '.version' <<<"$pin") || return 1
+  IFS=: read -r -a path_dirs <<< "$PATH"
+  for dir in "${path_dirs[@]}"; do
+    if [ -n "$dir" ] && daemon_go_jj_matches "$dir/jj" "$sha" "$version"; then
+      cp -- "$dir/jj" "$dest" || return 1
+      break
+    fi
+  done
+  if [ ! -f "$dest" ]; then
+    bash "$(dirname "$0")/daemon-go-job-shared.sh" "$(jq -er '.object' <<<"$pin")" \
+      "$(jq -er '.generation' <<<"$pin")" "$sha" "$dest" || return 1
+    chmod 0555 "$dest" || return 1
+  fi
+  daemon_go_jj_matches "$dest" "$sha" "$version"
 }
 
 daemon_go_module_downloads() {
@@ -100,6 +115,13 @@ daemon_go_main() {
     chmod 0555 "$scratch/bin/prepush-strace"
     export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
   fi
+  local jj
+  jj=$(jq -c '.jj // empty' "$config")
+  if [ -n "$jj" ]; then
+    daemon_go_jj "$jj" "$scratch/bin/jj" ||
+      { echo "could not install the tested tree's CI-pinned Jujutsu executable" >&2; return 3; }
+    export PATH="$scratch/bin:$PATH"
+  fi
   legion-testpg ensure
   local pg_bin pg_user rolsuper max_connections max_prepared_transactions
   pg_bin=$(pg_config --bindir)
@@ -132,10 +154,16 @@ daemon_go_main() {
     return 3
   fi
   export CGO_ENABLED=1
-  local -a package_parallel=()
+  local -a package_parallel=() runfiles=()
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
+    if [ -n "$jj" ]; then
+      # The build pod has no Docker socket; the helper serves the same protocol with the staged server.
+      install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$scratch/bin/natsimage" || return 3
+      export JOB_NATS_SERVER="$scratch/bin/nats-server"
+      runfiles=("RUNFILES_DIR=$scratch/bin" LEGION_TEST_NATS_IMAGE_HELPER=natsimage)
+    fi
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
@@ -168,7 +196,7 @@ daemon_go_main() {
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
     # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
-    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    env -u OUTPUT -u INPUT "${runfiles[@]}" go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
