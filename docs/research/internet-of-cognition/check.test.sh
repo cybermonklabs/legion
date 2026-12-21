@@ -2350,11 +2350,17 @@ honest_result "the old form of s-backends-disagree, contains p4 p5 p6, passes si
 # row as claims.jsonl holds it, its command and its predicate, over the fixture twice: with
 # HOME at a directory whose ~/.local holds a module named pydantic, over which the row must
 # pass, and with HOME at an empty directory.
+# The guard runs python3 by the path it has under the caller's HOME, and each replay finds that
+# path first on PATH as python3, since the replay starts python3 by name (check.sh's reader, the
+# stub omp): a version manager's shim of it finds its tool through HOME, which the case replaces.
+PYDANTIC_PYTHON="$(python3 -I -c 'import sys; print(sys.executable)')"
+PYDANTIC_BIN="$WORK/pydantic-bin"
+mkdir -p "$PYDANTIC_BIN" && ln -s "$PYDANTIC_PYTHON" "$PYDANTIC_BIN/python3"
 PYDANTIC_HOME="$WORK/pydantic-home"
-PYDANTIC_SITE="$PYDANTIC_HOME/.local/lib/python$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')/site-packages/pydantic"
+PYDANTIC_SITE="$PYDANTIC_HOME/.local/lib/python$("$PYDANTIC_PYTHON" -c 'import sys; print("%d.%d" % sys.version_info[:2])')/site-packages/pydantic"
 mkdir -p "$PYDANTIC_SITE" "$WORK/empty-home"
 printf 'VERSION = "2.14.3"\n' >"$PYDANTIC_SITE/__init__.py"
-(HOME="$PYDANTIC_HOME" python3 -c 'import pydantic') 2>/dev/null || {
+(HOME="$PYDANTIC_HOME" "$PYDANTIC_PYTHON" -c 'import pydantic') 2>/dev/null || {
     printf 'FAIL the case could not give python3 a pydantic under ~/.local\n'
     exit 1
 }
@@ -2362,7 +2368,7 @@ pydantic_run() {
     local dir
     dir="$(fresh "pydantic-$1")"
     plant_behaviour "$dir" "$(jq -r 'select(.id == "m-rt-no-execution") | .command' "$HERE/claims.jsonl")" "$(jq -c 'select(.id == "m-rt-no-execution") | .expect' "$HERE/claims.jsonl")"
-    PYDANTIC_OUT="$(HOME="$2" fixture_run "$dir" --replay)"
+    PYDANTIC_OUT="$(PATH="$PYDANTIC_BIN:$PATH" HOME="$2" fixture_run "$dir" --replay)"
 }
 pydantic_run reader-has-it "$PYDANTIC_HOME"
 honest_result "m-rt-no-execution as claims.jsonl holds it passes for a reader whose python3 finds pydantic under ~/.local" replay-command "$PYDANTIC_OUT"

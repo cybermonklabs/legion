@@ -361,11 +361,14 @@ func settleSequences() []sequence {
 				{NewSettle(300), with(gated, func(s *State) {
 					s.Tasks[0].State, s.Tasks[0].Wait = TaskPassed, ""
 					s.OpenRuns = nil
-					s.LastEffect = 2
+					s.LastEffect = 3
 				}), []Effect{
 					finished(1, "c", 1, Reviewer, Reviewing, "reviewed", ""),
 					stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Result: ResultPassed,
 						Record: "rec-c-review", Commit: "c1"}),
+					// The settle repeats its pass until a pass changes nothing: the next pass's finish asks the
+					// ancestry read of c, which the move made passed.
+					{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Position: 1, Entry: 1}},
 				}},
 			},
 		},

@@ -446,9 +446,11 @@ def docker_contract():
 
 def shared_contract():
     """go_test_part's shared: a part runs its base's one inner Go binary under a wrapper of its own,
-    and takes the tools it names as every other part does. with-tools.sh puts each tool first on
-    PATH and sets its variables before the binary runs; with services, with-tools.sh is the service
-    owner's runner. Each base names no tools, so a tool reaches the binary only through its part."""
+    bounded by its own deadline, and takes the tools and the check it names as every other part does.
+    with-tools.sh puts each tool first on PATH and sets its variables before the binary runs; with
+    services, with-tools.sh is the service owner's runner. With a check, wrapper.sh runs the binary
+    and then the check over its log, inside the deadline. Each base names no tools and no check, so
+    a tool or a check reaches the run only through its part."""
     for base, part, services, test in [
         ("shared_pipeline_test", "shared_part_tools_test", [], "TestTools"),
         ("shared_service_pipeline_test", "shared_service_part_tools_test", ["postgres"], "TestServicesTools"),
@@ -473,6 +475,27 @@ def shared_contract():
         _require([label for label in data if label.endswith("//bazel/tools:with-tools.sh")], "%s runs %s without with-tools.sh, so the tools it names reach no run; its data: %r" % (part, test, data))
         _require([label for label in data if label.endswith(":%s_inner" % base)], "%s does not run %s_inner, the binary it shares" % (part, base))
         _require(not native.existing_rule(part + "_inner"), part + " compiles a binary of its own")
+        _require("deadline:65" in native.existing_rule(part)["tags"], "%s runs %s_inner outside a deadline of its own, got %r" % (part, base, native.existing_rule(part)["tags"]))
+    go_test_part(
+        name = "shared_part_check_test",
+        of = "shared_pipeline_test",
+        args = ["-test.run", "^TestTools$$"],
+        tools = ["go"],
+        check = ":check",
+        shared = True,
+    )
+    checked = native.existing_rule("shared_part_check_test")
+    _require(not native.existing_rule("shared_part_check_test_inner"), "shared_part_check_test compiles a binary of its own")
+    _require(str(checked["srcs"][0]).endswith("//bazel/sh:deadline.sh") and checked["args"][0] == "65", "shared_part_check_test lost its own deadline, got %r" % (checked["args"],))
+    _require(checked["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath //bazel/go:wrapper.sh)", "shared_part_check_test runs its binary without wrapper.sh, so its check never runs")
+    _require(list(checked["args"][-6:]) == [
+        "--check",
+        "$(rootpath :check)",
+        "$(rootpath :shared_pipeline_test_inner)",
+        "-test.paniconexit0",
+        "-test.run",
+        "^TestTools$$",
+    ], "shared_part_check_test does not run its check after shared_pipeline_test_inner with its own args, got %r" % (checked["args"],))
 
 def inherited_tool_contract():
     """A part that names a tool whose variable its base inherits (daemon_test inherits

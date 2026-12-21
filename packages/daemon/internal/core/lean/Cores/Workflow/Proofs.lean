@@ -34,6 +34,10 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
    `HANDOFF_ALREADY_RECORDED` (INFRA-6532 (c)), any other 409 `HANDOFF_NO_RUN`, each unspent (doc.go rule 3); a stale
    attempt (another run of the issue): the work unchanged, the key spent, one refusal `HANDOFF_STALE_GENERATION`
    (R34 "a stale attempt").
+   a. A stale attempt by place and run (rule 9a, `StalePlace`, the statement's last clause): past rule 8, a report of
+   its task's phase that is not of the task's active place and of the task's own current run there (another place
+   of the task, a role its line gives no place, or a task waiting for its agent, whatever another task runs): the
+   work unchanged, the key not spent, one refusal `HANDOFF_NOT_CURRENT_STEP`.
 4. Another author than the step's worker: the work unchanged, the key not spent, one refusal
    `HANDOFF_NOT_THE_STEPS_WORKER` (R34 "different author").
    a. A report read against a run a start owed above it supersedes (rule 7a: Owed holds a start of its task at its
@@ -1300,7 +1304,7 @@ the route's `AnswerOf` reads (INFRA-6532 (c): it infers no answer from an empty 
 theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf s.applied r.key).2 = false)
     (hu : (appliedOf (report s t r).1.applied r.key).2 = false) :
     ∃ l f, (report s t r).2 = l ++ [f] ∧ f.kind = EffectRefuse := by
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact refuse_last _ _ _ _
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=
@@ -1317,6 +1321,8 @@ theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact refuse_last _ _ _ _
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
+    rw [hw]; exact refuse_last _ _ _ _
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
     rw [hw]; exact refuse_last _ _ _ _
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact refuse_last _ _ _ _
@@ -1367,6 +1373,16 @@ owed above it supersedes is refused `HANDOFF_RUN_SUPERSEDED`: the work unchanged
 theorem clause4a {s : State} {t : Core.Time} {r : Report} (h : RunSuperseded s r) :
     Refused s 409 "HANDOFF_RUN_SUPERSEDED" (report s t r) := by
   obtain ⟨w, hw⟩ := report_superseded (t := t) h
+  rw [hw]
+  exact refused_refuse s t _ _ _
+
+/-- Clause 3a, a stale attempt by place (rule 9a): past rule 8, a report of its task's phase at another place than the
+task's active place, of another task's run or a run at another place, or of a task with no current run there (it waits
+for its agent, or its owed start has no run), is refused `HANDOFF_NOT_CURRENT_STEP`: the work unchanged, the key not
+spent. -/
+theorem clause3a {s : State} {t : Core.Time} {r : Report} (h : StalePlace s r) :
+    Refused s 409 "HANDOFF_NOT_CURRENT_STEP" (report s t r) := by
+  obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
   rw [hw]
   exact refused_refuse s t _ _ _
 
@@ -2629,9 +2645,8 @@ theorem tail_eq (st : Stepping) :
   unfold readStep rateStep rated readMerge
   split <;> split <;> refine ⟨⟨_, rfl⟩, ?_, rfl⟩ <;> simp [emit_eq, unId]
 
-theorem settle_off {st : Stepping} (h : st.s.attests = false) : settleAttestations st = st := by
-  unfold settleAttestations
-  simp [h]
+theorem settle_off {st : Stepping} (h : st.s.attests = false) : settleAttestations st = st :=
+  SettleFrame.settle_idle st (Or.inl h)
 
 theorem settleStep_off {st : Stepping} (h : st.s.attests = false) : report.settleStep st = (st.s, st.effects) := by
   simp only [report.settleStep, settle_off h]
@@ -5456,12 +5471,35 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact keeps_end hg _
     · exact hk rfl
 
-/-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
-waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
-theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
-    SoFar i st (settleAttestations st) := by
+theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b := by
+  obtain ⟨m, hm, -⟩ := h
+  exact ⟨m, hm⟩
+
+/-- One pass of the settle of the attestations only appends effects. -/
+theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
+  unfold settlePass
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Grows.refl _
+  · refine forIn_yields (Grows st) _ ?_ _ _ (keeps_finishAttested 0 st).grows
+    intro _ x hx
+    repeat' split
+    all_goals first
+      | exact ⟨_, rfl, hx⟩
+      | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
+      | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
+
+/-- The settle of the attestations only appends effects. -/
+theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
+  SettleRepeat.settle_rel (fun _ => True) (fun _ _ => trivial) Grows Grows.refl (fun _ _ _ => Grows.trans)
+    (fun x _ => pass_grows x) st trivial
+
+/-- One pass of the settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle")
+keeps a task waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
+theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settlePass st) := by
   have h00 : SoFar i st st := ⟨[], by simp, Or.inr hK⟩
-  unfold settleAttestations
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact h00
@@ -5472,6 +5510,21 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i def
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
+
+/-- The settle, its pass repeated until a pass changes nothing, keeps a task waiting for its attestation, or makes it
+done, unless it emits: a pass that emitted nothing kept it so, and the next pass starts from it so. -/
+theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settleAttestations st) := by
+  refine SettleRepeat.settle_inv (SoFar i st) (fun x hx => ?_) st ⟨[], by simp, Or.inr hK⟩
+  obtain ⟨m1, e1, h1⟩ := hx
+  rcases h1 with h1 | h1
+  · obtain ⟨m2, e2⟩ := pass_grows x
+    exact ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], Or.inl (by simp [h1])⟩
+  · obtain ⟨m2, e2, h2⟩ := pass_soFar i x h1
+    refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_⟩
+    rcases h2 with h2 | h2
+    · exact Or.inl (by simp [h2])
+    · exact Or.inr h2
 
 
 
@@ -6198,9 +6251,12 @@ theorem Al.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' al_step
 
-theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem Al.settlePass {st : Stepping} (h : Al L st) : Al L (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' al_step
+
+theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) :=
+  SettleRepeat.settle_inv (Al L) (fun _ hx => Al.settlePass hx) st h
 
 /-! ## Every report's effects numbered from the allocator on -/
 
@@ -6236,7 +6292,7 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 
 theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (report s t r) := by
   have h0 : Al s.lastEffect { s, effects := [], «at» := t } := al_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact numbered_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -6259,6 +6315,8 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (r
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
     exact numbered_refuse (al_ite (al_ite (al_emit h0) (Al.owe h0)) h0)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+    rw [hw]; exact numbered_refuse h0
   · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact numbered_refuse h0
     · rw [hw]; exact numbered_refuse h0
@@ -6609,24 +6667,6 @@ theorem clause7_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
     refine ⟨fun h => absurd h hd, fun _ => ?_⟩
     rw [hm]
     exact he
-
-theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b := by
-  obtain ⟨m, hm, -⟩ := h
-  exact ⟨m, hm⟩
-
-/-- The settle of the attestations only appends effects. -/
-theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
-  unfold settleAttestations
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact Grows.refl _
-  · refine forIn_yields (Grows st) _ ?_ _ _ (keeps_finishAttested 0 st).grows
-    intro _ x hx
-    repeat' split
-    all_goals first
-      | exact ⟨_, rfl, hx⟩
-      | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
-      | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
 
 theorem same_ne {effs l : List Effect} (h : Same effs l) (hl : l ≠ []) : effs ≠ [] := by
   intro he
@@ -8318,7 +8358,8 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (Valid s r → MergedRejected s t r →
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
         (LateReviewOutcome s t r out ∨ StaysToldAttest s t r out)) ∧
-    (RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out)
+    (RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
+    (StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out)
 
 /-- INFRA-6532 R9 over a step function, at `NewReport t r`. -/
 def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
@@ -9460,7 +9501,7 @@ theorem valid_report_advances : ValidReportAdvances step := by
     clause_still_attest, fun hv ha hl hR h => clause_stuck_attest hv ha hl hR (RoundRules.copy_outcome h),
     clause_defer_attest, clause_normalReturnAttest, clause_inputsReturn,
     clause_emptyFailedAttest, clause_heldAny, clause_reviewAttestRefused, clause_reviewRejectRefused,
-    clauseMergedRejected_any, clause4a⟩
+    clauseMergedRejected_any, clause4a, clause3a⟩
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
@@ -9476,6 +9517,8 @@ theorem valid_report_advances : ValidReportAdvances step := by
 #guard_msgs in #print axioms returnInput_leaves_place
 /-- info: 'Workflow.clause4a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms clause4a
+/-- info: 'Workflow.clause3a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms clause3a
 /-- info: 'Workflow.ValidReportAdvances.at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ValidReportAdvances.at
 /-- info: 'Workflow.mem_put_cases' depends on axioms: [propext] -/
@@ -9723,10 +9766,14 @@ def Left : Prop := LeftItsPhase s (task s r) (row s r) (entry s r) r
 /-- r is a late review (doc.go rule 14b, 492-496): current, and the late review of T's own run and row. -/
 def Late : Prop := Current s r ∧ CaseRules.LateReview s (task s r) (row s r) (entry s r) r
 
+/-- r is of an active place of T and of T's own current run there (doc.go rule 9a). -/
+def Placed : Prop := CaseRules.Placed s (task s r) r
+
 instance : Decidable (Found s r) := by unfold Found; infer_instance
 instance : Decidable (Current s r) := by unfold Current; infer_instance
 instance : Decidable (Left s r) := by unfold Left; infer_instance
 instance : Decidable (Late s r) := by unfold Late; infer_instance
+instance : Decidable (Placed s r) := by unfold Placed; infer_instance
 
 end Readings
 
@@ -9796,6 +9843,10 @@ theorem late_eq : decide (Late s r) = Case.late s r := by
   show decide (Current s r ∧ CaseRules.LateReview s (task s r) (row s r) (entry s r) r) = _
   rw [Bool.decide_and, current_eq, task_eq, row_eq, entry_eq, ← lateReviewReport_rule]
 
+theorem placed_eq : decide (Placed s r) = Case.placed s r := by
+  show decide (CaseRules.Placed s (task s r) r) = _
+  rw [task_eq, ← reportPlaced_rule]
+
 theorem runsAt_iff (s : State) (p : Phase) (role : String) :
     RunsAt s p role ↔ runsAt s p role = true := by
   rw [runsAt_rule, decide_eq_true_iff]
@@ -9851,8 +9902,15 @@ def Answers : Prop :=
 def StaleEntryBehind : Prop :=
   EntryDiffers s r ∧ RunsAt s (stands s r) r.role ∧ ¬ r.entry > (entry s r).entry ∧ ¬ Answers s r
 
-/-- Past rule 8. -/
-def Judged : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r
+/-- Rule 9a (doc.go): reported is phase(T), and r is not of an active place of T and of T's own current run there. -/
+def OtherPlace : Prop := reported s r = stands s r ∧ ¬ Placed s r
+
+/-- Past rules 8 and 9a. -/
+def Judged : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r ∧ ¬ OtherPlace s r
+
+/-- Rule 9a refuses r: past rule 8, of T's phase at another place, of another task's run or a run at another place, or
+of T with no current run there. -/
+def StalePlace : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r ∧ OtherPlace s r
 
 /-- Rule 13's site (doc.go:475): T's place where current, stepOfRole(T, r.Role) otherwise. -/
 def site : Int64 := if Current s r then (task s r).«at» else stepPlaceOf (task s r) r.role
@@ -9930,8 +9988,14 @@ theorem answers_iff : Answers s r ↔ Workflow.Answers s r := by
 theorem staleEntryBehind_iff : StaleEntryBehind s r ↔ Workflow.StaleEntryBehind s r := by
   simp only [StaleEntryBehind, Workflow.StaleEntryBehind, entryDiffers_iff, runsAt_iff, stands_eq, entry_eq,
     answers_iff]
+theorem otherPlace_iff : OtherPlace s r ↔ Workflow.OtherPlace s r := by
+  unfold OtherPlace Workflow.OtherPlace
+  rw [reported_eq, stands_eq, ← placed_eq, decide_eq_false_iff_not]
 theorem judged_iff : Judged s r ↔ Workflow.Judged s r := by
-  simp only [Judged, Workflow.Judged, ofTheWorker_iff, staleEntryAhead_iff, staleEntryBehind_iff]
+  simp only [Judged, Workflow.Judged, ofTheWorker_iff, staleEntryAhead_iff, staleEntryBehind_iff, otherPlace_iff]
+theorem stalePlace_iff : StalePlace s r ↔ Workflow.StalePlace s r := by
+  simp only [StalePlace, Workflow.StalePlace, ofTheWorker_iff, staleEntryAhead_iff, staleEntryBehind_iff,
+    otherPlace_iff]
 theorem site_eq : site s r = Workflow.site s r := by
   unfold site Workflow.site
   rw [task_eq, ← stepOfRole_rule]
@@ -9974,6 +10038,11 @@ variable (s : State) (t : Core.Time) (r : Report)
 
 /-- Clauses 7 and 8: taken, and current. -/
 def Valid : Prop := Taken s r ∧ Current s r
+
+/-- R2's positive guarantee: a report the rules take as current is placed (doc.go rule 9a), of an active place of its
+task and of the task's own current run there, since `Judged` excludes `OtherPlace`. -/
+theorem valid_placed {s : State} {r : Report} (h : Valid s r) : Placed s r :=
+  Classical.byContradiction fun hp => h.1.1.2.2.2 ⟨h.2, hp⟩
 
 /-- Rule 17, the phases that move on (doc.go:534-541), with LEGION's ruling of 2026-12-18 15:40Z that a completion at a
 merged pull request's head applies whichever branch it merged into, and the review round approved (doc.go:744-746). -/
@@ -10186,7 +10255,8 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Valid s r → ReportRule.MergedRejected s t r →
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
         (LateReviewOutcomeWith S s t r out ∨ StaysToldAttestWith S s t r out)) ∧
-    (ReportRule.RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out)
+    (ReportRule.RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
+    (ReportRule.StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out)
 
 /-- `ValidReportAdvancesRuleWithOn` over a step function, at `NewReport t r`. -/
 def ValidReportAdvancesRuleWithAt (S : Stepping → State × List Effect → Prop)
@@ -10218,7 +10288,7 @@ theorem validReportAdvancesRuleOn_iff (out : State × List Effect) (s : State) (
     GateHoldOutcome,
     ReportRule.noRun_iff, ReportRule.repeatsReceipt_iff,
     ReportRule.anotherAuthor_iff, ReportRule.runSuperseded_iff, ReportRule.staleEntryAhead_iff,
-    ReportRule.staleEntryBehind_iff,
+    ReportRule.staleEntryBehind_iff, ReportRule.stalePlace_iff,
     ReportRule.invalid_iff, ReportRule.invalidOutcome_iff, ReportRule.fenced_iff, ReportRule.attestRefused_iff,
     ReportRule.attestCode_eq, ReportRule.valid_iff, ReportRule.passing_iff, ReportRule.failed_iff,
     ReportRule.heldImplementation_iff, ReportRule.still_iff, ReportRule.taken_iff, ReportRule.current_iff,
@@ -10245,6 +10315,8 @@ end Workflow
 
 /-- info: 'Workflow.clause6' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.clause6
+/-- info: 'Workflow.ReportRule.valid_placed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.ReportRule.valid_placed
 /-- info: 'Workflow.joinedOf_loop' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.joinedOf_loop
 /-- info: 'Workflow.joinedOf_eq' depends on axioms: [propext, Quot.sound] -/
