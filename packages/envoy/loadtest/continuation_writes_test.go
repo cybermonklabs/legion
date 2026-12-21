@@ -136,3 +136,31 @@ func TestContinuationWritesRedactsThePasswordOfItsDatabase(t *testing.T) {
 		t.Error("a keyword/value connection string was taken, want a refusal: the run reads one postgres:// URL")
 	}
 }
+
+// TestContinuationWritesWALOfTableCountsItsIndexAndTOAST holds walOfTable, the side table's WAL of
+// a phase: a table's WAL is its heap's, its indexes', its TOAST table's and the TOAST index's
+// records and bytes, and no other table's.
+func TestContinuationWritesWALOfTableCountsItsIndexAndTOAST(t *testing.T) {
+	t.Parallel()
+	text := func(s string) *string { return &s }
+	row := func(relation, owner *string, records, bytes int64) walRelation {
+		return walRelation{Relation: relation, OwningTable: owner, ResourceManager: "Heap", RecordType: "HOT_UPDATE", Records: records, Bytes: bytes}
+	}
+	side := text("issue_list_times")
+	rows := []walRelation{
+		row(text("issue_list_times"), side, 2, 100),
+		row(text("issue_list_times_pkey"), side, 1, 30),
+		row(text("pg_toast.pg_toast_4242"), side, 1, 7),
+		row(text("pg_toast.pg_toast_4242_index"), side, 1, 5),
+		row(text("issues"), text("issues"), 40, 1000),
+		row(text("issues_list_order"), text("issues"), 20, 2000),
+		row(text("pg_toast.pg_toast_17"), text("issues"), 3, 300),
+		row(text("events"), text("events"), 10, 500),
+		row(text("issue_list_times_archive"), text("issue_list_times_archive"), 6, 600),
+		row(nil, nil, 9, 9999),
+	}
+	if records, bytes := walOfTable(rows, "issue_list_times"); records != 5 || bytes != 142 {
+		t.Errorf("issue_list_times's WAL is %d records and %d bytes, want 5 and 142: its heap, its index, its TOAST table and the TOAST index, and no row of issues, events, another table or an unresolved relation",
+			records, bytes)
+	}
+}

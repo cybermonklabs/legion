@@ -422,14 +422,15 @@ render() {
 #   - the cluster's storage classes, as `kubectl get storageclass` prints them, and each one's
 #     provisioner and parameters;
 #   - whether dispatch://INFRA-7159 records a copy of production's data, the check's first branch:
-#     its check c-copy as `dispatch results --issue INFRA-7159` gives it at the reading, and
-#     whether a pass of it stands.
+#     its check c-copy as `dispatch results --issue INFRA-7159 --json` gives it at the reading, and
+#     whether a pass of it stands, its pass_stands.answer.
 # The Job records the rest of the bed itself: the data directory's device and pg_test_fsync on it
 # (disk.txt, pg_test_fsync.txt), the node's name and the container's CPUs and cgroup (run.txt). A
-# refused input, or a pod with no node yet, ends with 2 and a read that fails with 1, each writing
+# refused input, or a pod with no node yet, ends with 2, and a read that fails, or a reading of
+# INFRA-7159 that names no check c-copy or gives it no pass_stands.answer, with 1, each writing
 # nothing to the bucket; run it again once the pod is scheduled and its claims are bound.
 bed() {
-  local job=${1:-} namespace=${2:-builds} dir pod node volume claim pv class handle copy_check stands tool file
+  local job=${1:-} namespace=${2:-builds} dir pod node volume claim pv class handle tool file
   local -a refused=()
   [[ $job =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refused+=("'$job' is not the name of a Job")
   [[ $namespace =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refused+=("'$namespace' is not the name of a namespace")
@@ -485,12 +486,13 @@ bed() {
   done < <(jq -r --arg pod "$pod" '.spec.volumes[] | if .ephemeral then [.name, ($pod + "-" + .name)] elif .persistentVolumeClaim then [.name, .persistentVolumeClaim.claimName] else empty end | @tsv' "$dir/pod.json")
   kubectl get storageclass >"$dir/storageclass.txt" || bed_failed "kubectl get storageclass failed"
   kubectl get storageclass -o json >"$dir/storageclasses.json" || bed_failed "kubectl get storageclass -o json failed"
-  dispatch results --issue INFRA-7159 >"$dir/infra-7159.txt" || bed_failed "dispatch results --issue INFRA-7159 failed"
-  copy_check=$(awk '/^- c-copy[ (]/ { on = 1; print; next } on && /^($|- )/ { exit } on' "$dir/infra-7159.txt")
-  [ -n "$copy_check" ] || bed_failed "dispatch results --issue INFRA-7159 names no check c-copy"
-  stands=$(grep -o -m 1 'A pass stands: [a-z]*' <<<"$copy_check" | sed 's/^A pass stands: //' || true)
+  dispatch results --issue INFRA-7159 --json >"$dir/infra-7159.json" || bed_failed "dispatch results --issue INFRA-7159 --json failed"
+  jq -e '.checks[]? | select(.block_id == "c-copy")' "$dir/infra-7159.json" >"$dir/c-copy.json" 2>/dev/null ||
+    bed_failed "dispatch results --issue INFRA-7159 --json names no check c-copy"
+  jq -e '.pass_stands.answer | strings' "$dir/c-copy.json" >/dev/null ||
+    bed_failed "dispatch results --issue INFRA-7159 --json gives the check c-copy no pass_stands.answer"
   jq -n --arg read_at "$(date -u +%FT%TZ)" --arg run "$CONTINUATION_RUN" --arg job "$job" --arg namespace "$namespace" \
-    --arg check "$copy_check" --arg stands "$stands" --slurpfile pod "$dir/pod.json" --slurpfile node "$dir/node.json" \
+    --slurpfile copy "$dir/c-copy.json" --slurpfile pod "$dir/pod.json" --slurpfile node "$dir/node.json" \
     --slurpfile volumes "$dir/volumes.jsonl" --slurpfile classes "$dir/storageclasses.json" '
     $node[0].metadata.labels as $labels
     | {read_at: $read_at, run: $run, job: $job, namespace: $namespace,
@@ -501,15 +503,18 @@ bed() {
        volumes: $volumes,
        storage_classes: [$classes[0].items[] | {name: .metadata.name, provisioner, parameters: (.parameters // {}),
          default: (.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true")}],
-       infra_7159_copy: {check: "c-copy", pass_stands: (if $stands == "" then null else $stands end), reading: $check}}' >"$dir/bed.json"
+       infra_7159_copy: {check: "c-copy", pass_stands: $copy[0].pass_stands.answer, reading: $copy[0]}}' >"$dir/bed.json"
   {
     jq -r '"The bed of run \(.run) (Job \(.namespace)/\(.job)), read at \(.read_at) from the submitter'"'"'s pod.",
       "pod: \(.pod.name), started \(.pod.start_time), on the node \(.node.name)",
       "node: instance type \(.node.instance_type), machine family \(.node.machine_family), zone \(.node.zone), compute class \(.node.compute_class)",
       (.volumes[] | "volume \(.volume): claim \(.claim) of \(.capacity), volume \(.persistent_volume), CSI driver \(.csi_driver), storage class \(.storage_class) of type \(.class_type), disk " +
         (if .disk == null then "unread (no zonal Compute Engine disk)" else "\(.disk.type) of \(.disk.size_gb) GB, \(.disk.provisioned_iops) IOPS, \(.disk.provisioned_throughput) MB/s" end)),
-      "dispatch://INFRA-7159, its check c-copy: a pass stands: \(.infra_7159_copy.pass_stands)"' "$dir/bed.json"
-    printf '%s\n\nkubectl get storageclass:\n' "$copy_check"
+      "dispatch://INFRA-7159, its check c-copy: a pass stands: \(.infra_7159_copy.pass_stands)",
+      (.infra_7159_copy.reading | "  The check'"'"'s words: \(.text)",
+        (.pass_stands.subjects[]? | "  \(.basis.repo // "")\(if .basis.pull_request then "#\(.basis.pull_request)" else "" end) at \(.basis.commit): \(.answer)\(if .reason then ", \(.reason)" else "" end)"),
+        "  Results recorded: \(.results // [] | length)")' "$dir/bed.json"
+    printf '\nkubectl get storageclass:\n'
     cat -- "$dir/storageclass.txt"
   } >"$dir/bed.txt"
   for file in bed.json bed.txt; do
@@ -952,14 +957,26 @@ setup_stack() {
   upload "$out/setup.log" "$out/envoy-dispatch.json"
 }
 
+# restricted_member LOGIN PROJECT ADDED_BY PSQL...: LOGIN made a restricted member on PROJECT's
+# access list alone, listed by the user ADDED_BY, as access.AddPrincipal stores the row, through the
+# psql command PSQL..., which reads the statements from its input, where its variables are filled;
+# their output goes to limited-caller.log.
+restricted_member() {
+  local login=$1 project=$2 added_by=$3
+  shift 3
+  "$@" -q -v login="$login" -v project="$project" -v added_by="{\"kind\": \"user\", \"id\": \"$added_by\"}" >"$out/limited-caller.log" 2>&1 <<'SQL'
+insert into people (email, signed_in_at, member_kind) values (:'login', now(), 'restricted')
+  on conflict (email) do update set member_kind = 'restricted';
+insert into project_access (project_key, principal_kind, principal, added_by, added_at)
+  values (:'project', 'person', :'login', :'added_by'::jsonb, now()) on conflict do nothing;
+SQL
+}
+
 # limited_caller PORT: person-2 made a restricted member on P01's access list alone in the template
-# dispatch_seed, as access.AddPrincipal stores the row, so the filtered groups have a caller who
-# may read only the largest project: fewer issues than it may not. Its output to limited-caller.log.
+# dispatch_seed (restricted_member), so the filtered groups have a caller who may read only the
+# largest project: fewer issues than it may not.
 limited_caller() {
-  "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -q -d "postgres://postgres@127.0.0.1:$1/dispatch_seed?sslmode=disable" -c "
-    update people set member_kind = 'restricted' where email = 'person-2';
-    insert into project_access (project_key, principal_kind, principal, added_by, added_at)
-    values ('P01', 'person', 'person-2', '{\"kind\": \"user\", \"id\": \"person-0\"}'::jsonb, now());" >"$out/limited-caller.log" 2>&1 ||
+  restricted_member person-2 P01 person-0 "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "postgres://postgres@127.0.0.1:$1/dispatch_seed?sslmode=disable" ||
     fail "could not make person-2 a restricted member of P01 (limited-caller.log)"
 }
 
@@ -1044,18 +1061,11 @@ copy_limited=continuation-limited
 
 # copy_limited_caller PORT PGFILE PROJECT FILE: the copy's limited caller, copy_limited, its token
 # minted (mint_token) into FILE while it is a full member, as the seed's person-2's is, and then made
-# a restricted member on PROJECT's access list alone on the copy, as access.AddPrincipal stores the
-# row, so the filtered groups have a caller who may read only the largest project: fewer issues
-# than it may not. psql reads the statements from its input, where its variables are filled; their
-# output goes to limited-caller.log.
+# a restricted member on PROJECT's access list alone on the copy (restricted_member), so the
+# filtered groups have a caller who may read only the largest project: fewer issues than it may not.
 copy_limited_caller() {
   mint_token "$1" "$copy_limited" "$4"
-  pgfile_psql "$2" -q -v login="$copy_limited" -v project="$3" -v added_by="{\"kind\": \"user\", \"id\": \"$caller\"}" >"$out/limited-caller.log" 2>&1 <<'SQL' ||
-insert into people (email, signed_in_at, member_kind) values (:'login', now(), 'restricted')
-  on conflict (email) do update set member_kind = 'restricted';
-insert into project_access (project_key, principal_kind, principal, added_by, added_at)
-  values (:'project', 'person', :'login', :'added_by'::jsonb, now()) on conflict do nothing;
-SQL
+  restricted_member "$copy_limited" "$3" "$caller" pgfile_psql "$2" ||
     fail "could not make $copy_limited a restricted member of $3 on the copy (limited-caller.log)"
 }
 

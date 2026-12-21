@@ -1619,8 +1619,7 @@ load_setup() {
   cp -- "$LOADTEST_ROOT/logs/seed-issue-lists.log" "$out/seed-issue-lists.log"
   upload "$out/seed.log" "$out/seed.meta.json" "$out/issue-list-corpus.json" "$out/seed-issue-lists.log"
   check_stack_collation "$pg_port" dispatch_seed
-  # shellcheck disable=SC2154 # check_stack_collation (run-common.sh) sets stack_locale
-  pg_locale=$stack_locale
+  pg_locale=$(awk -F '\t' 'NR == 2 { printf "datlocprovider=%s datcollate=%s datctype=%s", $4, $2, $3 }' "$out/collation-dispatch_seed.tsv")
   printf '%s\n%s\n' "$pg_locale" "'a' < 'B' in its collation: $(stack_psql dispatch_seed -c "select 'a' < 'B'")" >"$out/locale.txt"
   upload "$out/locale.txt"
 
@@ -2685,22 +2684,15 @@ kinds_rows_limit_s=60
 # pg_get_wal_block_info, so that no checkpoint recycles a segment of a phase before it is read.
 kinds_slot=heap_only_kinds
 
-# kinds_row_counts: the jq definition row_counts, the row counts of a reading that c-heap-only
-# judges: the inserts, updates and HOT updates of issues and of issue_last_event (null for a build
-# without it) and the inserts of events, which loadgen heap-only-kinds settles each kind's readings
-# after on. kinds_summary gives each kind's last two beside the time since its driver stopped.
-kinds_row_counts='
-  def row_counts: {issues: [.n_tup_ins, .n_tup_upd, .n_tup_hot_upd], events: .events_n_tup_ins,
-    issue_last_event: (.issue_last_event | if . == null then null else [.n_tup_ins, .n_tup_upd, .n_tup_hot_upd] end)};'
-
 # The quiet-window correction uses the same resource-manager population as the kind. Raw WAL
 # rows, LSN bounds and measured maintenance counters remain available independently of it. Each
 # phase's row counts are its two readings' difference, null for a table the build has not; each
-# kind's row_readings are the row counts of its last two readings after, each with
-# the seconds since its driver stopped, which c-heap-only's judge holds equal.
+# kind's row_readings are the row counts loadgen heap-only-kinds wrote with its last two readings
+# after (row_counts), each with the seconds since its driver stopped, which c-heap-only's judge
+# holds equal.
 kinds_summary() {
   jq -n --slurpfile meta "$1/meta.json" --slurpfile settle "$1/settle.jsonl" --slurpfile readings "$1/readings.jsonl" \
-    --slurpfile after "$1/after.jsonl" --slurpfile walstats "$1/walstats.jsonl" --rawfile writes "$1/writes.tsv" "$heap_only_lsn$kinds_row_counts"'
+    --slurpfile after "$1/after.jsonl" --slurpfile walstats "$1/walstats.jsonl" --rawfile writes "$1/writes.tsv" "$heap_only_lsn"'
     (reduce $readings[] as $r ({}; .[$r.phase][$r.when] = $r)) as $at
     | (reduce $walstats[] as $w ({}; .[$w.phase] = $w)) as $stats
     | [$writes | split("\n")[] | select(. != "") | split("\t") | {kind: .[0], status: .[2]}] as $sent
@@ -2743,7 +2735,7 @@ kinds_summary() {
               corrected_per_write: ($w | {records, full_page_images, bytes}
                 | with_entries(.value = ((.value - $q[.key] / $q.span_s * $w.span_s) / $n))),
               row_readings: ([$after[] | select(.phase == $k and .when == "stopped")][-1].epoch as $stopped
-                | [$after[] | select(.phase == $k and .when == "after")][-2:] | map(row_counts + {at, after_stop_s: (.epoch - $stopped)}))}
+                | [$after[] | select(.phase == $k and .when == "after")][-2:] | map(.row_counts + {at, after_stop_s: (.epoch - $stopped)}))}
             + beside($k)))
     | .append += {issues_updates_per_append: (.append.issues_updates / .append.writes),
         issues_hot_updates_per_append: (.append.issues_hot_updates / .append.writes)}'

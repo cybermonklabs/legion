@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -207,7 +209,7 @@ type writesSummary struct {
 	EndedAt                         string                       `json:"ended_at,omitempty"`
 	OwnedReplicationSlot            string                       `json:"owned_replication_slot,omitempty"`
 	WALSource                       string                       `json:"wal_source,omitempty"`
-	Keys                            map[string]string            `json:"keys,omitempty"`
+	Pick                            kindsPick                    `json:"pick,omitzero"`
 	Statuses                        []string                     `json:"statuses,omitempty"`
 	WarmupRequestsPerArm            int                          `json:"warmup_requests_per_arm,omitempty"`
 	ClosePool                       int                          `json:"close_pool,omitempty"`
@@ -745,6 +747,7 @@ type continuationWrites struct {
 	project    string
 	createdKey *regexp.Regexp
 	api        *api
+	clock      clock.Clock
 	conn       *pgx.Conn
 	nonce      string
 	slot       string
@@ -763,14 +766,13 @@ type continuationWrites struct {
 	sideName           string
 	checkpointView     string
 
-	keys           map[string]string
-	originalStatus string
-	closePool      []string
-	closeNext      int
-	closedKeys     map[string]bool
-	createdKeys    map[string]bool
-	commentIDs     map[string]bool
-	lastPatch      map[string]map[string]any
+	pick        kindsPick
+	closePool   []string
+	closeNext   int
+	closedKeys  map[string]bool
+	createdKeys map[string]bool
+	commentIDs  map[string]bool
+	lastPatch   map[string]map[string]any
 
 	summary writesSummary
 }
@@ -835,6 +837,7 @@ func runContinuationWrites(args []string) error {
 		createdKey: regexp.MustCompile("^" + regexp.QuoteMeta(*project) + "-[0-9]+$"),
 		nonce:      hex.EncodeToString(nonce),
 		api:        newAPI(baseURL, "", 1),
+		clock:      clock.Real(),
 		closedKeys: map[string]bool{}, createdKeys: map[string]bool{}, commentIDs: map[string]bool{},
 		lastPatch: map[string]map[string]any{},
 	}
@@ -979,13 +982,6 @@ func (w *continuationWrites) persist() error {
 }
 
 func writesEpoch(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
-
-func (w *continuationWrites) sleep(ctx context.Context, d time.Duration) error {
-	if !sleepUntil(ctx, time.Now().Add(d)) {
-		return ctx.Err()
-	}
-	return nil
-}
 
 // connect opens a session of its own with the run's settings; cleanup opens one for each action,
 // since a session a signal cancelled mid-statement is closed.
@@ -1174,28 +1170,24 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 	}
 	w.summary.OwnedReplicationSlot = w.slot
 	w.summary.WALSource = "pg_walinspect exact before-to-stable LSN ranges, retained by one own physical slot"
-	var pick kindsPick
 	if _, err := w.sql(ctx, "pick-issues", func(ctx context.Context) ([]byte, error) {
 		var err error
-		if pick, err = pickKindsIssues(ctx, w.conn, w.project, nil); err != nil {
+		if w.pick, err = pickKindsIssues(ctx, w.conn, w.project, nil); err != nil {
 			return nil, err
 		}
-		return json.Marshal(pick)
+		return json.Marshal(w.pick)
 	}); err != nil {
 		return err
 	}
-	w.originalStatus = pick.Status.Status
-	other := pick.OtherStatus()
-	w.keys = map[string]string{"append": pick.Append.Key, "rank": pick.Rank.Key, "anchor": pick.Anchor.Key, "status": pick.Status.Key}
 	need := 3*(w.count+writesWarmup) + 50
-	picks := []string{w.keys["append"], w.keys["rank"], w.keys["anchor"], w.keys["status"]}
+	picks := []string{w.pick.Append.Key, w.pick.Rank.Key, w.pick.Anchor.Key, w.pick.Status.Key}
 	if err := w.sqlJSON(ctx, "pick-close-pool", writesClosePoolStatement, &w.closePool, picks, need, w.project); err != nil {
 		return err
 	}
 	if len(w.closePool) < need {
 		return fmt.Errorf("%s holds %d open leaf issues to close, fewer than %d", w.project, len(w.closePool), need)
 	}
-	w.summary.Keys, w.summary.Statuses = w.keys, []string{w.originalStatus, other}
+	w.summary.Pick, w.summary.Statuses = w.pick, []string{w.pick.Status.Status, w.pick.OtherStatus()}
 	w.summary.WarmupRequestsPerArm, w.summary.ClosePool = writesWarmup, len(w.closePool)
 	for _, kind := range writesKinds {
 		w.summary.Sequence = append(w.summary.Sequence, writesSequence{Kind: kind, States: []bool{false, true, false}})
@@ -1224,10 +1216,10 @@ func (w *continuationWrites) snapshot(ctx context.Context, label string) (*write
 
 // settled waits until Dispatch's backends have flushed their table counters (writesSettle).
 func (w *continuationWrites) settled(ctx context.Context, label string) (*writesSnapshot, *writesStable, error) {
-	stopped := time.Now()
+	stopped := w.clock.Now()
 	w.event("idle_for_http_backend_statistics", map[string]any{"label": label, "minimum_seconds": writesSettle.Flush.Seconds()})
 	suffix := "-idle"
-	previous, last, err := settle(ctx, writesSettle, realKindsClock(), func(ctx context.Context) (*writesSnapshot, error) {
+	previous, last, err := settle(ctx, writesSettle, w.clock, func(ctx context.Context) (*writesSnapshot, error) {
 		s, err := w.snapshot(ctx, label+suffix)
 		suffix = "-stable"
 		return s, err
@@ -1241,12 +1233,11 @@ func (w *continuationWrites) settled(ctx context.Context, label string) (*writes
 	if err != nil {
 		return nil, nil, err
 	}
-	return last, &writesStable{IdleSeconds: time.Since(stopped).Seconds(), LastTwo: [2]*writesSnapshot{previous, last}}, nil
+	return last, &writesStable{IdleSeconds: w.clock.Now().Sub(stopped).Seconds(), LastTwo: [2]*writesSnapshot{previous, last}}, nil
 }
 
-// walQuiet waits for writesGate.
 func (w *continuationWrites) walQuiet(ctx context.Context) error {
-	span, waited, err := writesGate.wait(ctx, realKindsClock(), func(ctx context.Context) (walCount, error) {
+	span, waited, err := writesGate.wait(ctx, w.clock, func(ctx context.Context) (walCount, error) {
 		s, err := w.snapshot(ctx, "quiet-gate")
 		if err != nil {
 			return walCount{}, err
@@ -1304,11 +1295,23 @@ func (w *continuationWrites) inspect(ctx context.Context, label string, before, 
 
 func (w *continuationWrites) selectedState(ctx context.Context, label string) (*writesState, error) {
 	var s writesState
-	keys := []string{w.keys["status"], w.keys["append"], w.keys["rank"], w.keys["anchor"]}
+	keys := []string{w.pick.Status.Key, w.pick.Append.Key, w.pick.Rank.Key, w.pick.Anchor.Key}
 	if err := w.sqlJSON(ctx, label, writesStateStatement, &s, keys); err != nil {
 		return nil, err
 	}
 	return &s, nil
+}
+
+// target is the key of the issue a write of kind changes: the pick's Append issue for an append,
+// its Status issue for a status change and its Rank issue for a rank change.
+func (w *continuationWrites) target(kind string) string {
+	switch kind {
+	case "append":
+		return w.pick.Append.Key
+	case "status":
+		return w.pick.Status.Key
+	}
+	return w.pick.Rank.Key
 }
 
 func (w *continuationWrites) writeKind(ctx context.Context, phase, stage, kind string, index int) (*writesHTTPEntry, error) {
@@ -1316,13 +1319,13 @@ func (w *continuationWrites) writeKind(ctx context.Context, phase, stage, kind s
 	var payload map[string]any
 	switch kind {
 	case "append":
-		method, path = http.MethodPost, "/api/v1/issues/"+w.keys["append"]+"/comments"
+		method, path = http.MethodPost, "/api/v1/issues/"+w.pick.Append.Key+"/comments"
 		payload = map[string]any{"body": "Reviewed the proposed scheduling change and checked the dependency order against the current plan. " +
 			"The worker should preserve existing assignments while recording the new result for the next review. " +
 			fmt.Sprintf("Measurement %s %s-%s %d.", w.nonce, phase, stage, index)}
 	case "create":
 		method, path = http.MethodPost, "/api/v1/issues"
-		payload = map[string]any{"project": w.project, "title": "Kinds create " + kindsWord(w.nonce+phase+stage+strconv.Itoa(index), 24)}
+		payload = kindsCreateBody(w.project, w.nonce+phase+stage+strconv.Itoa(index), 24)
 	case "close":
 		if w.closeNext >= len(w.closePool) {
 			return nil, errors.New("the pool of open issues to close is spent")
@@ -1331,9 +1334,9 @@ func (w *continuationWrites) writeKind(ctx context.Context, phase, stage, kind s
 		w.closeNext++
 		payload = map[string]any{"status": "done"}
 	case "status":
-		path = "/api/v1/issues/" + w.keys["status"]
-		current := any(w.originalStatus)
-		if last, ok := w.lastPatch[w.keys["status"]]["status"]; ok {
+		path = "/api/v1/issues/" + w.pick.Status.Key
+		current := any(w.pick.Status.Status)
+		if last, ok := w.lastPatch[w.pick.Status.Key]["status"]; ok {
 			current = last
 		}
 		next := "todo"
@@ -1342,12 +1345,7 @@ func (w *continuationWrites) writeKind(ctx context.Context, phase, stage, kind s
 		}
 		payload = map[string]any{"status": next}
 	default:
-		side := "before"
-		if index%2 == 0 {
-			side = "after"
-		}
-		path = "/api/v1/issues/" + w.keys["rank"]
-		payload = map[string]any{"rank": map[string]any{side: w.keys["anchor"]}}
+		path, payload = "/api/v1/issues/"+w.pick.Rank.Key, kindsRankBody(index, w.pick.Anchor.Key)
 	}
 	return w.send(ctx, phase, stage, kind, index, method, path, payload)
 }
@@ -1413,7 +1411,7 @@ func (w *continuationWrites) checkAnswer(kind, stage, path string, payload, answ
 	switch kind {
 	case "append":
 		id, _ := answer["id"].(string)
-		if id == "" || w.commentIDs[id] || !same(answer["body"], payload["body"]) || !same(answer["issue_key"], w.keys["append"]) {
+		if id == "" || w.commentIDs[id] || !same(answer["body"], payload["body"]) || !same(answer["issue_key"], w.pick.Append.Key) {
 			return errors.New("comment response did not prove a new matching comment")
 		}
 		w.commentIDs[id] = true
@@ -1430,7 +1428,7 @@ func (w *continuationWrites) checkAnswer(kind, stage, path string, payload, answ
 		}
 		w.closedKeys[key] = true
 	default:
-		key := w.keys[kind]
+		key := w.target(kind)
 		if !same(answer["key"], key) {
 			return errors.New("patch response named a different issue")
 		}
@@ -1495,13 +1493,13 @@ func (w *continuationWrites) prepare(ctx context.Context, phase, kind string, en
 		return err
 	}
 	if kind == "status" {
-		if _, err := w.send(ctx, phase, "normalize", kind, -1, http.MethodPatch, "/api/v1/issues/"+w.keys[kind], map[string]any{"status": w.originalStatus}); err != nil {
+		if _, err := w.send(ctx, phase, "normalize", kind, -1, http.MethodPatch, "/api/v1/issues/"+w.pick.Status.Key, map[string]any{"status": w.pick.Status.Status}); err != nil {
 			return err
 		}
 	}
 	if kind == "rank" {
-		for _, side := range []string{"after", "before"} {
-			if _, err := w.send(ctx, phase, "normalize", kind, -1, http.MethodPatch, "/api/v1/issues/"+w.keys[kind], map[string]any{"rank": map[string]any{side: w.keys["anchor"]}}); err != nil {
+		for i := range 2 {
+			if _, err := w.send(ctx, phase, "normalize", kind, -1, http.MethodPatch, "/api/v1/issues/"+w.pick.Rank.Key, kindsRankBody(i, w.pick.Anchor.Key)); err != nil {
 				return err
 			}
 		}
@@ -1543,7 +1541,7 @@ func (w *continuationWrites) quietWindow(ctx context.Context, p *writesPhase) er
 			return err
 		}
 		w.event("quiet_window_start", map[string]any{"phase": p.Phase, "seconds": writesQuietWindow.Seconds(), "attempt": attempt})
-		if err := w.sleep(ctx, writesQuietWindow); err != nil {
+		if err := w.clock.Sleep(ctx, writesQuietWindow); err != nil {
 			return err
 		}
 		after, err := w.snapshot(ctx, p.Phase+"-quiet-after")
@@ -1728,6 +1726,18 @@ func writesWALPerWrite(raw, background map[string]float64, rawSpan, backgroundSp
 	return plain, corrected
 }
 
+// walOfTable sums the records and bytes of the rows whose owning table is table: its heap, its
+// indexes, its TOAST table and the TOAST table's index.
+func walOfTable(rows []walRelation, table string) (records, bytes int64) {
+	for _, r := range rows {
+		if r.OwningTable != nil && *r.OwningTable == table {
+			records += r.Records
+			bytes += r.Bytes
+		}
+	}
+	return records, bytes
+}
+
 // validate refuses a phase whose database does not hold what its successful writes say they did.
 func (w *continuationWrites) validate(ctx context.Context, p *writesPhase, successes []*writesHTTPEntry) error {
 	n := len(successes)
@@ -1761,7 +1771,7 @@ func (w *continuationWrites) validate(ctx context.Context, p *writesPhase, succe
 			return errors.New("trigger-on side rows do not hold the closed issues' updated_at and closed_at")
 		}
 	default:
-		key := w.keys[p.Kind]
+		key := w.target(p.Kind)
 		before := slices.IndexFunc(p.StateBefore.Issues, func(i writesStateIssue) bool { return i.Key == key })
 		after := slices.IndexFunc(p.StateAfter.Issues, func(i writesStateIssue) bool { return i.Key == key })
 		if before < 0 || after < 0 {

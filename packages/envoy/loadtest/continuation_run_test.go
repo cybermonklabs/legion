@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -64,20 +65,60 @@ var bedDisks = map[string]string{
 	"--project example-project --filter=name=pvc-2222 AND zone:us-central1-a --format=json": `[{"name": "pvc-2222", "type": "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/diskTypes/hyperdisk-balanced", "sizeGb": "200", "provisionedIops": "4200", "provisionedThroughput": "440"}]`,
 }
 
-// bedResults is `dispatch results --issue INFRA-7159` with c-copy between two other checks.
-const bedResults = `Checks of INFRA-7159:
+// bedResults is `dispatch results --issue INFRA-7159 --json` in the shape Dispatch answers it, with
+// c-copy, whose pass does not stand, between c-replay-judge and c-series, whose pass stands.
+const bedResults = `{"issue": "INFRA-7159", "verification_artifact_id": "079e3c3b-55de-4241-a198-cf35b8b848e0", "checks": [
+  {"block_id": "c-replay-judge", "ref": "dispatch://INFRA-7159/artifact/verification-md#b-c-replay-judge", "issue_key": "INFRA-7159",
+   "artifact_id": "079e3c3b-55de-4241-a198-cf35b8b848e0", "text": "The replay matches production's mix, and the judge fails a missed limit.",
+   "when": "before_merge", "surface": "cli", "run": "In a Job, replay the mix at multiple 1.", "negative_control": "The run without the delay.",
+   "serves": ["dispatch://INFRA-7159/spec#b-r-replay"], "version": 27, "sha256": "5992d90541843349e80276212629542ef5803c8b6954f552a8c0ee1033e1332e",
+   "results": [], "compared_with": [], "pass_stands": {"answer": "no", "reason": "no_result"}},
+  {"block_id": "c-copy", "ref": "dispatch://INFRA-7159/artifact/verification-md#b-c-copy", "issue_key": "INFRA-7159",
+   "artifact_id": "079e3c3b-55de-4241-a198-cf35b8b848e0", "text": "The copy holds production's dump scaled to the counts of the root's R1.",
+   "when": "before_merge", "surface": "cli", "run": "Dump production and restore it at multiple 10.", "negative_control": "A copy at multiple 1 fails.",
+   "serves": ["dispatch://INFRA-7159/spec#b-r-copy"], "version": 33, "sha256": "80095abcd22982ccf034f9c3e41d86250ed0b1c025f803e40870ec9356eb73fa",
+   "results": [],
+   "compared_with": [
+     {"kind": "pull_request", "repo": "example/infra", "commit": "562a7b06f3b1d7d1124e33a99a6a2ca862ea17ea", "pull_request": 13773,
+      "learned_at": {"at": "2026-12-21T18:43:48.662231Z", "kind": "read_at"}},
+     {"kind": "pull_request", "commit": "7a18325f34ad544cae8842c1ef4daab36d62340d", "pull_request": 6800,
+      "learned_at": {"at": "2026-12-21T17:55:32.683242Z", "kind": "read_at"}}],
+   "pass_stands": {"answer": "no", "subjects": [
+     {"basis": {"kind": "pull_request", "repo": "example/infra", "commit": "562a7b06f3b1d7d1124e33a99a6a2ca862ea17ea", "pull_request": 13773,
+       "learned_at": {"at": "2026-12-21T18:43:48.662231Z", "kind": "read_at"}}, "answer": "no", "reason": "no_result"},
+     {"basis": {"kind": "pull_request", "commit": "7a18325f34ad544cae8842c1ef4daab36d62340d", "pull_request": 6800,
+       "learned_at": {"at": "2026-12-21T17:55:32.683242Z", "kind": "read_at"}}, "answer": "no", "reason": "no_result"}]}},
+  {"block_id": "c-series", "ref": "dispatch://INFRA-7159/artifact/verification-md#b-c-series", "issue_key": "INFRA-7159",
+   "artifact_id": "079e3c3b-55de-4241-a198-cf35b8b848e0", "text": "The series reads every step.", "when": "before_merge", "surface": "cli",
+   "run": "Run the series.", "negative_control": "A step left out fails.", "serves": ["dispatch://INFRA-7159/spec#b-r-series"], "version": 3,
+   "sha256": "294733e40405e2cb74facd42ae66e936486b1d60fbbc0645907ab7826d1280a3",
+   "results": [{"id": "cf9e312d-46b9-4920-9a70-f616a9dfc117", "check_block_id": "c-series", "role": "tester", "verdict": "pass",
+     "commit_sha": "49cc2b3c2a89cca0ef62178d07f92131919a1908"}],
+   "compared_with": [], "pass_stands": {"answer": "yes", "roles": ["tester"]}}]}`
 
-- c-copy (before_merge). Compared with the heads of 2 open pull requests. A pass stands: no, as 0 of 2 heads read yes.
-  The check's words: The copy holds production's dump scaled to the counts of the root's R1.
-  No result is recorded for this check.
+// bedResultsWith answers bedResults with edit applied to its check c-copy.
+func bedResultsWith(t *testing.T, edit func(check map[string]any)) string {
+	t.Helper()
+	var results map[string]any
+	if err := json.Unmarshal([]byte(bedResults), &results); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range results["checks"].([]any) {
+		if check := c.(map[string]any); check["block_id"] == "c-copy" {
+			edit(check)
+		}
+	}
+	raw, err := json.Marshal(results)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
 
-- c-series (before_merge). Compared with the heads of 2 open pull requests. A pass stands: yes, as 2 of 2 heads read yes.
-`
-
-// runBed runs continuation-run.sh bed with a kubectl answering fixtures, a dispatch answering
-// bedResults and a gcloud that answers bedDisks and copies each file it is given into an uploads
-// directory, under env; it answers the uploads directory, the command's output and its exit status.
-func runBed(t *testing.T, fixtures map[string]string, env []string, args ...string) (string, string, int) {
+// runBed runs continuation-run.sh bed with a kubectl answering fixtures, a dispatch answering results
+// and a gcloud that answers bedDisks and copies each file it is given into an uploads directory,
+// under env; it answers the uploads directory, the command's output and its exit status.
+func runBed(t *testing.T, fixtures map[string]string, results string, env []string, args ...string) (string, string, int) {
 	t.Helper()
 	answers := t.TempDir()
 	var cases, disks strings.Builder
@@ -92,15 +133,19 @@ func runBed(t *testing.T, fixtures map[string]string, env []string, args ...stri
 			if err := os.WriteFile(file, []byte(answer), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			set.into.WriteString("  " + shellQuote(call) + ") cat " + shellQuote(file) + " ;;\n")
+			set.into.WriteString("  " + shellword.Word(call) + ") cat " + shellword.Word(file) + " ;;\n")
 		}
+	}
+	resultsFile := filepath.Join(answers, "results.json")
+	if err := os.WriteFile(resultsFile, []byte(results), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	uploads := t.TempDir()
 	tools := writeFakeTools(t, map[string]string{
 		"kubectl":  "case \"$*\" in\n" + cases.String() + "  *) echo \"fake kubectl: no answer for: $*\" >&2; exit 1 ;;\nesac\n",
-		"dispatch": "[ \"$*\" = 'results --issue INFRA-7159' ] || exit 1\ncat <<'EOF'\n" + bedResults + "EOF\n",
+		"dispatch": "[ \"$*\" = 'results --issue INFRA-7159 --json' ] || exit 1\ncat " + shellword.Word(resultsFile) + "\n",
 		"gcloud": "if [ \"$1 $2 $3\" = 'compute disks list' ]; then\n  shift 3\n  case \"$*\" in\n" + disks.String() + "  *) exit 1 ;;\n  esac\n  exit 0\nfi\n" +
-			"[ \"$1 $2 $3\" = 'storage cp --quiet' ] || exit 1\nprintf '%s\\n' \"$5\" >>" + shellQuote(filepath.Join(uploads, "destinations")) + "\ncp \"$4\" " + shellQuote(uploads) + "/\n",
+			"[ \"$1 $2 $3\" = 'storage cp --quiet' ] || exit 1\nprintf '%s\\n' \"$5\" >>" + shellword.Word(filepath.Join(uploads, "destinations")) + "\ncp \"$4\" " + shellword.Word(uploads) + "/\n",
 	})
 	cmd := exec.Command("bash", append([]string{continuationRunScript, "bed"}, args...)...)
 	cmd.Env = append(os.Environ(), append([]string{"PATH=" + tools + ":" + os.Getenv("PATH"), "TMPDIR=" + t.TempDir()}, env...)...)
@@ -115,18 +160,17 @@ func runBed(t *testing.T, fixtures map[string]string, env []string, args ...stri
 	return uploads, string(out), status
 }
 
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
 // TestTheContinuationBedRecordsWhatTheJobCannotRead holds continuation-run.sh bed, the submitter's
 // record of the run's bed: from the Job's pod on a node, the node's instance type, machine family,
 // zone and compute class, each claim's volume, storage class and the type, size, IOPS and
 // throughput of its disk where its class's type is dynamic, the cluster's storage
-// classes as kubectl prints them, and INFRA-7159's check c-copy with whether a pass of it stands,
-// into bed.json and bed.txt in the run's prefix of the bucket. A Job whose pod has no node yet, and
-// a run with no name, end with 2 and copy nothing.
+// classes as kubectl prints them, and INFRA-7159's check c-copy as `dispatch results --json` gives
+// it, with whether a pass of it stands, into bed.json and bed.txt in the run's prefix of the bucket.
+// A reading that names no check c-copy, or gives it no pass_stands.answer, ends with 1, and a Job
+// whose pod has no node yet, and a run with no name, with 2, each copying nothing.
 func TestTheContinuationBedRecordsWhatTheJobCannotRead(t *testing.T) {
 	env := []string{"CONTINUATION_BUCKET=gs://example-bucket/out/infra-7641", "CONTINUATION_RUN=cost-22"}
-	uploads, out, status := runBed(t, bedFixtures, env, "infra-7641-cost-x7k2p")
+	uploads, out, status := runBed(t, bedFixtures, bedResults, env, "infra-7641-cost-x7k2p")
 	if status != 0 {
 		t.Fatalf("bed exited %d:\n%s", status, out)
 	}
@@ -166,9 +210,9 @@ func TestTheContinuationBedRecordsWhatTheJobCannotRead(t *testing.T) {
 			Default    bool              `json:"default"`
 		} `json:"storage_classes"`
 		Copy struct {
-			Check      string `json:"check"`
-			PassStands string `json:"pass_stands"`
-			Reading    string `json:"reading"`
+			Check      string          `json:"check"`
+			PassStands string          `json:"pass_stands"`
+			Reading    json.RawMessage `json:"reading"`
 		} `json:"infra_7159_copy"`
 	}
 	if err := json.Unmarshal(raw, &bed); err != nil {
@@ -193,23 +237,51 @@ func TestTheContinuationBedRecordsWhatTheJobCannotRead(t *testing.T) {
 	if len(bed.StorageClasses) != 2 || bed.StorageClasses[1].Name != "premium-rwo" || bed.StorageClasses[1].Parameters["type"] != "pd-ssd" || !bed.StorageClasses[1].Default {
 		t.Errorf("bed.json's storage classes are %+v, want build-scratch and premium-rwo, the default, of pd-ssd", bed.StorageClasses)
 	}
-	if bed.Copy.Check != "c-copy" || bed.Copy.PassStands != "no" || !strings.HasPrefix(bed.Copy.Reading, "- c-copy (before_merge)") ||
-		!strings.Contains(bed.Copy.Reading, "No result is recorded") || strings.Contains(bed.Copy.Reading, "c-series") {
-		t.Errorf("bed.json's INFRA-7159 record is %+v, want c-copy's lines alone, a pass not standing", bed.Copy)
+	var results struct {
+		Checks []map[string]any `json:"checks"`
 	}
+	if err := json.Unmarshal([]byte(bedResults), &results); err != nil {
+		t.Fatal(err)
+	}
+	var copyCheck, reading map[string]any
+	for _, check := range results.Checks {
+		if check["block_id"] == "c-copy" {
+			copyCheck = check
+		}
+	}
+	if err := json.Unmarshal(bed.Copy.Reading, &reading); err != nil || bed.Copy.Check != "c-copy" || bed.Copy.PassStands != "no" || !reflect.DeepEqual(reading, copyCheck) {
+		t.Errorf("bed.json's INFRA-7159 record is the check %s, a pass standing %q, read as %s (%v); want c-copy's object of the results alone, a pass not standing",
+			bed.Copy.Check, bed.Copy.PassStands, bed.Copy.Reading, err)
+	}
+	wantCopy := "dispatch://INFRA-7159, its check c-copy: a pass stands: no\n" +
+		"  The check's words: The copy holds production's dump scaled to the counts of the root's R1.\n" +
+		"  example/infra#13773 at 562a7b06f3b1d7d1124e33a99a6a2ca862ea17ea: no, no_result\n" +
+		"  #6800 at 7a18325f34ad544cae8842c1ef4daab36d62340d: no, no_result\n" +
+		"  Results recorded: 0\n\nkubectl get storageclass:\n"
 	text, err := os.ReadFile(filepath.Join(uploads, "bed.txt"))
 	if err != nil || !strings.Contains(string(text), "node: instance type c4d-highmem-32") ||
-		!strings.Contains(string(text), "premium-rwo     pd.csi.storage.gke.io") || !strings.Contains(string(text), "a pass stands: no") {
-		t.Errorf("bed.txt is %q (%v), want the node's instance type, kubectl get storageclass and c-copy's standing", text, err)
+		!strings.Contains(string(text), "premium-rwo     pd.csi.storage.gke.io") || !strings.Contains(string(text), wantCopy) {
+		t.Errorf("bed.txt is %q (%v), want the node's instance type, kubectl get storageclass and c-copy's lines %q", text, err, wantCopy)
+	}
+
+	for _, tc := range []struct{ name, results, why string }{
+		{"no check c-copy", bedResultsWith(t, func(check map[string]any) { check["block_id"] = "c-copy-sizing" }), "names no check c-copy"},
+		{"no pass_stands.answer", bedResultsWith(t, func(check map[string]any) { delete(check["pass_stands"].(map[string]any), "answer") }),
+			"gives the check c-copy no pass_stands.answer"},
+	} {
+		uploads, out, status = runBed(t, bedFixtures, tc.results, env, "infra-7641-cost-x7k2p")
+		if _, err := os.Stat(filepath.Join(uploads, "destinations")); status != 1 || !strings.Contains(out, tc.why) || err == nil {
+			t.Errorf("bed over a reading of INFRA-7159 with %s exited %d and copied %v:\n%s\nwant 1, naming it, nothing copied", tc.name, status, err == nil, out)
+		}
 	}
 
 	unscheduled := map[string]string{"-n builds get pods -l batch.kubernetes.io/job-name=infra-7641-cost-x7k2p -o json": `{"items": [
 		{"metadata": {"name": "infra-7641-cost-x7k2p-aaaaa", "creationTimestamp": "2026-12-21T08:00:00Z"}, "spec": {}, "status": {"phase": "Pending"}}]}`}
-	uploads, out, status = runBed(t, unscheduled, env, "infra-7641-cost-x7k2p")
+	uploads, out, status = runBed(t, unscheduled, bedResults, env, "infra-7641-cost-x7k2p")
 	if _, err := os.Stat(filepath.Join(uploads, "destinations")); status != 2 || !strings.Contains(out, "has a node yet") || err == nil {
 		t.Errorf("bed over a pod with no node exited %d and copied %v:\n%s\nwant 2, nothing copied", status, err == nil, out)
 	}
-	_, out, status = runBed(t, bedFixtures, []string{"CONTINUATION_BUCKET=gs://example-bucket/out/infra-7641", "CONTINUATION_RUN="}, "infra-7641-cost-x7k2p")
+	_, out, status = runBed(t, bedFixtures, bedResults, []string{"CONTINUATION_BUCKET=gs://example-bucket/out/infra-7641", "CONTINUATION_RUN="}, "infra-7641-cost-x7k2p")
 	if status != 2 || !strings.Contains(out, "CONTINUATION_RUN=''") {
 		t.Errorf("bed with no run's name exited %d:\n%s\nwant 2, naming CONTINUATION_RUN", status, out)
 	}
@@ -218,22 +290,19 @@ func TestTheContinuationBedRecordsWhatTheJobCannotRead(t *testing.T) {
 // TestTheContinuationCopyRunsTheLimitedCallerAndTheWritePhases runs continuation-run.sh's copy mode
 // (run_copy) with its builds, its Dispatch, curl, psql, continuation-cost and the stack's loadgen
 // faked: it mints the caller's token and the limited caller's, makes continuation-limited a
-// restricted member of the copy's largest project, times that project's list with the limited
-// caller's groups, runs the write phases on that project's issues once the judge gave a verdict,
-// and puts checkpoint_timeout and max_wal_size back as postgresql.auto.conf held them.
+// restricted member of the copy's largest project by the one statement the seed's limited_caller
+// sends for person-2 on P01, with the login, the project and the lister as psql variables, times
+// that project's list with the limited caller's groups, runs the write phases on that project's
+// issues once the judge gave a verdict, and puts checkpoint_timeout and max_wal_size back as
+// postgresql.auto.conf held them.
 func TestTheContinuationCopyRunsTheLimitedCallerAndTheWritePhases(t *testing.T) {
-	source, err := os.ReadFile(continuationRunScript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	definitions, _, found := strings.Cut(string(source), "# ---- main ")
-	if !found {
-		t.Fatal("cannot load the harness functions")
-	}
+	definitions := scriptDefinitions(t, continuationRunScript)
 	work := t.TempDir()
 	tools := writeFakeTools(t, map[string]string{
 		"psql": `printf 'psql %s\n' "$*" >>"$TEST_WORK/calls.log"
-[ -t 0 ] || cat >>"$TEST_WORK/calls.log"
+login=""
+for arg; do case $arg in login=*) login=${arg#login=} ;; esac; done
+if [ -n "$login" ]; then cat >"$TEST_WORK/member-$login.sql"; else [ -t 0 ] || cat >>"$TEST_WORK/calls.log"; fi
 case "$*" in
   *"select project_key from issues"*) echo INFRA ;;
   *pg_file_settings*) printf 'checkpoint_timeout\t\nmax_wal_size\t2GB\n' ;;
@@ -275,6 +344,7 @@ measure_cost() {
 gcloud() { :; }
 cgroup_reading() { echo fixture; }
 copy_logs() { :; }
+limited_caller 5432
 run_copy
 `
 	cmd := exec.Command("bash", writeIssueListHarness(t, t.TempDir(), script))
@@ -291,8 +361,8 @@ run_copy
 	for _, want := range []string{
 		"X-Dispatch-User: copy-caller",
 		"X-Dispatch-User: continuation-limited",
-		"-v login=continuation-limited -v project=INFRA",
-		"insert into project_access (project_key, principal_kind, principal, added_by, added_at)",
+		`-v login=person-2 -v project=P01 -v added_by={"kind": "user", "id": "person-0"}`,
+		`-v login=continuation-limited -v project=INFRA -v added_by={"kind": "user", "id": "copy-caller"}`,
 		"measure_cost http://127.0.0.1:1 " + work + "/secrets/pg-url " + work + "/secrets/token copy-caller " + work + "/out/dispatch.log -project INFRA -limited-token-file " + work + "/secrets/limited -limited-caller continuation-limited",
 		"stack.sh loadgen continuation-writes -url http://127.0.0.1:1 -pg-file " + work + "/secrets/pg-url -project INFRA -out " + work + "/out/writes -node gke-node-1",
 		"-c alter system reset checkpoint_timeout -c alter system set max_wal_size = '2GB' -c select pg_reload_conf()",
@@ -303,6 +373,14 @@ run_copy
 	}
 	if writes, restore := strings.Index(calls, "loadgen continuation-writes"), strings.Index(calls, "alter system reset checkpoint_timeout"); writes < 0 || restore < writes {
 		t.Errorf("the copy run put the settings back at %d, before the write phases at %d:\n%s", restore, writes, calls)
+	}
+	seed, seedErr := os.ReadFile(filepath.Join(work, "member-person-2.sql"))
+	copied, copyErr := os.ReadFile(filepath.Join(work, "member-continuation-limited.sql"))
+	if seedErr != nil || copyErr != nil || string(seed) != string(copied) ||
+		!strings.Contains(string(copied), "insert into project_access (project_key, principal_kind, principal, added_by, added_at)") ||
+		!strings.Contains(string(copied), "values (:'project', 'person', :'login', :'added_by'::jsonb, now())") {
+		t.Errorf("limited_caller sent %q (%v) and copy_limited_caller %q (%v), want one statement of the variables login, project and added_by",
+			seed, seedErr, copied, copyErr)
 	}
 	if err := filepath.WalkDir(filepath.Join(work, "out"), func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {

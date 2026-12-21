@@ -195,11 +195,11 @@ disk_reading() {
 }
 
 # check_stack_collation PORT DB: DB's datcollate, datctype and datlocprovider on the stack's
-# Postgres at PORT, to collation-DB.tsv and the bucket, and as "datlocprovider=P datcollate=C
-# datctype=T" into stack_locale; anything but en_US.UTF-8 for both, in either spelling of its
-# encoding, with the libc provider, production's collation, ends the run with 4. A root reused from
-# another run can hold a cluster or a seed made in another locale, which setup does not rewrite, so
-# each database a phase reads is checked, not the request.
+# Postgres at PORT, to collation-DB.tsv (a header line, then DB and the three) and the bucket;
+# anything but en_US.UTF-8 for both, in either spelling of its encoding, with the libc provider,
+# production's collation, ends the run with 4. A root reused from another run can hold a cluster or
+# a seed made in another locale, which setup does not rewrite, so each database a phase reads is
+# checked, not the request.
 check_stack_collation() {
   local port=$1 db=$2 collation collate ctype provider file=$out/collation-$2.tsv
   collation=$("$pg_bin/psql" -X -v ON_ERROR_STOP=1 -At -F $'\t' \
@@ -209,8 +209,6 @@ check_stack_collation() {
   IFS=$'\t' read -r collate ctype provider <<<"$collation"
   printf 'database\tdatcollate\tdatctype\tdatlocprovider\n%s\t%s\n' "$db" "$collation" >"$file"
   upload "$file"
-  # shellcheck disable=SC2034 # issue-list-run.sh reads stack_locale
-  stack_locale="datlocprovider=$provider datcollate=$collate datctype=$ctype"
   collate=${collate//-/}
   ctype=${ctype//-/}
   [[ ${collate,,} = en_us.utf8 && ${ctype,,} = en_us.utf8 && $provider = c ]] ||

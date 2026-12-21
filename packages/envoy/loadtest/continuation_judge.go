@@ -189,11 +189,16 @@ type continuationVerdict struct {
 // (the cost run's) the groups are its nine forms, each passing only with exactly
 // continuationRequests answers, every one of status 200, p95 at most 300 ms and p99 at most 1 s of
 // elapsed_ms; a line of another form of the run (its walks, its measurements, its preflight) is
-// counted outside the groups, and a line of no form of the run is passed over. Under --by
+// counted outside the groups, and a line of no form of the run is passed over. The run sends at
+// most continuationRequests pages of each of the nine forms and stops at the first that does not
+// answer, before the judge, so a group's count of lines holds it to one line for each page sent: a
+// group with a line missing, or with every line missing, fails, naming its count. Under --by
 // continuation (production's) the groups are the first pages (continuation=first) and the later
 // pages (continuation=later), each held to p95 and p99 and to at most one 5xx in 1,000, as are the
-// two together; a line with no continuation field, such as an offset page whose query_keys name
-// continuation, is in neither.
+// two together; production's clients leave no count of the pages they sent, so these groups are
+// judged by their lines alone. A line with no continuation field, such as an offset page whose
+// query_keys name continuation, is in neither. The filtered groups, the limited caller's and the
+// time windows' dirty groups among them, are addFilteredGroups'.
 func judgeContinuationLines(lines []accessLine, by string) (continuationVerdict, error) {
 	v := continuationVerdict{By: by, Outside: map[string]int{}}
 	grouped := map[string][]accessLine{}

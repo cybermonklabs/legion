@@ -2426,15 +2426,23 @@ func writeIssueListHarness(t *testing.T, work, script string) string {
 	return path
 }
 
-func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
-	source, err := os.ReadFile(heapOnlyScript)
+// scriptDefinitions is the job script at path up to its main part (the line `# ---- main `): its
+// definitions, which a test runs by name after setting what they read.
+func scriptDefinitions(t *testing.T, path string) string {
+	t.Helper()
+	source, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	definitions, _, found := strings.Cut(string(source), "# ---- main ")
 	if !found {
-		t.Fatal("cannot load the harness functions")
+		t.Fatalf("%s holds no line # ---- main to end its definitions", path)
 	}
+	return definitions
+}
+
+func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
+	definitions := scriptDefinitions(t, heapOnlyScript)
 	for _, tc := range []struct {
 		name, output string
 		status       int
@@ -2505,14 +2513,7 @@ load_step
 // reads are not all in the log. A read whose median is over 235 ms is named apart, and one at 235 ms
 // is not.
 func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
-	source, err := os.ReadFile(heapOnlyScript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	definitions, _, found := strings.Cut(string(source), "# ---- main ")
-	if !found {
-		t.Fatal("cannot load the harness functions")
-	}
+	definitions := scriptDefinitions(t, heapOnlyScript)
 	for _, tc := range []struct {
 		name, elapsed, status, lost, verdict, referred string
 	}{

@@ -11,10 +11,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // The kinds phase of c-heap-only (job/issue-list-run.sh, heap_only_kinds): with no load, each kind
@@ -25,9 +28,9 @@ import (
 // its reading before and its reading once its row counts settle, and with pg_walinspect each
 // phase's records. It writes the files the script's kinds_summary reads, in its -out: meta.json,
 // settle.jsonl (the quiet gate's readings), readings.jsonl (each phase's reading before it and
-// after it), after.jsonl (each kind's readings after its driver stopped), writes.tsv and
-// refused.txt (each write, and each one not answered 2xx with the start of its answer) and
-// walstats.jsonl.
+// after it), after.jsonl (each kind's readings after its driver stopped), each reading with its
+// row counts (row_counts), writes.tsv and refused.txt (each write, and each one not answered 2xx
+// with the start of its answer) and walstats.jsonl.
 
 // heapOnlyWriteKinds are the phase's kinds of write in their order, each sent as the person -person
 // names in Dispatch's identity header, as the mix's writes by a person are (events.go, writer.do:
@@ -83,8 +86,8 @@ const heapOnlyWalinspectSchemaStatement = `
 select coalesce((select n.nspname::text from pg_extension e join pg_namespace n on n.oid = e.extnamespace
                   where e.extname = 'pg_walinspect'), '')`
 
-// heapOnlyReading is the part of a reading (heapOnlyReadingStatement) the phase reads, and the
-// reading as the database wrote it, which the phase's files keep.
+// heapOnlyReading is the part of a reading (heapOnlyReadingStatement) the phase reads, and the line
+// the phase's files keep: the reading as the database wrote it, with its row counts (row_counts).
 type heapOnlyReading struct {
 	Epoch          float64           `json:"epoch"`
 	LSN            string            `json:"lsn"`
@@ -104,9 +107,10 @@ type heapOnlyRowsRead struct {
 	NTupHotUpd int64 `json:"n_tup_hot_upd"`
 }
 
-// heapOnlyRowCounts are the row counts of a reading that c-heap-only judges, as the script's
-// kinds_row_counts reads them: the inserts, updates and HOT updates of issues and of
-// issue_last_event (null for a build without it) and the inserts of events.
+// heapOnlyRowCounts are the row counts of a reading that c-heap-only judges: the inserts, updates
+// and HOT updates of issues and of issue_last_event (null for a build without it) and the inserts
+// of events. Each reading's line carries them as row_counts, so the settle and the script's
+// kinds_summary read one definition.
 type heapOnlyRowCounts struct {
 	Issues         [3]int64  `json:"issues"`
 	Events         int64     `json:"events"`
@@ -196,11 +200,10 @@ type heapOnlyKindsMeta struct {
 	} `json:"kinds"`
 }
 
-// heapOnlyKindsPhase is one run of the phase.
 type heapOnlyKindsPhase struct {
 	api           *api
 	db            kindsQuerier
-	clock         kindsClock
+	clock         clock.Clock
 	out           io.Writer
 	dir           string
 	person        string
@@ -265,7 +268,7 @@ func (k *heapOnlyKindsPhase) run(ctx context.Context) error {
 	if err := k.readRange(ctx, "quiet", "before", "readings.jsonl"); err != nil {
 		return err
 	}
-	if err := k.clock.sleep(ctx, k.quiet); err != nil {
+	if err := k.clock.Sleep(ctx, k.quiet); err != nil {
 		return err
 	}
 	if err := k.readRange(ctx, "quiet", "after", "readings.jsonl"); err != nil {
@@ -299,7 +302,7 @@ func (k *heapOnlyKindsPhase) measure(ctx context.Context, kind string) error {
 			return err
 		}
 	}
-	stopped := k.clock.now()
+	stopped := k.clock.Now()
 	if err := k.appendLine("after.jsonl", fmt.Appendf(nil, `{"phase": %q, "when": "stopped", "epoch": %d.%09d}`, kind, stopped.Unix(), stopped.Nanosecond())); err != nil {
 		return err
 	}
@@ -318,15 +321,26 @@ func (k *heapOnlyKindsPhase) measure(ctx context.Context, kind string) error {
 	return k.appendLine("readings.jsonl", last.raw)
 }
 
-// read takes one reading of phase at when, appended to the file name.
 func (k *heapOnlyKindsPhase) read(ctx context.Context, phase, when, name string) (heapOnlyReading, error) {
 	var r heapOnlyReading
-	if err := k.db.QueryRow(ctx, heapOnlyReadingStatement, phase, when).Scan(&r.raw); err != nil {
+	var raw []byte
+	if err := k.db.QueryRow(ctx, heapOnlyReadingStatement, phase, when).Scan(&raw); err != nil {
 		return r, fmt.Errorf("could not read pg_stat_wal %s the kinds phase's %s: %w", when, phase, err)
 	}
-	if err := json.Unmarshal(r.raw, &r); err != nil {
+	if err := json.Unmarshal(raw, &r); err != nil {
 		return r, fmt.Errorf("the reading %s the kinds phase's %s: %w", when, phase, err)
 	}
+	end := bytes.LastIndexByte(raw, '}')
+	if end < 0 {
+		return r, fmt.Errorf("the reading %s the kinds phase's %s is no JSON object: %s", when, phase, raw)
+	}
+	counts, err := json.Marshal(r.rowCounts())
+	if err != nil {
+		return r, err
+	}
+	// row_counts goes inside the object the database built, before its closing brace, so the
+	// line keeps the reading as the database wrote it.
+	r.raw = slices.Concat(raw[:end], []byte(`, "row_counts" : `), counts, raw[end:])
 	return r, k.appendLine(name, r.raw)
 }
 
@@ -349,8 +363,10 @@ func (k *heapOnlyKindsPhase) readRange(ctx context.Context, phase, when, name st
 }
 
 // write sends the i-th write (from 0) of kind (heapOnlyWriteKinds) and appends
-// "KIND<TAB>I<TAB>STATUS<TAB>SECONDS" to writes.tsv, STATUS 000 for a write that got no answer, and
-// a write not answered 2xx with the start of its answer to refused.txt.
+// "KIND<TAB>I<TAB>STATUS<TAB>SECONDS" to writes.tsv, and a write not answered 2xx with the start of
+// its answer to refused.txt. A write whose request or answer failed in transport is STATUS 000
+// with the error in refused.txt, and the phase goes on: the script fails the run on any write not
+// answered 2xx once the phase has read every kind's evidence.
 func (k *heapOnlyKindsPhase) write(ctx context.Context, kind string, i int) error {
 	method, path := http.MethodPost, ""
 	var body map[string]any
@@ -358,32 +374,28 @@ func (k *heapOnlyKindsPhase) write(ctx context.Context, kind string, i int) erro
 	case "append":
 		path, body = "/api/v1/issues/"+k.pick.Append.Key+"/comments", map[string]any{"body": fmt.Sprintf("kinds append %d of %d: %s", i+1, k.writes, heapOnlyKindsText)}
 	case "create":
-		path, body = "/api/v1/issues", map[string]any{"project": k.project, "title": "Kinds create " + kindsWord(fmt.Sprintf("kinds %d", i), 16)}
+		path, body = "/api/v1/issues", kindsCreateBody(k.project, fmt.Sprintf("kinds %d", i), 16)
 	case "status":
 		method, path, body = http.MethodPatch, "/api/v1/issues/"+k.pick.Status.Key, map[string]any{"status": k.statuses[(i+1)%2]}
 	case "rank":
-		side := "before"
-		if i%2 == 0 {
-			side = "after"
-		}
-		method, path, body = http.MethodPatch, "/api/v1/issues/"+k.pick.Rank.Key, map[string]any{"rank": map[string]any{side: k.pick.Anchor.Key}}
+		method, path, body = http.MethodPatch, "/api/v1/issues/"+k.pick.Rank.Key, kindsRankBody(i, k.pick.Anchor.Key)
 	}
 	res := k.api.call(ctx, method, path, who{person: k.person}, body)
 	var seconds float64
 	if res.start != 0 {
 		seconds = time.Duration(res.end - res.start).Seconds()
 	}
-	if err := k.appendText("writes.tsv", fmt.Sprintf("%s\t%d\t%03d\t%.6f\n", kind, i, res.status, seconds)); err != nil {
+	status, said := res.status, res.body[:min(len(res.body), 300)]
+	if res.err != nil {
+		status, said = 0, []byte(res.err.Error())
+	}
+	if err := k.appendText("writes.tsv", fmt.Sprintf("%s\t%d\t%03d\t%.6f\n", kind, i, status, seconds)); err != nil {
 		return err
 	}
 	if res.ok() {
 		return nil
 	}
-	said := res.body[:min(len(res.body), 300)]
-	if res.err != nil {
-		said = []byte(res.err.Error())
-	}
-	return k.appendText("refused.txt", fmt.Sprintf("%s write %d: %03d %s\n", kind, i+1, res.status, bytes.ReplaceAll(said, []byte("\n"), []byte(" "))))
+	return k.appendText("refused.txt", fmt.Sprintf("%s write %d: %03d %s\n", kind, i+1, status, bytes.ReplaceAll(said, []byte("\n"), []byte(" "))))
 }
 
 // walStats appends phase's records from its reading before to its reading after to
@@ -523,7 +535,7 @@ func runHeapOnlyKinds(args []string) error {
 	a.client.Timeout = 60 * time.Second
 	s := func(n int) time.Duration { return time.Duration(n) * time.Second }
 	k := &heapOnlyKindsPhase{
-		api: a, db: conn, clock: realKindsClock(), out: os.Stdout, dir: *out,
+		api: a, db: conn, clock: clock.Real(), out: os.Stdout, dir: *out,
 		person: *person, writes: *writes, project: corpus.LargestProject, listed: corpus.Keys,
 		gate:       walGate{Every: s(*gateEvery), Span: s(*gateSpan), Bound: *gateBound, Limit: s(*gateLimit)},
 		quiet:      s(*quiet),

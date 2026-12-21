@@ -10,23 +10,23 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // The kinds protocol: writes of one kind at a time through Dispatch's HTTP API, on issues of one
 // project, each kind between two readings of the database, so that the WAL and the row counts
-// between them are that kind's. c-heap-only's kinds phase (loadgen heap-only-kinds, which
-// job/issue-list-run.sh runs) and c-continuation-cost's write phases (loadgen continuation-writes)
-// share it: the issues the writes go to (pickKindsIssues), the quiet gate before a measurement
-// (walGate), the wait for the statistics after a kind's last write (flushSettle), each relation's
-// WAL of a range (readWALRelations) and the word of a created issue's title (kindsWord). Each
-// command states its own bounds with their reasons.
+// between them are that kind's: the issues the writes go to (pickKindsIssues), the bodies of a
+// create and of a rank change (kindsCreateBody, kindsRankBody), the quiet gate before a
+// measurement (walGate), the wait for the statistics after a kind's last write (flushSettle), each
+// relation's WAL of a range (readWALRelations) and the word of a created issue's title
+// (kindsWord). Each command states its own bounds with their reasons.
 
 // kindsQuerier is the database a kinds statement runs on: a connection or a transaction.
 type kindsQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// kindsIssue is an issue of the pick.
 type kindsIssue struct {
 	Key    string `json:"key"`
 	Number int64  `json:"number"`
@@ -45,7 +45,6 @@ type kindsPick struct {
 	Anchor kindsIssue `json:"anchor"`
 }
 
-// OtherStatus is the other of todo and backlog than Status's.
 func (p kindsPick) OtherStatus() string {
 	if p.Status.Status == "todo" {
 		return "backlog"
@@ -91,19 +90,21 @@ func pickKindsIssues(ctx context.Context, q kindsQuerier, project string, listed
 	return kindsPick{Status: *picked.Status, Append: picked.Others[0], Rank: picked.Others[1], Anchor: picked.Others[2]}, nil
 }
 
-// kindsClock is the clock the protocol waits on: the wall clock, or a test's.
-type kindsClock struct {
-	now   func() time.Time
-	sleep func(context.Context, time.Duration) error
+// kindsCreateBody is the body of POST /api/v1/issues that creates an issue of project titled
+// "Kinds create" and a word no other issue holds, letters long, from seed (kindsWord).
+func kindsCreateBody(project, seed string, letters int) map[string]any {
+	return map[string]any{"project": project, "title": "Kinds create " + kindsWord(seed, letters)}
 }
 
-func realKindsClock() kindsClock {
-	return kindsClock{now: time.Now, sleep: func(ctx context.Context, d time.Duration) error {
-		if !sleepUntil(ctx, time.Now().Add(d)) {
-			return ctx.Err()
-		}
-		return nil
-	}}
+// kindsRankBody is the body of the i-th rank change (from 0) of PATCH /api/v1/issues/{key}: after
+// anchor for an even i and before it for an odd one, so each change moves the issue, as the web
+// app's board sends a move (packages/dispatch/web, board-model.ts, moveIssue).
+func kindsRankBody(i int, anchor string) map[string]any {
+	side := "before"
+	if i%2 == 0 {
+		side = "after"
+	}
+	return map[string]any{"rank": map[string]any{side: anchor}}
 }
 
 // walGate is the quiet gate before a measurement: the cluster's WAL records read every Every until
@@ -130,24 +131,24 @@ type walSpan struct {
 func (s walSpan) rate() float64 { return float64(s.Records) / s.Seconds }
 
 // wait reads the WAL with read until a span is quiet, and answers that span and how long the gate
-// waited. A count below the one before it (pg_stat_wal reset) ends the wait with an error.
-func (g walGate) wait(ctx context.Context, clock kindsClock, read func(context.Context) (walCount, error)) (walSpan, time.Duration, error) {
+// waited on c. A count below the one before it (pg_stat_wal reset) ends the wait with an error.
+func (g walGate) wait(ctx context.Context, c clock.Clock, read func(context.Context) (walCount, error)) (walSpan, time.Duration, error) {
 	back := int(g.Span / g.Every)
-	started := clock.now()
+	started := c.Now()
 	var counts []walCount
 	for {
 		count, err := read(ctx)
 		if err != nil {
-			return walSpan{}, clock.now().Sub(started), err
+			return walSpan{}, c.Now().Sub(started), err
 		}
 		if n := len(counts); n > 0 && count.Records < counts[n-1].Records {
-			return walSpan{}, clock.now().Sub(started), errors.New("pg_stat_wal's records went back: its statistics were reset inside the quiet gate")
+			return walSpan{}, c.Now().Sub(started), errors.New("pg_stat_wal's records went back: its statistics were reset inside the quiet gate")
 		}
 		counts = append(counts, count)
 		if len(counts) > back {
 			counts = counts[len(counts)-1-back:]
 			span := walSpan{Records: count.Records - counts[0].Records, Seconds: count.Epoch - counts[0].Epoch}
-			waited := clock.now().Sub(started)
+			waited := c.Now().Sub(started)
 			if span.rate() <= g.Bound {
 				return span, waited, nil
 			}
@@ -156,8 +157,8 @@ func (g walGate) wait(ctx context.Context, clock kindsClock, read func(context.C
 					g.Bound, g.Span, waited.Round(time.Second), span.Records, span.Seconds, span.rate())
 			}
 		}
-		if err := clock.sleep(ctx, g.Every); err != nil {
-			return walSpan{}, clock.now().Sub(started), err
+		if err := c.Sleep(ctx, g.Every); err != nil {
+			return walSpan{}, c.Now().Sub(started), err
 		}
 	}
 }
@@ -175,18 +176,18 @@ type flushSettle struct {
 // errUnsettled ends a settle whose readings still moved past its Limit.
 var errUnsettled = errors.New("the readings still moved")
 
-// settle reads with read, as s says, until same holds two readings in a row alike, and answers the
-// last two.
-func settle[R any](ctx context.Context, s flushSettle, clock kindsClock, read func(context.Context) (R, error), same func(a, b R) (bool, error)) (previous, last R, err error) {
-	if err = clock.sleep(ctx, s.Flush); err != nil {
+// settle reads with read, as s says on c, until same holds two readings in a row alike, and
+// answers the last two.
+func settle[R any](ctx context.Context, s flushSettle, c clock.Clock, read func(context.Context) (R, error), same func(a, b R) (bool, error)) (previous, last R, err error) {
+	if err = c.Sleep(ctx, s.Flush); err != nil {
 		return previous, last, err
 	}
-	started := clock.now()
+	started := c.Now()
 	if last, err = read(ctx); err != nil {
 		return previous, last, err
 	}
 	for {
-		if err = clock.sleep(ctx, s.Every); err != nil {
+		if err = c.Sleep(ctx, s.Every); err != nil {
 			return previous, last, err
 		}
 		previous = last
@@ -197,7 +198,7 @@ func settle[R any](ctx context.Context, s flushSettle, clock kindsClock, read fu
 		if err != nil || alike {
 			return previous, last, err
 		}
-		if waited := clock.now().Sub(started); waited >= s.Limit {
+		if waited := c.Now().Sub(started); waited >= s.Limit {
 			return previous, last, fmt.Errorf("%w %s after the flush pause", errUnsettled, waited.Round(time.Second))
 		}
 	}
@@ -277,18 +278,6 @@ func readWALRelations(ctx context.Context, q kindsQuerier, schema, from, to stri
 		return nil, fmt.Errorf("pg_get_wal_block_info from %s to %s: %w", from, to, err)
 	}
 	return rows, nil
-}
-
-// walOfTable sums the records and bytes of the rows whose owning table is table: its heap, its
-// indexes, its TOAST table and the TOAST table's index.
-func walOfTable(rows []walRelation, table string) (records, bytes int64) {
-	for _, r := range rows {
-		if r.OwningTable != nil && *r.OwningTable == table {
-			records += r.Records
-			bytes += r.Bytes
-		}
-	}
-	return records, bytes
 }
 
 // kindsWord is n letters of the sha256 of seed, each hexadecimal digit made a letter (0 to 9 as a

@@ -277,13 +277,18 @@ func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
 }
 
 // addFilteredGroups adds to v a group of lines, by its form, for each filtered group of the run,
-// taking its lines from those counted outside the groups. A group whose list holds more keys than
-// a page is held to the read limits and fails for each first page that did not answer and for each
-// that made no continuation; any other is shown and judged by its total alone. A group with a first
-// page answered another status than 200 fails, naming each status's count, whatever its list's
-// size: a group refused whole reads no key, so its size would leave it unjudged. A group of a time
-// window fails where the same request without continuation=true gave no total or another one than
-// its first pages, whatever its list's size. v then passes only where every group it holds does.
+// taking its lines from those counted outside the groups. A group fails, whatever its list's size,
+// where its lines do not account for the first pages it sent: each answered first page has exactly
+// one line, and a first page the client gave up on at its two minutes has one or none, since the
+// server writes a request's line when its handler ends, which can come after the client gave up and
+// after the log was read; so a group's lines number from its answered first pages to all it sent,
+// and the failure names both counts. A group whose list holds more keys than a page is held to the
+// read limits and fails for each first page that did not answer and for each that made no
+// continuation; any other is shown and judged by its total alone. A group with a first page
+// answered another status than 200 fails, naming each status's count, whatever its list's size: a
+// group refused whole reads no key, so its size would leave it unjudged. A group of a time window
+// fails where the same request without continuation=true gave no total or another one than its
+// first pages, whatever its list's size. v then passes only where every group it holds does.
 func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []continuationFilteredGroup) {
 	byForm := map[string][]accessLine{}
 	for _, l := range lines {
@@ -295,13 +300,17 @@ func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []con
 		delete(v.Outside, fg.Form)
 		delete(v.Outside, continuationPlainTotalPrefix+fg.Form)
 		g := newContinuationGroup(fg.Form, byForm[fg.Form])
+		answered := fg.Sent - fg.Unanswered
+		if g.Lines < answered || g.Lines > fg.Sent {
+			g.Failures = append(g.Failures, fmt.Sprintf("access lines: %d for its %d first pages sent, %d of them answered", g.Lines, fg.Sent, answered))
+		}
 		if fg.judged() {
 			g.judgeLatency()
 			if fg.Unanswered > 0 {
 				g.Failures = append(g.Failures, fmt.Sprintf("%d of its first pages did not answer within %s", fg.Unanswered, continuationClientTimeout))
 			}
-			if made := fg.Sent - fg.Unanswered; fg.Continuations < made {
-				g.Failures = append(g.Failures, fmt.Sprintf("%d of its %d answered first pages made a continuation", fg.Continuations, made))
+			if fg.Continuations < answered {
+				g.Failures = append(g.Failures, fmt.Sprintf("%d of its %d answered first pages made a continuation", fg.Continuations, answered))
 			}
 		}
 		if refused := refusedAnswers(byForm[fg.Form]); refused != "" {

@@ -32,9 +32,9 @@ same step before and after its change, and compares the two rows.
 | `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits over the whole window and over its last 5 minutes, with the all-visible share of `issues` at the window's start and end under `-visibility` (The access-log report, below) |
 | `issuelist.go` | The issue list's load: a route line's form (its encoding, `trees` and the User-Agent `loadgen-issue-list/<form>`), the forms' own client, the `{il_*}` placeholders from `issue-list-corpus.json`, each `changed_after` line's cursor, and each paging line's pager, which pages a form through its whole answer (Route mix, below); and `loadgen issue-list-totals`, c-v2-tenfold's comparison of each page's total with its form's count by SQL (The issue list's checks in a Job, below) |
 | `continuation.go` | The continuation cost run of [INFRA-7641](dispatch://INFRA-7641), `loadgen continuation-cost` (the continued `/api/v2` issue lists timed as one caller, one request at a time, and what the server's own executions read of the continuation tables) and `loadgen continuation-judge` (a run's or production's access lines held to the read limits, and the growth verdict): their constants, the bounds of the settle and the quiet waits, and the lease and pass key of the maintenance sweep the run reads (The continuation cost run in a Job, below) |
-| `continuation_client.go`, `continuation_counters.go`, `continuation_db.go`, `continuation_quiet.go`, `continuation_cost.go`, `continuation_filtered.go`, `continuation_checkpoints.go`, `continuation_summary.go`, `continuation_judge.go` | The parts of that run: its HTTP client of the continued lists, the counters of the continuation tables, its session on the database, the gate that waits for a quiet database, `continuation-cost`'s phases, groups and windows in their order, its filtered groups and the judge of them (a group with a first page answered another status than 200 fails), the checkpoints of the stack's PostgreSQL log that the judge names on each group they fell in, its `summary.json` and `report.md`, and `continuation-judge` |
+| `continuation_client.go`, `continuation_counters.go`, `continuation_db.go`, `continuation_quiet.go`, `continuation_cost.go`, `continuation_filtered.go`, `continuation_checkpoints.go`, `continuation_summary.go`, `continuation_judge.go` | The parts of that run: its HTTP client of the continued lists, the counters of the continuation tables, its session on the database, the gate that waits for a quiet database, `continuation-cost`'s phases, groups and windows in their order, its filtered groups and the judge of them (a group with a first page answered another status than 200 fails, and so does one whose access lines do not account for the first pages it sent), the checkpoints of the stack's PostgreSQL log that the judge names on each group they fell in, its `summary.json` and `report.md`, and `continuation-judge` |
 | `continuation_writes.go` | `loadgen continuation-writes`: the cost run's write phases, each kind's 1,000 writes on issues of `-project` without the triggers of `issue_list_times`, with them and without them again, each after a CHECKPOINT and a quiet window, their latencies and their WAL by relation in `summary.json` and `report.md`, judged by nothing (The continuation cost run in a Job, below) |
-| `kinds.go` | The kinds protocol that `continuation-writes` and `heap-only-kinds` share: the pick of the issues the writes go to, the quiet gate on the WAL before a measurement, the settle of the statistics after a kind's last write, each relation's WAL of a range from `pg_walinspect`, and a created issue's title word; each command states its own bounds |
+| `kinds.go` | The kinds protocol that `continuation-writes` and `heap-only-kinds` share: the pick of the issues the writes go to, the bodies of a create and of a rank change, the quiet gate on the WAL before a measurement, the settle of the statistics after a kind's last write, each relation's WAL of a range from `pg_walinspect`, and a created issue's title word; each command states its own bounds |
 | `heaponly_kinds.go` | `loadgen heap-only-kinds`: c-heap-only's kinds phase, which `job/issue-list-run.sh` runs with its bounds, into the files its `kinds_summary` reads (The issue list's checks in a Job, below) |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
 | `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
@@ -4630,7 +4630,8 @@ mode, which the script's header describes in full:
     and after it, once its requests have stopped and the flush pause has passed.
     No resource manager, record type or relation names the operation or the process that wrote a record:
     each range holds any background write in it too, of any database.
-    A write not answered 2xx fails the run, naming its kind.
+    A write that got no answer, or whose answer was cut, is status `000` in `writes.tsv` and `refused.txt`, and the phase goes on to its next write;
+    once the phase has read every kind, a write not answered 2xx fails the run, naming its kind.
 
   From the snapshots, the step's `dispatch.log` and the kinds phase it writes `heap-only.json` and, as tables, `heap-only.md`:
   the run, the side, the commits, the PostgreSQL version, the container's CPUs and kernel,
@@ -4646,7 +4647,8 @@ mode, which the script's header describes in full:
   the measured autovacuum and autoanalyze counts and time of `issues` and of `issue_last_event`,
   the rows inserted, updated and HOT-updated in `issues` (`issues_inserts`, `issues_updates`, `issues_hot_updates`)
   and in `issue_last_event` (`issue_last_event_rows`, null for a build without it) and inserted in `events` (`events_inserts`),
-  the row counts of the kind's last two readings with the seconds since its driver stopped (`row_readings`),
+  the row counts that `loadgen heap-only-kinds` wrote with each of the kind's last two readings (`row_counts`, the counts its settle compares),
+  with the seconds since its driver stopped (`row_readings`),
   and for the append phase the updates and HOT updates of `issues` per append in its range).
   It passes once both files are in the bucket; `heap-only-judge`, below, gives the check's verdict.
 - `v2-explain`, R7's measurement of the `/api/v2` list at ten times the data,
@@ -5065,9 +5067,10 @@ script's header describes in full:
   compute class; each claim the pod mounts with its volume, its storage class and that class's
   type, and the zonal disk behind it with its own type, size, IOPS and throughput (`gcloud compute
   disks list`), since `build-scratch`'s type is `dynamic`; `kubectl get storageclass`; and
-  INFRA-7159's check `c-copy` as `dispatch results --issue
-  INFRA-7159` gives it, with whether a pass of it stands, the check's first branch. A pod with no
-  node yet ends it with 2, a read that fails with 1, each copying nothing.
+  INFRA-7159's check `c-copy` as `dispatch results --issue INFRA-7159 --json` gives it, with whether
+  a pass of it stands (its `pass_stands.answer`), the check's first branch. A pod with no node yet
+  ends it with 2, and a read that fails, or a reading that names no check `c-copy` or gives it no
+  `pass_stands.answer`, with 1, each copying nothing.
 - `render MODE` is the submitter's: it prints the Job of that mode and touches no cluster. `help`
   prints the script's header.
 
@@ -5259,7 +5262,11 @@ its second page, and the verdict names each page's rows and bytes of both tables
 own verdict also fails `first-issues-rank` or a dirty group where fewer than its 200 first pages
 made a continuation (answered 200 with a `rel="next"` link; `summary.json`'s
 `first_page_group_wal[].continuations_made`), as a list's timed first pages that made fewer leave
-its second-page group short. It holds each filtered group whose list holds more keys than a page,
+its second-page group short. It fails a filtered group, whatever its list's size, whose access
+lines do not account for the first pages it sent (`summary.json`'s `filtered_groups[].sent` and
+`unanswered`), naming both counts: each answered first page has exactly one line, and a first page
+the client gave up on at its two minutes has one or none, since the server writes a line when its
+handler ends. It holds each filtered group whose list holds more keys than a page,
 or that left a first page unanswered, to the same p95 and p99, and fails it for each first page that
 did not answer and for each answered one that made no continuation; a filtered group whose list fits
 one page is shown and judged by nothing but its total (`addFilteredGroups`). It fails a group of a
@@ -5268,7 +5275,8 @@ whole verdict where a reading of `issue_list_times` holds other than one row for
 (`requireIssueListTimes`). `continuation-judge` alone reads no
 `summary.json`. `--by
 continuation` groups production's lines by their `continuation` field, first pages and later
-pages, each held to p95 and p99 and to at most one 5xx in 1,000, as the two together are; a line
+pages, each held to p95 and p99 and to at most one 5xx in 1,000, as the two together are, by their
+lines alone, since production's clients leave no count of the pages they sent; a line
 with no such field, an offset page among them, is in neither. Every percentile is by nearest rank,
 as `loadgen accesslog`'s.
 
