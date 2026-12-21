@@ -195,7 +195,7 @@ func runFileTextLane(ctx context.Context, database *store.Store, open store.File
 // backlog back; and only on the turn the backlog lanes of every process share
 // (store.TakeFileTextBacklogTurn), which it ends the batch's pause ahead
 // (fileTextBacklogPausePerMiB, store.EndFileTextBacklogTurn). A backlog batch first queues the
-// item of one file whose text was written before migration 20261220195456
+// item of one file whose text was written before migration 20261221053546
 // (store.QueueOwedFileSearchItem), and claims an owed row only when no such file is left, under
 // the same wait and turn. After a batch that wrote text, or queued the item of a file with text,
 // it answers the pause it set and those files, whose items its next batch waits for; a batch that

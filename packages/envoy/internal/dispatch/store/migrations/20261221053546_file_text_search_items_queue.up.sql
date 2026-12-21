@@ -1,4 +1,4 @@
--- 20261220195456_file_text_search_items_queue.up.sql
+-- 20261221053546_file_text_search_items_queue.up.sql
 --
 -- Owes the search table (20261201082431's search_items) the item of each file whose file text
 -- changes (20261221053011's file_text), as 20261201082432 owes it each document whose
@@ -40,7 +40,7 @@
 --   drop function file_text_search_items_queue();
 --   drop table file_text_search_owed;
 --   drop table file_text_backlog_turn;
---   delete from schema_migrations where version = 20261220195456;
+--   delete from schema_migrations where version = 20261221053546;
 set local lock_timeout = '500ms';
 
 create function file_text_search_items_queue() returns trigger language plpgsql as $$
