@@ -44,7 +44,11 @@ body: |-
   claim that lands with a broker token writes that token's projects on the session's entry and on
   its known-session record, and one with no broker token keeps the entry's credential and the
   record's scope; both writes land only on the registration the claim's refresh left, by its
-  admission token and registration time, never over a newer one. A clean stop judges its
+  admission token and registration time, never over a newer one. A heartbeat on the unchanged
+  path, the one entry write of a heartbeat that changed nothing, writes its token's credential
+  with its own registration time; a change of the token's projects or broker-token mark, or a
+  known-session record that does not hold the token's projects as its scope, sends the heartbeat
+  to the full path, which writes both again. A clean stop judges its
   conditions on one live revision and, only where they admit it, copies that revision's credential
   and admission token onto the known-session record and deletes that same revision, fenced on it,
   reading, judging and copying again where a write lands between; it answers its retryable failure

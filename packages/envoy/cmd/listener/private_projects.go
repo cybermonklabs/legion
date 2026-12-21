@@ -90,7 +90,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		return func(w http.ResponseWriter) { writePrivateHoldError(w, err) }
 	}
 	if len(refused) > 0 {
-		removed, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{})
+		removed, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
 		if err != nil {
 			return unavailable("remove the stored topics of a private project", err)
 		}
@@ -100,7 +100,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	if err := d.consumers.refollowStrict(ctx, d, sessionID); err != nil {
 		return unavailable("set the consumer filter", err)
 	}
-	if err := writeFollowedTopics(ctx, d, sessionID); err != nil {
+	if err := writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")); err != nil {
 		return unavailable("write the known-session record's topics", err)
 	}
 	return nil

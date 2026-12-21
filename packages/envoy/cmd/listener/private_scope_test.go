@@ -81,11 +81,11 @@ func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...s
 func registerScoped(t *testing.T, known *session.KnownSessions, principal string, projects []string, sessionIDs ...string) {
 	t.Helper()
 	for _, sessionID := range sessionIDs {
-		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal)
+		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
 		if err != nil {
 			t.Fatalf("admit %s: %v", sessionID, err)
 		}
-		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal, Scope: session.NewKnownScope(principal, projects)}); err != nil {
+		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal, Scope: session.NewKnownScope(principal, projects)}, nil); err != nil {
 			t.Fatalf("record %s: %v", sessionID, err)
 		}
 		testwait.Eventually(t, "the copy of "+sessionID+"'s record", func() bool {

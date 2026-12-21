@@ -37,7 +37,7 @@ func newStopScopeRig(t *testing.T) stopScopeRig {
 func (s stopScopeRig) registers(t *testing.T, admission string, projects ...string) {
 	t.Helper()
 	entry := SessionEntry{MachineID: "edge-a", Projects: projects, BrokerToken: true, AdmissionToken: admission}
-	if _, err := s.r.PutWithin(testwait.Context(t), stopScopeSession, entry); err != nil {
+	if _, _, err := s.r.PutWithin(testwait.Context(t), stopScopeSession, entry, nil); err != nil {
 		t.Fatalf("write the live entry of registration %s: %v", admission, err)
 	}
 	if err := register(t, s.known, scoped(stopScopeSession, stopScopePrincipal, projects)); err != nil {
@@ -69,7 +69,7 @@ func (s stopScopeRig) claimsKnown(t *testing.T, registration ClaimRegistration, 
 	live := func(ctx context.Context) (SessionEntry, bool, error) {
 		return s.r.StoredByWriter(ctx, stopScopeSession)
 	}
-	if err := s.known.RecordClaimScopeWithin(testwait.Context(t), stopScopeSession, projects, registration, live); err != nil {
+	if err := s.known.RecordClaimScopeWithin(testwait.Context(t), stopScopeSession, projects, registration, live, nil); err != nil {
 		t.Fatalf("write the claim's scope on the known-session record: %v", err)
 	}
 }
@@ -142,7 +142,7 @@ func (s stopScopeRig) stopsPausing(t *testing.T, pause func()) (touch func()) {
 	t.Helper()
 	paused := false
 	copyScope := func(ctx context.Context, stopping Stopping) error {
-		if err := s.known.RecordStopScopeWithin(ctx, stopScopeSession, stopping); err != nil {
+		if err := s.known.RecordStopScopeWithin(ctx, stopScopeSession, stopping, nil); err != nil {
 			return err
 		}
 		if !paused {
@@ -157,7 +157,7 @@ func (s stopScopeRig) stopsPausing(t *testing.T, pause func()) (touch func()) {
 	}
 	return func() {
 		t.Helper()
-		if err := s.known.TouchWithin(testwait.Context(t), stopScopeSession); err != nil {
+		if err := s.known.TouchWithin(testwait.Context(t), stopScopeSession, nil); err != nil {
 			t.Fatalf("touch the known-session record: %v", err)
 		}
 	}
@@ -204,7 +204,7 @@ func (s stopScopeRig) stopsPausingBeforeCopy(t *testing.T, pause func()) (touch 
 			paused = true
 			pause()
 		}
-		return s.known.RecordStopScopeWithin(ctx, stopScopeSession, stopping)
+		return s.known.RecordStopScopeWithin(ctx, stopScopeSession, stopping, nil)
 	}
 	outcome, err := s.r.StopWithin(testwait.Context(t), stopScopeSession, DeleteConditions{}, copyScope)
 	if err != nil || outcome != EntryDeleted {
@@ -212,7 +212,7 @@ func (s stopScopeRig) stopsPausingBeforeCopy(t *testing.T, pause func()) (touch 
 	}
 	return func() {
 		t.Helper()
-		if err := s.known.TouchWithin(testwait.Context(t), stopScopeSession); err != nil {
+		if err := s.known.TouchWithin(testwait.Context(t), stopScopeSession, nil); err != nil {
 			t.Fatalf("touch the known-session record: %v", err)
 		}
 	}
@@ -264,11 +264,11 @@ func TestAStopOfALiveRegistrationWhoseRecordNamesAnotherDeletesIt(t *testing.T) 
 	claimA := s.claimsLive(t, "PUB")
 	s.claimsKnown(t, claimA, "PUB")
 	entryB := SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, BrokerToken: true, AdmissionToken: "admission-b"}
-	if _, err := s.r.PutWithin(ctx, stopScopeSession, entryB); err != nil {
+	if _, _, err := s.r.PutWithin(ctx, stopScopeSession, entryB, nil); err != nil {
 		t.Fatalf("write registration B's live entry: %v", err)
 	}
 	copyScope := func(ctx context.Context, stopping Stopping) error {
-		return s.known.RecordStopScopeWithin(ctx, stopScopeSession, stopping)
+		return s.known.RecordStopScopeWithin(ctx, stopScopeSession, stopping, nil)
 	}
 	var outcomes []DeleteOutcome
 	for range 3 {

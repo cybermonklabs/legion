@@ -27,8 +27,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// storedEntry is sessionID's entry as the session bucket's stream leader holds it.
-func storedEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {
+// leaderEntry is sessionID's entry as the session bucket's stream leader holds it.
+func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {
 	t.Helper()
 	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
 	if err != nil || !found {
@@ -52,12 +52,12 @@ func TestARefusedRoleClaimLeavesTheSessionsCredential(t *testing.T) {
 	claiming := rig.personToken(claimant, "INFRA")
 	refused := rig.call(t, http.MethodPost, claiming, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"lead-reviewer","soft":true}`, claimant))
 	requireStatus(t, refused, http.StatusConflict, "the claimant's soft claim of the held role")
-	if entry := storedEntry(t, rig, claimant); !slices.Equal(entry.Projects, []string{"PRIV"}) || !entry.BrokerToken || !entry.CredentialRecorded() {
+	if entry := leaderEntry(t, rig, claimant); !slices.Equal(entry.Projects, []string{"PRIV"}) || !entry.BrokerToken || !entry.CredentialRecorded() {
 		t.Errorf("after the refused claim the entry reads projects %v, broker token %t, recorded %t; want the registration's [PRIV], true, recorded",
 			entry.Projects, entry.BrokerToken, entry.CredentialRecorded())
 	}
 	requireStatus(t, rig.claimAs(t, claiming, claimant, "free-reviewer"), http.StatusOK, "the claimant's hard claim of a free role")
-	if entry := storedEntry(t, rig, claimant); !slices.Equal(entry.Projects, []string{"INFRA"}) || !entry.BrokerToken || !entry.CredentialRecorded() {
+	if entry := leaderEntry(t, rig, claimant); !slices.Equal(entry.Projects, []string{"INFRA"}) || !entry.BrokerToken || !entry.CredentialRecorded() {
 		t.Errorf("control: after the landed claim the entry reads projects %v, broker token %t, recorded %t; want the claim's [INFRA], true, recorded",
 			entry.Projects, entry.BrokerToken, entry.CredentialRecorded())
 	}
