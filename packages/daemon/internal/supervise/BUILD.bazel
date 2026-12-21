@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The two pins of the supervision table (supervise_table_pins_test).
 # keep
@@ -242,17 +243,27 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     data = [
+        ":outcome_go_srcs",  # keep
         "//packages/daemon/internal/claudebridge:all_files",  # keep
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":supervise"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # The tests that read a claim back from a real store clone their databases from the target's
+    # postgres service, a Postgres of its own, which gives them LEGION_TEST_PG_DSN (testpg). The
+    # outcome, stall-backstop and sealed-set tests type-check this package's, the stream's and the
+    # bridge's source against the types the declared go and module proxy report for them (go list
+    # -deps -export, testtypes.CompiledDependencies, and the source importer's go/build lookups),
+    # in the tree of the files declared here (source_tree, testcheckout): the sources of those three
+    # packages and of every package of this repository they import (outcome_go_srcs), and the
+    # workspace and module files (the go tool's //:go_work). It reads no server a job runs and no
+    # host go, so it runs in the sandbox under block-network and Bazel reuses its pass.
+    services = ["postgres"],  # keep
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
@@ -273,6 +284,7 @@ go_test(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
@@ -294,6 +306,8 @@ go_test_part(
         anchored(TABLE_PINS),
     ],
     deadline = 900,
+    # It opens no database: no Postgres of supervise_test's.
+    services = [],
     # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
     tags = [
         "no-sandbox",
@@ -301,6 +315,18 @@ go_test_part(
     ],
 )
 
+# The sources of this package, the stream's and the bridge's, and of every package of this
+# repository they import, which supervise_test's go list -deps -export and source importer read
+# (bazel/go:srcs.bzl). It compiles nothing.
+# keep
+go_srcs(
+    name = "outcome_go_srcs",
+    deps = [
+        ":supervise",
+        "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/stream",
+    ],
+)
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
