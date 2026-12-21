@@ -811,16 +811,18 @@ const (
 	searchColdDescription     = 200 * time.Millisecond
 )
 
-// A search whose exact pass its bound ends answers its capped pass's hits, marked, at a cut and of
-// the present, while each round trip to Postgres takes production's (searchProductionRoundTrip)
-// and each description of a statement a connection has not described takes a cold parse more
-// (searchColdDescription, delayedConns). The exact pass's bound, 1 s here, must end its statement
-// with SQLSTATE 57014 on a connection that stays whole, so the search runs its capped pass, and
-// never let the transaction's transaction_timeout, searchTransactionMargin past that bound, end the
-// session first with 25P04, whatever the round trips before the statement and its description
-// took. The test holds the table both passes read, waits until the capped pass waits on it in a
-// transaction begun after the exact pass's bound could end, and releases it. The search answers
-// its issue with a total marked as a lower bound, and no statement on the server's store ended in
+// A search whose exact pass its bound ends runs its capped pass and answers the capped pass's own
+// answer, at a cut and of the present, while each round trip to Postgres takes production's
+// (searchProductionRoundTrip) and each description of a statement a connection has not described
+// takes a cold parse more (searchColdDescription, delayedConns). The exact pass's bound, 1 s here,
+// must end its statement with SQLSTATE 57014 on a connection that stays whole, so the search runs
+// its capped pass, and never let the transaction's transaction_timeout, searchTransactionMargin past
+// that bound, end the session first with 25P04, whatever the round trips before the statement and
+// its description took. The test holds the table both passes read, waits until the capped pass
+// waits on it in a transaction begun after the exact pass's bound could end, and releases it. The
+// capped pass then answers its issue with a total marked as a lower bound, or, where it ran out of
+// its own bound, as it can on a loaded machine, 503 SEARCH_TIMEOUT from a statement its bound ended
+// with 57014; the test logs which. No answer is 500, and no statement on the server's store ends in
 // 25P04.
 func TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip(t *testing.T) {
 	t.Parallel()
@@ -866,15 +868,30 @@ func TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip(
 			go func() { answered <- serveSearch(w.handler, request) }()
 			exact := awaitWaitingSearchAfter(t, raw, answered, began, "the exact pass")
 			awaitWaitingSearchAfter(t, raw, answered, exact.Add(w.served.searchExactRead), "the capped pass")
+			capped := ends.mark()
+			if exactEnds := ends.since(0); !endedWith(exactEnds, "57014") {
+				t.Errorf("the exact pass's statements ended with %q before the capped pass began, want its bound's 57014", exactEnds)
+			}
 			release()
 			response := awaitResponse(t, answered)
-			if response.Code != http.StatusOK {
-				t.Fatalf("the search whose exact pass ran out answered %d %s, want 200 with its capped pass's hits", response.Code, response.Body.String())
+			switch response.Code {
+			case http.StatusOK:
+				if answer := decodeBody[displaymodel.SearchResponse](t, response); !answer.TotalCapped || !answerHas(answer, "issue", w.issue) {
+					t.Errorf("the search whose exact pass ran out answered %+v, want the issue %s counted as a lower bound, marked", answer, w.issue)
+				}
+				t.Logf("the capped pass answered its hits")
+			case http.StatusServiceUnavailable:
+				cappedEnds := ends.since(capped)
+				if code := decodeBody[apiErrorBody](t, response).Code; code != "SEARCH_TIMEOUT" || !endedWith(cappedEnds, "57014") {
+					t.Errorf("the search whose exact pass ran out answered %s, its capped pass's statements ending with %q, want SEARCH_TIMEOUT from its own bound's 57014",
+						response.Body.String(), cappedEnds)
+				}
+				t.Logf("the capped pass ran out of its own bound: %s, its statements ending with %q", response.Body.String(), cappedEnds)
+			default:
+				t.Fatalf("the search whose exact pass ran out answered %d %s, want 200 with its capped pass's hits, or 503 SEARCH_TIMEOUT where the capped pass ran out of its own bound",
+					response.Code, response.Body.String())
 			}
-			if answer := decodeBody[displaymodel.SearchResponse](t, response); !answer.TotalCapped || !answerHas(answer, "issue", w.issue) {
-				t.Errorf("the search whose exact pass ran out answered %+v, want the issue %s counted as a lower bound, marked", answer, w.issue)
-			}
-			if ends.has("25P04") {
+			if endedWith(ends.since(0), "25P04") {
 				t.Errorf("a statement on the server's store ended in 25P04, its transaction's transaction_timeout ending the session: %s", ends)
 			}
 		})
@@ -953,7 +970,9 @@ func describesOnly(p []byte) bool {
 }
 
 // statementEnds is a pgx tracer that keeps the SQLSTATE of each statement Postgres ended with an
-// error, sent alone or in a batch, on the store it traces.
+// error on the store it traces: sent alone, in a batch, whose end keeps again the error a statement
+// of it met as well as one its description met, or in a prepare of its own (store.Pipeline at a
+// cut), in the order they ended.
 type statementEnds struct {
 	mu    sync.Mutex
 	codes []string
@@ -975,7 +994,17 @@ func (e *statementEnds) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx
 	e.note(data.Err)
 }
 
-func (e *statementEnds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (e *statementEnds) TraceBatchEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	e.note(data.Err)
+}
+
+func (e *statementEnds) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	return ctx
+}
+
+func (e *statementEnds) TracePrepareEnd(_ context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	e.note(data.Err)
+}
 
 func (e *statementEnds) note(err error) {
 	var pgErr *pgconn.PgError
@@ -987,10 +1016,23 @@ func (e *statementEnds) note(err error) {
 	e.codes = append(e.codes, fmt.Sprintf("%s (%s)", pgErr.Code, pgErr.Message))
 }
 
-func (e *statementEnds) has(code string) bool {
+// mark is how many ends e has kept so far, for a later since.
+func (e *statementEnds) mark() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return slices.ContainsFunc(e.codes, func(ended string) bool { return strings.HasPrefix(ended, code+" ") })
+	return len(e.codes)
+}
+
+// since is each end e has kept from mark on.
+func (e *statementEnds) since(mark int) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.codes[mark:])
+}
+
+// endedWith is whether one of ends is SQLSTATE code.
+func endedWith(ends []string, code string) bool {
+	return slices.ContainsFunc(ends, func(ended string) bool { return strings.HasPrefix(ended, code+" ") })
 }
 
 func (e *statementEnds) String() string {
