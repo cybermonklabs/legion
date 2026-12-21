@@ -502,12 +502,7 @@ export function fixtureAccessFilters(from: string, to: string) {
     200
   );
   const supplement = [
-    match(
-      [ROUTES.ask, ROUTES.issueComments, ROUTES.issueMessages, ROUTES.artifactComments].map(route),
-      "GET",
-      "user",
-      200
-    ),
+    match(inboxPressRoutes.filter((value) => value !== ROUTES.live).map(route), "GET", "user", 200),
     match([route(ROUTES.askAnswer)], "POST", "user", 200),
     match([ROUTES.issueComments, ROUTES.live, ROUTES.sendV2].map(route), "POST", "user", 201),
     match([route(ROUTES.accept)], "POST", "session", 200),

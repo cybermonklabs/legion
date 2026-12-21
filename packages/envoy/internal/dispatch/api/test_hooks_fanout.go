@@ -92,7 +92,8 @@ const (
 )
 
 // testHookCall is one hook and its arguments. The publish hook carries a session, an `as`
-// form and the frame. History takes a `before` cursor. Responder takes a boolean.
+// form and the frame. History takes a `before` cursor. Responder takes a boolean. Interrupt's
+// frame is the stop answer, and an empty one removes it.
 type testHookCall struct {
 	Hook       string `json:"hook"`
 	Session    string `json:"session,omitempty"`
@@ -511,6 +512,8 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 			memory.Drop(call.Session)
 		case "responder":
 			memory.SetResponder(call.Session, call.Responding)
+		case "interrupt":
+			memory.SetInterrupt(call.Session, agentstream.Frame(call.Frame))
 		default:
 			memory.Publish(call.Session, agentstream.Frame(call.Frame))
 		}
