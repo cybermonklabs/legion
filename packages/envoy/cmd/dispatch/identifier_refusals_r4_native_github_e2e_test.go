@@ -298,25 +298,36 @@ func (gh *r4NativeGitHubStandIn) exchanges() []r4NativeGitHubExchange {
 // of windows whose span holds its receipt, or "between" where none does, its method and its target
 // with each created window the target asks for left out, since each program's window is its own
 // pass's and the target's binding checks it, and, in the order the stand-in received them, an
-// ordinal for each later row of the same key, so a call repeated is a row of its own. It fails t
-// where selectCall, the exchange the case drives, picks none.
+// ordinal for each later row of the same key, so a call repeated is a row of its own. A grant read
+// a window's comparison leaves out as its mint race's has no row (r4NativeWireGrantReads), and the
+// log names it. It fails t where selectCall, the exchange the case drives, picks none.
 func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *identifierPassRecord, windows map[string]*identifierRequestEffectDelta, selectCall func(r4NativeGitHubExchange) bool) ([]r4TableRow, []string) {
 	t.Helper()
 	calls := gh.exchanges()
 	slices.SortStableFunc(calls, func(a, b r4NativeGitHubExchange) int { return cmp.Compare(a.receipt.Mono, b.receipt.Mono) })
-	segment := func(call r4NativeGitHubExchange) string {
+	segments := make([]string, len(calls))
+	for i, call := range calls {
+		segments[i] = "between"
 		for _, name := range slices.Sorted(maps.Keys(windows)) {
 			if windows[name] != nil && windows[name].Window.contains(call.receipt.Wall) {
-				return name
+				segments[i] = name
+				break
 			}
 		}
-		return "between"
+	}
+	raced, problems := r4NativeWireGrantReads(calls, segments, windows)
+	for _, problem := range problems {
+		t.Error(problem)
 	}
 	ordinals := map[string]int{}
 	var rows []r4TableRow
 	var passKeys []string
 	selected := false
-	for _, call := range calls {
+	for i, call := range calls {
+		if read, ok := raced[i]; ok {
+			t.Logf("github_wire grant read left out as the mint race's: %s %s %s at [%d], counted against the refused mint at [%d], before the mint at [%d]", segments[i], call.method, call.target, i, read.Refused, read.Mint)
+			continue
+		}
 		chosen := selectCall(call)
 		selected = selected || chosen
 		headers := map[string]any{}
@@ -345,7 +356,7 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *ide
 		for index := len(windowsAsked) - 1; index >= 0; index-- {
 			target = target[:windowsAsked[index].At] + "<created>" + target[windowsAsked[index].End:]
 		}
-		key := segment(call) + " " + call.method + " " + target
+		key := segments[i] + " " + call.method + " " + target
 		ordinals[key]++
 		if n := ordinals[key]; n > 1 {
 			key += "#" + strconv.Itoa(n)
@@ -363,6 +374,87 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *ide
 	}
 	slices.SortFunc(rows, func(a, b r4TableRow) int { return strings.Compare(a.Key, b.Key) })
 	return rows, passKeys
+}
+
+// r4NativeWireGrantReads is, by its index in calls, the exchanges the stand-in received in the order
+// of its receipts, each grant read the comparison of a window of windows leaves out as its mint
+// race's, with the indexes in calls of the refused mint it is counted against and of the mint that
+// follows it, and a problem for each window whose exchanges, segments naming the window each one's
+// receipt falls in, would leave out other reads than that window's GitHub calls do. Both are
+// judged by one rule (identifierJudgeGrantReads) under each concurrent-calls spec of the window
+// that names a grant read and that its comparison applies (identifierEffectContext's: the log is
+// captured, and a spec of a launched process's calls applies only to a window that launched one).
+// The stand-in's exchanges and the window's GitHub front log hold different other calls, so a
+// read is placed by its order among its log's mints and grant reads; a window whose reads differ
+// leaves all of its reads in the table.
+func r4NativeWireGrantReads(calls []r4NativeGitHubExchange, segments []string, windows map[string]*identifierRequestEffectDelta) (map[int]identifierTakenGrant, []string) {
+	raced := map[int]identifierTakenGrant{}
+	var problems []string
+	for _, name := range slices.Sorted(maps.Keys(windows)) {
+		window := windows[name]
+		if window == nil || window.EffectConfig == nil {
+			continue
+		}
+		var at []int
+		var traced []map[string]any
+		for i, call := range calls {
+			if segments[i] == name {
+				at = append(at, i)
+				traced = append(traced, r4NativeGrantRuleCall(call))
+			}
+		}
+		for _, spec := range window.EffectConfig.ConcurrentCalls {
+			logged, ok := window.Calls[spec.Log]
+			if spec.Grant.Path == "" || !ok || spec.Launched && window.Launched != 1 {
+				continue
+			}
+			wire, _ := identifierJudgeGrantReads(traced, spec.Mint, spec.Grant)
+			own, _ := identifierJudgeGrantReads(logged, spec.Mint, spec.Grant)
+			if wirePlaces, ownPlaces := r4NativeGrantReadPlaces(traced, wire, spec), r4NativeGrantReadPlaces(logged, own, spec); !slices.Equal(wirePlaces, ownPlaces) {
+				problems = append(problems, fmt.Sprintf("github_wire window %q leaves out other grant reads than its %s calls' comparison does: wire %v, window %v", name, spec.Log, wirePlaces, ownPlaces))
+				continue
+			}
+			for _, read := range wire {
+				raced[at[read.Index]] = identifierTakenGrant{Index: at[read.Index], Installation: read.Installation, Refused: at[read.Refused], Mint: at[read.Mint]}
+			}
+		}
+	}
+	return raced, problems
+}
+
+// r4NativeGrantRuleCall is call as a GitHub front logs what identifierJudgeGrantReads reads of it:
+// its method, escaped path, raw query and status, and the installation a grant read's answer
+// names (answered_grant).
+func r4NativeGrantRuleCall(call r4NativeGitHubExchange) map[string]any {
+	target, _ := url.ParseRequestURI(call.target)
+	if target == nil {
+		target = &url.URL{}
+	}
+	out := map[string]any{"method": call.method, "escaped_path": target.EscapedPath(), "raw_query": []byte(target.RawQuery), "status": call.status}
+	var granted struct {
+		ID int64 `json:"id"`
+	}
+	if identifierInstallationGrant.matches(out) && json.Unmarshal(call.body, &granted) == nil && granted.ID != 0 {
+		out["answered_grant"] = granted.ID
+	}
+	return out
+}
+
+// r4NativeGrantReadPlaces is each read of taken, which identifierJudgeGrantReads answered for
+// calls, by its place among the mints and grant reads of calls, with the places of its refused
+// mint and of the mint that follows it.
+func r4NativeGrantReadPlaces(calls []map[string]any, taken []identifierTakenGrant, spec identifierConcurrentCalls) []string {
+	place := map[int]int{}
+	for i, call := range calls {
+		if spec.Mint.matches(call) || spec.Grant.matches(call) {
+			place[i] = len(place)
+		}
+	}
+	out := make([]string, 0, len(taken))
+	for _, read := range taken {
+		out = append(out, fmt.Sprintf("read %d against refused mint %d before mint %d", place[read.Index], place[read.Refused], place[read.Mint]))
+	}
+	return out
 }
 
 // r4NativeWireWindowOf is the merged search's merged: window the GraphQL request a github_wire row
@@ -2075,6 +2167,80 @@ func TestIdentifierR4NativeBackfillRowReportsAnExtraAttribute(t *testing.T) {
 	res := compareR4BToH(observe("B", line), observe("H", line+" attempt=2"), r4ComparisonConfig{})
 	if res.Equal || !slices.ContainsFunc(res.Differences, func(difference string) bool { return strings.Contains(difference, ".attempt") }) {
 		t.Errorf("an attribute only H's warning line carries was not reported: %s", strings.Join(res.Differences, "; "))
+	}
+}
+
+// TestIdentifierR4NativeWireLeavesOutOnlyItsWindowsGrantReads holds github_wire
+// (r4NativeGitHubWireRows) to the grant reads a window's comparison leaves out as its mint race's:
+// such a read has no row, every other grant read keeps its row and differs from a side without it,
+// and a window whose stand-in exchanges would leave out other reads than its GitHub calls do is
+// named.
+func TestIdentifierR4NativeWireLeavesOutOnlyItsWindowsGrantReads(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	type call struct {
+		method, path string
+		status       int
+	}
+	lookup := call{http.MethodGet, "/repos/acme/r4resp/installation", http.StatusOK}
+	refused := call{http.MethodPost, "/app/installations/1/access_tokens", http.StatusInternalServerError}
+	grant := call{http.MethodGet, "/app/installations/1", http.StatusOK}
+	traced := func(calls []call) []r4NativeGitHubExchange {
+		var out []r4NativeGitHubExchange
+		for i, c := range calls {
+			body := ""
+			if c == grant {
+				body = `{"id":1,"app_slug":"r4-native-test"}`
+			}
+			out = append(out, r4NativeGitHubExchange{
+				method: c.method, target: c.path, headers: http.Header{"Authorization": {"Bearer app.jwt.signature"}}, status: c.status, body: []byte(body),
+				receipt: identifierClockReading{Wall: start.Add(time.Duration(i+1) * time.Second), Mono: time.Duration(i+1) * time.Second},
+			})
+		}
+		return out
+	}
+	pass := func(logged []call) map[string]*identifierRequestEffectDelta {
+		var front []map[string]any
+		for _, c := range logged {
+			entry := map[string]any{"method": c.method, "escaped_path": c.path, "raw_query": []byte(""), "status": c.status}
+			if c == grant {
+				entry["answered_grant"] = int64(1)
+			}
+			front = append(front, entry)
+		}
+		return map[string]*identifierRequestEffectDelta{"pass": {
+			Window: identifierTimeWindow{Start: start, End: start.Add(time.Minute)}, Launched: 1,
+			Calls:        map[string][]map[string]any{"github": front},
+			EffectConfig: &identifierEffectConfig{ConcurrentCalls: []identifierConcurrentCalls{identifierStartReadingApart}},
+		}}
+	}
+	observe := func(role string, calls ...call) r4Observation {
+		gh := &r4NativeGitHubStandIn{trace: traced(calls)}
+		rows, _ := r4NativeGitHubWireRows(t, gh, nil, pass(calls), func(exchange r4NativeGitHubExchange) bool { return exchange.target == lookup.path })
+		return r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+			Tables: map[string][]r4TableRow{"github_wire": rows}}
+	}
+	without := observe("H", lookup, refused, refused)
+	if res := compareR4BToH(observe("B", lookup, refused, grant, refused), without, r4ComparisonConfig{}); !res.Equal {
+		t.Fatalf("a grant read its side's refused mint explains kept its row, so this test controls nothing: %s", strings.Join(res.Differences, "; "))
+	}
+	for name, calls := range map[string][]call{
+		"no-refused-mint-before-it":                 {lookup, grant, refused, refused},
+		"no-mint-follows-it":                        {lookup, refused, refused, grant},
+		"more-reads-than-refused-mints-before-them": {lookup, refused, grant, grant, refused},
+	} {
+		res := compareR4BToH(observe("B", calls...), without, r4ComparisonConfig{})
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(difference string) bool {
+			return strings.Contains(difference, "table:github_wire[pass GET /app/installations/1] missing on right")
+		}) {
+			t.Errorf("%s: a grant read no refused mint of its side explains must keep its row and differ: %s", name, strings.Join(res.Differences, "; "))
+		}
+	}
+	exchanges := traced([]call{lookup, refused, grant, refused})
+	segments := slices.Repeat([]string{"pass"}, len(exchanges))
+	raced, problems := r4NativeWireGrantReads(exchanges, segments, pass([]call{lookup, grant, refused, refused}))
+	if len(raced) != 0 || len(problems) != 1 || !strings.Contains(problems[0], `github_wire window "pass" leaves out other grant reads than its github calls' comparison does`) {
+		t.Errorf("a window whose exchanges leave out a grant read its GitHub calls keep must be named and keep the read: raced=%v problems=%v", raced, problems)
 	}
 }
 
