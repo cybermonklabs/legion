@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -192,32 +193,54 @@ func (r *tasksRig) requirePublishedFirstTesterPass(task, head string) {
 		where issue = $1 and task = 'c' and kind = 'step' and place = 1 and starts = 1`, r.key).Scan(&originalStep); err != nil || originalStep == "" {
 		r.t.Fatalf("read C's original tester's step record: %q (%v)", originalStep, err)
 	}
+	branches := r.branchesOfTasks()
+	var inputPull, attesterPull int
+	for _, pull := range r.repo.PullRequests() {
+		switch pull.Head {
+		case branches[task]:
+			inputPull = pull.Number
+		case branches["c"]:
+			attesterPull = pull.Number
+		}
+	}
+	if inputPull == 0 || attesterPull == 0 {
+		r.t.Fatalf("expected both pull requests, got %s #%d and c #%d", task, inputPull, attesterPull)
+	}
 	type attestation struct {
 		Task            string `json:"task"`
 		Attester        string `json:"attester"`
 		TaskBlockID     string `json:"task_block_id"`
 		AttesterBlockID string `json:"attester_block_id"`
 		Step            string `json:"step"`
+		Repo            string `json:"repo"`
+		PullRequest     int    `json:"pull_request"`
+		SourceHead      string `json:"source_head"`
 		ReadHead        string `json:"read_head"`
 		Verdict         string `json:"verdict"`
 	}
-	want := attestation{Task: task, Attester: "c", Step: originalStep, ReadHead: head, Verdict: "pass",
+	repo := strings.ToLower(r.issueRepo().String())
+	input := attestation{Task: task, Attester: "c", Step: originalStep, Repo: repo, PullRequest: inputPull,
+		SourceHead: r.lasts[task], ReadHead: r.lasts[task], Verdict: "pass",
 		TaskBlockID: r.key + "/plan-md#" + task + "@1", AttesterBlockID: r.key + "/plan-md#c@1"}
-	var got attestation
+	joined := input
+	joined.PullRequest, joined.ReadHead = attesterPull, head
+	want := map[int]attestation{inputPull: input, attesterPull: joined}
+	got := make(map[int]attestation, len(want))
 	var readErr error
 	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
 		var response struct {
 			Attestations []attestation `json:"attestations"`
 		}
 		readErr = r.personRead("/api/v1/issues/"+r.key+"/attestations", &response)
+		clear(got)
 		for _, current := range response.Attestations {
-			if current.Attester == "c" && current.Task == task {
-				got = current
-				return true
+			if _, wanted := want[current.PullRequest]; wanted && current.Repo == repo &&
+				current.Attester == "c" && current.Task == task {
+				got[current.PullRequest] = current
 			}
 		}
-		return false
-	}) || got != want {
+		return len(got) == len(want)
+	}) || !maps.Equal(got, want) {
 		r.t.Fatalf("Dispatch tester evidence = %+v (%v), want %+v", got, readErr, want)
 	}
 }
