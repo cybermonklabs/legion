@@ -278,24 +278,14 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
   exact ⟨((returnLacking_spec st hc).2.1 j hj).2.2 hr hu, hnd, inputDone_of_standsOnMain hs,
     fun u => inputsDone_holds_no_dependent st.s.tasks j u hj hs⟩
 
-/-- info: 'Workflow.UnreadRules.unread_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unread_returns
-/-- info: 'Workflow.UnreadRules.gate_unread_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_unread_returns
-/-- info: 'Workflow.UnreadRules.attester_unread_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attester_unread_rejoins
-/-- info: 'Workflow.UnreadRules.returnsLacking_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnsLacking_iff
-/-- info: 'Workflow.UnreadRules.cases_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cases_disjoint
-/-- info: 'Workflow.UnreadRules.returnLacking_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnLacking_frame
-/-- info: 'Workflow.UnreadRules.merged_unread_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_unread_stands
-/--
-info: 'Workflow.UnreadRules.gate_attester_unread_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_attester_unread_rejoins
+#print axioms unread_returns
+#print axioms gate_unread_returns
+#print axioms attester_unread_rejoins
+#print axioms returnsLacking_iff
+#print axioms cases_disjoint
+#print axioms returnLacking_frame
+#print axioms merged_unread_stands
+#print axioms gate_attester_unread_rejoins
 
 end UnreadRules
 

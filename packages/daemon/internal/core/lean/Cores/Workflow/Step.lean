@@ -1,6 +1,7 @@
 import Cores.Workflow.Techread
 import Cores.Workflow.Tree
 import Cores.Workflow.Merger
+set_option maxErrors 100000
 
 /-!
 # `Workflow.step`: the functions of the workflow core that move a task
@@ -1055,14 +1056,31 @@ def failedOwn (reports : List MemberReport) (carried : MemberReport) : MemberRep
     | some m => m
     | none => carried
 
+def tellGroupFailureOnMain (st : Stepping) (t : Task) (m : MemberReport) : Stepping :=
+  let told : Told := { kind := ToldFailureOnMain,
+    key := s!"{st.s.issue}:{st.s.generation}:{t.id}:group:{m.place}:{m.entry.entry}:{t.joinAttempt}:{m.head}" }
+  if st.s.told.contains told then st else
+  let st := { st with s.told := putTold st.s.told told }
+  let claim := if m.entry.claim != "" then m.entry.claim else m.step.claim
+  if claim != "" && isIssueKey st.s.issue then
+    let body := s!"The {m.step.role} step at place {m.place} of task {t.id} failed, but the work is already on main: " ++
+      "the failure is main's. Nothing was sent back. Pass this step and tell the architect what fails on main."
+    (emit st { (default : Effect) with
+      kind := EffectRoleMessage, message := { «to» := claim, role := m.step.role, body } }).2
+  else st
+
+def tellGroupFailuresOnMain (st : Stepping) (t : Task) (reports : List MemberReport) : Stepping :=
+  reports.foldl (fun st m => if m.passed then st else tellGroupFailureOnMain st t m) st
+
 /-- Go's `returnGroup`: the task at `ti` returns once, every member having reported on one head and at least one
 failed, to the earliest step a failed member names, carrying every member's report; on an attesting plan, a failed
 member that failed inputs it attests returns those inputs instead and the task is held for attestation
 (`returnGroupAttested`). The return's own run end is a failed member's (`failedOwn`). -/
 def returnGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  if onMain t then tellGroupFailuresOnMain st t reports else
   let held := returnGroupAttested st ti reports
   if held.1 then held.2 else
-  let t := st.s.tasks.getD ti default
   let earliest := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
   let carried := carriedOf reports true
   let handoff := carriedReport carried
@@ -1098,9 +1116,9 @@ def settleGroup (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let stale := reports.filter fun m => head != "" && (m.head != head || m.invalidated)
   if !stale.isEmpty then return rerunMembers st ti reports stale head
   let earliest := unreadyEarlier st.s t head
-  if earliest != 0 then return enterGroupAgain st ti earliest
+  if earliest != 0 && !onMain t then return enterGroupAgain st ti earliest
   if reports.any (!·.passed) then return returnGroup st ti reports
-  if reports.any (·.waiting) then return st
+  if earliest != 0 || reports.any (·.waiting) then return st
   return passGroup st ti reports
 
 /-- Go's `reportMember`: the task a report scopes to and the place of the member of its group the report is of, 0 for
@@ -1281,7 +1299,7 @@ def groupEvent (s : State) (p : PullRequestEvent) : Bool :=
 /-- Go's `pullRequestEvent` (`held.go`). A task that stands at a group of joined steps settles the group
 (`settleGroup`) on the pull request as the event leaves it: the engine takes each end of a joined reviewer's round as
 that member's report and raises this event, and raises it too where a later fact of GitHub invalidates a round the
-group already took. A group holds no implementation step (plan intake refuses one), so no held completion stands at it.
+group already took. This is the group's settle, not an individual member's move.
 -/
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if groupEvent s p then

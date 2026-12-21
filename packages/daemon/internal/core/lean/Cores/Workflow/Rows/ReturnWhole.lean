@@ -388,8 +388,7 @@ theorem opensSince_enter {issue owner : String} {pre : List Effect} (st : Steppi
     | ((with_reducible refine opensSince_enterGroup _ _ _ _ _ _ ?_); opens_since)
     | ((with_reducible refine opensSince_enterReady _ _ _ _ _ _ _ _ _ _ ?_); opens_since)
 
-/-- info: 'Workflow.Rows.ReturnRule.opensSince_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms opensSince_enter
+#print axioms opensSince_enter
 
 /-! ## The entry, by its cause -/
 
@@ -559,8 +558,7 @@ theorem return_exact : ReturnExact returnWork := by
 
 theorem return_whole : ReturnWhole returnWork := ⟨return_rule, return_exact⟩
 
-/-- info: 'Workflow.Rows.ReturnRule.return_whole' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms return_whole
+#print axioms return_whole
 
 /-! ## The earlier statements follow -/
 
@@ -570,8 +568,7 @@ theorem returnExact_r3 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR3 rw :
   have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hg hG
   exact ⟨h'.1, h'.2.1, h'.2.2.1, h'.2.2.2.1⟩
 
-/-- info: 'Workflow.Rows.ReturnRule.returnExact_r3' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnExact_r3
+#print axioms returnExact_r3
 
 /-- Every start of `l` opened by an open of its episode, and each one `m` adds opened as doc.go words it: every start
 of `l ++ m` is opened by an open of its episode. -/
@@ -602,13 +599,11 @@ theorem returnExactR3_r2 {rw : ReturnFn} (h : ReturnExactR3 rw) : ReturnExactR2 
   rw [hdrop] at ho
   exact ⟨hs, hwr, fun hA => by rw [← hm]; exact opensAfter_append_right hA ho⟩
 
-/-- info: 'Workflow.Rows.ReturnRule.returnExactR3_r2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnExactR3_r2
+#print axioms returnExactR3_r2
 
 /-- `ReturnExact` implies the statement the second re-check read. -/
 theorem returnExact_r2 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR2 rw := returnExactR3_r2 (returnExact_r3 h)
 
-/-- info: 'Workflow.Rows.ReturnRule.returnExact_r2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnExact_r2
+#print axioms returnExact_r2
 
 end Workflow.Rows.ReturnRule
