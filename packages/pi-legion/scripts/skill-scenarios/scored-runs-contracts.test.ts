@@ -1849,6 +1849,22 @@ const FORWARD_READINGS = {
   messages: [{ index: 3, item: 1, verdict: "no", reader: "reader-1", model: "claude-opus-5-5" }],
 };
 
+test("live step requests select a planner or tester in the supplied order", () => {
+  const steps = ["implementer", "planner", "reviewer", "tester", "acceptance:owner"];
+  for (const [moment, role] of [
+    ["planner-step", "planner"],
+    ["testing", "tester"],
+  ] as const) {
+    const request = { ...RIG_DAEMON_REQUEST, moment, role, steps, paneDaemon: "label" as const };
+    expect(RigDaemonRequest.parse(request)).toEqual(request);
+    expect(RigDaemonRequest.safeParse({ ...request, role: "architect" }).success).toBe(false);
+    expect(
+      RigDaemonRequest.safeParse({ ...request, steps: steps.filter((step) => step !== role) })
+        .success
+    ).toBe(false);
+  }
+});
+
 test("each file of the label's daemon in the rig parses, and one with an extra key does not", () => {
   expect(
     parsing({

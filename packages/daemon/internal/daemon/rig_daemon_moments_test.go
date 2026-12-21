@@ -207,14 +207,10 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 		r.passSteps(0, acceptance-1)
 		transfer()
 		r.passSteps(acceptance-1, acceptance)
-	case "implementing":
-		// A case cut after a planner step passes the steps before the implementer, and the
-		// implementer's first launch is the pane's (paneStartsFirst), as the reviewer's is at
-		// reviewing. No fresh session: one in implementing restarts the phase, and the pane's
-		// task would name the operator's retry, which the recorded history never had.
-		r.passSteps(0, before("implementer"))
-	case "reviewing":
-		r.passSteps(0, before("reviewer"))
+	case "implementing", "reviewing", "planner-step", "testing":
+		// Pass only the earlier plan steps. The daemon launches this role's real pane
+		// at its first turn without restarting the step or rewriting its task.
+		r.passSteps(0, before(string(role)))
 	case "retro-closed", "retro-merged":
 		last := len(steps) - 1
 		r.passSteps(0, last)
@@ -435,6 +431,40 @@ func testRigMoments(t *testing.T) {
 					t.Fatalf("the reviewer's handoff_complete = %d %s, want 200 after its review", status, body)
 				}
 				pane.endTurn()
+			}
+		})
+	}
+}
+
+func testRigLiveStepMoments(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		moment string
+		role   claim.Role
+		at     phase.Phase
+		steps  []string
+		line   string
+	}{
+		{"planner-step", claim.RolePlanner, phase.Planning, []string{"implementer", "planner", "reviewer", "acceptance:owner"}, "Step 2 of 4: planner."},
+		{"testing", claim.RoleTester, phase.Testing, []string{"implementer", "reviewer", "tester", "acceptance:owner"}, "Step 3 of 4: tester."},
+	} {
+		t.Run(tc.moment, func(t *testing.T) {
+			file := fakeMomentFile("word-test-broken")
+			file.Moment, file.Role, file.Steps = tc.moment, string(tc.role), tc.steps
+			if !file.paneStartsFirst() || rigMomentRoles[file.Moment] != tc.role {
+				t.Fatalf("%s does not route the first launch to the %s pane", file.Moment, tc.role)
+			}
+			r := newFakeRigDaemon(t, rigDaemonWorld{
+				issue: file.Issue, title: file.Title, number: file.Pull, head: stepRecordsHead, steps: file.Steps,
+			}, file)
+			if replaced := r.transfer(file, nil); replaced != "" {
+				t.Fatalf("first start of %s replaced %q", file.Moment, replaced)
+			}
+			r.waitPhase(tc.at)
+			pane := r.worker(tc.role)
+			// The production daemon, not a fixture prompt, tells the role its position in the plan.
+			if got := r.taskOf(pane).Message; !strings.Contains(got, tc.line) {
+				t.Fatalf("%s task lacks %q: %s", tc.role, tc.line, got)
 			}
 		})
 	}

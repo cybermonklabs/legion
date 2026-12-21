@@ -1087,7 +1087,7 @@ export type CellLine = z.infer<typeof CellLine>;
  * the run's NATS nor its Postgres, whose URLs can carry a credential and which the entry takes from
  * its environment (RIG_TEXTS_NATS_URL, RIG_TEXTS_POSTGRES_URL): the run's directory and its stored
  * pack keep the request, and a request that names either is refused by the field's name. */
-export const RigDaemonRequest = z.strictObject({
+const RigDaemonRequestFields = z.strictObject({
   moment: z.enum([
     "retro",
     "merging",
@@ -1095,11 +1095,13 @@ export const RigDaemonRequest = z.strictObject({
     "accepting",
     "implementing",
     "reviewing",
+    "planner-step",
+    "testing",
     "retro-closed",
     "retro-merged",
     "child-status",
   ]),
-  role: z.enum(["implementer", "merger", "architect", "reviewer"]),
+  role: z.enum(["implementer", "merger", "architect", "reviewer", "planner", "tester"]),
   issue: z.string(),
   steps: z.array(z.string()),
   world: z.string(),
@@ -1124,6 +1126,27 @@ export const RigDaemonRequest = z.strictObject({
   // SKILL_SCENARIO_RUN=<runDir>; its gh runs <runDir>/bin/gh too.
   runDir: z.string(),
 });
+
+export const RigDaemonRequest = RigDaemonRequestFields.superRefine(
+  ({ moment, role, steps }, context) => {
+    if (moment !== "planner-step" && moment !== "testing") return;
+    const expected = moment === "planner-step" ? "planner" : "tester";
+    if (role !== expected) {
+      context.addIssue({
+        code: "custom",
+        path: ["role"],
+        message: `${moment} needs the ${expected} role`,
+      });
+    }
+    if (!steps.includes(expected)) {
+      context.addIssue({
+        code: "custom",
+        path: ["steps"],
+        message: `${moment} needs a ${expected} step`,
+      });
+    }
+  }
+);
 export type RigDaemonRequest = z.infer<typeof RigDaemonRequest>;
 
 /** The `<ready>` file of `label-texts.sh daemon`, written once the daemon took the real pane's

@@ -180,6 +180,7 @@ func TestRigDaemon(t *testing.T) {
 	})
 
 	t.Run("the moments", testRigMoments)
+	t.Run("the live step moments", testRigLiveStepMoments)
 	t.Run("the case steps", testRigCaseSteps)
 	t.Run("the retro after a close", testRigRetroAfterClose)
 }

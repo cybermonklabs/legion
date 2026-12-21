@@ -126,6 +126,8 @@ func decodeRigDaemonRequest(data []byte) (rigDaemonRequest, error) {
 		return rigDaemonRequest{}, fmt.Errorf("moment is %q, want one of %s", req.Moment, strings.Join(slices.Sorted(maps.Keys(rigMomentRoles)), ", "))
 	case req.Role != string(role):
 		return rigDaemonRequest{}, fmt.Errorf("role is %q, and the moment %s is the %s's", req.Role, req.Moment, role)
+	case (req.Moment == "planner-step" || req.Moment == "testing") && !slices.Contains(req.Steps, req.Role):
+		return rigDaemonRequest{}, fmt.Errorf("%s needs step %s but the request has %v", req.Moment, req.Role, req.Steps)
 	case req.PaneDaemon != "label" && req.PaneDaemon != "intercept-report":
 		return rigDaemonRequest{}, fmt.Errorf("paneDaemon is %q, want label or intercept-report", req.PaneDaemon)
 	}

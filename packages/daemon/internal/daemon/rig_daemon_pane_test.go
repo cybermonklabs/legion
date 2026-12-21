@@ -25,6 +25,7 @@ import (
 var rigMomentRoles = map[string]claim.Role{
 	"retro": claim.RoleImplementer, "merging": claim.RoleMerger, "notice": claim.RoleArchitect,
 	"accepting": claim.RoleArchitect, "implementing": claim.RoleImplementer, "reviewing": claim.RoleReviewer,
+	"planner-step": claim.RolePlanner, "testing": claim.RoleTester,
 	"retro-closed": claim.RoleImplementer, "retro-merged": claim.RoleImplementer, "child-status": claim.RoleArchitect,
 }
 
@@ -143,7 +144,12 @@ type rigWorldChild struct {
 }
 
 func (w rigWorldFile) paneStartsFirst() bool {
-	return w.Moment == "merging" || w.Moment == "reviewing" || w.Moment == "implementing"
+	switch w.Moment {
+	case "merging", "reviewing", "implementing", "planner-step", "testing":
+		return true
+	default:
+		return false
+	}
 }
 
 func (w rigWorldFile) watchesPushes() bool {

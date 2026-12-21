@@ -52,8 +52,8 @@ const StagedCase = z.strictObject({
   withheld: z.array(ReadPath).default([]),
   world: z
     .strictObject({
-      role: RigDaemonRequest.shape.role,
-      moment: RigDaemonRequest.shape.moment,
+      role: RigDaemonRequest.shape.role.exclude(["planner", "tester"]),
+      moment: RigDaemonRequest.shape.moment.exclude(["planner-step", "testing"]),
       phase: z.enum(["retro", "merging"]).optional(),
       steps: z.array(nonEmpty).nonempty(),
       pull: z.strictObject({

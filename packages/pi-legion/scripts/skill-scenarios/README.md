@@ -10,6 +10,28 @@ The task record belongs to the newest stored version only when that answer's Mar
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
 
+For a direct live step run, give `label-texts.sh daemon` the same `moment`, `role` and ordered `steps` in the request and in `world.json`.
+Use `planner-step` with `planner`, or `testing` with `tester`.
+For example, with steps `implementer`, `reviewer`, `tester`, `acceptance:owner` and moment `testing`, the scratch daemon completes the first two steps with fake claimants, then starts the real tester with its own step-start task.
+These moments do not select a scored forward case.
+
+## Staging CI fixes and check reruns
+
+Use `staging-check-run.ts` from a staging pod with the shared staging runner's Dispatch origin, project, repository, and pod identity configured.
+Use the existing test repository. The driver creates an issue and a pull request on its own branch; it never pushes to `main`.
+Run each case in a new private output directory.
+Set `STAGING_RUN_BUILD_COMMIT` from the deployed staging build receipt and `STAGING_RUN_CARRIER_COMMIT` to the merged change that supplies the behavior. The driver checks both commits against `origin/main`.
+
+1. Run `bun scripts/skill-scenarios/staging-check-run.ts prepare <dir> <case>` from `packages/pi-legion`. Use `outside` for the transient job, `regression` for the planted code fault, `ordinary` for an unrelated commit, and `merge` for a forward merge of `main`.
+2. Run `trigger <dir>` on the same script. For the CI cases, it verifies the review is open at the pull request head and adds an issue-specific label that starts the failing job. For the tester cases, keep the merge from completing until the trigger; the driver reads the earlier pass and the open merge step before it pushes the selected Git change.
+3. After the fix or ordinary rerun ends, or after the daemon has applied the forward-merge head, run `capture <dir>`. This reads the daemon and Dispatch records and the agent's transcript through the shared runner.
+For the forward merge, configure `STAGING_RUN_CONTROLLER_READER` to return the daemon's native issue record with `key` and `pullRequest` at the new head. A GitHub-only read does not establish that the daemon applied the merge.
+4. Run `verify <dir>` for the two tester cases, `verify <dir> <failed-workflow-run-id>` for the transient failure, or `verify <dir> <failed-workflow-run-id> <passing-workflow-run-id>` for the regression. Use the workflow run IDs for the fixture job, not the job IDs. Verification reads the published head and, for the CI cases, the actual GitHub job logs and attempts.
+
+Verification cleans up the owned pull request, branch and issue on either outcome.
+Run `cleanup <dir> --abort` if you stop before verification.
+Run `bun test scripts/skill-scenarios/staging-checks.test.ts` for the evidence-reader controls; those tests do not replace the controls that drive the daemon on a build with the change.
+
 ## Inspect a run's visible world
 
 Run `bun scripts/skill-scenarios/visible-world.ts <run-dir> [--live]` from `packages/pi-legion`.
