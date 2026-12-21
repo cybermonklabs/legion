@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
-	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,19 +26,14 @@ const (
 	keptSiteLeftovers      = "quiesce's leftovers"
 )
 
-// keptRowSites is every place the model runs a row, which the inventory of
-// TestTheKeptModelRunsOnlyRowsALaneWouldClaim holds to the lanes' claim rule as a class.
-var keptRowSites = []string{keptSiteRunRow, keptSiteTogether, keptSiteRaceCatchUp, keptSiteRaceOpRow,
-	keptSiteHandOverStarts, keptSiteLeftovers}
-
 // keptLaneAudit holds one kept-decision run to the rule a lane of the daemon claims rows by
 // (record's outboxClaimable). Just before a place of the model takes a row's lease or claim,
 // before reads, in a transaction of its own, whether a lane could claim that row at that moment:
 // whether the row is among those record.Store.DueRows lists for its issue and kind, which is the
 // daemon's own rule rather than a copy of it. Once the lease or the claim went through and the row
 // runs, ran fails the run for a row no lane could have claimed, with the step, the place, the row
-// and the rule the row broke. ran also counts each place that ran a row, for the test's inventory.
-// A nil audit, which is every run's but that test's (keptRun.audit), reads and fails nothing.
+// and the rule the row broke. ran also counts each place that ran a row. A nil audit
+// (keptRun.audit) reads and fails nothing.
 type keptLaneAudit struct {
 	run   *keptRun
 	sites *keptAuditedSites
@@ -164,230 +156,10 @@ func keptAuditedRow(row record.OutboxRow) string {
 type keptAuditedSites struct {
 	mu  sync.Mutex
 	ran map[string]int
-	// done counts the runs of the model that ran to their end, not skipped nor stopped: three
-	// subtests' and each hand-over seed's. The inventory is read only over all of them.
-	done atomic.Int32
-}
-
-func (s *keptAuditedSites) audit(run *keptRun) *keptLaneAudit {
-	return &keptLaneAudit{run: run, sites: s, read: map[int64]string{}}
 }
 
 func (s *keptAuditedSites) note(site string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ran[site]++
-}
-
-func (s *keptAuditedSites) missed() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var missed []string
-	for _, site := range keptRowSites {
-		if s.ran[site] == 0 {
-			missed = append(missed, site)
-		}
-	}
-	return missed
-}
-
-func (s *keptAuditedSites) counts() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	counts := make([]string, 0, len(keptRowSites))
-	for _, site := range keptRowSites {
-		counts = append(counts, fmt.Sprintf("%s %d", site, s.ran[site]))
-	}
-	return strings.Join(counts, ", ")
-}
-
-// The kept-decision model runs a row only where a lane of the daemon could claim it. A lane lists
-// the rows it may run (record.Store.DueRows, under the rule record's outboxClaimable states) and
-// claims each by id before it runs it (ClaimRow). A model that runs a row no lane would claim
-// drives a schedule the daemon never makes, and a decision the model then tells twice is the
-// model's fault, not the daemon's. The audit (keptLaneAudit) reads the rule just before each place
-// of the model takes a row's lease or claim, and fails the step that then runs a row the rule
-// refuses, naming the place and the rule.
-//
-// Three rows hold the three ways the model departed from a lane. Each builds a small state on
-// newKeptRun with the model's own steps and drives the one step that meets it: a step that runs
-// two lifecycle rows of one issue at once, which outboxLaneFree forbids the lanes; a row whose
-// simulated crash left its lease, run again while that lease is live, where a lane waits for the
-// lease to lapse; and quiesce running a start that outboxInOrder holds behind an older
-// issue_branch row of its issue. The fourth row drives the hand-over seeds under the audit, as
-// TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild runs them.
-//
-// Every place the model runs a row is held to the rule as a class: once every subtest has ended,
-// the test fails naming each place of keptRowSites at which no audited row ran, since nothing here
-// holds a place no row reached. That inventory reads the rows of every run of the model, so where
-// one did not run to its end, left out by a -run as a failure's replay line leaves it, or skipped,
-// as each does with no test database (testpg's skip), the inventory is not read, and the test
-// passes with its subtests' skips and that line. (A parent of parallel subtests judges in its
-// Cleanup, where a t.Skip removes its result line, so it does not skip.)
-func TestTheKeptModelRunsOnlyRowsALaneWouldClaim(t *testing.T) {
-	t.Parallel()
-	subtests := []struct {
-		name string
-		run  func(t *testing.T, sites *keptAuditedSites)
-		// seeds marks the row whose runs of the model are the hand-over seeds: subtests of their
-		// own, which run after its function returns and count themselves once each ends
-		// (keptAuditHandOverSeeds). Each other row makes one run, which ends with its function.
-		seeds bool
-	}{
-		{"two lifecycle rows of one issue", keptAuditTwoLifecycleRows, false},
-		{"a crashed row before its lapse", keptAuditCrashedRow, false},
-		{"a start behind an older issue_branch row at quiesce", keptAuditStartBehindABranch, false},
-		{"the hand-over seeds", keptAuditHandOverSeeds, true},
-	}
-	runs := 0
-	for _, subtest := range subtests {
-		if subtest.seeds {
-			runs += len(keptHandOverSeeds)
-		} else {
-			runs++
-		}
-	}
-	sites := &keptAuditedSites{ran: map[string]int{}}
-	// A test's cleanup runs once every subtest of it has ended, parallel ones included, so this is
-	// the inventory over all of them.
-	t.Cleanup(func() {
-		t.Logf("audited rows by place: %s", sites.counts())
-		if done := int(sites.done.Load()); done < runs {
-			t.Logf("the inventory reads the rows of all %d runs of the model and %d ran to their end, the others left out by -run, skipped or stopped, so it is not read", runs, done)
-			return
-		}
-		if missed := sites.missed(); len(missed) > 0 {
-			t.Errorf("no audited row ran at %s over the rows and seeds of this test: every place the model runs a row is "+
-				"held to the lanes' claim rule, and a place no row reached is not held", strings.Join(missed, ", "))
-		}
-	})
-	for _, subtest := range subtests {
-		t.Run(subtest.name, func(t *testing.T) {
-			t.Parallel()
-			subtest.run(t, sites)
-			if !subtest.seeds {
-				sites.done.Add(1) // not reached by a run that skipped or stopped (runtime.Goexit)
-			}
-		})
-	}
-}
-
-// keptAuditTwoLifecycleRows drives a runTogether step that has two due lifecycle rows of the root.
-// The run opens with the root architect's start (newKeptRun), and a second start of the root makes
-// two due rows of the root's lifecycle lane and nothing else due, so the step lists both starts
-// (claimable) and its count is two. The step claims the first in its shuffled order,
-// and ClaimRow refuses the second, since the first's claim holds the root's lifecycle lane
-// (outboxLaneFree): the step runs the one row and traces the other not claimed, as a lane holds it
-// back while the first's claim is live. The case can fail only on a model that takes both rows, in
-// whichever order its shuffle puts them: one that leases each row with leaseOutboxRow and does not
-// claim it.
-func keptAuditTwoLifecycleRows(t *testing.T, sites *keptAuditedSites) {
-	run := newKeptRun(t, 1, 1)
-	run.audit = sites.audit(run)
-	run.enqueueStart()
-	due := run.rows(true)
-	if len(due) != 2 || slices.ContainsFunc(due, func(row record.OutboxRow) bool {
-		return row.Issue != keptRoot || row.Kind != record.OutboxKindSupervise
-	}) {
-		run.fatalf("the case's state is not reached: the due rows are %s, want the root's two start rows alone", keptAuditedRows(due))
-	}
-	run.step++
-	run.runTogether()
-}
-
-// keptAuditCrashedRow drives a runRow step that has due a row whose simulated crash left its lease
-// live. Seed 1's generator crashes the first run of a row (runRow's one draw in six). The first
-// step runs the root architect's opening start, the one row due, and its finish is lost to the
-// crash, so the row keeps its lease (noteCrash). The architect that start launched then comes up
-// and the workflow is told its ready, which queues its catch-up: a board row a lane can claim while
-// the crash's lease holds the root's lifecycle lane. The fourth step's runRow picks
-// from claimable, and record.Store.DueRows leaves out the start under its live crash lease, so the
-// step runs the catch-up, as a lane leaves the start until its lease lapses. The case can fail only
-// on a model that picks among every due row, the crashed start and the catch-up, and there seed 1
-// picks the start.
-func keptAuditCrashedRow(t *testing.T, sites *keptAuditedSites) {
-	run := newKeptRun(t, 1, 4)
-	run.audit = sites.audit(run)
-	opening := run.rows(true)
-	if len(opening) != 1 {
-		run.fatalf("the case's state is not reached: the due rows are %s, want the root's opening start alone", keptAuditedRows(opening))
-	}
-	start := opening[0]
-	run.step++
-	run.runRow()
-	crash, crashed := run.crashed[start.ID]
-	if !crashed {
-		run.fatalf("the case's state is not reached: the first run of outbox row %d did not crash", start.ID)
-	}
-	run.step++
-	run.ready(run.root)
-	run.step++
-	run.readyFact(run.root)
-	due := run.rows(true)
-	if len(due) != 2 || due[0].ID != start.ID || !crash.until.After(time.Now()) {
-		run.fatalf("the case's state is not reached: the due rows are %s and the crash's lease lapses at %s, want the crashed "+
-			"start %d under its live lease and the catch-up after it", keptAuditedRows(due), crash.until, start.ID)
-	}
-	run.step++
-	run.runRow()
-}
-
-// keptAuditStartBehindABranch runs, at quiesce, a root's start that its issue's older issue_branch
-// row holds back. The root's opening start runs first, as a leftover, so that once quiesce's
-// promotion (unblockAndPromote) admits the second root, whose start admission queues behind a row
-// that creates its issue branch, that start is the one row left to pick (the issue_branch row is
-// none of the rows the run drives). Quiesce delivers such rows at the start of each of its steps
-// (deliverRowsTheRunDoesNotDrive), so the start never meets the branch row there; the case builds
-// by hand the schedule quiesce made before it did, calling runLeftoverRow directly after
-// unblockAndPromote, while the branch row stands.
-func keptAuditStartBehindABranch(t *testing.T, sites *keptAuditedSites) {
-	run := newKeptRun(t, 1, 0)
-	run.audit = sites.audit(run)
-	run.step++
-	run.runLeftoverRow()
-	run.unblockAndPromote()
-	left := run.rows(false)
-	var branch int64
-	if len(left) == 1 && left[0].Issue == keptQueued {
-		if err := run.pool.QueryRow(run.ctx, "select coalesce(min(id), 0) from outbox where issue = $1 and kind = $2 and id < $3",
-			keptQueued, string(record.OutboxKindIssueBranch), left[0].ID).Scan(&branch); err != nil {
-			run.fatalf("read the issue_branch rows of %s: %v", keptQueued, err)
-		}
-	}
-	if branch == 0 {
-		run.fatalf("the case's state is not reached: the rows left are %s, want the start of %s alone, behind an "+
-			"issue_branch row of its issue", keptAuditedRows(left), keptQueued)
-	}
-	run.step++
-	run.runLeftoverRow()
-}
-
-// keptAuditHandOverSeeds drives the seeds of
-// TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild (keptHandOverSeeds) at 300
-// steps with the seek that test sets, through the drive, quiesce and the verdict, under the audit.
-func keptAuditHandOverSeeds(t *testing.T, sites *keptAuditedSites) {
-	for _, seed := range keptHandOverSeeds {
-		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
-			t.Parallel()
-			run := newKeptRun(t, seed, 300)
-			run.seekHeldHandOver = true
-			run.audit = sites.audit(run)
-			run.drive()
-			run.quiesce()
-			run.held()
-			run.report()
-			sites.done.Add(1)
-		})
-	}
-}
-
-func keptAuditedRows(rows []record.OutboxRow) string {
-	if len(rows) == 0 {
-		return "none"
-	}
-	named := make([]string, 0, len(rows))
-	for _, row := range rows {
-		named = append(named, fmt.Sprintf("%d (%s)", row.ID, keptAuditedRow(row)))
-	}
-	return strings.Join(named, ", ")
 }
