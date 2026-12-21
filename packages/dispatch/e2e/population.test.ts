@@ -38,7 +38,6 @@ type Population = {
 const stepRunners: Record<string, string> = {
   "//packages/dispatch:e2e_cross_build_previous": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_embedder": "script:e2e:embedder:run",
-  "//packages/dispatch:e2e_multiprocess": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_multiprocess_witness": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_verified_github": "file:e2e/verified-github-run.sh",
   "//packages/dispatch:e2e_visual": "file:e2e/visual-run.sh",

@@ -500,9 +500,10 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
-CI runs `bazel test --config=ci //packages/dispatch:e2e_multiprocess`. The target declares its
-own PostgreSQL and builds the disk-stall library for the read-marker row. To run the dashboard
-rows by hand using Docker instead:
+CI runs `bazel test --config=ci //packages/dispatch:e2e_multiprocess`. The suite contains four
+dashboard shards, `e2e_multiprocess_two_builds`, and `e2e_multiprocess_sign_in`. Each member starts
+its own declared PostgreSQL; the dashboard shards build the disk-stall library for the read-marker
+row. To run the dashboard rows by hand using Docker instead:
 
 ```bash
 cd packages/dispatch
@@ -576,7 +577,8 @@ That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
 The two cross-build targets run it on the machine's own network, as every run does: each Chromium of the run preloads `e2e/chromium-netlink.c` (`projects`, "The Playwright configuration"), so a container that starts or stops elsewhere on the machine fails none of the pages' requests with `net::ERR_NETWORK_CHANGED`, and no page reloads itself under a row.
 
-The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
+The two-builds rows take B's web dist alone, served by this tree's server. The
+`e2e_multiprocess_two_builds` target takes B from the pinned previous release:
 
 ```bash
 DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
@@ -590,7 +592,7 @@ A direction with no witness cannot show that the survivor answered the outgoing 
 `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir>` finds that release.
 It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first with `build-dispatch-build.sh` until one qualifies.
 Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
-`DISPATCH_E2E_RETENTION_BUILD` names the directory the tool selects. The Bazel target reads the
+`DISPATCH_E2E_RETENTION_BUILD` names the directory the tool selects. The two-builds target reads the
 tool's verdict but has no Git history to walk if the declared pair lacks a witness.
 
 The walk rows also check browser RUM where the run serves it.
@@ -698,7 +700,7 @@ bazel test //packages/dispatch:e2e_verified_github
 
 Pass no `DISPATCH_E2E_PG_IMAGE` (`--test_env`): the command names `DISPATCH_E2E_PG_BIN`, and the harness refuses a run that names both.
 CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`.
-The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
+The sign-in spec runs alone in `//packages/dispatch:e2e_multiprocess_sign_in`, a member of `:e2e_multiprocess`.
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
 
@@ -1411,7 +1413,7 @@ BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be m
 
 `e2e/module-timing.ts`, which `e2e/playwright.config.ts` imports, and `e2e/tools/module-timing-preload.cjs`:
 GitHub Actions (`GITHUB_ACTIONS=true`) and local opt-in (`DISPATCH_E2E_MODULE_TIMING=1`) enable the same observation collector.
-The shard and alone commands, the sign-in command of the `e2e_multiprocess` target in `packages/dispatch/BUILD.bazel`, `e2e:multiprocess:run`, `e2e:embedder:run` and the visual Node command preload it before Playwright binds its loader exports.
+The shard and alone commands, the `e2e_multiprocess_sign_in` runner, `e2e:multiprocess:run`, `e2e:embedder:run` and the visual Node command preload it before Playwright binds its loader exports.
 Their activation is scoped to the Playwright command and preserves caller Node options.
 The visual launcher forwards the five execution identity fields and a separate CI-provenance flag without changing Playwright's metadata or color handling through `GITHUB_ACTIONS`.
 Actual parsed list mode never starts an invocation; `--list` as an option value or after `--` remains a row run.
@@ -1458,7 +1460,7 @@ Use the test result's `test.log` URI to locate its directory if the configuratio
 With `--test_output=errors` in `.bazelrc`, a passing target's output is absent from the GitHub job log.
 A failed target's complete log appears there.
 
-For the full-lane `//packages/dispatch:e2e_multiprocess` target, look in the `test-x86_64` legs' artifacts by label, not by leg number.
+For a member of `//packages/dispatch:e2e_multiprocess`, look in the `test-x86_64` legs' artifacts by the member's label, not by suite label or leg number.
 The cross-build label `//packages/dispatch:e2e_cross_build_previous` also runs in `test-x86_64`.
 Its complete log is retained in the same layout.
 

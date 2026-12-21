@@ -71,10 +71,6 @@ _STEP_PROJECTS = {
         "projects": ["chromium"],
         "runner": "package.json script e2e:embedder:run",
     },
-    "e2e_multiprocess": {
-        "projects": ["chromium"],
-        "runner": "package.json script e2e:multiprocess:run",
-    },
     "e2e_multiprocess_witness": {
         "projects": ["chromium"],
         "runner": "package.json script e2e:multiprocess:run",
