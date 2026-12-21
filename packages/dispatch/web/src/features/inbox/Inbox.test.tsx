@@ -1526,8 +1526,8 @@ test("an ask answered elsewhere stays in place with its recorded answer while th
     const otherRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-a"]');
     if (otherRow === null) throw new Error("ask-a row missing");
     act(() => otherRow.focus());
-    await waitFor(() => expect(screen.queryByTestId("ask-ask-b")).not.toBeInTheDocument());
-    expect(screen.getByTestId("ask-ask-a")).toBeTruthy();
+    await waitFor(() => expect(rowIds()).not.toContain("ask-b"));
+    expect(shortRow("ask-a")).toBeVisible();
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -1755,8 +1755,8 @@ test("the reader's own answer leaves the Inbox on the next read, even though the
     answer.focus();
     await user.click(answer);
 
-    await waitFor(() => expect(screen.queryByTestId("ask-ask-b")).not.toBeInTheDocument());
-    expect(screen.getByTestId("ask-ask-a")).toBeTruthy();
+    await waitFor(() => expect(rowIds()).not.toContain("ask-b"));
+    expect(shortRow("ask-a")).toBeVisible();
     await waitFor(() => expect(precedingControl).toHaveFocus());
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
@@ -1800,7 +1800,7 @@ test("in the list, the reader's own answer hands the focus to the first control 
     expect(send).toHaveFocus();
 
     await act(async () => read.resolve([inserted]));
-    await screen.findByTestId("ask-ask-c");
+    await waitFor(() => expect(shortRow(inserted.id)).toBeVisible());
     await waitFor(() => expect(within(shortRow(inserted.id)).getByRole("checkbox")).toHaveFocus());
     expect(rowIds()).toEqual([inserted.id]);
     expect(getInbox).toHaveBeenCalledTimes(2);
@@ -2016,6 +2016,7 @@ test.each([false, true])(
     const declineAsk = answerAskDeclines().mockReturnValue(refusal.promise);
     const { unmount } = renderInbox("/?item=ask-a", { pane });
     try {
+      if (!pane) await openDrawerItem(first.id);
       const card = within(await screen.findByTestId("ask-ask-a"));
       await user.click(await card.findByRole("radio", { name: "Ship" }));
       await user.click(card.getByRole("button", { name: "Answer" }));
@@ -7438,6 +7439,7 @@ test("a row's Snooze that lands while the reads are held names its row until a r
     inbox.hold();
     await inbox.land("ask-a");
     await waitFor(() => expect(rowIds()).toEqual(["ask-b", "ask-c"]));
+    await openDrawerItem("ask-b");
 
     const card = screen.getByTestId("ask-ask-b");
     await user.click(within(card).getByRole("button", { name: "More actions" }));
@@ -8765,9 +8767,10 @@ test("a refused bar Snooze leaves its refused row where it was, with its own Sno
     await screen.findByText("Could not snooze 1 of 2: snoozed_until must be in the future.");
     await waitFor(() => expect(rowIds()).toEqual(["ask-b", "ask-c"]));
     expect(headings()).toEqual(["Waiting on you (2)", "Snoozed (1)"]);
-    const row = rowOf("ask-b");
-    expect(within(row).getByRole("checkbox", { name: /^Select / })).toBeChecked();
+    expect(within(rowOf("ask-b")).getByRole("checkbox", { name: /^Select / })).toBeChecked();
+    await openDrawerItem("ask-b");
     await waitFor(() => expect(drawnSnooze("ask-b", label)).toBe("Snooze free"));
+    const row = rowOf("ask-b");
     expect(row.querySelector("[data-inbox-snoozed-until]")).toBeNull();
     expect(within(row).getByText("Snooze")).toBeTruthy();
     expect(within(row).queryByText(`Snoozing ${label}…`)).toBeNull();
@@ -13089,6 +13092,7 @@ test("opening another question arms a placement of its own", async () => {
   const second = decisionRow("ask-b", "block-b", "Rename the flag?");
   const rows = [first, second];
   const fake = fakeDocumentRuntime({ text: "The live document" });
+  const finishBuild = fake.holdBuilds();
   const reads = mockDocumentColumnReads(rows);
   const { unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
 
@@ -13103,6 +13107,7 @@ test("opening another question arms a placement of its own", async () => {
     const scroller = screen.getByTestId("inbox-pane-scroller");
     drawAskBlock(editor, "block-a", first.question);
     drawAskBlock(editor, "block-b", second.question);
+    await act(async () => finishBuild());
     await waitFor(() => expect(scroller.scrollTop).toBe(0));
     // The reader's own scroll: a wheel over the document, which ends the first placement, and
     // the offset it leaves (user-event has no wheel).
