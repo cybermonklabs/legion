@@ -1532,7 +1532,35 @@ func (s wtobMigrationSet) with(name string, statements wtobMigrationStatements) 
 	return out
 }
 
+// wtobV3TestWB43Journal holds W's answer to the merge bot's journal to WB-43: W's router 404 is
+// recorded as W's absence of the route, and each other answer fails naming the entry.
+func wtobV3TestWB43Journal(t *testing.T) {
+	routerAnswer := `{"code":"NO_ROUTE","error":"no route for GET /api/v2/merge-bot/journal","hint":"GET /api/v2 lists every route"}` + "\n"
+	record, err := wtobWB43JournalAbsence(http.StatusNotFound, []byte(routerAnswer))
+	if err != nil || record.Path != "route:GET /api/v2/merge-bot/journal" || record.Kind != "w-absence" || !strings.HasPrefix(record.Source, "WB-43: W mounts no merge-bot route") {
+		t.Fatalf("W's router 404 must be recorded as WB-43's absence of the route, got %+v, %v", record, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"journal-on-w", http.StatusOK, `{"entries":[]}` + "\n"},
+		{"v1-not-found", http.StatusNotFound, `{"code":"NOT_FOUND","error":"no route for GET /api/v2/merge-bot/journal","hint":"GET /api/v1 lists every route"}` + "\n"},
+		{"another-path", http.StatusNotFound, strings.Replace(routerAnswer, "journal", "shadow", 1)},
+		{"another-member", http.StatusNotFound, strings.Replace(routerAnswer, `}`, `,"route":"journal"}`, 1)},
+		{"route-refusal", http.StatusNotFound, `{"code":"FEATURE_OFF","error":"this Dispatch holds no merge bot records"}` + "\n"},
+		{"not-json", http.StatusNotFound, "404 page not found\n"},
+	} {
+		_, err := wtobWB43JournalAbsence(tc.status, []byte(tc.body))
+		if err == nil || !strings.HasPrefix(err.Error(), "WB-43: W answered GET /api/v2/merge-bot/journal with "+strconv.Itoa(tc.status)) {
+			t.Errorf("%s: W's answer must fail naming WB-43 and its status, got %v", tc.name, err)
+		}
+	}
+}
+
 func wtobV3TestWB43(t *testing.T) {
+	t.Run("journal", wtobV3TestWB43Journal)
 	w, b := wtobV3MigrationSets(t)
 	if unexplained, err := wtobWB43Judge(compareWToB, w, b); err != nil || len(unexplained) != 0 {
 		t.Fatalf("W's and B's migration sets: unexplained %v, error %v; want WB-43 to explain every absence", unexplained, err)
