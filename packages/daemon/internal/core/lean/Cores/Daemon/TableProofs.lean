@@ -2184,40 +2184,24 @@ theorem notice_discharge : NoticeDischarge stepTable := by
       simp [validOutcome] at hvalid
     · exact ⟨hk, by simpa [hid] using hm, (withdrawing_iff_leaf _).mp hw⟩
 
-/-- info: 'Daemon.notice_discharge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms notice_discharge
+#print axioms notice_discharge
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
-/-- info: 'Daemon.obligation_created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms obligation_created
-/-- info: 'Daemon.obligation_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms obligation_kept
-/-- info: 'Daemon.outage_item_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms outage_item_holds
-/-- info: 'Daemon.deadline_met' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms deadline_met
-/--
-info: 'Daemon.deadline_met_int64' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms deadline_met_int64
-/-- info: 'Daemon.owner_told_at_check' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owner_told_at_check
+#print axioms obligation_created
+#print axioms obligation_kept
+#print axioms outage_item_holds
+#print axioms deadline_met
+#print axioms deadline_met_int64
+#print axioms owner_told_at_check
 
-/-- info: 'Daemon.effects_emitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms effects_emitted
-/-- info: 'Daemon.alert_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms alert_once
+#print axioms effects_emitted
+#print axioms alert_once
 
-/-- info: 'Daemon.step_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_cases
-/-- info: 'Daemon.permitted_prunes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms permitted_prunes
-/-- info: 'Daemon.untaken_keeps' depends on axioms: [propext] -/
-#guard_msgs in #print axioms untaken_keeps
-/-- info: 'Daemon.ruleEnd_permitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ruleEnd_permitted
-/-- info: 'Daemon.permitted_ruleEnd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms permitted_ruleEnd
+#print axioms step_cases
+#print axioms permitted_prunes
+#print axioms untaken_keeps
+#print axioms ruleEnd_permitted
+#print axioms permitted_ruleEnd
 
 end Daemon

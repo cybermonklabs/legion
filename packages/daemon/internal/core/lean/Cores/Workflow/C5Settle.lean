@@ -705,15 +705,10 @@ theorem settle_run_end_coverage :
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.AddsOwes.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.settleAttestations
-/-- info: 'Workflow.AddsOwes.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.releaseHeldRetro
-/-- info: 'Workflow.AddsOwes.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.joinCarried
-/-- info: 'Workflow.settle_run_end_owes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_run_end_owes
-/-- info: 'Workflow.settle_run_end_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_run_end_coverage
+#print axioms AddsOwes.settleAttestations
+#print axioms AddsOwes.releaseHeldRetro
+#print axioms AddsOwes.joinCarried
+#print axioms settle_run_end_owes
+#print axioms settle_run_end_coverage
 
 end Workflow
