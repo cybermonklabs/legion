@@ -20,8 +20,9 @@ func embedderCalls(embedder *fakeEmbedder) int {
 // TestSearchKeywordsOnlyMakesNoEmbeddingCall is the bar's keystroke request: with an embedder
 // configured, as production's is, ?keywords_only=true answers from the keyword statement alone
 // and the model service is never called. The same query without it embeds, finds the one item
-// that shares no word with it, and costs exactly one call - so the parameter, and nothing else
-// about the request, is what the saving comes from.
+// that shares no word with it, and costs exactly one query embedding, which is
+// queryEmbeddingCalls calls (queryEmbedders) - so the parameter, and nothing else about the
+// request, is what the saving comes from.
 func TestSearchKeywordsOnlyMakesNoEmbeddingCall(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -49,8 +50,8 @@ func TestSearchKeywordsOnlyMakesNoEmbeddingCall(t *testing.T) {
 
 	before = embedderCalls(embedder)
 	meaning := searchResponse(t, handler, url.Values{"q": {"wibbleflorp"}}.Encode())
-	if made := embedderCalls(embedder) - before; made != 1 {
-		t.Fatalf("a search without keywords_only made %d embedding calls, want exactly 1", made)
+	if made := embedderCalls(embedder) - before; made != queryEmbeddingCalls {
+		t.Fatalf("a search without keywords_only made %d embedding calls, want one query embedding's %d", made, queryEmbeddingCalls)
 	}
 	if len(meaning.Results) != 1 || meaning.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v, want exactly one result: the issue %q the meaning leg found", meaning.Results, issue.Key)
@@ -58,7 +59,8 @@ func TestSearchKeywordsOnlyMakesNoEmbeddingCall(t *testing.T) {
 }
 
 // TestSearchKeywordsOnlyFalseSearchesByMeaning holds the other accepted value to what it says:
-// keywords_only=false is the request a caller makes when it wants everything, and it embeds.
+// keywords_only=false is the request a caller makes when it wants everything, and it makes one
+// query embedding, queryEmbeddingCalls calls.
 func TestSearchKeywordsOnlyFalseSearchesByMeaning(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -72,8 +74,8 @@ func TestSearchKeywordsOnlyFalseSearchesByMeaning(t *testing.T) {
 
 	before := embedderCalls(embedder)
 	response := searchResponse(t, handler, url.Values{"q": {"wibbleflorp"}, "keywords_only": {"false"}}.Encode())
-	if made := embedderCalls(embedder) - before; made != 1 {
-		t.Fatalf("keywords_only=false made %d embedding calls, want exactly 1", made)
+	if made := embedderCalls(embedder) - before; made != queryEmbeddingCalls {
+		t.Fatalf("keywords_only=false made %d embedding calls, want one query embedding's %d", made, queryEmbeddingCalls)
 	}
 	if len(response.Results) != 1 || response.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v, want the issue %q the meaning leg found", response.Results, issue.Key)

@@ -1072,13 +1072,25 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			secretEnv("DISPATCH_CANCEL_APP_PEM_B64", cancel.keySecretName, cancel.keySecretKey))
 	}
 	if s.azure.embedder {
-		// Meaning search embeds on Azure AI Foundry. The endpoint, and the deployment when given,
-		// are Inputs, rendered once they resolve, with a seed refused then.
+		// Meaning search embeds on Azure AI Foundry. The endpoint, and the deployment, the hedge
+		// deployment and the keep-warm's deployment when given, are Inputs, rendered once they
+		// resolve, with a seed refused then; the keep-warm's interval is plain, rendered as written.
+		// Each of the last four renders only when set, so a deployment that sets none renders the
+		// pod it rendered before them.
 		appEnv = append(appEnv, valueEnv("DISPATCH_EMBEDDER", "azure"),
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_ENDPOINT"), Value: refuseDispatchSeed(args.AzureEmbedEndpoint, dispatch, "azureEmbedEndpoint")},
 			valueEnv("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", strconv.Itoa(s.azure.tokensPerMinute)))
 		if args.AzureEmbedDeployment != nil {
 			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedDeployment, dispatch, "azureEmbedDeployment")})
+		}
+		if args.AzureEmbedHedgeDeployment != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedHedgeDeployment, dispatch, "azureEmbedHedgeDeployment")})
+		}
+		if s.azure.keepWarmInterval != "" {
+			appEnv = append(appEnv, valueEnv("DISPATCH_EMBED_KEEP_WARM_INTERVAL", s.azure.keepWarmInterval))
+		}
+		if args.AzureEmbedKeepWarmDeployment != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedKeepWarmDeployment, dispatch, "azureEmbedKeepWarmDeployment")})
 		}
 	}
 	if key, ok := secrets.byVolume(dispatchAzureKeyVolume); ok {

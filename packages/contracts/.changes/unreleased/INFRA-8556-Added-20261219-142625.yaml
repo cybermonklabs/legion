@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe `calls`, optional, on `SearchStep`, and its items'
+  `SearchEmbedCall` schema, which `GET /api/v1/search-records` and `GET /api/v2/search-records`
+  answer in each record's `steps`: on the `embed` step, each HTTP call the search's query embedding
+  sent to Azure, in the order they began, as `deployment`, `us`, `outcome` (`ok`, `failed`,
+  `canceled` or `timed_out`), `taken`, `idle_us` (null where no call to the endpoint's host had
+  ended yet) and, where an answer came, `headers` and `other_headers`. Every other step, an
+  embedder other than Azure's, and a record an older build stored leave it out.
+time: 2026-12-19T14:26:25Z
+custom:
+  Issue: INFRA-8556

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `envoy-infra:gcp:Dispatch` takes three optional inputs of the Azure embedder's group, each unset
+  by default and each refused without `azureEmbedEndpoint` and under `clusterOnly`:
+  `azureEmbedHedgeDeployment` renders DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT,
+  `azureEmbedKeepWarmInterval` (plain) renders DISPATCH_EMBED_KEEP_WARM_INTERVAL as written, and
+  `azureEmbedKeepWarmDeployment` renders DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT. Each renders on the
+  app's envoy-dispatch container only when set, so a deployment that sets none renders the pod it
+  rendered before, and each window of the keep-warm and second-deployment rollout is one change of
+  the inputs a stack's program passes the component, once that program reads them. The component
+  refuses an `azureEmbedKeepWarmInterval` that Dispatch
+  would refuse at boot (no Go duration as written, negative, or above 0 and below 1s) and an empty
+  one, before anything registers. It refuses a seed in either deployment once the value resolves,
+  and a seed in the interval before anything registers.
+time: 2026-12-19T12:35:34Z
+custom:
+  Issue: INFRA-8556

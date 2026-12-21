@@ -413,6 +413,13 @@ again. A1 checks that a search answer was not degraded to keyword-only ranking.
 A2 checks that a query sharing no word with its issue finds that issue in the top five. A3 reads
 the coverage report: every item has a current vector from the expected model.
 
+A1 and each A2 pair search up to 3 times, and stop at the first answer without a `degraded` field.
+A search whose query embedding outlasts Dispatch's budget answers by keywords, marked
+`degraded`; a healthy but slow deployment can answer one search that way. The check judges the
+first answer without `degraded`, or the last answer where every attempt was degraded, and prints
+how many searches it took as `attempts=<1-3>`. A1 fails when every attempt is degraded; A2
+judges the last answer's position and lexemes even when every attempt is degraded.
+
 ```bash
 bun scripts/dispatch/meaning-search-check.ts \
   --a1-query 'meaning search' \
@@ -435,23 +442,26 @@ above (`sessionDispatchSettings` over the envoy.json `command` reads, `DISPATCH_
   merge is checked outside the script, with
   `gh api repos/cybermonklabs/legion/compare/<merge>...<commit> --jq .status` (`ahead` or `identical`).
   An unreadable `/healthz` makes the run unavailable.
-- **A1** (`--a1-query`): `GET /api/v1/search?q=<query>` fails when the answer has a `degraded`
-  field, and passes when it has none and at least one result:
-  `A1 degraded=yes|no results=<n> pass|fail`. An empty answer without `degraded` prints
-  `A1 degraded=no results=0 unavailable: no-results`. A query with no indexable word gets an empty
-  answer without the embedder being tried, so an empty answer proves nothing.
+- **A1** (`--a1-query`): `GET /api/v1/search?q=<query>` fails when its answer has a `degraded`
+  field on every attempt, and passes when the first answer without one has at least one result:
+  `A1 degraded=yes|no results=<n> attempts=<1-3> pass|fail`. An empty answer without `degraded`
+  prints `A1 degraded=no results=0 attempts=<1-3> unavailable: no-results`. A query with no
+  indexable word gets an empty answer without the embedder being tried, so an empty answer proves
+  nothing.
 - **A2** (`--pair`): the issue's lexemes and the query's lexemes come from Postgres (below), and
   `shared` counts the query's distinct lexemes that the issue's row also holds. Then
   `GET /api/v1/search?q=<query>&limit=5`, with nothing else, gives `position`: where the issue's
-  own row (kind `issue`, owned by the issue) stands among the first five results. A document,
-  comment, ask or message the issue owns never counts. A pair passes when `shared=0` and the row
-  is at position 1 to 5, and fails otherwise. Without `--lexeme-database`, or when the database
-  fails, it prints `shared=unchecked` and is unavailable. When the issue read fails, it prints
-  `A2 <KEY> shared=unchecked position=<1-5|none> unavailable: <category>`. Each pair prints
-  `A2 <KEY> shared=<n|unchecked> position=<1-5|none> <verdict>`. When the pair's own search is
-  unavailable it prints `A2 <KEY> unavailable: <category>`, with no shared and no position. A2
-  passes when any pair passes, is unavailable when none passes and any is unavailable, and fails
-  otherwise.
+  own row (kind `issue`, owned by the issue) stands among the first five results of the judged
+  answer. A document, comment, ask or message the issue owns never counts. A pair passes when
+  `shared=0` and the row is at position 1 to 5, and fails otherwise. Without `--lexeme-database`,
+  or when the database fails, it prints `shared=unchecked` and is unavailable. When the issue read
+  fails, it prints
+  `A2 <KEY> shared=unchecked position=<1-5|none> degraded=yes|no attempts=<1-3> unavailable: <category>`.
+  Each pair prints
+  `A2 <KEY> shared=<n|unchecked> position=<1-5|none> degraded=yes|no attempts=<1-3> <verdict>`,
+  where `degraded=yes` says every attempt was degraded. When a search of the pair is unavailable
+  it prints `A2 <KEY> unavailable: <category>`, with no shared and no position. A2 passes when any
+  pair passes, is unavailable when none passes and any is unavailable, and fails otherwise.
 - **A3** (`--coverage`): `GET /api/v1/search/coverage`. A report that departs from its shape is
   malformed: `identity` a string or null, `place` `bedrock`, `azure` or null, at least one kind,
   each kind named `^[a-z][a-z0-9_]{0,31}$`, and `items = current + lacking + failed` for `total`

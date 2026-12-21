@@ -79,10 +79,13 @@ type startupState struct {
 	decisionStep    *docs.DecisionStep
 	serviceTokens   *oidc.VerifierSet
 	embedder        embed.Embedder
-	gitHubCalls     *githubrate.Counter
-	answersLatency  *sessionanswers.Latency
-	built           routes.AppContextOptions
-	met             *metrics.Registry
+	// keepWarm is the client the embedder's keep-warm calls (newKeepWarmTarget), nil where it
+	// does not run; prepareServer starts it (startKeepWarm).
+	keepWarm       *embed.AzureClient
+	gitHubCalls    *githubrate.Counter
+	answersLatency *sessionanswers.Latency
+	built          routes.AppContextOptions
+	met            *metrics.Registry
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
@@ -108,6 +111,9 @@ type startupState struct {
 	waitIntakes func()
 	waitFill    func()
 	waitCounts  func()
+	// waitKeepWarm waits for the embedder's keep-warm to stop (startKeepWarm); only a cancelled
+	// ctx stops it.
+	waitKeepWarm func()
 	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
 	// cancelled ctx stops it.
 	waitCancel       func()

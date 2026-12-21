@@ -2367,6 +2367,34 @@ the vectors' identity names the deployment, not the model (`docs/site/src/conten
 "Search"). Without `azureEmbedEndpoint`, Dispatch embeds on Bedrock as it always did, and nothing
 of the embedder's own inputs renders.
 
+Three more inputs of the Azure embedder's group run the second deployment and the keep-warm that
+INFRA-8556's idle bench compares. Each is unset by default, and each needs `azureEmbedEndpoint`.
+`azureEmbedHedgeDeployment` renders `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT`: a second deployment
+of the same model and version on the same endpoint, such as `eval-embed-v-4-0`, to which each
+query embedding sends its second call with the same credential. Unset, both calls go to the
+deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names. The answer is compared as that deployment's
+vectors whichever deployment answered, and the embedding queue never calls the second one.
+`azureEmbedKeepWarmInterval` (plain) renders `DISPATCH_EMBED_KEEP_WARM_INTERVAL`, as written: a Go
+duration of at least `1s`, such as `45s`, after which the endpoint's host, with no call from the
+process for that long, gets one short query embedding, or `0` for no keep-warm. The component
+refuses, naming the input, a value Dispatch would refuse at boot (no Go duration, negative, or
+above 0 and below `1s`), one with whitespace at either end, and an empty one.
+`azureEmbedKeepWarmDeployment` renders `DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT`, the one deployment
+the keep-warm calls: the deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names (`embed-v-4-0` when
+`azureEmbedDeployment` is unset), which the bench calls warm-same and which is also what unset
+means, or `azureEmbedHedgeDeployment`'s, which it calls warm-other. Dispatch refuses at boot a
+value that names neither, and checks but does not use one while the interval is unset or `0`; the
+component does not check it, since both deployments may be unknown until they resolve. The two
+deployments are Pulumi inputs and may be another resource's outputs. Each of the three renders on
+the app's `envoy-dispatch` container only when set, so with all three unset the keep-warm is off,
+both calls of a query embedding go to one deployment, and the app's pod renders as it did before
+the three existed. Each window of the bench (keep-warm off, warm-same, warm-other, and the second
+deployment on or off) is then one change of the inputs a stack gives the component, which rolls the
+app's pods as any change of their environment does. A stack's program passes the component only
+the inputs it reads: theorem-labs/agent-infra's `dispatch/main.go` reads the five older Azure
+embedder keys, so production's windows take a release of this component carrying the three and
+that program reading and passing them.
+
 The answerer's inputs are a fourth optional group, which names the model Dispatch generates text
 with and reaches the app's `envoy-dispatch` container alone. Either of its two endpoints turns it
 on, and the two are refused together, since one deployment names one answerer.
@@ -2489,10 +2517,11 @@ a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<ow
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
-without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
-`azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint` and `azureChatEndpoint` alike, since the
-sign-in is shared; and, of the answerer's group, any `azureChat` input without
+without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither, an
+`azureEmbedKeepWarmInterval` that is empty, no Go duration as written, negative, or above 0 and
+below `1s`, `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience`
+without them or empty, and any of the three without `azureEmbedEndpoint` and `azureChatEndpoint`
+alike, since the sign-in is shared; and, of the answerer's group, any `azureChat` input without
 `azureChatEndpoint` and any `chat` input without `chatEndpoint`, the two endpoints together, an
 `azureChatEndpoint` without `azureChatTokensPerMinute` (or with one below 1), without
 `azureChatDeployment` or without the keyless sign-in, a `chatEndpoint` without `chatTokenSecret`
@@ -2523,8 +2552,9 @@ unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
 `tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
-`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedKeySecret`, `azureTenantId`,
-`azureClientId`, `azureChatEndpoint`, `azureChatDeployment`, `chatEndpoint`, `chatTokenSecret` and
+`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedHedgeDeployment`,
+`azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureTenantId`, `azureClientId`,
+`azureChatEndpoint`, `azureChatDeployment`, `chatEndpoint`, `chatTokenSecret` and
 `existingDatabaseInstance`; a blank or
 whitespace-only `tailnetAuthKey`, `signInClientSecret` or `databasePassword`, none of which can work
 blank (the front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot, and

@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  A search of the present that a caller waits on waits for its query embedding at most 900 ms after
+  the embedding began, or until its BM25 read and capped count answer where that is later. A search
+  whose embedding has not answered by then answers by keywords from the read it already made,
+  marked embedder_unavailable, and its record says embed_timeout, with an embed_wait step that
+  timed out. In a historical sample of 1,167 pairs of distinct searches begun within 200 ms,
+  the faster embedding answered after 600 ms in 16.5% of pairs and after 900 ms in 0.51%.
+  This is a proxy, not a measurement of same-query hedge latency or a production loss guarantee.
+  The 900 ms budget is a step toward INFRA-6722's 1 s search p95 target, not proof it is met.
+  A search the question answerer makes for an answer run keeps waiting for its embedding
+  within the embedding's own 3 s bound and its run's deadline, as before.
+  Every query embedding now sends its call to the model service twice at once and takes the first
+  answer. Actual same-query hedge latency and the resulting loss rate require production measurement.
+time: 2026-12-18T20:45:40Z
+custom:
+  Issue: INFRA-8556

@@ -220,7 +220,8 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 	t.Run("keywords_only", func(t *testing.T) {
 		// The member is read by what the request costs, as search_keywords_only_test.go reads
 		// it: the keyword leg alone makes no embedding call, and the same query without it
-		// makes exactly one. Both paths are counted, since both must apply it.
+		// makes exactly one query embedding, queryEmbeddingCalls calls (queryEmbedders). Both
+		// paths are counted, since both must apply it.
 		query := url.Values{"q": {"astrolabe"}, "keywords_only": {"true"}}.Encode()
 		answers := map[string]displaymodel.SearchResponse{}
 		for _, path := range []string{searchResultsPath, searchPath} {
@@ -234,8 +235,8 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 		for _, path := range []string{searchResultsPath, searchPath} {
 			before := embedderCalls(embedder)
 			searchResponseOn(t, handler, path, hybrid)
-			if made := embedderCalls(embedder) - before; made != 1 {
-				t.Fatalf("a search of %s without keywords_only made %d embedding calls, want exactly 1", path, made)
+			if made := embedderCalls(embedder) - before; made != queryEmbeddingCalls {
+				t.Fatalf("a search of %s without keywords_only made %d embedding calls, want one query embedding's %d", path, made, queryEmbeddingCalls)
 			}
 		}
 		// The two answers the counting above already read, rather than the same pair again.

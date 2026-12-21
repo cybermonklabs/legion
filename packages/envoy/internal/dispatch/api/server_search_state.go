@@ -32,6 +32,9 @@ type serverSearchState struct {
 	// searchRecordFailures counts the search records that could not be stored
 	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
 	searchRecordFailures *metrics.Counter
+	// hedgeFailing is whether the last call to the hedge deployment that ended on its own failed
+	// (queryHedge), so its failures log one WARN line until a call of it answers again.
+	hedgeFailing atomic.Bool
 	// beforeSearchAskStates runs on a route search's request once runSearch has answered, just
 	// before the route reads its hits' ask states (attachAskStates, searchAnswer), and its error
 	// stands in for that read failing; nil, which every server the deployment builds leaves it,
@@ -123,6 +126,14 @@ type serverSearchState struct {
 	// search gives it a short wait it holds every slot through (search_busy_test.go), so none is a
 	// race against 2 s of wall clock.
 	slotWait time.Duration
+	// embedBudget overrides how long a search a caller waits on waits for its query embedding
+	// (queryEmbedBudget); zero, which every server the deployment builds leaves it, means
+	// searchEmbedBudget. Only a test sets it: a row whose searches hold every meaning slot while
+	// they wait in their embeddings gives it pastTheRun. The budget's timer runs on the server's
+	// clock, and a held fake (clocktest.Held) reads the wall clock, so on a loaded machine a search
+	// whose read outlasted searchEmbedBudget arms its budget for a moment already passed, which
+	// fires at once, and the search gives its slot back before the row releases it.
+	embedBudget time.Duration
 	// searchBound overrides the bound each regular search statement runs under
 	// (statementBound); zero, which every server the deployment builds leaves it, means
 	// SearchStatementBound. Only a test sets it (endSearchStatementsAt), so a statement the test

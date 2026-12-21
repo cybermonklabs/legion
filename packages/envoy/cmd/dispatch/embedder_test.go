@@ -2,14 +2,24 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/pem"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testAzureKey is the API key azureEmbedEnvironment sets, which no log line or refusal may carry.
@@ -140,8 +150,8 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	// Every DISPATCH_AZURE_EMBED_ variable, a _FILE form included, is refused under Bedrock,
 	// whether DISPATCH_EMBEDDER says so or is unset.
 	for _, variable := range []string{
-		"DISPATCH_AZURE_EMBED_ENDPOINT", "DISPATCH_AZURE_EMBED_DEPLOYMENT", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE",
-		"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
+		"DISPATCH_AZURE_EMBED_ENDPOINT", "DISPATCH_AZURE_EMBED_DEPLOYMENT", "DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT",
+		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
 	} {
 		cases = append(cases,
 			refusal{variable + " under the default", signInEnvironment(map[string]string{variable: "x"}),
@@ -249,6 +259,230 @@ func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 			want := `level=INFO msg="dispatch: meaning search embeds through Azure AI Foundry" place=azure identity=` + identity + " credential=" + credential + "\n"
 			if line := logged.String(); !strings.HasSuffix(line, want) || strings.Count(line, "\n") != 1 || strings.Contains(line, testAzureKey) {
 				t.Errorf("logged %q, want the one line %q", line, want)
+			}
+		})
+	}
+}
+
+// With DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT set, the hedge client newQueryHedge builds beside the
+// primary sends a query's second call to that deployment, on the primary's endpoint with the
+// primary's key: the two calls' bodies name the two deployments. The stand-in for Azure serves
+// plain http, which NewAzure takes and boot refuses, so the test points the resolved settings at it
+// once they have passed boot; it answers neither call until both have come, so the one FirstOf does
+// not take has been sent before FirstOf ends it.
+func TestTheHedgeDeploymentTakesAQuerysSecondCall(t *testing.T) {
+	t.Parallel()
+	type request struct{ model, key string }
+	requests := make(chan request, 2)
+	both := make(chan struct{})
+	var arrived atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		requests <- request{model: body.Model, key: r.Header.Get("api-key")}
+		if arrived.Add(1) == 2 {
+			close(both)
+		}
+		<-both
+		vector := make([]float32, embed.Dimension)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"index": 0, "embedding": vector}}})
+	}))
+	t.Cleanup(server.Close)
+	cfg := resolveWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT": "eval-embed-v-4-0"})).Embedder
+	cfg.AzureEndpoint = server.URL + "/models"
+	primary, err := newEmbedder(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("newEmbedder: %v", err)
+	}
+	hedge := newQueryHedge(cfg, primary)
+	if hedge == nil {
+		t.Fatal("newQueryHedge built no hedge client with DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT set")
+	}
+	if _, err := embed.FirstOf(primary, hedge).Embed(t.Context(), []string{"sextant"}, embed.InputQuery); err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	var models []string
+	for range 2 {
+		sent := testwait.Receive(t, "each of the query's two calls to reach the stand-in", requests)
+		if sent.key != testAzureKey {
+			t.Errorf("the call to %s sent the key %q, want the primary's", sent.model, sent.key)
+		}
+		models = append(models, sent.model)
+	}
+	slices.Sort(models)
+	if want := []string{"embed-v-4-0", "eval-embed-v-4-0"}; !slices.Equal(models, want) {
+		t.Errorf("the query's two calls named %v, want %v", models, want)
+	}
+}
+
+// The keep-warm runs from the command (startKeepWarm), on the clock it is given, only while
+// DISPATCH_EMBED_KEEP_WARM_INTERVAL is on, and calls the one deployment
+// DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT names, once each interval the endpoint's host goes with no
+// call: in warm-same the primary's, and in warm-other the hedge deployment's, the other deployment
+// of the two never called. Off, the default, it arms nothing, the stand-in has no call however far
+// the clock moves, and its wait returns at once; on, its wait returns once its context ends. It is
+// handed the client alone, nothing of the API, so its calls are in no search record and hold no
+// meaning slot. That a failed call holds the next off for a full interval, and that any other call
+// to the host restarts the interval, embed.KeepWarm's own tests show.
+func TestTheKeepWarmCallsItsOneNamedDeploymentOnlyWhileItIsOn(t *testing.T) {
+	t.Parallel()
+	const interval = 30 * time.Second
+	for arm, tc := range map[string]struct {
+		overrides map[string]string
+		want      string
+	}{
+		"warm-same": {overrides: map[string]string{"DISPATCH_EMBED_KEEP_WARM_INTERVAL": interval.String()}, want: "embed-v-4-0"},
+		"warm-other": {overrides: map[string]string{
+			"DISPATCH_EMBED_KEEP_WARM_INTERVAL": interval.String(), "DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT": "eval-embed-v-4-0",
+		}, want: "eval-embed-v-4-0"},
+		"off": {},
+	} {
+		t.Run(arm, func(t *testing.T) {
+			t.Parallel()
+			called := make(chan string, 16)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Model string `json:"model"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				called <- body.Model
+				vector := make([]float32, embed.Dimension)
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"index": 0, "embedding": vector}}})
+			}))
+			t.Cleanup(server.Close)
+			hedged := map[string]string{"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT": "eval-embed-v-4-0"}
+			cfg := resolveWith(t, azureEmbedEnvironment(withOverrides(hedged, tc.overrides))).Embedder
+			cfg.AzureEndpoint = server.URL + "/models"
+			primary, err := newEmbedder(t.Context(), cfg)
+			if err != nil {
+				t.Fatalf("newEmbedder: %v", err)
+			}
+			start := time.Now()
+			fake := clocktest.New(start)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			wait := startKeepWarm(ctx, fake, cfg.KeepWarmInterval, newKeepWarmTarget(cfg, primary))
+			if tc.want == "" {
+				testwait.Returns(t, "the wait of a keep-warm that is off to return at once", wait)
+				for range 20 {
+					fake.Advance(interval)
+				}
+				if armed := fake.Armed(); len(armed) != 0 || len(called) != 0 {
+					t.Fatalf("with the keep-warm off, the clock holds the waits %v and the stand-in had %d calls, want none of either", armed, len(called))
+				}
+				return
+			}
+			for round := 1; round <= 2; round++ {
+				due := start.Add(time.Duration(round) * interval)
+				fake.AwaitArmedAt(t, "the keep-warm's wait for an idle interval", due)
+				fake.Set(due)
+				if got := testwait.Receive(t, "the keep-warm call", called); got != tc.want {
+					t.Errorf("idle interval %d's keep-warm call named %s, want %s alone", round, got, tc.want)
+				}
+			}
+			fake.AwaitArmedAt(t, "the keep-warm's wait once its calls ended", start.Add(3*interval))
+			if len(called) != 0 {
+				t.Errorf("over two idle intervals the stand-in had %d calls beside one keep-warm call each, want none", len(called))
+			}
+			cancel()
+			testwait.Returns(t, "the keep-warm to return once its context ended", wait)
+		})
+	}
+}
+
+// The real command builds its keep-warm client, starts it with the router and
+// cancels an in-flight call during shutdown. The stand-in uses TLS so boot
+// validates the endpoint exactly as it does for an Azure deployment.
+func TestServerKeepWarmLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		name := "off"
+		if enabled {
+			name = "on"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			calls := make(chan string, 4)
+			canceled := make(chan struct{}, 4)
+			release := make(chan struct{})
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Model string   `json:"model"`
+					Input []string `json:"input"`
+					Type  string   `json:"input_type"`
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/models/embeddings" || r.Header.Get("api-key") != testAzureKey {
+					t.Errorf("unexpected embedding request method, path or credential")
+					http.Error(w, "bad request", http.StatusBadRequest)
+					return
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode embedding request: %v", err)
+					return
+				}
+				if body.Type != "query" {
+					data := make([]map[string]any, len(body.Input))
+					for i := range data {
+						vector := make([]float32, embed.Dimension)
+						vector[0] = 1
+						data[i] = map[string]any{"index": i, "embedding": vector}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+					return
+				}
+				calls <- body.Model
+				select {
+				case <-r.Context().Done():
+					canceled <- struct{}{}
+				case <-release:
+				}
+			}))
+			t.Cleanup(server.Close)
+			t.Cleanup(func() { close(release) })
+			cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+			certFile := writeFile(t, "embed-test-ca.pem", string(cert))
+			env := map[string]string{
+				"DISPATCH_EMBEDDER":                      "azure",
+				"DISPATCH_AZURE_EMBED_ENDPOINT":          server.URL + "/models",
+				"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "300000",
+				"DISPATCH_AZURE_EMBED_KEY":               testAzureKey,
+				"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT":  "eval-embed-v-4-0",
+				"SSL_CERT_FILE":                          certFile,
+			}
+			if enabled {
+				env["DISPATCH_EMBED_KEEP_WARM_INTERVAL"] = "1s"
+				env["DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"] = "eval-embed-v-4-0"
+			}
+			database := storetest.Open(t)
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: env})
+			process.waitHealthy(t)
+			if enabled {
+				if got := testwait.Receive(t, "the server's keep-warm call", calls); got != "eval-embed-v-4-0" {
+					t.Errorf("keep-warm called deployment %q, want eval-embed-v-4-0", got)
+				}
+				select {
+				case <-canceled:
+					t.Fatal("keep-warm call ended before shutdown")
+				default:
+				}
+			} else {
+				select {
+				case got := <-calls:
+					t.Fatalf("keep-warm is off but called %q", got)
+				case <-time.After(2500 * time.Millisecond):
+				}
+			}
+			process.Terminate(t)
+			if enabled {
+				testwait.Receive(t, "shutdown to cancel the in-flight keep-warm", canceled)
+			}
+			process.WaitExit(t, "SIGTERM")
+			select {
+			case got := <-calls:
+				t.Errorf("unexpected additional embedding call to %q", got)
+			default:
 			}
 		})
 	}

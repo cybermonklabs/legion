@@ -258,6 +258,10 @@ type testServerOptions struct {
 	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
 	// own) is the deployment with no embedder configured, where search answers keyword-only.
 	embedder embed.Embedder
+	// hedgeEmbedder is the server's Deps.HedgeEmbedder (DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT): where
+	// a query embedding's second call goes; nil sends it to embedder, as a deployment that has not
+	// set it does.
+	hedgeEmbedder embed.Embedder
 	// answerer answers a going request's question (INFRA-1279); nil (every test but the going
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
 	// stream carries the no-model-configured error.
@@ -367,6 +371,10 @@ type testServerOptions struct {
 	// stay in line until the case moves passes pastTheRun; a case of a busy search passes
 	// busySlotWait, which it holds every slot through.
 	slotWait time.Duration
+	// embedBudget is how long a search a caller waits on waits for its query embedding
+	// (server.embedBudget); zero keeps production's searchEmbedBudget. A case whose searches must
+	// hold their meaning slots in their embeddings until the case releases them passes pastTheRun.
+	embedBudget time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
 	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
 	// Only a test sets it.
@@ -680,6 +688,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentStream:              options.agentStream,
 		AgentPublisher:           agentPublisher,
 		Embedder:                 options.embedder,
+		HedgeEmbedder:            options.hedgeEmbedder,
 		Answerer:                 options.answerer,
 		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
@@ -730,6 +739,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.slotWait = options.slotWait
+	served.embedBudget = options.embedBudget
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
