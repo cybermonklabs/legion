@@ -25,6 +25,7 @@ import { cliSession, runDispatch } from "./dispatch-cli";
 import { expiredCredentialRequest, setPendingCredentialRequests } from "./fake-broker-helpers";
 import { answerEntries, askCard, DONE, inboxRow, pressChangeAnswer } from "./inbox-pane";
 import { agentRowId, isThreadRow, replyRowId } from "./inbox-threads";
+import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -637,6 +638,68 @@ test("dispatch inbox lists the reader's unread threads, the page's own thread ro
 
     // What the call tells its host it listed.
     expect(callDetails(home)).toMatchObject({ unread_threads: printed.count });
+  } finally {
+    await alice.close();
+    rmSync(home, { force: true, recursive: true });
+  }
+});
+
+test("dispatch inbox lists a thread the reader was mentioned in, the page's own thread row for it", async ({
+  browser,
+}) => {
+  // A fresh `bun` process for the command, a seeded workspace and a page of its own.
+  test.setTimeout(240_000);
+  await seedInbox();
+  const home = mkdtempSync(join(tmpdir(), "dispatch-inbox-cli-mention-"));
+  const alice = await asUser(browser, "alice");
+
+  try {
+    // Bob names alice in a thread of his own issue that she has never written in. The thread's
+    // mark of hers is the row a mention gives her (dispatch://INFRA-1152/spec, R5), seeded here
+    // as that row: unread, its newest write bob's comment.
+    const elsewhere = await createIssue(
+      { project: "CORE", title: "Bob's mention" },
+      { login: "bob" }
+    );
+    const mention = await createComment(
+      elsewhere.key,
+      { body: "[@Alice](dispatch://person/alice), can you check the flag name?" },
+      { login: "bob" }
+    );
+    await sql(
+      `insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
+       select 'alice', c.id, 'comment', i.project_key, i.key, c.created_at - interval '1 minute', c.created_at, c.id
+       from comments c join issues i on i.key = c.issue_key where c.id = '${mention.id}'`
+    );
+
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    const token = await mintAgentToken("Mention reader", "alice");
+    const inbox = await runDispatch(["inbox"], home, { token });
+    expect(inbox.code, `${inbox.stdout}${inbox.stderr}`).toBe(0);
+    const printed = section(printedSections(inbox.stdout), "Unread threads");
+
+    // The server's own row of the thread, and the command's line for it: named by bob's issue,
+    // its author bob.
+    const listed = await listMyReplies({ kind: ["reply", "agent"] }, { login: "alice" });
+    const mentionRow = (listed.rows ?? []).find((row) => row.thread_id === mention.id);
+    if (mentionRow === undefined)
+      throw new Error("the server answered alice no row of the thread she was mentioned in");
+    expect(threadFields(printed, mentionRow.ref)).toEqual([
+      elsewhere.key,
+      "comment",
+      mentionRow.subject,
+      "user bob",
+      expect.stringMatching(relativeAge),
+      mentionRow.ref,
+    ]);
+
+    // And the page lists the same thread row. Polled, because the page reads its threads of its
+    // own accord.
+    await page.goto("/");
+    await expect
+      .poll(async () => (await listedRows(page)).filter(isThreadRow))
+      .toContain(replyRowId(mention.id));
   } finally {
     await alice.close();
     rmSync(home, { force: true, recursive: true });

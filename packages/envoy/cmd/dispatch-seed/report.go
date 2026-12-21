@@ -72,6 +72,9 @@ func (r *seedRun) report(ctx context.Context) error {
 		if err := r.reportExpertPressCounts(counts); err != nil {
 			return err
 		}
+		if err := r.reportInboxReader(ctx); err != nil {
+			return err
+		}
 	}
 
 	fmt.Fprintln(r.out, "\ndistributions")
@@ -136,9 +139,9 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 	}{
 		{"issues", s.Issues},
 		{"artifacts", s.Documents},
-		{"asks", s.Asks},
-		{"comments", s.Comments},
-		{"messages", s.Messages},
+		{"asks", s.Asks + readerRows(s, inboxReaderAsks)},
+		{"comments", s.Comments + readerRows(s, inboxReaderComments)},
+		{"messages", s.Messages + readerRows(s, inboxReaderMessages)},
 		{"refs", s.DocumentMentions + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
 		{"block_refs", s.DocumentBlockRefs},
 		{"events", s.TotalEvents},

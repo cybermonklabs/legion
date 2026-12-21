@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runCapturedCli } from "../../test/kind-at-cut/cli-test";
-import { loadCapture, outputOf, READER_CASES, replay } from "../../test/kind-at-cut/recordings";
+import {
+  loadCapture,
+  outputOf,
+  READER_CASES,
+  type ReaderCase,
+  replay,
+} from "../../test/kind-at-cut/recordings";
 import { bearerCredential } from "../bearer";
 import { ReadCut } from "../dispatch-commands/as-of";
 import { DispatchClient } from "../dispatch-http";
@@ -59,8 +65,22 @@ describe("a document whose kind Dispatch left out at the cut", () => {
   });
 });
 
+/** The reader cases whose reads the base server serves. `dispatch inbox` reads the one Inbox
+ *  read, `GET /api/v2/me/inbox`, which the base server does not serve: this CLI needs a server
+ *  that does, and the plugins move to it only once production serves that read
+ *  (dispatch://INFRA-1152/artifact/plan-md, t-records step 3). Its output against the base
+ *  server's answers is therefore no promise; `dispatch-as-of.test.ts` holds its output at a cut. */
+const BASE_SERVED_CASES: readonly ReaderCase[] = READER_CASES.filter((name) => name !== "inbox");
+
 describe("the current server's answers keep the base reader's output", () => {
-  for (const name of READER_CASES) {
+  test("the base server's answers hold no GET /api/v2/me/inbox, the read dispatch inbox sends", () => {
+    // Once a capture holds that read, inbox belongs in BASE_SERVED_CASES again.
+    expect(
+      base.exchanges.filter((exchange) => exchange.route.startsWith("/api/v2/me/inbox"))
+    ).toEqual([]);
+    expect(READER_CASES.filter((name) => !BASE_SERVED_CASES.includes(name))).toEqual(["inbox"]);
+  });
+  for (const name of BASE_SERVED_CASES) {
     test(`${name}: stdout, stderr and exit match the real base dispatch.js`, async () => {
       const result = await runCapturedCli(base, name, makeDirectory());
       const expected = base.runs[name];

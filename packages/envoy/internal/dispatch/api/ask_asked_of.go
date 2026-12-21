@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -121,8 +122,8 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	var waitedOn string
 	var assignee *string
 	if err := tx.QueryRow(r.Context(), `
-		select `+askedOfPersonExpression+`, i.assignee
-		from asks a`+askedOfPersonJoins+`
+		select `+inboxsql.AskedOfPersonExpression+`, i.assignee
+		from asks a`+inboxsql.AskedOfPersonJoins+`
 		where a.id = $1
 	`, ask.ID).Scan(&waitedOn, &assignee); err != nil {
 		s.writeHandlerError(w, r, err)

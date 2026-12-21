@@ -187,14 +187,14 @@ func sqlFilesSpellingTheRule(t *testing.T) []string {
 
 // TestNoMigrationSpellsWhoWaits holds the module's .sql files to the one spelling of the rule for
 // which person an ask waits on: no .sql file of the module spells it at all. The code-rule
-// analyzer askedofexpr (internal/lint/askedofexpr) holds the module's Go to it: the seven reads that
-// name a person name the one constant, askedOfPersonExpression, and the rule and the join it
-// reads are spelled once, in ask_rows.go. A migration is SQL Postgres runs as it stands - a view,
-// a function, a backfill - so a copy of the rule there, the two-step `coalesce(a.asked_of,
-// i.assignee)` above all, answers a reader another person while the Go passes. Comments are
-// blanked first (sqlCode): an applied migration says what the rule was when it ran, and is never
-// edited. The needle and the blanking are first held to what they must and must not count, so a
-// needle or a blanking that missed a copy fails here.
+// analyzer askedofexpr (internal/lint/askedofexpr) holds the module's Go to it: the seven reads
+// that name a person name the one constant, inboxsql.AskedOfPersonExpression, and the rule and the
+// join it reads are spelled once, in internal/dispatch/inbox/inboxsql/asks.go. A migration is SQL
+// Postgres runs as it stands - a view, a function, a backfill - so a copy of the rule there, the
+// two-step `coalesce(a.asked_of, i.assignee)` above all, answers a reader another person while the
+// Go passes. Comments are blanked first (sqlCode): an applied migration says what the rule was
+// when it ran, and is never edited. The needle and the blanking are first held to what they must
+// and must not count, so a needle or a blanking that missed a copy fails here.
 func TestNoMigrationSpellsWhoWaits(t *testing.T) {
 	t.Parallel()
 	for _, planted := range []struct {
@@ -249,7 +249,7 @@ func TestNoMigrationSpellsWhoWaits(t *testing.T) {
 		return
 	}
 	if sqlCopies := sqlFilesSpellingTheRule(t); len(sqlCopies) > 0 {
-		t.Fatalf("the rule is spelled in the SQL of %v, want it in no .sql file: askedOfPersonExpression names it once, in ask_rows.go",
+		t.Fatalf("the rule is spelled in the SQL of %v, want it in no .sql file: inboxsql.AskedOfPersonExpression names it once, in inboxsql/asks.go",
 			sqlCopies)
 	}
 }

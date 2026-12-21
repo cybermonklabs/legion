@@ -241,16 +241,23 @@ const server = Bun.serve({
     if (pathname === "/api/v1/whoami") {
       return Response.json({ kind: "agent", owner: ASSIGNEE, service: null, scopes: ["person"] });
     }
-    if (pathname === "/api/v1/inbox") {
-      return Response.json([
+    if (pathname === "/api/v2/me/inbox") {
+      const items = [
         inboxRow(CHILD_ASK, "ACME-2", CHILD_QUESTION),
         inboxRow(OWN_ASK, "ACME-3", OWN_QUESTION),
-      ]);
+      ].map((ask) => ({ kind: "ask", type: "question", at: AT, ask }));
+      return Response.json({
+        items,
+        counts: {
+          asks_waiting: items.length,
+          threads_unread: 0,
+          needs_you: items.length,
+          by_type: {},
+        },
+        total: items.length,
+      });
     }
     if (pathname === "/api/v1/credential-requests") return Response.json({ pending: [] });
-    if (pathname === "/api/v1/me/replies") {
-      return Response.json({ rows: [], total: 0, limit: 0, offset: 0, as_of: AT });
-    }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   },
 });
