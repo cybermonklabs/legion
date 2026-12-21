@@ -215,8 +215,10 @@ function verifySeveral(e: Evidence, steps: Step[], merges: Map<string, Merge>) {
   );
   const first = findStep(steps, "early", 1);
   const last = findStep(steps, "finish", 1);
+  if (!early.appliedAt)
+    throw new Unknown("missing daemon application timestamp for the early merge");
   requireValue(
-    clock(early.appliedAt ?? early.mergedAt) < clock(last.started_at) &&
+    clock(early.appliedAt) < clock(last.started_at) &&
       clock(early.mergedAt) < clock(last.started_at),
     "finish started before the early merge was applied"
   );

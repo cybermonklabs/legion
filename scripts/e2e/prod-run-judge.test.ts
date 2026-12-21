@@ -158,6 +158,10 @@ function several() {
   good.checks.unshift({ sha: sha("b"), opened: at(8), passed: at(9) });
   return {
     ...good,
+    merges: good.merges.map((merge) => ({
+      ...merge,
+      appliedAt: merge.task === "early" ? at(8) : undefined,
+    })),
     crossNeed: { ref: "dispatch://TEST-2/artifact/plan-md#b-fixture", satisfied: at(9) },
   };
 }
@@ -180,4 +184,14 @@ test("two-merge judge binds patch, dependent start, and post-merge check to each
   const reused = several();
   reused.checks[1].sha = reused.merges[0].sha;
   rejects("run-2", reused, "early does not have its own post-merge pass");
+});
+
+test("GitHub merge time cannot stand in for the daemon applying the early merge", () => {
+  const evidence = several();
+  evidence.merges[0].appliedAt = undefined;
+  const result = invoke("run-2", evidence);
+  expect(result.status).toBe(2);
+  expect(result.text).toContain(
+    "UNKNOWN: missing daemon application timestamp for the early merge"
+  );
 });

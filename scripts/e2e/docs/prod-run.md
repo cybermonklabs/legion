@@ -45,6 +45,7 @@ Use `run-2` for two merges, a shared keyed agent, an identified cross-issue prer
 `evidence.json` contains the independently transcribed plan's task IDs and role words in `plan`, the native `/steps` response in `steps`, and task-keyed copy and pull request inventories in `copies` and `prHeads`.
 Use the actual default branch in `defaultBranch`.
 In `merges` retain each task, pull request number, base, merge commit SHA, merge time and landed paths.
+For `early`, retain the time the daemon applied that merge in `appliedAt`, not the GitHub merge time.
 In `checks` retain the distinct merge SHA and the recorded times when its post-merge check opened and passed; retain the automatic close time in `closed`.
 Read `crossNeed` (a task block reference and satisfaction time) from the other scratch issue, not from a predicted schedule.
 The judge does not establish where the records originated, validate Git ancestry, or prove how GitHub enforced the repository rules; retain those independent readings.

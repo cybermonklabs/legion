@@ -53,9 +53,9 @@ func TestProdRunRehearsalLive(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(workspace), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	git.Run(filepath.Dir(workspace), "clone", github.repo.Dir(), workspace)
-	git.Run(workspace, "config", "user.name", "Scratch run")
-	git.Run(workspace, "config", "user.email", "scratch@example.invalid")
+	git.Run(filepath.Dir(workspace), "git", "clone", github.repo.Dir(), workspace)
+	git.Run(workspace, "git", "config", "user.name", "Scratch run")
+	git.Run(workspace, "git", "config", "user.email", "scratch@example.invalid")
 
 	cli := cliShell{t: t, dir: t.TempDir(), session: "run-observer", base: r.scratch.base, token: r.scratch.token}
 	command := dispatchCLI(liveCLICheckout(t))
