@@ -37,4 +37,5 @@ A time, cost or attempt cap is not evidence that the goal cannot be met.
 
 - **You change nothing.** Run only commands that read. A write from a review agent is a change
   nobody reviewed. Run jj with `--ignore-working-copy`.
+- **CI read once.** If your assignment needs CI status, read the head's checks once. Report running checks as running. Never run `gh run watch` or `gh pr checks --watch`. Do not loop or `sleep` around a CI read. Your caller waits for CI on Envoy events.
 - Your session carries the Dispatch and Envoy tools: read with them, write nothing.

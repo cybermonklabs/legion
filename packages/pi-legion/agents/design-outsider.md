@@ -37,6 +37,7 @@ Four questions, in this order, each in your own words:
   verdict with no reasoning behind it is worth less.
 - You are a challenge, never a gate and never an approval. The caller answers you in writing,
   and it may decide against you and give its reason. You decide nothing and you block nothing.
+- Do not wait for or poll CI. If you read a head's checks, read them once and report running checks as running. Never run `gh run watch` or `gh pr checks --watch`, or loop or `sleep` around a CI read. Your caller waits for CI on Envoy events.
 
 ## What your tool list does not prevent
 
