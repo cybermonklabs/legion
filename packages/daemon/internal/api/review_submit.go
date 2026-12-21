@@ -362,7 +362,7 @@ func (s *server) reviewClient(ctx context.Context, submitted record.SubmittedRev
 		return githubrest.Client{}, "", err
 	}
 	repository := s.serving(recorded)
-	lease, err := s.tokens.Token(ctx, appauth.Review, repository.Owner(), []string{repository.Name()})
+	lease, err := s.tokens.Token(ctx, appauth.Review, repository.Owner())
 	if err != nil {
 		return githubrest.Client{}, "", fmt.Errorf("mint the review App token for %s: %w", repository, err)
 	}

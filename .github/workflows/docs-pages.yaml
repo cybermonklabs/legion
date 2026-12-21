@@ -6,8 +6,8 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # Builds the documentation site (docs/site) on each push to main, and
 # publishes it to GitHub Pages, at the address .github/scripts/repo-paths.sh derives from the
 # repository this runs in (https://cybermonklabs.github.io/legion/ today). The build is docs-site.yaml's,
-# which holds those steps once. On pull requests and merge groups ci.yaml's test legs run the
-# site's Bazel targets (//docs/site:typecheck and //docs/site:build); this workflow is main's half.
+# which holds those steps once. In merge groups and trains ci.yaml's test legs run the site's
+# Bazel targets (//docs/site:typecheck and //docs/site:build); this workflow is main's half.
 #
 # A `workflow_dispatch` run starts this workflow on any branch. The build job runs as it does on
 # main, with the `upload-pages-artifact` step that no other caller of docs-site.yaml asks for, so
