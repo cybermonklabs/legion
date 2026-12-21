@@ -974,6 +974,14 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
+# Keep the ledger and its two reader checks together so a run cannot show that the helpers pass
+# without also reading the committed access cases from Postgres.
+ACCESS_CASES = [
+    "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
+    "TestTheAccessCasesReadAsTheLedgerSays",
+    "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
+]
+
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
 # test binary the declared go builds in the tree of the files its part declares
 # (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
@@ -1031,14 +1039,12 @@ go_test(
     # Every _test.go file of the directory: a test file added, renamed or removed later is in
     # api_test with no edit here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # Every test of the package but the tests that need no database, the dispatch command's test,
-    # the access-plan check and the corpus measurements, each a part of its own below, dealt over
-    # the shards by rules_go's test main (shards): a test added later lands in a shard with no
-    # edit, and api_test_shards_test holds each test to exactly one shard. APPEND_COST says why it
-    # is here.
+    # Tests with dedicated parts below stay out of these shards. The test main assigns all other
+    # tests to shards, and api_test_shards_test holds each test to exactly one shard.
+    # APPEND_COST says why it is here.
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + CORPUS_MEASUREMENTS + APPEND_COST),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -1325,6 +1331,22 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# The ledger checks row-security changes, so this part stays in pull-request CI without a slow tag.
+# keep
+go_test_part(
+    name = "api_access_cases_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ACCESS_CASES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,
 )
