@@ -16,7 +16,6 @@ cmd/dispatch/graph_cost_test.go 1
 cmd/dispatch/keyed_kill_multiprocess_test.go 2
 cmd/dispatch/main_test.go 3
 cmd/dispatch/memory_harness_test.go 1
-cmd/dispatch/memory_profile_test.go 5
 cmd/dispatch/multiprocess_test.go 41
 cmd/dispatch/nats_unreachable_test.go 3
 cmd/dispatch/one_answer_test.go 6
@@ -46,7 +45,6 @@ internal/dispatch/api/issue_closed_at_test.go 1
 internal/dispatch/api/priority_members_append_cost_test.go 1
 internal/dispatch/api/projection_store_test.go 1
 internal/dispatch/api/reading_approval_test.go 1
-internal/dispatch/api/removal_indexed_check_test.go 1
 internal/dispatch/api/rewrite_define_test.go 1
 internal/dispatch/api/search_embed_beside_read_test.go 1
 internal/dispatch/api/search_items_test.go 1
@@ -57,7 +55,6 @@ internal/dispatch/delivery/intake_burst_test.go 1
 internal/dispatch/delivery/intake_consumer_test.go 1
 internal/dispatch/delivery/intake_hold_test.go 1
 internal/dispatch/delivery/intake_takeover_cutoff_test.go 1
-internal/dispatch/delivery/intake_takeover_lost_test.go 6
 internal/dispatch/delivery/intake_takeover_replay_test.go 2
 internal/dispatch/delivery/retry_held_loss_test.go 1
 internal/dispatch/deliveryaudit/deliveryaudit_test.go 1
@@ -113,9 +110,7 @@ internal/dispatch/store/ownerlock_fleet_test.go 1
 internal/dispatch/store/rank_revisions_test.go 1
 internal/dispatch/store/request_time_test.go 1
 internal/dispatch/store/search_indexes_test.go 1
-internal/dispatch/store/storetest/admin_late_test.go 1
-internal/dispatch/store/storetest/past_end_test.go 1
-internal/dispatch/store/storetest/storetest.go 2
+internal/dispatch/store/storetest/storetest.go 1
 internal/dispatch/store/storetest/traced.go 2
 internal/dispatch/xidwindowtest/xidwindow_measure.go 1
 internal/dispatch/xidwindowtest/xidwindow_tracepages_linux_test.go 1
