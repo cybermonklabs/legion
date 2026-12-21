@@ -256,6 +256,34 @@ test("a stopped batch retains completed evidence and identifies an unfinished ru
   });
 });
 
+test.each([
+  ["without a profile", false],
+  ["with a profile", true],
+] as const)("a deadline before the first launch emits a receipt %s", (_case, profile) => {
+  const f = fixture();
+  rmSync(join(f.store, "maps"), { recursive: true });
+  if (profile) mkdirSync(join(f.store, "maps/profiles"), { recursive: true });
+  const batch = '{"exit":0,"stop":"deadline"}\n';
+  f.put("batch.json", batch);
+  const { members } = archive(f.run(), f.root);
+  expect(Object.keys(members).sort()).toEqual(["batch.json", "isolation.json", "unfinished.json"]);
+  expect(members["batch.json"]?.toString()).toBe(batch);
+  expect(JSON.parse(members["unfinished.json"]?.toString() ?? "")).toEqual({ unfinished: [] });
+});
+
+test("an interrupted batch with no run maps cannot report a safe zero-trial deadline", () => {
+  const f = fixture();
+  rmSync(join(f.store, "maps"), { recursive: true });
+  f.put("batch.json", '{"exit":143,"stop":"interrupted"}\n');
+  refuse(f.run());
+});
+
+test("a deadline with an incomplete run map cannot report zero trials", () => {
+  const f = fixture(); // maps/runs exists; maps/built-from does not.
+  f.put("batch.json", '{"exit":0,"stop":"deadline"}\n');
+  refuse(f.run());
+});
+
 test("an empty run map cannot produce evidence", () => {
   refuse(fixture().run());
 });

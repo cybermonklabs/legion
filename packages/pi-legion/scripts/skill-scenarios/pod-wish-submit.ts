@@ -16,6 +16,7 @@ import { z } from "zod";
 import {
   POD_WISH_ID,
   REPLAY_NAMESPACE,
+  REPLAY_TURN_SECONDS,
   ReplayDeadline,
   ReplayLabel,
   ReplayLaunch,
@@ -126,7 +127,10 @@ export function replayJob(input: z.infer<typeof JobInput>) {
                 "bash",
                 "/opt/pod-wish/legion/packages/pi-legion/scripts/skill-scenarios/pod-wish-job.sh",
               ],
-              env: [{ name: "SKILL_SCENARIOS_POD_WISH_NAMESPACE", value: REPLAY_NAMESPACE }],
+              env: [
+                { name: "SKILL_SCENARIOS_POD_WISH_NAMESPACE", value: REPLAY_NAMESPACE },
+                { name: "SKILL_SCENARIOS_TURN_TIMEOUT", value: String(REPLAY_TURN_SECONDS) },
+              ],
               volumeMounts: [
                 { name: "replay", mountPath: "/work/replay", readOnly: true },
                 { name: "model", mountPath: "/run/pod-wish-model", readOnly: true },

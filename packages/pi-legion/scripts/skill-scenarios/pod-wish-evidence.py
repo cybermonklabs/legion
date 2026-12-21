@@ -66,7 +66,7 @@ def session_files(parent, prefix):
             yield parent, name, member
 
 
-def add_scanned(tape, parent, source, name, legion, key, *, read_outcome=False):
+def add_scanned(tape, parent, source, name, legion, key, *, read_json=False):
     if key in os.fsencode(name):
         raise ValueError("the replay evidence contains the model credential")
 
@@ -97,18 +97,16 @@ def add_scanned(tape, parent, source, name, legion, key, *, read_outcome=False):
         tarinfo.size = size
         tarinfo.mode = 0o600
         tape.addfile(tarinfo, body)
-        if read_outcome:
+        if read_json:
             body.seek(0)
-            row = json.load(body)
-            if not isinstance(row, dict) or row.get("outcome") not in ("scored", "rig-error"):
-                raise ValueError("the replay evidence contains an invalid score row")
-            return row["outcome"]
+            return json.load(body)
 
 
 def add_run(tape, run, prefix, legion, key):
-    scored = add_scanned(
-        tape, run, "row.json", f"{prefix}/row.json", legion, key, read_outcome=True
-    ) == "scored"
+    row = add_scanned(tape, run, "row.json", f"{prefix}/row.json", legion, key, read_json=True)
+    if not isinstance(row, dict) or row.get("outcome") not in ("scored", "rig-error"):
+        raise ValueError("the replay evidence contains an invalid score row")
+    scored = row["outcome"] == "scored"
     present = set(os.listdir(run))
     for name in (*SCORED_FILES, *EXTRA_FILES):
         if name in present or (scored and name in SCORED_FILES):
@@ -125,10 +123,11 @@ def add_run(tape, run, prefix, legion, key):
                 add_scanned(tape, parent, source, name, legion, key)
 
 
-def add_evidence(tape, root, legion, key):
-    with directory(root) as work, directory("maps", work) as maps:
-        batch = "batch.json" in os.listdir(work)
-        unfinished = []
+def add_mapped_runs(tape, work, legion, key, batch, before_first_launch):
+    unfinished = []
+    with directory("maps", work) as maps:
+        if before_first_launch and {"runs", "built-from"}.isdisjoint(os.listdir(maps)):
+            return unfinished
         with directory("runs", maps) as mapped, directory("built-from", maps) as built:
             names = sorted(name for name in os.listdir(mapped) if name.startswith("pod-wish-cases-"))
             if any(not RUN_NAME.fullmatch(name) for name in names):
@@ -142,9 +141,23 @@ def add_evidence(tape, root, legion, key):
                         continue
                     add_scanned(tape, built, name, f"maps/built-from/{name}", legion, key)
                     add_run(tape, run, f"maps/runs/{name}", legion, key)
+    return unfinished
+
+
+def add_evidence(tape, root, legion, key):
+    with directory(root) as work:
+        files = set(os.listdir(work))
+        batch = "batch.json" in files
+        # Only a clean deadline can leave no run directories. A partial map is still an error.
+        before_first_launch = batch and add_scanned(
+            tape, work, "batch.json", "batch.json", legion, key, read_json=True,
+        ) == {"exit": 0, "stop": "deadline"} and "runs" not in files
+        unfinished = (
+            [] if before_first_launch and "maps" not in files
+            else add_mapped_runs(tape, work, legion, key, batch, before_first_launch)
+        )
         add_scanned(tape, work, "isolation.json", "isolation.json", legion, key)
         if batch:
-            add_scanned(tape, work, "batch.json", "batch.json", legion, key)
             contents = json.dumps({"unfinished": unfinished}).encode()
             if key in contents:
                 raise ValueError("the replay evidence contains the model credential")

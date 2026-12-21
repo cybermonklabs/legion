@@ -28,7 +28,14 @@ export const ReplayRelay = z.url().refine((input) => {
   );
 }, "the replay relay must be its fixed IPv4 address on port 4000");
 export const ReplayModel = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/);
-export const ReplayDeadline = z.number().int().min(180).max(14400);
+export const REPLAY_TURN_SECONDS = 1500;
+// The Job reserves 120 seconds for evidence; the rig reserves another 120 for one trial's setup
+// and scoring. A submission needs time beyond those reserves and one complete turn.
+export const ReplayDeadline = z
+  .number()
+  .int()
+  .min(REPLAY_TURN_SECONDS + 240 + 1)
+  .max(14400);
 export const ReplayLaunch = z
   .strictObject({
     id: z.string().regex(POD_WISH_ID),

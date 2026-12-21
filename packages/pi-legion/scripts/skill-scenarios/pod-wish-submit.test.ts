@@ -49,6 +49,11 @@ test("a replay Job has no transport above the exact Secret cap", () => {
   expect(() => replayJob({ ...manifest, image: "registry.example/replay:latest" })).toThrow();
 });
 
+test("reject a budget too short to launch one replay turn and export evidence", () => {
+  expect(() => replayJob({ ...manifest, seconds: 900 })).toThrow();
+  expect(() => replayJob({ ...manifest, seconds: 3600 })).not.toThrow();
+});
+
 test("submission and launch accept the same fixed relay and model", () => {
   const launch = {
     id: manifest.case,
