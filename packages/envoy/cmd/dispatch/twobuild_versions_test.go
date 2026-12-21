@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1084,6 +1083,10 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 	return version.Markdown
 }
 
+// registeredVersionForms is processes.VersionForms's value. It is a literal so that this file also
+// compiles on a tree without that constant, as the read-back's control at the base runs it.
+const registeredVersionForms = 2
+
 // Both builds serve one database, which the previous build alone migrated before this build's
 // migrations ran beside it. The previous build creates the issue, whose spec it writes, and makes
 // the plan, stored as a file by an older upload (seedFileUnderRoleName), a document with a Markdown
@@ -1101,7 +1104,7 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 // the previous build's own migrations made artifact_version_forms, as this tree built as the
 // previous build does in dispatch-two-builds-same; a file records none. This build's process,
 // found in the registry by its commit, has its row in server_process_version_forms at
-// processes.VersionForms, and the previous build's has no row there, or one at VersionForms where
+// registeredVersionForms, and the previous build's has no row there, or one at that value where
 // its own migrations made that table. Last, the CLI of each build, against the other build's
 // server, reads the plan's former file version, the plan's document version and a version the
 // other build wrote (`dispatch doc-read --version <n>`), each as it is stored.
@@ -1112,7 +1115,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	previousForms := "no row"
 	if hasTable(t, builds.database, "server_process_version_forms") {
-		previousForms = strconv.Itoa(processes.VersionForms)
+		previousForms = strconv.Itoa(registeredVersionForms)
 	}
 	builds.startCurrent(t, nil)
 	sides := builds.documentSides(t)
@@ -1224,7 +1227,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the registered server processes: %v", err)
 	}
-	if got, want := forms[builds.executable.stamp], []string{strconv.Itoa(processes.VersionForms)}; !slices.Equal(got, want) {
+	if got, want := forms[builds.executable.stamp], []string{strconv.Itoa(registeredVersionForms)}; !slices.Equal(got, want) {
 		t.Errorf("the %s's process, registered with commit %q, registers version forms %v in server_process_version_forms; want %v: %v",
 			builds.currentName(), builds.executable.stamp, got, want, forms)
 	}
