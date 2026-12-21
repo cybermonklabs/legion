@@ -2,8 +2,8 @@
 // in one spelling: askedOfPersonExpression (internal/dispatch/api/ask_rows.go).
 //
 // An ask waits on the person it was handed to, else the assignee of its issue, else the default
-// assignee of the project reached through either owner. Every read that names that person - the
-// seven reads that reads lists - names the constant instead of spelling the rule again, and the rule's
+// assignee of the project reached through either owner. Each of the nine reads names the
+// constant instead of spelling the rule again, and the rule's
 // opening and the join that reaches the project through either owner are spelled once in the
 // module's Go, in ask_rows.go. A read with its own copy of the rule answers a different person:
 // the two-step spelling that stops at the assignee sends a question standing on an issue nobody
@@ -11,7 +11,7 @@
 //
 // The rule reads each non-test file of the module as written, its comments included, for the
 // rule's opening in each spelling SQL's lexical rules give it (RuleNeedle) and for the join; and
-// it reads the declarations of package api for the seven reads. The opening is the needle rather
+// it reads the declarations of package api for the nine reads. The opening is the needle rather
 // than the whole expression, because a read that reintroduced the two-step spelling, under any
 // alias, is what the count exists to catch, and the whole expression would count it zero times.
 // A test spells the rule on purpose, so test files are outside it. The module's .sql files are no
@@ -33,7 +33,7 @@ import (
 )
 
 // Analyzer reports each spelling of the rule for which person an ask waits on outside ask_rows.go,
-// ask_rows.go spelling it other than once, and a read of the seven that no longer names
+// ask_rows.go spelling it other than once, and a read of the nine that no longer names
 // askedOfPersonExpression.
 var Analyzer = &analysis.Analyzer{
 	Name: "askedofexpr",
@@ -48,11 +48,12 @@ const RuleFile = "internal/dispatch/api/ask_rows.go"
 // expressionName is the identifier every read must name instead of spelling the rule again.
 const expressionName = "askedOfPersonExpression"
 
-// reads are the seven reads that name a person an ask waits on, each by its declaration in package
+// reads are the nine reads that name a person an ask waits on, each by its declaration in package
 // api: a package-level value by its name, a function by its name and "'s query".
 var reads = []string{
 	"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesOwner",
 	"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
+	"WaitingPairs's query", "AskWaitsOn's query",
 }
 
 // The SQL lexical rules RuleNeedle reads, as PostgreSQL's lexer has them (src/backend/parser/scan.l):

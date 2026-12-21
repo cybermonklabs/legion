@@ -4,20 +4,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// One expression decides whose list an ask is in: askedOfPersonExpression, the person somebody
-// handed the ask to, else the assignee of its issue, else the default assignee of its project,
-// which every project names. The Go half of dispatch://INFRA-1576's c-one-expression-decides is
-// this file's TestOneExpressionDecidesWhoWaits, which reads every answer for the same ask and the
-// same person, beside the code-rule analyzer askedofexpr (internal/lint/askedofexpr), which holds
-// the seven reads to the one constant and the rule to one spelling in the module's Go, and
-// TestNoMigrationSpellsWhoWaits in one_expression_guard_test.go, which holds the module's .sql
-// files to none. The check's `run` names TestOneExpressionDecidesWhoWaits and anchors nothing;
-// that is why the test and the file here carry that name rather than the package's
-// sentence-style one.
+// The analyzer holds nine read sites to one expression. The database test also checks what
+// those queries answer, since a read can name the expression and still ignore its result.
 
 // inboxFor reads one person's Inbox rows through the person filter `dispatch inbox` sends
 // (?assignee=me), or through filter where the test names another.
@@ -149,7 +143,7 @@ func personTheDecisionsReadNames(t *testing.T, handler http.Handler, issueKey, a
 
 func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	// alice and bob are the two people the test server records as having signed in
 	// (server_test.go); the asks below are all opened by one author session, so the author's
 	// read answers for every one of them.
@@ -332,6 +326,15 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			rows[row.ID] = row
 		}
 		authors := authorOpenAsks(t, handler, author)
+		ctx, now := testwait.Context(t), time.Now()
+		pairs, err := WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now)
+		if err != nil {
+			t.Fatalf("read the sender's waiting pairs: %v", err)
+		}
+		sender := make(map[string]string, len(pairs))
+		for _, pair := range pairs {
+			sender[pair.AskID] = pair.Login
+		}
 		for askID, person := range waiting {
 			row, listed := rows[askID]
 			if !listed || row.WaitingOnPerson != person {
@@ -340,6 +343,17 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			}
 			if got := authors[askID]; got.WaitingOnPerson != person {
 				t.Fatalf("the author's read of %s says it waits on %q, want %q", askID, got.WaitingOnPerson, person)
+			}
+			want := person
+			if row.WaitingOn != "human" {
+				want = ""
+			}
+			if got := sender[askID]; got != want {
+				t.Errorf("the sender's read of %s gives %q, want %q", askID, got, want)
+			}
+			got, err := AskWaitsOn(ctx, database.Pool, askID, person, now)
+			if err != nil || got != (want != "") {
+				t.Errorf("the sender's recheck of %s for %s = %t, %v; want %t, nil", askID, person, got, err, want != "")
 			}
 		}
 		for _, row := range rows {

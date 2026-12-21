@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Push notifications follow the Inbox waiting count, including when a snooze ends or a person
+  loses access to a private project.
+time: 2026-12-21T03:16:31Z
+custom:
+  Issue: INFRA-1159

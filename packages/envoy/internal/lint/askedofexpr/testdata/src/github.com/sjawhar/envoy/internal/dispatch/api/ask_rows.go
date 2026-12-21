@@ -1,5 +1,3 @@
-// Package api holds the rule for which person an ask waits on, spelled once, and the seven reads
-// that name it.
 package api
 
 // askedOfPersonExpression is the one rule.
@@ -18,3 +16,7 @@ var askReadColumns = "a.id, " + askedOfPersonExpression + " as waiting_on_person
 func askWaitingOnPerson(query func(string, ...any)) {
 	query("select " + askedOfPersonExpression + " from asks a" + askedOfPersonJoins + " where a.id = $1") // allowed: a read that names the constant
 }
+
+func WaitingPairs() string { return "select " + askedOfPersonExpression }
+
+func AskWaitsOn() string { return "select true" } // want `^askedofexpr: AskWaitsOn's query does not name askedOfPersonExpression`

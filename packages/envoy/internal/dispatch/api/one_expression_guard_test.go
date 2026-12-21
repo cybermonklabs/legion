@@ -1,26 +1,8 @@
 //go:build !race
 
-// A static check of the module's SQL, under the tag the source guards carry and for the same
-// saving: it reads text - the SQL of every .sql file of the module - and opens no database and
-// starts no goroutine, so the race detector has nothing here to watch. Behind the tag the race
-// build neither compiles it nor walks packages/envoy a second time to run it.
-//
-// The tag is also what keeps this check out of the product suite, as its subject asks. R15 of
-// dispatch://INFRA-1066's spec has a test whose subject is a file's words run in a text-check job
-// with a filter of its own, never inside a product suite; this one holds one SQL rule to one
-// spelling, which is words. It arrived from main inside who_waits_test.go, a behaviour file of
-// this package's Postgres-backed tests, as a subtest of TestOneExpressionDecidesWhoWaits - the
-// one place a module-wide walk ran in the race build. Its job there was envoy-go-race-api, whose
-// filter did not name packages/envoy/**: an edit under packages/envoy/cmd or packages/envoy/infra
-// reached what this check reads while selecting no job that ran it, so the red landed on whatever
-// pull request next touched that job's own closure, or on none. Here it is
-// api_source_guards_test's to run by name, in the plain build: that target holds
-// //packages/envoy:tree in its data, so an edit anywhere under packages/envoy selects it.
-//
-// What it holds is the .sql half of the rule of dispatch://INFRA-1576's c-one-expression-decides
-// that no read keeps a copy of the rule for which person an ask waits on; the code-rule analyzer
-// askedofexpr holds the Go half, and TestOneExpressionDecidesWhoWaits in who_waits_test.go reads
-// every answer for the same ask and the same person.
+// The source guard opens no database and starts no goroutine, so the race detector has
+// nothing to watch. api_source_guards_test reads the whole module so that a change outside
+// the API package still runs the check.
 
 package api
 
@@ -187,7 +169,7 @@ func sqlFilesSpellingTheRule(t *testing.T) []string {
 
 // TestNoMigrationSpellsWhoWaits holds the module's .sql files to the one spelling of the rule for
 // which person an ask waits on: no .sql file of the module spells it at all. The code-rule
-// analyzer askedofexpr (internal/lint/askedofexpr) holds the module's Go to it: the seven reads that
+// analyzer askedofexpr (internal/lint/askedofexpr) holds the module's Go to it: the nine reads that
 // name a person name the one constant, askedOfPersonExpression, and the rule and the join it
 // reads are spelled once, in ask_rows.go. A migration is SQL Postgres runs as it stands - a view,
 // a function, a backfill - so a copy of the rule there, the two-step `coalesce(a.asked_of,
