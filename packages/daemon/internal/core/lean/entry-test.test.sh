@@ -12,6 +12,8 @@ rm -rf "$work"
 src=$work/runfiles
 mkdir -p "$src/_main/packages/daemon/internal/core/lean/entries" "$src/_main/fake/pkg/pkg_test_" \
   "$src/_main/stub" "$work/bin"
+mkdir -p "$src/_main/shared/fixtures"
+printf '%s\n' 'declared fixture' > "$src/_main/shared/fixtures/plan.txt"
 : > "$src/_main/packages/daemon/internal/core/lean/entries/step-stub.json"
 : > "$src/_main/fake/pkg/pkg_test_/pkg_test"
 cat > "$src/_main/stub/leancores" <<'EOF'
@@ -22,6 +24,7 @@ esac
 EOF
 cat > "$src/_main/stub/fuzz" <<'EOF'
 #!/usr/bin/env bash
+[ "$(cat ../../shared/fixtures/plan.txt)" = 'declared fixture' ] || exit 1
 echo "GOMAXPROCS=${GOMAXPROCS-unset} $*" > "$FUZZ_RECORD"
 EOF
 chmod +x "$src/_main/stub/leancores" "$src/_main/stub/fuzz"

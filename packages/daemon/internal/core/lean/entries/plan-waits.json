@@ -1,0 +1,39 @@
+{
+  "id": "plan-waits",
+  "protocol": "the selected plan's execution waits: whether they form a cycle, or ranks for the visible events (internal/plan)",
+  "owner": "INFRA-6532",
+  "limit": "5m",
+  "code": [
+    "packages/daemon/internal/plan/",
+    "packages/daemon/internal/core/lean/Cores/PlanWaits/"
+  ],
+  "lean": {
+    "modules": ["Cores.PlanWaits.Model"],
+    "archive": "Cores.PlanWaits.Link"
+  },
+  "go": {
+    "packages": ["./internal/plan"],
+    "fuzz": {
+      "package": "./internal/plan",
+      "target": "FuzzPlanWaitsAgreeWithLean"
+    }
+  },
+  "theorems": [
+    {
+      "name": "PlanWaits.coRead_ranks",
+      "module": "Cores.PlanWaits.Model",
+      "test": "TestPlanWaitsAgreeWithLean"
+    },
+    {
+      "name": "PlanWaits.implementingBridges_cycle",
+      "module": "Cores.PlanWaits.Model",
+      "test": "TestPlanWaitsAgreeWithLean"
+    },
+    {
+      "name": "PlanWaits.implementingBridges_control",
+      "module": "Cores.PlanWaits.Model",
+      "test": "TestPlanWaitsAgreeWithLean"
+    }
+  ],
+  "faults": []
+}

@@ -38,6 +38,7 @@ lean_cores(
             "//packages/daemon/internal/core/leancopy:leancopy_test",
             "//packages/daemon/internal/core/leanlink:leanlink_test",
         ],
+        "plan-waits": ["//packages/daemon/internal/plan:plan_test_inner"],
         "step-daemon": [
             "//packages/daemon/internal/core/daemon:daemon_test",
             "//packages/daemon/internal/core/daemon/leancopy:leancopy_test",
