@@ -2801,9 +2801,16 @@ func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, pro
 }
 
 // workflowDispatch is workflowConfig's board (dispatchBoard): the calls every boot makes
-// (servedBootCall), an empty listing of issues, and the read of one issue the boot makes of each
+// (servedBootCall), an empty listing of issues, the read of one issue the boot makes of each
 // running issue for its links (readLinksAtBoot), which Dispatch answers with the issue linking
-// nothing; any other call of the daemon's fails the test.
+// nothing, and each step record the daemon writes (PUT /api/v1/issues/<key>/steps/<id>), answered
+// 200 as Dispatch answers one; any other call of the daemon's fails the test.
+//
+// A seeded worker's run keeps no launch bounds: recordtest's seeds open it with StartRun alone, so
+// it has no start totals. The daemon's relaunch of such a worker on runtime.RebuiltRoleProfile, a
+// resume at boot or the way back from a stop, then reads the launch before it as one on the legacy
+// roles, ends the run and starts its step again (workflow's splitAtProfile), and writes both step
+// records to Dispatch, which a test can end before or after.
 func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
@@ -2811,6 +2818,7 @@ func workflowDispatch(t *testing.T, project string) string {
 		if !ofIssue {
 			key, ofIssue = strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
 		}
+		issue, id, step := strings.Cut(key, "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
@@ -2822,6 +2830,12 @@ func workflowDispatch(t *testing.T, project string) string {
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "external_links": []any{}}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", key, err)
+			}
+		case r.Method == http.MethodPut && step && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
+			issue != "" && !strings.Contains(issue, "/") && id != "" && !strings.Contains(id, "/"):
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"id": id}); err != nil {
+				t.Errorf("answer the step record %s of %s: %v", id, issue, err)
 			}
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
