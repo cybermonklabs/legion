@@ -238,7 +238,7 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
       rw [hph]
       unfold takesMergeAtMove onMainByOwnPullRequest
       simp [hcl, hm'.1, hm'.2, hc]
-      split <;> rfl)
+      split <;> exact ⟨rfl, rfl⟩)
   obtain ⟨hs', he'⟩ := hout
   refine ⟨?_, ?_, ?_⟩
   · rw [hs']
