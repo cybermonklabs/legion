@@ -94,9 +94,9 @@ textcheck_go_list_test do. Bazel compiles a job's own Go tests with its own Go S
 family, and a test that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh)
 reads none either: its GOCACHE and GOMODCACHE are its own, under `$TEST_TMPDIR`. The
 test-x86_64 legs' tests of the plugin pack and of Envoy's shell harnesses read none:
-daemon_plugin_pack_test runs Oh My Pi, `bun pm pack` and tar, and its host go reads no module; the
-harnesses' harness_test targets hold no go_test, and those whose harness names go put a stand-in go
-on PATH.
+daemon_plugin_pack_test runs the declared Oh My Pi, Bun and jq, and tar, in the sandbox, and no go;
+the harnesses' harness_test targets hold no go_test, and those whose harness names go put a
+stand-in go on PATH.
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
