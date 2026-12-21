@@ -4453,7 +4453,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			return slices.ContainsFunc(res.facts, func(f identifierDifferenceFact) bool { return f.Location == location })
 		}
 		if !at("$.write_recipients.items") || !at("$.write_recipients.items[0].id") {
-			t.Fatalf("an array of another length must still name each element that differs: %v", res.Differences)
+			t.Errorf("an array of another length must still name each element that differs: %v", res.Differences)
 		}
 	})
 
@@ -5463,7 +5463,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		h.Tables["events"] = append(h.Tables["events"], r4TableRow{Key: "id=2", Columns: map[string]any{"state": "failed"}})
 		res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}})
 		if !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "table:events ") }) || !at(res, "table:events[id=2].state") {
-			t.Fatalf("a duplicated key and a corrupted column of another row must both fail: %v", res.Differences)
+			t.Errorf("a duplicated key and a corrupted column of another row must both fail: %v", res.Differences)
 		}
 
 		b, h = mkBase()
@@ -5480,7 +5480,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		}
 		res = compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{perm}})
 		if !at(res, "log:dispatch") || !at(res, "log:dispatch[0].extra") {
-			t.Fatalf("an extra line and an extra attribute of a line both streams hold must both fail: %v", res.Differences)
+			t.Errorf("an extra line and an extra attribute of a line both streams hold must both fail: %v", res.Differences)
 		}
 
 		b, h = mkBase()
