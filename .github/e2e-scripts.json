@@ -461,6 +461,19 @@
       "head_worker_image": true
     },
     {
+      "script": "issue-create-production-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR",
+      "timeout_minutes": 200,
+      "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, this head's worker image and the real secrets broker, cmd/cipherd built here, which lib/kind-broker.sh runs in the cluster behind an https front under a CA openssl makes; it builds Dispatch from this checkout and from the commit before DISPATCH_ISSUE_CREATE_SCOPE, which it fetches from the public repository, and needs no external credential.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "late-completion.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
