@@ -10,14 +10,18 @@
 -- a restart. An untimed or uncounted first run, a missing predecessor, or a later version proves
 -- no selection. The daemon does not reconstruct history at runtime.
 --
--- Way back: with the daemons that share this database stopped, remove this migration's version.
--- The earlier release never reads or writes this table. Keep it and its observations so a later
--- upgrade preserves recorded choices it cannot reconstruct, and seeds any newly provable runs
--- under the same timing and complete first-step sequence checks.
+-- The release before never reads the table. The way back, the paragraph below, run with every
+-- daemon that shares the database stopped, drops the table and deletes this version's row. What it
+-- costs: the roll forward applies this file again and seeds only the selections the step runs and
+-- plan rows still prove, by the checks above. A selection whose first-step run or owner plan rows
+-- are gone by then is lost, and the readout counts that issue under its default draw again.
 --
+-- begin;
+-- drop table if exists experiment_owner_plan_selections;
 -- delete from schema_version where version = 20261221115720;
+-- commit;
 
-create table if not exists experiment_owner_plan_selections (
+create table experiment_owner_plan_selections (
     issue_key text primary key references issues(key) on delete cascade,
     generation bigint not null check (generation > 0)
 );
@@ -55,5 +59,4 @@ where first_step.complete and plan.source = 'owner' and plan.given_at <= first_s
         where newer.issue = plan.issue and newer.generation = plan.generation
             and newer.version > plan.version and newer.given_at <= first_step.started_at
     )
-group by first_step.issue
-on conflict (issue_key) do nothing;
+group by first_step.issue;

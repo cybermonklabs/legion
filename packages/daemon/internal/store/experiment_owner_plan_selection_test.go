@@ -7,6 +7,10 @@ import (
 
 const ownerPlanSelectionVersion = 20261221115720
 
+// ownerPlanSelectionRelease names the release whose way back the migration's header carries, as a
+// failure to read that block names it.
+const ownerPlanSelectionRelease = "the lifetime owner-plan selection record"
+
 func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -78,15 +82,22 @@ func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) 
 	migrate()
 	assertRows()
 
-	// The historical plan can be gone on the upgraded daemon. Keep the selection across
-	// rollback, so that a re-upgrade does not require rereading evidence no longer in the store.
+	// The way back restores the release before's schema, so the roll forward seeds again only what
+	// the remaining runs and plan rows prove: LEGION-1's selection, whose plan rows are gone, is lost.
 	execAll(t, st, `delete from issue_plans where issue = 'LEGION-1' and generation = 1`)
-	wayBack := wayBackOf(t, ownerPlanSelectionVersion, "the lifetime owner-plan selection record")
+	wayBack := wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease)
 	execAll(t, st, wayBack, wayBack)
-	assertRows()
+	if tableExists(t, st, "experiment_owner_plan_selections") {
+		t.Fatal("the way back kept experiment_owner_plan_selections, which the release before does not have")
+	}
 	if got := rowsAsText(t, st, `select version::text from schema_version where version = $1`, ownerPlanSelectionVersion); len(got) != 0 {
 		t.Fatalf("the way back kept the migration's version: %v", got)
 	}
+	if got := rowsAsText(t, st, draws); !slices.Equal(got, drawsBefore) {
+		t.Fatalf("draws after the way back = %q, want %q", got, drawsBefore)
+	}
 	migrate()
-	assertRows()
+	if got := rowsAsText(t, st, `select issue_key || ' ' || generation from experiment_owner_plan_selections order by issue_key`); !slices.Equal(got, []string{"LEGION-7 2"}) {
+		t.Fatalf("selections after the roll forward = %q; want only LEGION-7's, which its runs and plan rows still prove", got)
+	}
 }
