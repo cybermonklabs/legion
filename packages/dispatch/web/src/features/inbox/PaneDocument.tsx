@@ -10,7 +10,15 @@
 
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
@@ -253,6 +261,7 @@ function useDocumentAtBlock({
   issueKey,
   item,
   markId,
+  openAt,
 }: {
   artifactId: string;
   blockId: string;
@@ -260,6 +269,7 @@ function useDocumentAtBlock({
   item: string;
   /** The comment's own mark, for a thread anchored to text; null for a decision block. */
   markId: string | null;
+  openAt: "section" | "start";
 }): DocumentAtBlock {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -275,6 +285,13 @@ function useDocumentAtBlock({
   // rather than in the column - lets it go early.
   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
+
+  // The phone decision opens at its shared head, including when the reader moves between
+  // decisions that reuse this scroller. Do not reset it on later editor redraws.
+  useLayoutEffect(() => {
+    const column = scroller.current;
+    if (openAt === "start" && column !== null && column.scrollTop !== 0) putTheBoxAt(column, 0);
+  }, [item, openAt]);
 
   const user = useQuery(whoAmIQuery()).data;
   const issue = useQuery({
@@ -317,7 +334,7 @@ function useDocumentAtBlock({
     // column is put back at its section on every drawing pass, until the drawing settles, the
     // limit passes or the reader moves the column (`pane-placement.ts`). One placement is armed
     // for each item the reader opens, and no document of that item's is placed twice.
-    if (placement.current?.item !== item) {
+    if (openAt === "section" && placement.current?.item !== item) {
       placement.current?.hold.release();
       placement.current = { hold: holdSection(column), item };
     }
@@ -390,14 +407,10 @@ function useDocumentAtBlock({
       drawing.disconnect();
       resizing.disconnect();
     };
-  }, [blockId, item, markId, showsDocument]);
+  }, [blockId, item, markId, openAt, showsDocument]);
 
-  // The placement is let go with the item it was armed for, and not with the document the
-  // column happens to be showing. React runs every cleanup of a commit before every effect of
-  // it, in declaration order, so another item runs the reading cleanup, then this one, then the
-  // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
-  // or `blockId` alone runs neither half of this effect, so a read of the document that fails
-  // and recovers arms no second placement for the item the reader is still on.
+  // Release the previous placement when the item or opening position changes, before the
+  // reading effect arms a new one. A document read that fails and recovers does not rearm it.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
@@ -406,7 +419,7 @@ function useDocumentAtBlock({
       // landing watch's limit (`LIMIT_MS`). Dropped here, it cannot write the next item's column.
       cancelBlockScroll();
     };
-  }, [item]);
+  }, [item, openAt]);
 
   const skipToBlock = useCallback(() => {
     const column = scroller.current;
@@ -509,6 +522,7 @@ export function DocumentPane({
   label,
   loadingName,
   onAskAnswered,
+  openAt = "section",
   paneBody,
 }: {
   /** What the column draws under the document, or under what it falls back to: Done's record
@@ -540,6 +554,8 @@ export function DocumentPane({
   /** The document the skeleton says it is opening. */
   loadingName: string;
   onAskAnswered?: AskAnswered;
+  /** Where a newly opened view starts; the explicit Skip action is independent of this. */
+  openAt?: "section" | "start";
   /** The `data-inbox-pane-body` mark the thread column puts on what it drew
    *  (`ThreadPane.tsx`); a question's body carries none. */
   paneBody?: "ask" | "document";
@@ -550,6 +566,7 @@ export function DocumentPane({
     issueKey,
     item,
     markId: anchoredThread?.markId ?? null,
+    openAt,
   });
   const { artifact, blockFound, failed, user } = document;
 
