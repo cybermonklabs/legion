@@ -4,8 +4,9 @@ The source of the site GitHub Pages serves this repository at, <https://cybermon
 today and derived from the repository the build runs in (`repo-paths.ts`, from
 `.github/scripts/repo-paths.sh`): an [Astro Starlight](https://starlight.astro.build/)
 site covering Legion, Dispatch and the Secrets Broker.
-The test target `//docs/site:build`, which a leg of the `test-x86_64` job of `.github/workflows/ci.yaml` runs, builds it on every pull request whose change reaches that target and in every merge group.
-`.github/workflows/docs-pages.yaml` builds it on each push to `main` and publishes that build to GitHub Pages.
+The Bazel target `//docs/site:build` builds the static site from its declared inputs, and the remote cache keeps the build, so a change that reaches none of them builds nothing.
+In the `test-x86_64` job of `.github/workflows/ci.yaml`, `//docs/site:build_test` builds it and `//docs/site:screenshots` runs every screenshot's checks, each on the pull requests and merge groups whose change reaches it.
+`.github/workflows/docs-pages.yaml` builds it on each push to `main`, takes the screenshots the pages embed with `//docs/site:screenshots_publish`, adds them to the build and publishes that to GitHub Pages.
 
 Of the pushes to `main` waiting at once, only the newest builds: the workflow's runs share one concurrency group keyed on the ref, which runs one at a time, keeps one run waiting and replaces that waiting run with the next arrival.
 The site loses nothing by that, since each build covers the whole tree and so ends at the newest commit.
@@ -50,9 +51,10 @@ refuses relative links (`errorOnRelativeLinks`, its default) or, with that off, 
 | `src/content/docs/<section>/reference/` | Generated reference pages, rebuilt on every build and ignored by git. |
 | `generators/` | The reference generators: `<section>-<name>.ts` or `.sh`, run by `scripts/generate.ts`. |
 | `scripts/generate.ts` | Runs every generator before the build, under the contract it documents. |
-| `scripts/build-binaries.sh` | Builds the Go binaries the generators run. The one place module paths are named. |
+| `scripts/build-binaries.sh` | Builds the Go binaries the generators run, for a build in the checkout; the Bazel build takes them from `:reference_binaries`. |
+| `scripts/bazel-build.sh` | The command of `//docs/site:build`: builds the site from the declared inputs, then checks it. |
 | `media/` | The scripts that make screenshots and narrated walkthroughs, and the walkthroughs' sources, with a README saying how to run and extend them. A section with a rig of its own keeps its scripts and sources in `media/<section>/` with a README of its own (`media/broker/`). Nothing here is published. |
-| `public/media/` | Where those scripts' output goes, served at `/legion/media/`: the screenshots, which CI takes before every build (the broker's are committed), and the finished videos. |
+| `public/media/` | Where those scripts' output goes, served at `/legion/media/`: the screenshots, which a run by hand writes here and each publication takes again (the broker's are committed), and the finished videos. |
 | `astro.config.mjs` | Site URL and base, sidebar, and plugins (Mermaid, the link validator, sidebar labels). |
 
 How to write a page, the generator contract and where media goes are on the published site's

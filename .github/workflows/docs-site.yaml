@@ -1,16 +1,16 @@
 name: Docs site
 
 # The documentation site's build: docs-pages.yaml's build job calls it for a push to main, and then
-# publishes what it built to GitHub Pages. ci.yaml runs the same Bazel targets (//docs/site:typecheck
-# and //docs/site:build) in its test legs.
+# publishes what it built to GitHub Pages. The site is //docs/site:build's output, the build
+# ci.yaml's test legs check as //docs/site:build_test, and its screenshots are the ones
+# //docs/site:screenshots_publish takes in this run, with the dashboard, the Go programs and the
+# Chromium that ci.yaml's //docs/site:screenshots checks with (docs/site/BUILD.bazel).
 #
-# Two booleans add trailing steps that only docs-pages.yaml needs: upload-pages-artifact the two
-# uploads of the site, and save-cache the cache save. The call passes no secret, so the build uses
-# no remote cache.
+# One boolean adds the trailing steps that only docs-pages.yaml needs: upload-pages-artifact the
+# two uploads of the site. The call passes no secret, so the build uses no remote cache.
 #
-# A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
-# not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
-# which a composite action also cannot carry.
+# A reusable workflow, not a composite action: a composite action cannot carry the job's runner
+# and its timeout-minutes.
 #
 # No outputs. docs-pages.yaml's deploy job reads the Pages artifact, not an output: actions/
 # deploy-pages looks the artifact up by its name, `github-pages`, in the workflow run. A called
@@ -32,18 +32,12 @@ on:
           site_names job scans, and as the run's github-pages artifact, for a deploy job to publish.
         type: boolean
         default: false
-      save-cache:
-        description: Save the go-docs cache entry, on a push to main whose restore missed the exact key.
-        type: boolean
-        default: false
 
 env:
-  # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-  # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-  # proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-  # go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-  # straight from the source and checks them against go.sum, so this is a second path, not a weaker
-  # check.
+  # Bazel's Go module fetches, where the restored repository cache misses one. A `|` between proxy
+  # entries makes a go command fall through to the next source after ANY error, where a `,` falls
+  # through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
+  # why: .github/ci-notes/dispatch-browser.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
@@ -53,93 +47,10 @@ jobs:
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The Postgres server the screenshots' Dispatch boots on (the postgres service below): the
-      # site's build target inherits it and makes a database of its own there, which it drops at
-      # the end (docs/site/media/harness.ts).
-      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-    # The screenshots step boots Dispatch on the e2e harness, in a database the run makes on this
-    # service. The service starts with crash safety off, and the step before it reads that back.
-    services:
-      postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
-        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-        env:
-          POSTGRES_PASSWORD: ci
-        ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      # Astro runs on Node.js (22.12 or newer).
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "24"
-      # docs/site/scripts/build-binaries.sh builds the Go binaries the reference generators run, and
-      # the screenshots step builds the Dispatch server, with the host go setup-bazel puts on PATH
-      # below. This step gives the go-docs key its Go version, the one go.work names.
-      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
-      - id: setup-go
-        name: Read the Go version go.work names
-        run: bash .github/actions/setup-bazel/go-version.sh --output
-      # go-docs is a cache family of its own. This build compiles the daemon's legion command and
-      # envoy's dispatch, broker and agent-secrets commands. The go-envoy entry holds the listener
-      # and natsd alone, so one key for both let whichever job saved first own
-      # it. This step restores go-docs off main by the prefix too, and on main by the exact key
-      # alone. The save-cache input names the one caller that writes the entry, and that caller
-      # is docs-pages.yaml.
-      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
-      - id: go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - run: bun install --frozen-lockfile --ignore-scripts
-      # The screenshots' Chromium, under the runner's HOME, which the site's target reads
-      # (--test_env=HOME below).
-      - name: Install Playwright Chromium
-        # No apt in this step at all. Playwright's `chromium` entry in its ubuntu24.04-x64 table
-        # adds no package this GitHub ubuntu-24.04 image lacks, so `--with-deps` installed only
-        # Playwright's `tools` list: the CJK, Thai and Cyrillic font packages and xvfb. Measured
-        # for that same install in job 127214381394, which the `multiprocess` job's section of
-        # .github/ci-notes/dispatch-browser.md records against its step of this name, that
-        # was `0 upgraded, 9 newly installed`, `Need to get 21.1 MB of archives`, plus 12.8 MB of
-        # package indexes in `apt-get update`. The shots want none of it: they are taken in a
-        # headless Chromium (`docs/site/media/shots.ts#chromium.launch()` and
-        # `docs/site/media/walkthrough.ts#chromium.launch()` call
-        # `chromium.launch()` with no options) and compared against no committed baseline
-        # (docs/site/media/README.md), and fonts-liberation and fonts-noto-color-emoji are on
-        # the image already. With the apt call goes this step's removal of the runner image's
-        # chrome-stable apt source, which it carried only because that source's index
-        # intermittently failed `apt-get update` and took `--with-deps` down with it.
-        run: bunx playwright install chromium
-        working-directory: docs/site
-      # The service with crash safety off (.github/scripts/postgres-service-settings.sh), as the
-      # e2e harness's own Postgres runs (packages/dispatch/e2e/harness-postgres.ts), so no commit
-      # waits for the runner's disk. With it on, a write a closed page left in flight can hold a
-      # table past the reset each shot set starts with (docs/site/media/shot-runner.ts), which
-      # waits at most 5 s for it: dispatch-browser.yaml's multiprocess job failed so, a read mark
-      # holding user_document_reads while the disk was slow. This reads the settings back.
-      - name: Read the service's settings back
-        timeout-minutes: 2
-        env:
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -147,20 +58,24 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-          # The generator's builds of six Go commands are the host go's, outside the sandbox: they
-          # read the go-docs entry restored above.
-          export-go-env: 'true'
-          host-go: 'true'
-      # The pages' screenshots are made, not committed (docs/site/media/README.md): the site's
-      # target builds the Dispatch dashboard the screenshots show, takes them (Dispatch on the e2e
-      # harness, seeded with example data, captured in Chromium; a step of the run that hangs fails
-      # it within two minutes, STEP_TIMEOUT_MS in docs/site/media/harness.ts), then generates the
-      # reference pages and builds the site, which starlight-links-validator fails on a broken
-      # internal link and which writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
-      # failing on a package whose license cannot be determined. All of it in the checkout, where
-      # the uploads below read it.
-      - name: Typecheck and build the docs site and its screenshots with Bazel
-        run: bazel test --config=ci --test_env=HOME //docs/site:typecheck //docs/site:build
+      # One Bazel command: the typecheck, the static site (:build, which :build_test builds), and
+      # the publication's screenshots. :screenshots_publish boots Dispatch on the e2e harness with
+      # the dashboard and Go programs Bazel builds, seeds it with example data and takes each
+      # shot in the declared Chromium; a step of the run that hangs fails it within two minutes
+      # (STEP_TIMEOUT_MS in docs/site/media/harness.ts). It writes each image (media/), its time
+      # elements, and on a failure what the failed shot's page showed and the harness's logs
+      # (work/) into its undeclared outputs, which --nozip_undeclared_test_outputs keeps as files
+      # under its test.outputs directory, where the next step copies them from.
+      - name: Typecheck and build the docs site, and take its screenshots
+        run: >-
+          bazel test --config=ci --nozip_undeclared_test_outputs
+          //docs/site:typecheck //docs/site:build_test //docs/site:screenshots_publish
+      - name: Copy out the screenshots
+        if: ${{ !cancelled() }}
+        run: |
+          outputs="$(bazel info --config=ci bazel-testlogs)/docs/site/screenshots_publish/test.outputs"
+          mkdir -p "$RUNNER_TEMP/shots"
+          if [ -d "$outputs" ]; then cp -R "$outputs/." "$RUNNER_TEMP/shots/"; fi
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
       # else in this repository can say whether two builds render them the same; and the
@@ -177,8 +92,8 @@ jobs:
         with:
           name: docs-screenshots-${{ github.run_attempt }}
           path: |
-            docs/site/public/media
-            docs/site/media/.work/time-elements
+            ${{ runner.temp }}/shots/media
+            ${{ runner.temp }}/shots/work/time-elements
           if-no-files-found: error
       # What each failed shot's page showed, and the harness's process logs: a hang leaves the
       # Dispatch server's goroutines at the end of dispatch.log.
@@ -187,9 +102,19 @@ jobs:
         with:
           name: docs-failed-shots-${{ github.run_attempt }}
           path: |
-            docs/site/media/.work/failed-shots
-            docs/site/media/.work/harness
+            ${{ runner.temp }}/shots/work/failed-shots
+            ${{ runner.temp }}/shots/work/harness
           if-no-files-found: ignore
+      # The site is :build's output with this run's screenshots added at the paths the pages embed
+      # them by (/legion/media/<set>/<id>.png): the bytes the test legs checked, and images.
+      - name: Assemble the site
+        run: |
+          site="$(bazel info --config=ci bazel-bin)/docs/site/build"
+          rm -rf docs/site/dist
+          mkdir -p docs/site/dist
+          cp -R "$site/." docs/site/dist/
+          chmod -R u+w docs/site/dist
+          cp -R "$RUNNER_TEMP/shots/media/." docs/site/dist/media/
       # The built site, generated reference pages and copied media captions include no private
       # deployment repository, company or internal host. This job runs
       # dependency code (Bun, Astro, the Go builds) and holds no secret, so the check runs
@@ -219,10 +144,3 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs/site/dist
-      - if: inputs.save-cache && github.event_name == 'push' && success() && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}

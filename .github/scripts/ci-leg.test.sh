@@ -490,10 +490,10 @@ select_leg() {
   jq -n --arg head "$head_sha" --arg job "$job" --arg leg "$leg" --argjson labels "$labels" --argjson daily "$daily" '
     {run_id: "4711", run_attempt: "2", head_sha: $head, route: "pull_request", complete: true,
      legs: {($job): {
-       ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
+       ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false,
                 machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: $daily,
                 step_minutes: 30},
-       "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
+       "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false,
              machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
              step_minutes: 30}}}}' |
     jq "$edit" > "$temp/ci-targets/selection.json"
@@ -913,7 +913,7 @@ real_validate() {
   mkdir -p "$temp/ci-targets/parts"
   jq -n --arg head "$group_head" '{run_id: "4711", run_attempt: "1", head_sha: $head, route: "group", complete: true,
     legs: {"test-arm64": {"1": {labels: ["//:pass_test"], bun_checkout: false, playwright: false, dispatch_host: false,
-      docs_chromium: false, machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
+      machine_watch: false, dispatch_build_cache: false, docker: false, env_inherit: [], daily: [],
       step_minutes: 30}}}}' \
     > "$temp/ci-targets/selection.json"
   printf '//:pass_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"

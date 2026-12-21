@@ -27,8 +27,7 @@ A leg of a matrix that fails leaves the other running (`fail-fast: false`, in ev
 workflow): a cancelled leg saves nothing, and one architecture's fill has no reason to cost the
 other's.
 
-ci-caches.yaml does not fill go-docs: docs-pages.yaml saves it on this same push, from the build job
-of docs-site.yaml, which it calls. Nor the Bun cache: .github/actions/setup-bun reads and writes it
+ci-caches.yaml does not fill the Bun cache: .github/actions/setup-bun reads and writes it
 on main, and the workflows that run there call it, ci-caches.yaml's dispatch-builds job too. The
 entries it fills that are no Go family are in
 .github/ci-notes/ci-caches.md#the-entries-that-are-no-go-family.
@@ -368,7 +367,6 @@ Who reads what.
 The test legs read this fill's package objects and modules through the targets that run the host go in the checkout, with the `GOCACHE` and `GOMODCACHE` that `.bazelrc`'s `test:ci --test_env` passes them.
 In test-x86_64 they are, one a line ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)):
 
-- docs/site's build
 - pack_envoy_binaries
 - smoke_test
 - the builds of the pi-legion suite

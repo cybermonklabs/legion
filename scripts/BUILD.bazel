@@ -218,7 +218,8 @@ filegroup(
 # The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes
 # the notices with third-party-notices.ts and stages the skills) and the daemon API contract a
 # pack writes into its manifest (daemon-contract.sh); the image builds that copy them too
-# (//packages/daemon:worker_image, //packages/envoy:smoke_image).
+# (//packages/daemon:worker_image, //packages/envoy:smoke_image), and the docs site's build
+# (//docs/site:build) writes the site's notices with third-party-notices.ts.
 exports_files(
     [
         "bundled-dependencies.ts",
@@ -227,6 +228,7 @@ exports_files(
         "third-party-notices.ts",
     ],
     visibility = [
+        "//docs/site:__pkg__",
         "//packages/claude-envoy:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",

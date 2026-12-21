@@ -186,8 +186,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The port holder the browser legs of //packages/dispatch and the docs site's build
-# (//docs/site:build) start.
+# The port holder the browser legs of //packages/dispatch and the docs site's screenshots
+# (//docs/site:screenshots) start.
 # keep
 exports_files(
     [

@@ -83,9 +83,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      Playwright target, whose contracts bundle the leg then builds;
      dispatch_host, true where a test has the tag leg-prepare:dispatch-host (a Dispatch
      Playwright target that runs on the host: the leg installs packages/dispatch's Chromium and
-     pulls the pinned Postgres image); docs_chromium, true where one has the tag
-     leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
-     a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
+     pulls the pinned Postgres image); machine_watch, true where a test has the requires-userns
+     tag; dispatch_build_cache, true where a public test declares
      DISPATCH_BUILD_CACHE in env_inherit; daily and daily_withheld; docker, true where a test has
      the requires-docker tag (the leg starts the test Docker and runs its canary first), and, for
      each ci-step test the route keeps whose tags name it (requires-docker), on one leg of that
@@ -201,15 +200,13 @@ DOCKER_JOBS = ("test-arm64", "test-x86_64")
 # tagged requires-docker, is ci.yaml's step "Check the test Docker's contract", which runs on a leg
 # whose entry says docker.
 STEP_FACTS = {DOCKER_TAG: "docker"}
-# The browser preparations a test target declares by tag, which dispatch-e2e-prepare.sh makes for
+# The browser preparation a test target declares by tag, which dispatch-e2e-prepare.sh makes for
 # its leg: a Dispatch Playwright target on the host needs packages/dispatch's Chromium and the
-# pinned Postgres image, and a target that runs docs/site's screenshots docs/site's Chromium. Only
-# a test-x86_64 or test-browser leg runs dispatch-e2e-prepare.sh, so a test of another class that
-# carries a tag of this prefix refuses the selection.
+# pinned Postgres image. Only a test-x86_64 or test-browser leg runs dispatch-e2e-prepare.sh, so a
+# test of another class that carries a tag of this prefix refuses the selection.
 LEG_PREPARE_PREFIX = "leg-prepare:"
 LEG_PREPARE_JOBS = ("test-x86_64", "test-browser")
 DISPATCH_HOST_TAG = "leg-prepare:dispatch-host"
-DOCS_CHROMIUM_TAG = "leg-prepare:docs-chromium"
 PLAYWRIGHT_DATA = "//packages/dispatch:e2e_data"
 # @bun_checkout's install, as a label of the module's repository: `@bun_checkout//:install`, or
 # its canonical form `@@+_repo_rules+bun_checkout//:install`, as query output prints it.
@@ -909,7 +906,6 @@ def select(args):
                 "bun_checkout": any(BUN_CHECKOUT_INSTALL in item for item in reached),
                 "playwright": PLAYWRIGHT_DATA in reached,
                 "dispatch_host": any(DISPATCH_HOST_TAG in tests[label]["tags"] for label in part),
-                "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
                 "daily": [label for label in part if EXTERNAL_TAG not in tests[label]["tags"] and label not in withheld],

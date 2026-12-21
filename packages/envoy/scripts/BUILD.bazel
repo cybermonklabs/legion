@@ -949,7 +949,7 @@ bun_script_test(
 all_files()
 
 # The historical web builder //packages/dispatch:e2e_data reads build-dispatch-build.sh, and the
-# browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run the
+# browser legs of //packages/dispatch and the docs site's screenshots (//docs/site:screenshots) run the
 # database URL helper.
 # keep
 exports_files(

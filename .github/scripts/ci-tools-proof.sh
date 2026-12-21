@@ -140,7 +140,7 @@
 #       Bun's npm package holds the binary alone, so a Bun that second source served leaves no
 #       bunx behind and .github/actions/setup-bun links one again; an install that left none
 #       answers every version reading of `bun` and fails at the first `bunx` of a later job,
-#       which is the test legs of ci.yaml, the jobs of ci-caches.yaml and docs-site.yaml, and
+#       which is the test legs of ci.yaml, the jobs of ci-caches.yaml, and
 #       .github/workflows/dispatch-browser.yaml.
 #       `installed-bun` takes the same reading, so the arm64 job takes it from there; the x64
 #       job, which reads its faulted head installs tool by tool with `version-answers`,
@@ -1301,7 +1301,7 @@ installed_bun() {
 # Bun's npm package holds the binary alone, so a Bun its second source served arrives with no
 # bunx beside it and .github/actions/setup-bun links one again after the fetch; an install that
 # left none is a job whose every reading of bun passes and whose first bunx fails, which is the
-# test legs of .github/workflows/ci.yaml, the jobs of ci-caches.yaml and docs-site.yaml, and the merge-reports
+# test legs of .github/workflows/ci.yaml, the jobs of ci-caches.yaml, and the merge-reports
 # step of .github/workflows/dispatch-browser.yaml — during the very outage this proof exists to
 # survive.
 # A version alone would catch neither half of it: a bunx that is not there answers no version

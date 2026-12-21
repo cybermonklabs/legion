@@ -1,8 +1,10 @@
 # Docs media
 
 The scripts here make the site's screenshots and narrated videos from code, so each one can be
-taken again when the product changes. Screenshots are not committed: CI (`//docs/site:build`,
-in a test-x86_64 leg of `.github/workflows/ci.yaml`) takes them before every site build. Videos
+taken again when the product changes. Screenshots are not committed. CI runs every shot's checks
+as `//docs/site:screenshots`, in a test-x86_64 leg of `.github/workflows/ci.yaml`, whenever a
+change reaches what they read; `.github/workflows/docs-site.yaml` takes the images it publishes
+with `//docs/site:screenshots_publish` (`docs/site/BUILD.bazel` says how the two differ). Videos
 are committed with everything needed to record them again.
 
 | File | What it is |
@@ -80,11 +82,17 @@ screen showing an error (any visible `role="alert"`), the not-found page, an unc
 exception, or an empty state the shot does not allow. A refused shot fails the run, and what the
 page showed is kept in `.work/failed-shots/`.
 
+CI's check fixes each page's clock at the instant its page opens (`DOCS_SHOTS_MODE=check`,
+`shot-runner.ts`): `Date.now()` answers that instant for the whole shot while the page's timers run
+on. So write a seed's times relative to the run's own clock, or open the page at a pinned instant
+as the Pipeline shot does, and never make a `ready` or `steps` wait for the page's clock to move:
+then the check's result is a function of what it reads, and Bazel reuses it until that changes.
+
 A shot, from its `prepare` to its capture, has two minutes, and so does a set's reset and seed. One
 that takes longer ends the run with a message naming the shot and what it was doing, and has the
 Dispatch server write every goroutine's stack to the end of `.work/harness/dispatch.log`, which
-shows what the server was waiting on. CI keeps `.work/failed-shots/` and `.work/harness/` from a
-failed run.
+shows what the server was waiting on. A Bazel run writes `.work/`'s contents under its test's
+undeclared outputs instead (`work/` under its `test.outputs`), and CI keeps that from a failed run.
 
 ### A section's own set
 

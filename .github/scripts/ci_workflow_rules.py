@@ -232,9 +232,8 @@ def ci_only_documents(documents: dict) -> dict:
     into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
     file two workflows call is live under each caller's events, and a file with a trigger of its
     own has runs no caller starts at all. Both cases are in this repository today:
-    .github/workflows/docs-site.yaml is called by docs-pages.yaml as well, which runs on a push
-    to main, and docs-site.yaml's cache save step carries `github.event_name == 'push'` for that
-    caller; .github/workflows/worker-image.yaml is called by release.yaml twice. A file nothing
+    .github/workflows/docs-site.yaml is called by docs-pages.yaml, which runs on a push to main;
+    .github/workflows/worker-image.yaml is called by release.yaml twice. A file nothing
     else calls that runs on workflow_call alone is the other case, which no workflow of this
     repository holds today: a push condition in such a file decides nothing, as in ci.yaml."""
     called_elsewhere: set = set()
@@ -747,8 +746,8 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     why a hashFiles() of its own is refused). A family is the key's text up to its first
     expression and groups possible counterparts, not interchangeable key templates. Each save
     must serve a reader of ci.yaml's run, and each restore needs a serving save. Keys are compared
-    as text and paths as ordered lists within those pairs. A family ci.yaml restores that no fill workflow saves is
-    no fault when another workflow of the directory saves it: docs-site.yaml saves go-docs.
+    as text and paths as ordered lists within those pairs. A family ci.yaml restores that no fill
+    workflow saves is no fault when another workflow of the directory saves it.
     A family no save writes is one: its restore misses on every run and nothing fails, as a
     restore whose family name is misspelled does (`go-envoy-tests-` for go-envoy-test), so every
     restore of the directory names a family some save writes: a workflow's own, and each restore of

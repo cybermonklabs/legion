@@ -15,9 +15,19 @@ import {
 import { SQL } from "bun";
 
 export const REPO = resolve(import.meta.dir, "../../..");
-const WEB_DIST = join(REPO, "packages/dispatch/web/dist/index.html");
-/** Scratch output (server logs, raw recordings, narration cache); gitignored. */
-export const WORK = join(import.meta.dir, ".work");
+/** The dashboard the harness serves: the one a Bazel target declares
+ *  (.github/scripts/dispatch-browser-built-inputs.sh exports it), else this checkout's build. */
+const WEB_DIST = join(
+  process.env.DISPATCH_E2E_WEB_DIST ?? join(REPO, "packages/dispatch/web/dist"),
+  "index.html"
+);
+/** Scratch output (server logs, failed shots, time elements, raw recordings, narration cache):
+ *  under a Bazel test's undeclared outputs, which Bazel keeps with its result, else here,
+ *  gitignored. */
+export const WORK =
+  process.env.TEST_UNDECLARED_OUTPUTS_DIR === undefined
+    ? join(import.meta.dir, ".work")
+    : join(process.env.TEST_UNDECLARED_OUTPUTS_DIR, "work");
 
 /** The signed-in human every capture shows. `run-server.sh` allows alice and bob. */
 export const VIEWER = "alice";

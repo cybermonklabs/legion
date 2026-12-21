@@ -528,8 +528,9 @@ bun_script_test(
     data = _BUILD_DATA,
 )
 
-# This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
-# hands it to them as DISPATCH_E2E_WEB_DIST): `bun run build:web` on the pinned Bun
+# This tree's web app, which the browser targets and the docs site's screenshots
+# (//docs/site:screenshots) serve (.github/scripts/dispatch-browser-built-inputs.sh hands it to them
+# as DISPATCH_E2E_WEB_DIST): `bun run build:web` on the pinned Bun
 # (bazel/bun/defs.bzl, bun_build), from what the build reads. The stamp of its entry chunk
 # (web/vite.config.ts#__DISPATCH_BUILD__) is a constant: Vite reads DISPATCH_BUILD before GITHUB_SHA
 # and the clock, so one tree builds the same bytes in every run and under every commit that holds
@@ -542,6 +543,7 @@ bun_build(
     env = {"DISPATCH_BUILD": "bazel"},
     out_dir = "web/dist",
     script = "build:web",
+    visibility = ["//docs/site:__pkg__"],
 )
 
 # The historical web app the full lane's live-socket rows serve beside this tree's
@@ -552,18 +554,6 @@ dispatch_web_build(
     testonly = True,
     commit = "03f954138111f057bddf7dec881eeadbc4a57966",
     remote = "https://github.com/cybermonklabs/legion.git",
-)
-
-# What the web app's build (:build) reads from the sources, without the Bun toolchain and the
-# install repository the runner adds: the docs site's build runs the build in the checkout with its
-# own bun and node_modules, so it names these files (and //:bun_install_inputs) and not the target,
-# whose data would fetch @bun and install @bun_deps.
-filegroup(
-    name = "build_inputs",
-    srcs = _BUILD_DATA,
-    visibility = [
-        "//docs/site:__pkg__",
-    ],
 )
 
 # The files of this package that no browser target reads: the package's own guides beside this

@@ -1333,7 +1333,6 @@ class Legs(unittest.TestCase):
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"])), entry)
                 self.assertEqual(entry["dispatch_host"], bool(labels & {
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
-                self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
                 self.assertEqual(entry["daily"], [label for label in entry["labels"]
                                                   if label not in ["//a:slow_test", *IMAGE]], entry)
@@ -1536,10 +1535,8 @@ class Legs(unittest.TestCase):
         # class, and the same target without the tag gets none.
         for tag, fact, job, tags in (
             ("leg-prepare:dispatch-host", "dispatch_host", "test-x86_64", ["x86_64"]),
-            ("leg-prepare:docs-chromium", "docs_chromium", "test-x86_64", ["x86_64"]),
             ("leg-prepare:dispatch-host", "dispatch_host", "test-browser", ["browser", "e2e-project:renamed"]),
         ):
-            other = "docs_chromium" if fact == "dispatch_host" else "dispatch_host"
             for label in ("//packages/dispatch:e2e_renamed", "//new:screenshots_test"):
                 for tagged in (True, False):
                     with self.subTest(tag=tag, job=job, label=label, tagged=tagged):
@@ -1547,7 +1544,6 @@ class Legs(unittest.TestCase):
                         self.assertEqual(graph.select("full").returncode, 0, graph.stderr)
                         entry = self.leg_of(graph, job, label)
                         self.assertEqual(entry[fact], tagged)
-                        self.assertFalse(entry[other])
                         # No e2e data in its graph: the contracts bundle's fact stays false.
                         self.assertFalse(entry["playwright"])
 
@@ -1988,7 +1984,7 @@ class LegCounts(unittest.TestCase):
         self.assertEqual(legs["2"]["labels"], [f"//short:{n}_test" for n in range(3)])
 
     def test_a_leg_prepare_tag_outside_x86_64_and_browser_refuses(self):
-        for tag in ("leg-prepare:dispatch-host", "leg-prepare:docs-chromium"):
+        for tag in ("leg-prepare:dispatch-host",):
             with self.subTest(tag=tag):
                 fixture = dict(GRAPH)
                 fixture["//a:arm_test"] = {"kind": "go_test", "tags": [tag]}

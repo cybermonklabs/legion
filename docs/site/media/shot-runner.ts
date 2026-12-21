@@ -16,9 +16,29 @@ import {
   withinStepTimeout,
 } from "./harness";
 
+/** How this run takes its shots, as docs/site/BUILD.bazel sets it for its two targets:
+ *  - `check` (//docs/site:screenshots): each page's clock is fixed at the instant its page opens,
+ *    so nothing a shot's checks read off the clock moves while they run; no time elements are
+ *    written, and the images stay in the test's copy.
+ *  - `publish` (//docs/site:screenshots_publish): the page's own clock, with each image and its
+ *    time elements under the test's undeclared outputs, which docs-site.yaml publishes.
+ *  - unset: a run by hand, on the page's own clock, into this checkout's public/media. */
+const MODE = process.env.DOCS_SHOTS_MODE;
+if (MODE !== undefined && MODE !== "check" && MODE !== "publish") {
+  throw new Error(`DOCS_SHOTS_MODE is ${MODE}: check, publish or unset`);
+}
+const OUTPUTS = process.env.TEST_UNDECLARED_OUTPUTS_DIR;
+if (MODE === "publish" && OUTPUTS === undefined) {
+  throw new Error("DOCS_SHOTS_MODE=publish writes under TEST_UNDECLARED_OUTPUTS_DIR, which is unset");
+}
+
 /** Every set writes `<SHOTS_ROOT>/<set>/<id>.png`, which the site serves at
- *  `/legion/media/<set>/<id>.png`. Gitignored: CI takes them before each build. */
-export const SHOTS_ROOT = join(REPO, "docs/site/public/media");
+ *  `/legion/media/<set>/<id>.png`: the checkout's public/media, gitignored, or a publication's
+ *  outputs. */
+export const SHOTS_ROOT =
+  MODE === "publish" && OUTPUTS !== undefined
+    ? join(OUTPUTS, "media")
+    : join(REPO, "docs/site/public/media");
 
 export interface Shot<Seeded> {
   readonly id: string;
@@ -47,7 +67,8 @@ export interface ShotSet<Seeded> {
 }
 
 /** Every `<time>` the page shows when a shot is taken, written beside nothing the site serves:
- *  `.work/time-elements/<set>-<id>.json`, which `docs-site.yaml` uploads with the shots.
+ *  `<WORK>/time-elements/<set>-<id>.json`, which `docs-site.yaml` uploads with the shots. A check
+ *  (DOCS_SHOTS_MODE=check) writes none: its page's clock is fixed, and no image of it is kept.
  *
  *  The pages' images are made rather than committed, so the only way to ask whether two builds
  *  render them the same is to compare two runs' images; and the dashboard draws its times as
@@ -158,6 +179,9 @@ export async function runShotSet<Seeded>(
       mkdirSync(dirname(out), { recursive: true });
       doing = "opening its page";
       const context = await newViewerContext(browser, harness.baseURL, shot);
+      // Date.now and new Date() answer this instant on every page of the context, and the timers
+      // run on, so the polls and sockets the page needs still run.
+      if (MODE === "check") await context.clock.setFixedTime(new Date());
       const page = await context.newPage();
       const errors = pageErrors(page);
       try {
@@ -176,7 +200,9 @@ export async function runShotSet<Seeded>(
         const options = { animations: "disabled", caret: "hide", path: out } as const;
         const element = shot.element?.(page, seeded);
         await (element ?? page).screenshot(options);
-        await recordTimeElements(page, element, set.set, shot.id, seededAt);
+        if (MODE !== "check") {
+          await recordTimeElements(page, element, set.set, shot.id, seededAt);
+        }
         console.log(`${set.set}/${shot.id}: ${relative(REPO, out)}`);
       } catch (error) {
         doing = "keeping what its page showed";

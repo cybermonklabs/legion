@@ -102,11 +102,9 @@ function thirdPartyNotices() {
   };
 }
 
-// Built by //docs/site:build, in a test-x86_64 leg of .github/workflows/ci.yaml, on the pull
-// requests and merge groups whose change reaches it, and built and published to GitHub Pages by
-// .github/workflows/docs-pages.yaml on a push to main, at the address .github/scripts/repo-paths.sh
-// derives from the repository the build runs in - https://cybermonklabs.github.io/legion/ today
-// (repo-paths.ts).
+// Built by //docs/site:build, checked by //docs/site:build_test in CI and published with fresh
+// screenshots by .github/workflows/docs-pages.yaml, at the address .github/scripts/repo-paths.sh
+// derives from the repository the build runs in (repo-paths.ts).
 export default defineConfig({
   site: repoPaths.docs_site,
   base: repoPaths.docs_base,

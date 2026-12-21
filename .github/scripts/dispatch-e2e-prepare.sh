@@ -13,12 +13,7 @@
 #                  target that runs on the host: it needs the contracts bundle too, and
 #                  packages/dispatch's Chromium and the pinned Postgres image, whose reference
 #                  DISPATCH_E2E_PG_IMAGE is appended to GITHUB_ENV for the later steps.
-#   docs_chromium  a test of the part carries leg-prepare:docs-chromium, as //docs/site:build does:
-#                  its screenshots (docs/site/media/shots.ts) launch headless Chromium on the host
-#                  from HOME, so it needs the Chromium of docs/site's @playwright/test. It reads its
-#                  contracts from Bazel runfiles and its database from the leg's own Postgres
-#                  (ci.yaml's LEGION_TEST_PG_DSN), so it needs neither the bundle nor the image.
-# A part with none of them needs none of these inputs. Each shard owns its store. Each target
+# A part with neither fact needs none of these inputs. Each shard owns its store. Each target
 # receives the web dist and Go binaries through its Bazel runfiles, via
 # dispatch-browser-built-inputs.sh, which also supplies DISPATCH_E2E_PG_CONNECTIONS.
 # Exit codes: 0 done, 1 a failure (a missing or malformed entry, named, or a failed step), 2 usage.
@@ -37,20 +32,20 @@ fail() {
 entry=$(jq -c --arg job "$job" --arg leg "$leg" '.legs[$job][$leg] // null' "$manifest") ||
   fail "$manifest is not a selection manifest"
 [[ $entry != null ]] || fail "$manifest holds no entry for $job leg $leg"
-facts=$(jq -r '[.playwright, .dispatch_host, .docs_chromium] | if all(type == "boolean") then map(tostring) | join(" ") else empty end' <<<"$entry")
+facts=$(jq -r '[.playwright, .dispatch_host] | if all(type == "boolean") then map(tostring) | join(" ") else empty end' <<<"$entry")
 [[ -n $facts ]] ||
-  fail "the entry for $job leg $leg holds no boolean playwright, dispatch_host and docs_chromium: $entry"
-read -r playwright dispatch_host docs_chromium <<<"$facts"
+  fail "the entry for $job leg $leg holds no boolean playwright and dispatch_host: $entry"
+read -r playwright dispatch_host <<<"$facts"
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 readonly root
 readonly pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 
-if [[ $playwright != true && $dispatch_host != true && $docs_chromium != true ]]; then
+if [[ $playwright != true && $dispatch_host != true ]]; then
   echo "dispatch-e2e-prepare: $job leg $leg holds no Playwright target, so the leg needs none of this"
   exit 0
 fi
-echo "dispatch-e2e-prepare: $job leg $leg: playwright=$playwright dispatch_host=$dispatch_host docs_chromium=$docs_chromium"
+echo "dispatch-e2e-prepare: $job leg $leg: playwright=$playwright dispatch_host=$dispatch_host"
 
 cd "$root"
 if [[ -d node_modules ]]; then
@@ -59,7 +54,7 @@ else
   bun install --frozen-lockfile --ignore-scripts
 fi
 # The Dispatch Playwright targets' Node runner reads the generated OpenAPI documents and the
-# contracts bundle. //docs/site:build gets its contracts through Bazel runfiles, so it needs neither.
+# contracts bundle.
 if [[ $playwright == true || $dispatch_host == true ]]; then
   bun packages/contracts/scripts/gen-api.ts
   (cd packages/contracts && bun run build:dispatch)
@@ -76,10 +71,4 @@ if [[ $dispatch_host == true ]]; then
   fi
 fi
 
-# Install the pinned copy @playwright/test resolves in the lockfile, from docs/site, as
-# docs-site.yaml installs it for the Pages publish. `bunx playwright install chromium` is
-# idempotent, so a leg that also holds a Dispatch host target installs it once.
-if [[ $docs_chromium == true ]]; then
-  (cd docs/site && bunx playwright install chromium)
-fi
 echo "dispatch-e2e-prepare: done"

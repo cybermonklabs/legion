@@ -161,3 +161,11 @@ go_test(
         "@io_k8s_api//core/v1:core",
     ],
 )
+
+# The key table the docs site's configuration reference names as its source
+# (docs/site/generators/legion-config.ts), which the site's build (//docs/site:build) declares.
+# keep
+exports_files(
+    ["keytable.go"],
+    visibility = ["//docs/site:__pkg__"],
+)

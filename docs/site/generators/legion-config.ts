@@ -1,13 +1,12 @@
 #!/usr/bin/env bun
 // Writes Legion's configuration reference, <content dir>/legion/reference/config.md, in two
 // halves. The keys of `legion.yaml`: the loader's key table (packages/daemon/internal/config/
-// keytable.go), read through `legion config reference --json`, which prints it from the binary
-// scripts/build-binaries.sh built and reads no file and no daemon. The example files: every
-// example the repository tracks under deploy/kubernetes - the daemon's legion.yaml, the
-// operator-side controller.yaml, the operator's model route - rendered whole, comments included,
-// since the comments are the documentation. Only tracked files are read (`git ls-files`), so
-// nothing an operator keeps untracked in a checkout reaches the page, and a deploy/kubernetes
-// holding no example fails the build rather than writing half a page.
+// keytable.go), read through `legion config reference --json`, which prints it from the binary.
+// The example files: every example under deploy/kubernetes, rendered whole, comments included,
+// since the comments are the documentation. A checkout build reads the ones git tracks, so nothing
+// an operator keeps untracked in a checkout reaches the page; the Bazel build reads its action's
+// copy, which holds only the files //:deploy_kubernetes declares. A deploy/kubernetes holding no
+// example fails the build rather than writing half a page.
 // Contract: scripts/generate.ts.
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -108,21 +107,30 @@ function renderKeys(keys: ConfigKey[]): string {
   return lines.join("\n");
 }
 
-/** Every example the repository tracks under deploy/kubernetes. Git's pathspec `*` matches across
- *  `/`, so each pattern reaches every directory below. */
+/** Every example under deploy/kubernetes. A checkout build asks git for the ones its index tracks;
+ *  the Bazel build (DOCS_EXAMPLES_DECLARED=1, scripts/bazel-build.sh) lists its copy, which holds
+ *  the declared files alone. Git's pathspec `*` matches across `/`, as the glob's `**` does, so
+ *  each pattern reaches every directory below. Both lists are sorted by path. */
 function exampleFiles(): string[] {
-  const patterns = ["*.example", "*.yml", "*.yaml"].map((pattern) => `${EXAMPLES_DIR}/${pattern}`);
-  const run = Bun.spawnSync(["git", "ls-files", "--", ...patterns], {
-    cwd: REPO_ROOT,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (run.exitCode !== 0) {
-    throw new Error(`git ls-files exited ${run.exitCode}:\n${run.stderr.toString()}`);
+  const suffixes = ["example", "yml", "yaml"];
+  let files: string[];
+  if (process.env.DOCS_EXAMPLES_DECLARED === "1") {
+    const glob = new Bun.Glob(`${EXAMPLES_DIR}/**/*.{${suffixes.join(",")}}`);
+    files = [...glob.scanSync({ cwd: REPO_ROOT, dot: true })].sort();
+  } else {
+    const patterns = suffixes.map((suffix) => `${EXAMPLES_DIR}/*.${suffix}`);
+    const run = Bun.spawnSync(["git", "ls-files", "--", ...patterns], {
+      cwd: REPO_ROOT,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (run.exitCode !== 0) {
+      throw new Error(`git ls-files exited ${run.exitCode}:\n${run.stderr.toString()}`);
+    }
+    files = run.stdout.toString().split("\n").filter(Boolean);
   }
-  const files = run.stdout.toString().split("\n").filter(Boolean);
   if (files.length === 0) {
-    throw new Error(`${EXAMPLES_DIR} holds no tracked example file`);
+    throw new Error(`${EXAMPLES_DIR} holds no example file`);
   }
   return files;
 }

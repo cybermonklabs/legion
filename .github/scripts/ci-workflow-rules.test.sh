@@ -329,7 +329,7 @@ docs_restore() {
 }
 
 # docs_save <root> <key>: a workflow of its own, docs.yaml, whose build job restores go-docs as
-# the step go-cache and saves it under <key>, as docs-site.yaml saves go-docs here.
+# the step go-cache and saves it under <key>: a save that a workflow other than the fill writes.
 docs_save() {
   cat > "$1/.github/workflows/docs.yaml" <<YAML
 name: Docs

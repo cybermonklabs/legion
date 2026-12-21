@@ -1819,9 +1819,10 @@ build_test(
 # The Go programs the Dispatch browser suite runs, in one directory under the names its harness
 # runs them by (DISPATCH_E2E_BROKER_BIN_DIR, e2e/run-broker.sh): the server, the sign-in issuer,
 # the secrets broker, the request seeder, natsd, and the command that prints the connections each
-# stack's Postgres must allow. The browser targets of //packages/dispatch run them from their
-# runfiles (.github/scripts/dispatch-browser-built-inputs.sh), so the targets' keys hold these
-# bytes. The binaries of internal/ are visible inside this module alone, so the list lives here.
+# stack's Postgres must allow. The browser targets of //packages/dispatch and the docs site's
+# screenshots (//docs/site:screenshots) run them from their runfiles
+# (.github/scripts/dispatch-browser-built-inputs.sh), so the targets' keys hold these bytes. The
+# binaries of internal/ are visible inside this module alone, so the list lives here.
 # keep
 static_binaries(
     name = "dispatch_e2e_binaries",
@@ -1833,7 +1834,10 @@ static_binaries(
         "//packages/envoy/internal/dispatch/store/cmd/connections": "connections",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
     },
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
 )
 
 # The Go programs the live stacks of packages/envoy-client/test start (envoy-stack.ts,
