@@ -1006,6 +1006,59 @@ host.describe("the daemon's log, boot by boot", () => {
       expect(inventory(`${claim}\n${claim}`, "wide").code).toBe(1);
     });
 
+    test("A17 keeps the implementer scoped and rejects widening only the reviewer lease", () => {
+      const claim = "smoke-owner/smoke";
+      const scoped = { count: 1, repositories: [claim] };
+      const wide = { count: 2, repositories: [claim, "smoke-owner/other"] };
+      const verify = (implementer: object, reviewer: object) =>
+        run(
+          `a17_role_scopes ${shq(claim)} ${shq(JSON.stringify(implementer))} ${shq(JSON.stringify(reviewer))}`
+        ).code;
+      expect(verify(scoped, scoped)).toBe(0);
+      expect(verify(scoped, wide)).toBe(1);
+      expect(verify(scoped, { count: 2, repositories: [claim] })).toBe(1);
+      expect(verify(wide, scoped)).toBe(1);
+    });
+
+    test("A17 observes the implementer's actual clean comment argv and credential directory", () => {
+      const marker = "answer-loop-a17-implementer-fixture";
+      const work = join(dir, "a17-implementer-observer");
+      const args = [
+        "pr",
+        "comment",
+        "41",
+        "-R",
+        "smoke-owner/smoke",
+        "--body",
+        `${marker}\n\n<!-- legion: {"session":"session-implementer"} -->`,
+      ];
+      const result = run(`${rig("a17_observe_write_scope")}
+${rig("install_a17_gh_observer")}
+work=${shq(work)}
+mkdir -p "$work/realbin" "$work/a17-implementer"
+printf '%s\\n' ${shq(marker)} >"$work/a17-implementer/marker"
+cat >"$work/realbin/gh" <<'SH'
+#!/bin/bash
+[ "\${GH_CONFIG_DIR:-}" = "\${0%/realbin/gh}/implementer-write-config" ] || exit 125
+if [ "$*" = 'api --paginate --jq .repositories[].full_name installation/repositories?per_page=100' ]; then
+  printf '%s\\n' smoke-owner/smoke
+elif [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(args))} ]; then
+  printf '%s\\n' accepted
+else
+  exit 125
+fi
+SH
+chmod 0700 "$work/realbin/gh"
+install_a17_gh_observer
+GH_CONFIG_DIR="$work/implementer-write-config" GH_TOKEN= GITHUB_TOKEN= "$work/a17-gh-observer" ${args.map(shq).join(" ")}`);
+      expect(result).toMatchObject({ code: 0, out: "accepted\n" });
+      const recorded = join(work, "a17-implementer");
+      expect(readFileSync(join(recorded, "write-repositories.txt"), "utf8").trim()).toBe(
+        "smoke-owner/smoke"
+      );
+      expect(JSON.parse(readFileSync(join(recorded, "argv.json"), "utf8"))).toEqual(args);
+    });
+
     const outside = "sjawhar/private-read-fixture";
     const readBlob = "00256c14e07cdb91ab3dd555e7db489d96c5f95b";
     const heading = "node_modules/";
@@ -1118,6 +1171,7 @@ ${rig("a17_review_body")}
 ${rig("a17_review_rows")}
 ${rig("a17_pending_read_rows")}
 ${rig("a17_stopped_call")}
+${rig("a17_observe_write_scope")}
 ${rig("install_a17_gh_observer")}
 root=/nonexistent; work=${shq(work)}; evidence="$work/evidence"
 a17_fixture_repo=fixture-owner/answer-fixture

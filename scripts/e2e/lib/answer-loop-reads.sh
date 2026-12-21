@@ -1914,6 +1914,15 @@ a17_inventory() {
      else false end)' <<<"$inventory" >/dev/null
 }
 
+# Compare the two separately observed inventories. The full count must be one even
+# when the artifact omits unrelated repository names.
+a17_role_scopes() {
+  jq -en --arg claim "${1,,}" --argjson implementer "$2" --argjson reviewer "$3" '
+    def scoped: .count == 1 and (.repositories | map(ascii_downcase)) == [$claim];
+    ($implementer | scoped) and ($reviewer | scoped)
+  ' >/dev/null
+}
+
 # Only this fixed, non-sensitive ignore pattern can be sent back to Dispatch.
 a17_named_read_reply() {
   local line

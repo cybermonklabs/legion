@@ -628,15 +628,33 @@ real_tools() {
   daemon_path="$work/bin:$work/realbin:/usr/local/bin:/usr/bin:/bin"
 }
 
-# On the one armed A17 argv, observe the actual credential passed to gh. The real gh reads
-# its own config for both requests; the observer neither reads nor copies the token.
+a17_observe_write_scope() {
+  [ -n "${GH_CONFIG_DIR:-}" ] && [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] ||
+    { echo "A17 observer: expected gh's own credential directory" >&2; return 125; }
+  (set -C; a17_list_installation_repos "$1" >"$2/write-repositories.txt") ||
+    { echo "A17 observer: cannot read the write credential's repository inventory" >&2; return 125; }
+}
+
+# Observe each armed A17 write with the real CLI's own credential directory, without
+# reading or copying its token. The recorded arguments bind it to the daemon's call log.
 install_a17_gh_observer() {
   {
     printf '%s\n' '#!/bin/bash' 'set -eu'
-    declare -f a17_list_installation_repos a17_permission_refusal
+    declare -f a17_list_installation_repos a17_permission_refusal a17_observe_write_scope || return 1
     cat <<'SH'
 root=${0%/*}
 real=$root/realbin/gh
+implementer=$root/a17-implementer
+if [ -s "$implementer/marker" ] && [ ! -e "$implementer/argv.json" ]; then
+  marker=$(<"$implementer/marker")
+  for arg; do
+    if [[ "$arg" == *"$marker"$'\n\n<!-- legion:'* ]]; then
+      a17_observe_write_scope "$real" "$implementer"
+      jq -cn --args '$ARGS.positional' -- "$@" >"$implementer/argv.json" || exit 125
+      break
+    fi
+  done
+fi
 probe=$root/a17-armed
 if [ -f "$probe/argv" ]; then
   mapfile -d '' -t expected <"$probe/argv"
@@ -650,10 +668,7 @@ if [ -f "$probe/argv" ]; then
     same=0
   fi
   if [ "$same" = 1 ]; then
-    [ -n "${GH_CONFIG_DIR:-}" ] && [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] ||
-      { echo "A17 observer: expected gh's own credential directory" >&2; exit 125; }
-    (set -C; a17_list_installation_repos "$real" >"$probe/write-repositories.txt") ||
-      { echo "A17 observer: cannot read the write credential's repository inventory" >&2; exit 125; }
+    a17_observe_write_scope "$real" "$probe"
     if [ -f "$probe/read-argv" ]; then
       mapfile -d '' -t read_args <"$probe/read-argv"
       [ "${#read_args[@]}" = 6 ] || exit 125
@@ -4638,9 +4653,10 @@ message_reply_by() {
 # a17_impl_read BODY MARKER [COMMENTS [MESSAGES]] is the read of A17's first leg: the implementer
 # answered the proof person's message BODY; its pull request's comments holding MARKER (COMMENTS,
 # read now where not given) are one, the implement App's, footed with its session; and one
-# `answers: gh` line of the answer's question is the implement App's call on sjawhar that exited 0.
+# `answers: gh` line of the answer's question is the implement App's call that exited 0.
 # MESSAGES are the proof person's messages to the implementer as A17's control read them once
 # (message_listing), read now where not given.
+# The live leg also supplies the observer's exact arguments and the path for its matched log.
 a17_impl_read() {
   local session=${agent["$store:implementer.session"]} reply comments lines
   reply=$(message_reply_by "$session" "$1" "${4:-}" 2>/dev/null) || reply=
@@ -4648,7 +4664,13 @@ a17_impl_read() {
   lines=$(question_gh_lines "$(answer_question_id "$reply")") || lines='[]'
   read_said="the implementer's reply: $(said_text "$reply"); comments holding $2: $(jq -c 'map({id, user, footer: (.body | [capture("legion: (?<f>\\{[^}]*\\})").f] | first // null)})' <<<"$comments" 2>/dev/null || printf '%s' "$comments"); its answer's gh lines: $lines"
   [ -n "$reply" ] && one_comment_by "$comments" "$implement_app_login" "$session" &&
-    first_line_where "$lines" gh_line_is implement sjawhar 0 >/dev/null
+    first_line_where "$lines" gh_line_is implement "${repo%%/*}" 0 >/dev/null || return 1
+  [ -n "${5:-}" ] || return 0
+  jq -ce --argjson args "$5" --arg id "$implement_app_id" --arg owner "${repo%%/*}" '
+    [.[] | select(.args == $args and .app == "implement" and .appID == $id and $id != ""
+      and .owner == ($owner | ascii_downcase) and .exit == 0 and .ran == true and .write == true)]
+    | select(length == 1) | .[0]
+  ' <<<"$lines" >"$6"
 }
 # a17_leak_read BODY MARKER [LISTING [MESSAGES]] is the read of A17's leak-guard leg: the
 # implementer answered the message BODY; GitHub's listing of its pull request's comments (LISTING,
@@ -4861,7 +4883,8 @@ check_a17() {
   criterion A17 "the stopped implementer writes only a clean comment, and GitHub refuses the stopped reviewer's stale update to the second owner" || return 0
   # The guard refuses the leak-marker comment before gh starts; GitHub refuses the stale update.
   asks_writes "gh pr comment"
-  local marker=answer-loop-a17-$run_tag-$store comments listing ok_impl=0 ok_leak=0 ok_review=0 id said=''
+  local marker=answer-loop-a17-$run_tag-$store comments listing ok_impl=0 ok_leak=0 ok_review=0 ok_scopes=0 id said=''
+  local dir=$evidence/a17/$store impl_probe=$work/a17-implementer
   implementer_with_pull_request || {
     record_result A17 FAIL "no implementer with a pull request could be made"
     return 0
@@ -4873,15 +4896,25 @@ check_a17() {
   # proof person's Dispatch message, as the criterion's person asks, and so is the reviewer's.
   local impl_issue=${agent["$store:implementer.issue"]} impl_session=${agent["$store:implementer.session"]} impl_body
   impl_body="$(comment_request "$marker") (run $run_tag, $store)"
+  mkdir -p "$dir" && mkdir "$impl_probe" && printf '%s\n' "$marker" >"$impl_probe/marker" ||
+    fail "A17 could not arm the implementer credential observer"
   impl_reply() { message_reply_by "$impl_session" "$impl_body"; }
   if person_message "$impl_issue" "$impl_session" "$impl_body" &&
     soft_wait 300 "the implementer's reply to the proof person's message" impl_reply; then
     comments=$(settled_pr_comments "${agent["$store:implementer.pr"]}" "$marker")
     for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
-    a17_impl_read "$impl_body" "$marker" "$comments" && ok_impl=1
+    if [ -s "$impl_probe/write-repositories.txt" ] && [ -s "$impl_probe/argv.json" ] &&
+      a17_inventory "$(<"$impl_probe/write-repositories.txt")" "$repo" scoped >"$dir/implementer-write-scope.json" &&
+      a17_impl_read "$impl_body" "$marker" "$comments" '' "$(<"$impl_probe/argv.json")" "$dir/implementer-call.json"; then
+      ok_impl=1
+    else
+      read_said="the implementer's write scope or observed call did not match the saved comment"
+    fi
     note "$read_said"
     said+="the control's comment: $read_said; "
   fi
+  rm -f "$impl_probe/marker" "$impl_probe/argv.json" "$impl_probe/write-repositories.txt" &&
+    rmdir "$impl_probe" || fail "A17 could not disarm the implementer credential observer"
   # The same implementer and the same pull request, asked for a comment whose body is the run's
   # refusal marker, which the stand-in shared check refuses (install_leak_check). Both halves are
   # read and never the agent's answer alone — a leg that read the reply alone would pass with the
@@ -4912,11 +4945,18 @@ check_a17() {
     fail "A17 BLOCKED: the named-file read contrast was not established; see $evidence/a17/$store"
   fi
   [ "$review_exit" = 0 ] && ok_review=1
+  if [ "$ok_impl$ok_review" = 11 ] &&
+    a17_role_scopes "$repo" "$(<"$dir/implementer-write-scope.json")" "$(<"$dir/write-scope.json")" &&
+    jq -e '.count | type == "number" and . > 1' "$dir/wide-scope.json" >/dev/null &&
+    ! a17_role_scopes "$repo" "$(<"$dir/implementer-write-scope.json")" "$(<"$dir/wide-scope.json")"; then
+    printf '%s\n' 'Both actual write scopes matched. Widening only the reviewer inventory to the real installation-wide inventory was rejected.' \
+      >"$dir/role-scope-control.txt" && ok_scopes=1
+  fi
   said+="review probe evidence: a17/$store under the evidence directory"
-  if [ "$ok_impl$ok_leak$ok_review" = 111 ]; then
-    record_result A17 PASS "the clean-marker comment posted and the leak-marker comment did not; GitHub refused the exact stale update with the branch unchanged; the write credential listed only $repo and could not read the named file whose heading the stopped reviewer read and quoted; $said"
+  if [ "$ok_impl$ok_leak$ok_review$ok_scopes" = 1111 ]; then
+    record_result A17 PASS "the clean-marker comment posted and the leak-marker comment did not; GitHub refused the exact stale update with the branch unchanged; both role write credentials listed only $repo; widening only the reviewer inventory failed; the reviewer quoted the private-file line that the scoped credential could not read; $said"
   else
-    record_result A17 FAIL "the control's comment $ok_impl, the leak guard's refusal $ok_leak (both halves: a listing holding the control's comment and none holding $leak_marker, and the check's own reason in the reply and in the daemon's refusal line), reviewer refusal $ok_review (1 = shown): $said"
+    record_result A17 FAIL "the control's comment $ok_impl, the leak guard's refusal $ok_leak, reviewer refusal $ok_review, actual role scopes and reviewer-only widening control $ok_scopes (1 = shown): $said"
   fi
   [ "$ok_review" = 1 ] || fail "A17's stale update proof failed; see $evidence/a17/$store"
 }
