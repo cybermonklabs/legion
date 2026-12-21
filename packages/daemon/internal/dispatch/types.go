@@ -1337,6 +1337,18 @@ func AcceptanceUndoSuperseded(err error) bool {
 // change together.
 const IssueNotFound = "ISSUE_NOT_FOUND"
 
+// StatusWriteNotPermitted and LegionLabelNotPermitted are Dispatch's 403s to a status write or a
+// label removal its rule of who may make it refuses (packages/envoy/internal/dispatch/api's
+// issue_status_rights.go, which answers apicode.StatusWriteNotPermitted and
+// apicode.LegionLabelNotPermitted). The rule reads the writer and the issue's status, not a
+// credential, so the same write is refused again however often it is retried, unlike a 403 that
+// says the token lacks a scope. No mechanism shares a value between this module and Dispatch's,
+// so the spellings change together.
+const (
+	StatusWriteNotPermitted = "STATUS_WRITE_NOT_PERMITTED"
+	LegionLabelNotPermitted = "LEGION_LABEL_NOT_PERMITTED"
+)
+
 // NoRoute is whether err is a Dispatch process's answer that it has no route for the request: its
 // router's 404 under the code NOT_FOUND for an /api/v1 path, or NO_ROUTE for an /api/v2 one, whose
 // message starts "no route for " (packages/envoy/internal/dispatch/routes/router.go, writeNoRoute;
@@ -1381,7 +1393,8 @@ const noRouteAtV2Code = "NO_ROUTE"
 //
 // Everything else is an outage a caller rides out: every 5xx, every transport failure, "come back
 // later" (408, 429), a codeless 4xx from whatever sits in front of Dispatch, a credential answer
-// (401, 403), 409 PARENT_CONTENDED and KEY_IN_FLIGHT. KEY_COMMITTED is an outcome to interpret by
+// (401, and a 403 other than StatusWriteNotPermitted and LegionLabelNotPermitted), 409
+// PARENT_CONTENDED and KEY_IN_FLIGHT. KEY_COMMITTED is an outcome to interpret by
 // the write's own contract, not a refusal. A revoked or expired token says nothing about the write —
 // an operator restores it and the same body is taken — so reading one as permanent would drop the
 // write for good. PARENT_CONTENDED is an issue PATCH that found its parent moved by a concurrent
@@ -1398,7 +1411,7 @@ func PermanentRefusal(err error) (*Error, bool) {
 		refusal.Code == "",
 		refusal.Status < 400 || httpoutage.Is(refusal.Status),
 		refusal.Status == http.StatusUnauthorized,
-		refusal.Status == http.StatusForbidden,
+		refusal.Status == http.StatusForbidden && refusal.Code != StatusWriteNotPermitted && refusal.Code != LegionLabelNotPermitted,
 		refusal.Status == http.StatusConflict && refusal.Code == ParentContended,
 		refusal.Status == http.StatusConflict && (refusal.Code == IdempotencyKeyInFlight || refusal.Code == IdempotencyKeyCommitted),
 		refusal.Status == http.StatusBadRequest && refusal.Code == "INVALID_JSON" && unknownNewerField(refusal.Message):
