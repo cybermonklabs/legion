@@ -1,46 +1,21 @@
-// A restart of the whole daemon under settings that no longer define a role of the deployment: the
-// daemon boots, and each task that still has a step of that role to run stops, while an issue of
-// the default steps goes on.
-//
-// The test boots the whole daemon over the package's broker, the real store, the real outbox and
-// the real Dispatch of this package's tests, with the fake runtime and the fake GitHub, and walks
-// each issue as the whole-daemon tests of a deployment's roles walk it (deploymentRolesRig,
-// deployment_roles_test.go). The restart is the rig's: the same store, the same Dispatch and the
-// same ports, each pane outliving the daemon as a tmux pane does, with the settings' roles changed.
+// A deployment can drop a future step's role without stopping an active task at boot.
 package daemon
 
 import (
 	"context"
-	"fmt"
 	"slices"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A task whose role the deployment no longer defines stops. The daemon boots with checker defined;
-// issue A stands at step 2 of `implementer checker` with its checker at work, issue B at step 1 of
-// the same plan with checker next, and issue C of the default steps has its planner at work. The
-// daemon restarts with checker taken out
-// of the settings. It boots; A's task and B's are stopped with `step 2 names the role checker,
-// which the deployment no longer defines`, each issue held task-stopped from the phase its task
-// stood in, its owner told once; A's checker claim, in its turn, holds the daemon's suspension for
-// that turn's end and is suspended with its session kept once the turn ends; and C goes on to
-// done, its retro rating the plan 4 with its reason, which the retro's step record names.
-//
-// The fault: a restart under settings that lack a role leaves the role's tasks running. The
-// control is a mutation of the release's code, run by hand, since the read tree cannot be the
-// control (it refuses a file with `roles:` at its load, and takes no claim of checker): booted
-// without its call of stopLostRoles (workflow/resume.go, after sweepMerged). At the restart A's
-// task is then not stopped and holds no task-stopped hold, and the assertion of A's stop fails.
-func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
+func TestARestartWithoutARoleFailsOnlyTheDueStart(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)
 	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), roles,
@@ -72,47 +47,23 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	withoutChecker := slices.DeleteFunc(slices.Clone(roles), func(role config.Role) bool { return role.Name == deploymentChecker })
 	r.restartWith(withoutChecker, running, waiting, byDefault)
 
-	const why = "step 2 names the role checker, which the deployment no longer defines"
-	for _, stopped := range []struct {
-		key  string
-		from phase.Phase
-	}{{running, phase.Step}, {waiting, phase.Implementing}} {
-		r.on(stopped.key)
-		if err := r.taskStoppedHolds(stopped.from, why); err != nil {
-			t.Fatal(err)
-		}
-		said := fmt.Sprintf("task a of %s was stopped: %s", stopped.key, why)
-		if notices := r.waitArchitectNotices(stopped.key, "task-stopped", 1); notices[0].Payload != said {
-			t.Fatalf("%s's owner was told %q, want %q", stopped.key, notices[0].Payload, said)
-		}
-		// The notice rides the outbox: a second one would land after the first.
-		time.Sleep(liveSettle)
-		if notices := r.architectNotices(stopped.key, "task-stopped"); len(notices) != 1 {
-			t.Fatalf("%s's owner was told %d task-stopped notices, want one", stopped.key, len(notices))
+	for key, want := range map[string]phase.Phase{running: phase.Step, waiting: phase.Implementing} {
+		if got := r.d.state().Issues[key]; got.Phase != want || got.HoldReason != "" {
+			t.Fatalf("%s after restart = %s with hold %q, want %s with no task hold", key, got.Phase, got.HoldReason, want)
 		}
 	}
-	// The checker was in its turn when its task stopped, and the end of a claim's session in a turn
-	// waits for that turn's end (the step stop answers supervise.ErrInTurn, and the outbox asks
-	// again): the checker keeps working, and once its agent ends its turn its session ends, kept,
-	// and the claim is queued.
-	r.on(running)
-	checker := r.worker(deploymentChecker)
-	var got api.OperatorClaim
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		got = r.d.claim(checker.token)
-		return claimHeldIn(got, supervise.StateWorking, nil)
-	}) {
-		t.Fatalf("%s is served %s (inTurn %t) after its task stopped, want working until its turn ends", checker.token, got.State, got.InTurn)
-	}
-	checker.endTurn()
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		got = r.d.claim(checker.token)
-		return claimHeldIn(got, supervise.StateQueued, nil)
-	}) {
-		t.Fatalf("%s is %s once its turn ended, want queued, its session ended", checker.token, got.State)
-	}
-	if got.Session != checker.session {
-		t.Fatalf("%s holds the session %q once its session ended, want its own %s kept", checker.token, got.Session, checker.session)
+	r.on(waiting)
+	implementer := r.worker(claim.RoleImplementer)
+	implementer.ownTurn()
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
+	testwait.Eventually(t, "the now-due checker to report why its start failed", func() bool {
+		var state, why string
+		err := r.st.Pool().QueryRow(context.Background(), `select state, failure from claims where token = $1`,
+			string(r.tokenOf(waiting, deploymentChecker))).Scan(&state, &why)
+		return err == nil && state == string(supervise.StateFailed) && strings.Contains(why, "the deployment no longer defines the role checker")
+	})
+	if got := r.d.state().Issues[waiting]; got.Phase != phase.Step || got.HoldReason != "" {
+		t.Fatalf("%s after the checker failed to start = %s with hold %q, want step without a hold", waiting, got.Phase, got.HoldReason)
 	}
 
 	r.on(byDefault)
@@ -134,32 +85,4 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 		{kind: "retro", role: "implementer"},
 		{kind: "merge", role: "merger"},
 	})
-}
-
-// taskStoppedHolds waits for the walk's issue to stand held task-stopped from from, its task a
-// stopped with why in the daemon's store, and answers what does not hold once the wait runs out.
-func (r *deploymentRolesRig) taskStoppedHolds(from phase.Phase, why string) error {
-	r.t.Helper()
-	var last error
-	if testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		issue := r.d.state().Issues[r.key]
-		var state, reason string
-		if err := r.st.Pool().QueryRow(context.Background(), `select state, stopped_reason from plan_tasks
-			where issue = $1 and generation = $2 and task = 'a'`, r.key, int64(issue.Generation)).Scan(&state, &reason); err != nil {
-			last = fmt.Errorf("read %s's task a: %w", r.key, err)
-			return false
-		}
-		switch {
-		case issue.Phase != phase.Held || issue.HoldReason != string(record.HoldTaskStopped) || issue.HeldFrom != string(from):
-			last = fmt.Errorf("%s stands in %s held %q from %q, want held %s from %s", r.key, issue.Phase, issue.HoldReason, issue.HeldFrom, record.HoldTaskStopped, from)
-		case state != "stopped" || reason != why:
-			last = fmt.Errorf("%s's task a is %s with the reason %q, want stopped with %q", r.key, state, reason, why)
-		default:
-			last = nil
-		}
-		return last == nil
-	}) {
-		return nil
-	}
-	return last
 }

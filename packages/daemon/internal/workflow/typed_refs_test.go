@@ -156,29 +156,6 @@ func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 	}
 	yRef := openRunOfScope(t, pool, engine, root.Key, "y", step1)
 
-	const why = "task z was stopped by its owner before its first run"
-	beforeStop := runs()
-	onTask(t, pool, engine, root.Key, "z", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		if s.run != (record.StepRef{}) {
-			t.Fatalf("the scope of z before its first run holds the run %+v, want none", s.run)
-		}
-		refusal, err := engine.stopTask(ctx, tx, s, why, why, stepStopped, false)
-		if err != nil {
-			return err
-		}
-		if refusal != nil {
-			t.Fatalf("the stop of z before its first run was refused: %s", refusal.Message)
-		}
-		return nil
-	})
-	unchanged("the stop of z", beforeStop)
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "z", record.TaskStopped, record.TaskPlace{})
-	if reason := tasks["z"].StoppedReason; reason != why {
-		t.Fatalf("z is stopped for %q, want %q", reason, why)
-	}
-	assertWaits(t, tasks, "y", step1, record.StepWaitNone)
-
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx := t.Context()
 		if got, err := engine.store.PullRequestOfRun(ctx, tx, yRef); err != nil || got == nil || got.Number != 43 {

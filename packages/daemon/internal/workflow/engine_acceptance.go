@@ -113,7 +113,6 @@ const (
 	actSignOff      architectAct = "sign_off"
 	actCloseRoot    architectAct = "close_root"
 	actBackwardMove architectAct = "request_backward_move"
-	actStopTask     architectAct = "stop_task"
 )
 
 // holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the

@@ -2141,10 +2141,26 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 		return
 	}
 	pause(func() { rootProject.setStatus(root, "backlog") })
+	childProject.setStatus(child, "backlog")
+	for _, action := range []string{"pause", "resume"} {
+		var body any
+		if action == "pause" {
+			body = api.OperatorPauseRequest{Reason: "Restart the deployment"}
+		}
+		if code, answer := rootProject.d.request(http.MethodPost, "/legion/v1/operator/project/"+action, body, true); code != http.StatusOK {
+			t.Fatalf("project %s returned %d: %s", action, code, answer)
+		}
+	}
+	for _, m := range tree {
+		if slotHeld(t, m.rig.pool, m.key) {
+			t.Fatalf("project resume admitted %s while a Dispatch backlog stop still stands", m.key)
+		}
+	}
 
 	called := []int{len(childProject.rt.Calls()), len(rootProject.rt.Calls()), len(rootProject.rt.Calls())}
 	rootProject.setStatus(root, "todo")
-	for i, m := range tree {
+	returned := func(i int, m member) {
+		t.Helper()
 		architect := m.rig.architects[m.key]
 		testwait.Eventually(t, m.key+" to resume the same session through admission", func() bool {
 			for _, call := range launchesSince(m.rig.rt, architect.launch.Claim, called[i]) {
@@ -2155,5 +2171,15 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 			}
 			return false
 		})
+	}
+	returned(2, tree[2])
+	for i, m := range tree[:2] {
+		if slotHeld(t, m.rig.pool, m.key) || len(launchesSince(m.rig.rt, m.rig.architectToken(m.key), called[i])) != 0 {
+			t.Fatalf("parent's return bypassed %s's own backlog move", child)
+		}
+	}
+	childProject.setStatus(child, "todo")
+	for i, m := range tree[:2] {
+		returned(i, m)
 	}
 }

@@ -274,34 +274,14 @@ func TestTheRemovalOfAWorkingCopyFinishesWithoutActingWhereALiveTaskHoldsItOrAPo
 	}
 }
 
-// A removal waits while the process that worked in the working copy may still run: while an older
-// step_stop row of the issue, the stop of the removed task's step, is still queued; and while a
-// claim of the issue that is not over (claims.over) holds a pending delivery on the branch, whose
-// turn works in that copy and whose send would make it again. A queued claim whose issue is still
-// in the workflow is not over: its next start delivers on that branch, so it holds the removal back
-// too. A step_stop queued after the removal, one of another issue and an end_session of another
-// role hold nothing back. Once the claim is over, its tree closed, the copy goes.
-//
-// The fault it catches is a working copy removed under the agent that works in it (its controls:
-// the executor without the step_stop's read, and without the read of the claims' deliveries; each
-// removes legion-208.b while the test expects a wait), and a removal that waits for ever on a
-// claim the desired state can no longer start.
-func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsBranch(t *testing.T) {
+// A removal waits while the claim still holds a pending delivery on the branch: its turn
+// may work there, or its next start may deliver there. Once the claim is over, the copy goes.
+func TestTheRemovalOfAWorkingCopyWaitsForAnyDeliveryOnItsBranch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newCopyRig(t, copyIssue, "a")
-	stop := record.SuperviseRequest{Op: "step_stop", Tree: copyIssue.Tree, Role: claim.RoleImplementer, Generation: 1, Reason: "task b was stopped"}
-	older := rig.enqueue(t, copyIssue.Key, stop)
-	rig.enqueue(t, "LEGION-209", stop)
 	rig.enqueue(t, copyIssue.Key, record.SuperviseRequest{Op: "end_session", Tree: copyIssue.Tree, Role: claim.RoleTester, Generation: 1})
 	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"})
-	rig.enqueue(t, copyIssue.Key, stop)
-	if err := rig.runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || len(rig.removed) != 0 {
-		t.Fatalf("the removal with an older step_stop of the issue queued = %v (removed %+v), want a wait and nothing removed", err, rig.removed)
-	}
-	if _, err := rig.pool.Exec(ctx, `delete from outbox where id = $1`, older.ID); err != nil {
-		t.Fatalf("finish the older step_stop: %v", err)
-	}
 
 	start := mustOutboxRow(t, copyIssue.Key, record.SuperviseRequest{Op: "start", Tree: copyIssue.Tree, Role: claim.RoleImplementer,
 		Task: "Review b.", Generation: 1, Branch: "legion/LEGION-208.b"}, time.Now())

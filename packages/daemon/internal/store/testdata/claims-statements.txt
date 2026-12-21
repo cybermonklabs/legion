@@ -49,7 +49,6 @@ internal/record Postgres.SessionClaimsTree 1 session
 internal/record Postgres.SessionOfTree 1 session
 internal/record Postgres.SlottedIssues 1 token
 internal/record Postgres.StepAgentClaims 1 issue-architects
-internal/record Postgres.StoppedStep 1 token
 internal/record Postgres.TaskActsOf 1 token
 internal/record Postgres.TreeIssues 1 token
 internal/record Postgres.UnclaimedKept 1 token
