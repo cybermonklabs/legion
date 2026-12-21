@@ -2633,13 +2633,15 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 			"issue", a.issue, "act", a.act, "wrote", a.status, "dispatch", read.Status)
 		return ""
 	}
-	// The write back is the architect's act undone (sign_off or close_root), so it names the
-	// architect as who asked, as release_children's write does: its row says so before it goes
-	// (sendOwnWrite), and its own fact below says so too, so its event names the architect
-	// whichever of the two applies first.
+	// The close undo restores the daemon's own rejected acceptance, like the outbox's set-back.
+	// It does not record an architect's request to reopen the issue.
+	requester := claim.RoleArchitect
+	if a.act == "close_root" {
+		requester = ""
+	}
 	back, now, err := s.writeAtRead(ctx, read, func(ctx context.Context, read dispatch.Issue) (dispatch.Issue, error) {
 		return s.sendOwnWrite(ctx, read, record.OwnWriteAsker{Issue: a.issue, ReadingSeq: read.LastSeq, Status: shown.Status,
-			Requester: claim.RoleArchitect, Operation: ownWriteKey("write_back", a.issue)})
+			Requester: requester, Operation: ownWriteKey("write_back", a.issue)})
 	})
 	var unsettled *ownWriteUnsettled
 	switch {
@@ -2657,8 +2659,7 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 			"wrote", a.status, "back", shown.Status, "error", err)
 		return fmt.Sprintf(" Dispatch shows %s %s, which the daemon does not record, since writing %s back failed: %v", a.issue, a.status, shown.Status, err)
 	}
-	// The record takes the write back as the architect's, as its row named it.
-	if failure := s.recordOwnStatusWrite(ctx, back, claim.RoleArchitect, ""); failure != nil {
+	if failure := s.recordOwnStatusWrite(ctx, back, requester, ""); failure != nil {
 		s.log.Warn("api: an acceptance's status was written back in Dispatch, but the record did not take the write; the event of the acceptance's own write may still reach it",
 			"issue", a.issue, "act", a.act, "status", shown.Status, "code", failure.code, "reason", failure.message)
 	}

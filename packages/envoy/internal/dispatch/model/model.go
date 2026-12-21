@@ -3013,6 +3013,9 @@ type IssueEventPayload struct {
 	// that made the event. No other event of that write carries it, and no event of any other
 	// write does.
 	WriteID string `json:"write_id,omitempty"`
+	// AcceptancePreviousStatus is set only on the close a project's proven Legion daemon makes
+	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
+	AcceptancePreviousStatus string `json:"acceptance_previous_status,omitempty"`
 	// Cause is present only on an issue.updated that another issue's write appended on this one: a
 	// board move between equal neighbours rewrites the rank of each issue of their run, in any
 	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the

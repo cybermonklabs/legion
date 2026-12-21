@@ -52,7 +52,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
 			"moves each closed issue above it of such a project to in_progress in the same write. "+
 			childReopenRuleText+
-			childStatusRightsText+legionLabelRightsText+
+			acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
 			"changes nothing appends no event. needs or blocked_by replaces the issue's dependency list; [] clears it. "+
 			"A non-null needs takes precedence unless both names carry identical JSON bytes, which are read "+

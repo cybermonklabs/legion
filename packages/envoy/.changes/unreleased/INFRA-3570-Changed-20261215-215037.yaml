@@ -11,10 +11,12 @@ body: |-
   (`descendant`); a create or a move of an open issue under a closed issue that is, or has above
   it, a closed issue of a listed project is refused too (`parent`), and its message says to
   reopen that parent first or to file the issue under an open parent or none. Only a person
-  or the child's project controller can reopen a closed child in or below a listed project.
-  An authorized reopen moves each closed issue of a listed project above it to `in_progress`
-  in the same transaction, with a comment from Dispatch on each. It moves no ancestor that
-  has not started. A parent can stay in Triage, Icebox or Backlog while its children are in work.
+  or the child's project controller can request new work by reopening a closed child in or below a
+  listed project. The project's proven Legion daemon can undo its own acceptance close through a
+  status-only PATCH with `expected_sequence`. The `issue.closed` event records the status it can
+  restore as `acceptance_previous_status`. An authorized reopen moves each closed listed ancestor to
+  `in_progress` in the same transaction. A parent can stay in Triage, Icebox or Backlog while its
+  children are in work. Repair and ancestor comments name no issue from another project.
   A close of an issue of a listed project now takes the deployment's dependency lock first, as
   every create with a parent and every move already does, so such closes run one at a time with
   those writes. At each start, every process reopens to `in_progress` each closed issue of a

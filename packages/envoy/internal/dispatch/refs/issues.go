@@ -27,8 +27,7 @@ var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 
 // IssueAncestors is the parent chain of the issue key, parent first up to the root, read through
 // q: the issues above it on `child_of`, which is issues.parent_key (the graph_edges view's
-// child_of arm). A root issue, an issue no row has, and the empty key answer []. This is the
-// server's one recursive ancestor walk: an issue event's ancestors (api's issueAncestors), a
+// child_of arm). A root issue, an issue no row has, and the empty key answer []. Callers include a
 // reparent's cycle refusal (api's validateIssueParent, which reads it from the proposed parent),
 // a block pointer's ancestor rule (docs' refuseBlockPointers) and the issues above a reopened issue
 // that the parent status rule may move (api's lockPatchOwnersAndChain, and the plan of a status
