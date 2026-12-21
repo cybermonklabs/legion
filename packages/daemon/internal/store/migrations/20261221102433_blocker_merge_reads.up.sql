@@ -13,5 +13,6 @@ create table blocker_merge_acceptances (
     dependent text not null,
     blocker text not null,
     generation bigint not null,
+    kind text not null check (kind in ('merge', 'done')),
     primary key (dependent, blocker)
 );

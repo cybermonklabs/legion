@@ -55,11 +55,7 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.Controller
 	}
 	readings := make(map[string]intake.DispatchIssue)
 	observed := w.sourceTodoReadings(ctx, w.readObserved(ctx, reads.IssueKeys, reads.ParentKeys, readings), readings)
-	fact := intake.ControllerTick{Observed: observed}
-	if w.blockerEvidence != nil {
-		fact.BlockerMerges = w.readBlockerMerges(ctx, reads.MergeKeys, observed)
-	}
-	return fact
+	return intake.ControllerTick{Observed: observed, BlockerMerges: w.readBlockerMerges(ctx, reads.MergeReads)}
 }
 
 // waitedOn is the distinct keys of everything this daemon holds something back for, in one short
@@ -196,8 +192,7 @@ func (w *workflowRuntime) closedInMirror(ctx context.Context, listed []dispatch.
 // a rank input that writes no mirror row (intake.ForeignIssue), so a foreign blocker's close
 // reaches the mirror only at the daemon's next turn: the first turn comes about a minute after the
 // runtime starts (firstControllerTick), then one every controller_wake_interval_seconds, so the
-// close arrives at most one interval after it, and a link to a foreign issue already done counts
-// as unfinished until that turn too (blockers.Unfinished). The cost is one request per
+// close arrives at most one interval after it. The cost is one summary request per
 // foreign key, sequential, on the wake path and outside the tick's transaction: it is zero for a
 // project waiting on its own issues alone, and begins with the first foreign link.
 //

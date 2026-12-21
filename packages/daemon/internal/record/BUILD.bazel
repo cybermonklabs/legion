@@ -177,6 +177,7 @@ go_test(
         "assignments_test.go",
         "attestations_test.go",
         "awaiting_test.go",
+        "blocker_merges_test.go",
         "branch_from_test.go",
         "branch_refusals_test.go",
         "branch_started_test.go",

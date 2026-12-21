@@ -25,12 +25,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// Row carries a mirrored issue's links, current merge evidence and its generation's acceptances.
 type Row struct {
-	Status   string
-	Blockers []string
-	Seq      int64
-	Merge    *record.BlockerMerge
-	Accepted map[string]uint64
+	Status             string
+	Blockers           []string
+	Seq                int64
+	Merge              *record.BlockerMerge
+	Accepted           map[string]string
+	acceptedGeneration uint64
 }
 
 // Rows indexes mirrored rows by issue key, as Unfinished takes them: every caller reads the rows
@@ -38,7 +40,8 @@ type Row struct {
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq, Merge: row.Merge, Accepted: row.Accepted}
+		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq, Merge: row.Merge,
+			Accepted: row.Accepted, acceptedGeneration: row.AcceptedGeneration}
 	}
 	return rows
 }
@@ -84,6 +87,7 @@ func Judged(issues, waiting []record.Issue) []string {
 	return keys
 }
 
+// Unfinished is what holds an issue that has not started, in the order of its links.
 // A blocker with no row of its own counts as unfinished: a child can name a blocker whose
 // issue.created the daemon has not consumed yet, and holding is the safe reading — the row
 // arrives with the next event, the periodic turn or the next boot, and the wait ends then. A key
@@ -243,12 +247,10 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 // and Blocked reports it, by Holds, whatever its mark — and a re-entered child carries none.
 func Exempt(issue record.Issue) bool { return issue.CarriesRun() || issue.TakenBack }
 
-// WaitsOn is what issue still waits on, from rows: the issues Dispatch says it is blocked by
-// that are not done (Unfinished, which counts a blocker the daemon has no row of as not done),
-// and nothing at all for an issue the rule exempts, which starts whatever its links say — the
-// one definition the promotion skip and the root half of the state's `blocked` both read, the
-// exemption included (Exempt). The workflow's hold of a child reads Holds instead, which exempts
-// nothing.
+// WaitsOn lists the blockers that hold an unstarted issue on the waiting line (Unfinished), and
+// nothing for an issue that starts whatever its links say (Exempt). It is the one definition the
+// promotion skip and the root half of the state's `blocked` both read; the workflow's hold of a
+// child reads Holds instead, which exempts nothing.
 func WaitsOn(rows map[string]Row, issue record.Issue) []string {
 	if Exempt(issue) {
 		return nil
@@ -264,11 +266,10 @@ func Holdable(issue record.Issue) bool {
 	return !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Admitted
 }
 
-// Holds is what holds issue where it stands: the issues it waits on that are not done
-// (Unfinished) when a blocker can hold it there (Holdable), and nothing otherwise. It exempts
-// nothing: a child held at phase.Admitted is held whatever its mark (Exempt). It is the one
-// statement of the child hold rule — what a held child waits on — which the waiting line's own
-// hold (record.LineFacts.Held, through HeldIssues) and the child half of Blocked both read.
+// Holds lists the unfinished blockers of a child a blocker can hold where it stands (Holdable),
+// whatever its mark (Exempt). It is the one statement of the child hold rule, which the waiting
+// line's own hold (record.LineFacts.Held, through HeldIssues) and the child half of Blocked both
+// read.
 func Holds(rows map[string]Row, issue record.Issue) []string {
 	if !Holdable(issue) {
 		return nil
@@ -325,9 +326,8 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // and owing no start has not begun, and what it waits on is the line's own question, judged by
 // the rule of its kind (LineWaitsOn).
 //
-// Three waits count. The Dispatch issues it is blocked by that are not done (Unfinished, which
-// counts a blocker the daemon has no row of as not done), and the open children its own first
-// phase waits for (record.LineFacts.ChildWaits, in that judgement's order), each named once, are
+// Three waits count. The linked issues still holding this started issue (UnfinishedStarted) and
+// the open children its first phase waits for (record.LineFacts.ChildWaits), each named once, are
 // its issues (record.StartedWait.Issues). The second is the same judgement the line holds an
 // unstarted parent by: a started parent waits for its children exactly as one that never started
 // does, and only the slot it holds differs. The first counts under the slot rule the facts carry
@@ -378,7 +378,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	}
 	var waits record.StartedWait
 	if rule.LinkWaitGivesBack {
-		waits.Issues = unfinishedStarted(rows, issue)
+		waits.Issues = UnfinishedStarted(rows, issue.Key)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits.Issues, child.Key) {
@@ -469,6 +469,11 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	started := startedIssues(issues, slots, facts)
 	judged := Judged(issues, nil)
 	for _, issue := range issues {
+		// Reentry can open a generation without changing the mirrored row.
+		if row := rows[issue.Key]; row.Accepted != nil && row.acceptedGeneration != issue.Generation {
+			row.Accepted, row.acceptedGeneration = nil, issue.Generation
+			rows[issue.Key] = row
+		}
 		if _, begun := started[issue.Key]; begun {
 			judged = append(judged, issue.Key)
 		}

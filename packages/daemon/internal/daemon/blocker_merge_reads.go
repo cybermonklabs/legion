@@ -2,261 +2,198 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/url"
+	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	workflowplan "github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func (w *workflowRuntime) readBlockerMerges(ctx context.Context, keys []string, observed []intake.IssueStatus) []record.BlockerMerge {
-	if len(keys) == 0 {
+func (w *workflowRuntime) readBlockerMerges(ctx context.Context, blockers map[string][]string) []record.BlockerMerge {
+	if w.blockerEvidence == nil || len(blockers) == 0 {
 		return nil
 	}
-	statuses := make(map[string]intake.IssueStatus, len(observed))
-	for _, issue := range observed {
-		statuses[issue.Key] = issue
-	}
-	var reads []record.BlockerMerge
-	for _, key := range keys {
-		seen, ok := statuses[key]
-		if !ok {
-			reads = append(reads, record.BlockerMerge{Issue: key, ReadAt: w.clockNow()})
-			continue
-		}
-		if seen.Status == record.DoneStatus {
-			continue
-		}
+	ctx = githubrate.WithCaller(ctx, callerPullRequestReads)
+	reads := make([]record.BlockerMerge, 0, len(blockers))
+	for _, key := range slices.Sorted(maps.Keys(blockers)) {
 		bounded, cancel := context.WithTimeout(ctx, issueRead)
-		read, err := w.readBlockerMerge(bounded, seen)
+		read, err := w.readBlockerMerge(bounded, key, blockers[key])
 		cancel()
 		if err != nil {
-			w.log.Warn("cannot confirm a blocker's merge", "issue", key, "error", err)
+			w.log.Warn("cannot confirm a blocker's merge; provisional acceptances stay", "blocker", key, "error", err)
 		}
 		reads = append(reads, read)
 	}
 	return reads
 }
 
-func (w *workflowRuntime) readBlockerMerge(ctx context.Context, seen intake.IssueStatus) (record.BlockerMerge, error) {
-	read := record.BlockerMerge{Issue: seen.Key, Seq: seen.Seq, ReadAt: w.clockNow()}
-	evidence, err := w.blockerEvidence(ctx, seen.Key)
+func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, dependents []string) (record.BlockerMerge, error) {
+	read := record.BlockerMerge{Issue: key, ReadAt: w.clockNow()}
+	evidence, err := w.blockerEvidence(ctx, key)
 	if err != nil {
 		return read, err
 	}
 	issue := evidence.Issue
-	if issue.LastSeq != seen.Seq || issue.Status != seen.Status {
-		return read, fmt.Errorf("Dispatch changed during the read: %s at sequence %d, then %s at %d", seen.Status, seen.Seq, issue.Status, issue.LastSeq)
-	}
-	read.Repo = issue.ResolvedRepo
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		local, err := w.recordStore.Issue(ctx, tx, seen.Key)
-		if err != nil || local == nil {
+	read.Seq, read.Done, read.Repo = issue.LastSeq, issue.Status == record.DoneStatus, issue.ResolvedRepo
+	read.CreatedAt, read.Reopened, read.LegionRun = evidence.CreatedAt, evidence.ReopenedAt, issue.HandedOver
+	if !read.LegionRun {
+		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			local, err := w.recordStore.Issue(ctx, tx, key)
+			read.LegionRun = local != nil
 			return err
+		}); err != nil {
+			return read, err
 		}
-		read.LocalGeneration = &local.Generation
-		if w.renames().Left(local.Repo, read.Repo) {
-			return fmt.Errorf("the recorded and resolved repositories differ")
-		}
-		stored, err := w.recordStore.Plan(ctx, tx, local.Key, local.Generation)
-		if err != nil {
-			return err
-		}
-		if stored != nil {
-			read.LocalPlanVersion = &stored.Version.Version
-			read.Planned = plannedBlockerBranches(stored.Tasks)
-		} else if evidence.Plan != nil || issue.HandedOver {
-			read.Planned = []string{}
-		}
-		pulls, err := w.recordStore.PullRequestSetsOf(ctx, tx, []string{local.Key})
-		if err != nil {
-			return err
-		}
-		for _, pull := range pulls[local.Key] {
-			evidence.PullRequests = append(evidence.PullRequests, dispatch.BlockerPull{Repo: pull.Repo, Number: pull.Number})
-		}
-		return nil
-	}); err != nil {
-		return read, err
-	}
-	hasLocalRecord := read.LocalGeneration != nil
-	if !hasLocalRecord && issue.HandedOver && evidence.Plan == nil {
-		return read, fmt.Errorf("the blocker has no readable selected Legion plan")
 	}
 	if partner, ok := w.renames().Partner(read.Repo); ok {
 		read.Partner = partner.String()
 	}
-	for _, link := range issue.Links {
-		if repo, number, ok := pullRequestOfLink(link.URL); ok {
-			evidence.PullRequests = append(evidence.PullRequests, dispatch.BlockerPull{Repo: repo, Number: number})
+	for _, dependent := range evidence.Dependents {
+		if _, asked := slices.BinarySearch(dependents, dependent.Key); asked {
+			read.Dependents = append(read.Dependents, record.BlockerDependent(dependent))
 		}
 	}
-	seenPulls := make(map[pullRead]record.BlockerPull, len(evidence.PullRequests))
-	branches := make(map[string]string)
-	ambiguous := make(map[string]bool)
-	var hasMerge bool
-	for _, candidate := range evidence.PullRequests {
-		if candidate.Repo == "" || candidate.Number <= 0 {
-			return read, fmt.Errorf("Dispatch names an incomplete pull request")
+	read.Plans = make([]record.BlockerPlan, len(evidence.Plans))
+	for i, version := range evidence.Plans {
+		tasks := make([]stepplan.Task, len(version.Tasks))
+		needsKnown := true
+		for j, task := range version.Tasks {
+			tasks[j] = stepplan.Task{ID: task.ID, Needs: task.Needs}
+			needsKnown = needsKnown && task.Needs != nil
 		}
-		id := pullReadOf(candidate.Repo, candidate.Number)
-		pull, fetched := seenPulls[id]
-		if !fetched {
-			pull = w.readBlockerPull(ctx, candidate)
-			seenPulls[id] = pull
-			read.Pulls = append(read.Pulls, pull)
-			hasMerge = hasMerge || pull.State == record.PullRequestMerged
-		}
-		if hasLocalRecord || candidate.Task == "" || pull.Branch == "" || !w.renames().Same(pull.Repo, read.Repo) || !strings.EqualFold(pull.HeadRepo, pull.Repo) {
-			continue
-		}
-		if previous := branches[candidate.Task]; previous != "" && previous != pull.Branch {
-			ambiguous[candidate.Task] = true
-		}
-		branches[candidate.Task] = pull.Branch
-	}
-	if !hasLocalRecord && evidence.Plan != nil {
-		tasks := make([]workflowplan.Task, 0, len(evidence.Plan))
-		read.Planned = []string{}
-		for _, task := range evidence.Plan {
-			if task.Needs == nil {
-				return read, fmt.Errorf("the selected task %q has no recorded needs", task.ID)
-			}
-			tasks = append(tasks, workflowplan.Task{ID: task.ID, Needs: *task.Needs})
-		}
-		for _, task := range workflowplan.Merging(tasks) {
-			if ambiguous[task] {
-				return read, fmt.Errorf("the selected task %q has more than one branch", task)
-			}
-			read.Planned = append(read.Planned, branches[task])
+		read.Plans[i] = record.BlockerPlan{
+			Generation: version.Generation, MadeAt: version.MadeAt, Merging: stepplan.Merging(tasks), NeedsKnown: needsKnown,
 		}
 	}
-	if !hasMerge {
-		return read, nil
+	read.Merges = make([]record.BlockerTaskMerge, len(evidence.Merges))
+	for i, merge := range evidence.Merges {
+		read.Merges[i] = record.BlockerTaskMerge(merge)
 	}
-	if err := w.readOtherOpenBlockerPulls(ctx, &read); err != nil {
+	if err := w.readBlockerPulls(ctx, &read, evidence.PullRequests); err != nil {
 		return read, err
 	}
-	read.ReopenedAt, err = w.readBlockerHistory(ctx, issue)
-	read.HistoryKnown = err == nil
-	return read, err
+	read.Known = true
+	return read, nil
 }
 
-func (w *workflowRuntime) readOtherOpenBlockerPulls(ctx context.Context, read *record.BlockerMerge) error {
-	type branchRef struct{ repo, branch string }
-	var refs []branchRef
-	if read.Planned != nil {
-		if slices.Contains(read.Planned, "") {
+func (w *workflowRuntime) readBlockerPulls(ctx context.Context, read *record.BlockerMerge, attributed []dispatch.BlockerPull) error {
+	if len(read.Merges) == 0 && len(attributed) == 0 {
+		return nil
+	}
+	read.Pulls = make([]record.BlockerPull, 0, len(read.Merges)+len(attributed))
+	seen := make(map[pullRead]int, len(read.Merges)+len(attributed))
+	clients := make(map[string]githubrest.Client)
+	type branchRef struct{ repo, head string }
+	branches := make(map[branchRef]ghrepo.Repository)
+	add := func(name string, number int, fromMerge bool) error {
+		repo, err := ghrepo.Parse("blocker's pull request repository", name)
+		if err != nil {
+			return err
+		}
+		served := w.repositories.serving(repo)
+		id := pullReadOf(served.String(), number)
+		if index, ok := seen[id]; ok {
+			read.Pulls[index].Attributed = read.Pulls[index].Attributed || !fromMerge
 			return nil
 		}
-		for _, branch := range read.Planned {
-			refs = append(refs, branchRef{read.Repo, branch})
-		}
-	} else {
-		for _, pull := range read.Pulls {
-			ref := branchRef{pull.Repo, pull.Branch}
-			if pull.State == record.PullRequestMerged && pull.Repo != "" && pull.Branch != "" && !slices.Contains(refs, ref) {
-				refs = append(refs, ref)
+		github, ok := clients[id.repo]
+		if !ok {
+			github, err = implementClient(ctx, w.tokens, w.githubAPI, served)
+			if err != nil {
+				return fmt.Errorf("mint the implement App token for %s: %w", served.Owner(), err)
 			}
+			clients[id.repo] = github
+		}
+		pull, err := w.readBlockerPull(ctx, github, served, number)
+		if err != nil {
+			return fmt.Errorf("read pull request %s#%d: %w", name, number, err)
+		}
+		pull.Attributed = !fromMerge
+		seen[id] = len(read.Pulls)
+		read.Pulls = append(read.Pulls, pull)
+		if fromMerge && pull.Branch != "" && read.RequiresPlan() {
+			branches[branchRef{id.repo, pull.Branch}] = served
+		}
+		return nil
+	}
+	for _, merge := range read.Merges {
+		if err := add(merge.Repo, merge.Number, true); err != nil {
+			return err
 		}
 	}
-	for _, ref := range refs {
-		repo, err := ghrepo.Parse("blocker's repository", ref.repo)
-		if err != nil {
+	for _, pull := range attributed {
+		if err := add(pull.Repo, pull.Number, false); err != nil {
 			return err
 		}
-		github, served, err := w.servedClient(ctx, repo)
+	}
+	// A pull request that has since closed can still rule out a past window. Keep detail reads
+	// first so a list entry cannot stand in for the merge step's bound pull request.
+	for ref, repo := range branches {
+		listed, err := clients[ref.repo].PullRequestCandidatesOn(ctx, repo.Owner(), ref.head, "all")
 		if err != nil {
-			return err
+			return fmt.Errorf("list pull requests on %s:%s: %w", repo, ref.head, err)
 		}
-		query := url.Values{"head": {served.Owner() + ":" + ref.branch}, "state": {"open"}}
-		open, err := githubrest.GetPages[githubrest.PullRequest](ctx, github, "/pulls?"+query.Encode())
-		if err != nil {
-			return err
-		}
-		for _, pull := range open {
-			read.Pulls = append(read.Pulls, record.BlockerPull{
-				Repo: pull.BaseRepository(), HeadRepo: pull.HeadRepository(), Branch: pull.Head.Ref, State: record.PullRequestOpen,
-			})
+		for i := range listed {
+			pull := blockerPullOf(&listed[i])
+			if pull.Repo == "" {
+				pull.Repo = repo.String()
+			}
+			read.Pulls = append(read.Pulls, pull)
 		}
 	}
 	return nil
 }
 
-func plannedBlockerBranches(tasks []record.PlanTask) []string {
-	inputs := make([]workflowplan.Task, len(tasks))
-	branches := make(map[string]string, len(tasks))
-	for i := range tasks {
-		task := &tasks[i]
-		inputs[i] = task.Block()
-		branches[task.Task] = task.Branch
+func (w *workflowRuntime) readBlockerPull(ctx context.Context, github githubrest.Client, served ghrepo.Repository, number int) (record.BlockerPull, error) {
+	var pull githubrest.PullRequest
+	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
+		return record.BlockerPull{}, err
 	}
-	planned := make([]string, 0, len(tasks))
-	for _, task := range workflowplan.Merging(inputs) {
-		planned = append(planned, branches[task])
+	read := blockerPullOf(&pull)
+	if read.Number != number || !strings.EqualFold(read.Repo, served.String()) || read.Base == "" || read.CreatedAt.IsZero() {
+		return record.BlockerPull{}, fmt.Errorf("incomplete or mismatched GitHub answer")
 	}
-	return planned
+	if read.State == "" || read.State != record.PullRequestOpen && read.ClosedAt.IsZero() {
+		return record.BlockerPull{}, fmt.Errorf("GitHub did not give an open or closed pull request with complete times")
+	}
+	if read.State == record.PullRequestMerged && read.MergedAt.IsZero() {
+		return record.BlockerPull{}, fmt.Errorf("GitHub did not say when it merged")
+	}
+	branch, err := w.defaultBranches.Named(ctx, served)
+	if err != nil {
+		return record.BlockerPull{}, err
+	}
+	read.DefaultBranch = branch.DefaultBranch
+	return read, nil
 }
 
-func (w *workflowRuntime) readBlockerPull(ctx context.Context, candidate dispatch.BlockerPull) record.BlockerPull {
-	read := record.BlockerPull{Repo: candidate.Repo}
-	repo, err := ghrepo.Parse("blocker's pull request repository", candidate.Repo)
-	if err != nil {
-		return read
+func blockerPullOf(pull *githubrest.PullRequest) record.BlockerPull {
+	read := record.BlockerPull{
+		Repo: pull.BaseRepository(), Number: pull.Number, HeadRepo: pull.HeadRepository(), Branch: pull.Head.Ref,
+		Base: pull.Base.Ref, CreatedAt: pull.CreatedAt,
 	}
-	github, served, err := w.servedClient(ctx, repo)
-	if err != nil {
-		return read
-	}
-	var pull githubrest.PullRequest
-	if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", candidate.Number), &pull); err != nil || pull.Number != candidate.Number {
-		return read
-	}
-	if pull.BaseRepository() == "" || !strings.EqualFold(pull.BaseRepository(), served.String()) {
-		return read
-	}
-	read.Repo, read.HeadRepo, read.Branch, read.Base = pull.BaseRepository(), pull.HeadRepository(), pull.Head.Ref, pull.Base.Ref
 	switch {
 	case pull.State == "open":
 		read.State = record.PullRequestOpen
 	case pull.State == "closed" && pull.IsMerged():
 		read.State = record.PullRequestMerged
-		if pull.MergedAt != nil {
-			read.MergedAt = pull.MergedAt.UTC()
-		}
-		if branch, err := w.defaultBranches.Named(ctx, served); err == nil {
-			read.DefaultBranch = branch.DefaultBranch
-		}
 	case pull.State == "closed":
 		read.State = record.PullRequestClosed
 	}
-	return read
-}
-
-func (w *workflowRuntime) readBlockerHistory(ctx context.Context, issue dispatch.Issue) (time.Time, error) {
-	var events []json.RawMessage
-	var after int64
-	for range 20 {
-		page, err := w.dispatch.EventsPage(ctx, issue.Key, after)
-		if err != nil {
-			return time.Time{}, err
-		}
-		events = append(events, page.Events...)
-		if page.Last >= issue.LastSeq || !page.More {
-			return intake.BlockerReopenedAt(events, issue.Key, issue.LastSeq, issue.Status)
-		}
-		after = page.Last
+	if pull.ClosedAt != nil {
+		read.ClosedAt = pull.ClosedAt.UTC()
 	}
-	return time.Time{}, fmt.Errorf("blocker %s's history exceeds 20 pages", issue.Key)
+	if pull.MergedAt != nil {
+		read.MergedAt = pull.MergedAt.UTC()
+	}
+	return read
 }

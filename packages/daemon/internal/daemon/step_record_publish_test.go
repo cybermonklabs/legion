@@ -585,27 +585,9 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 	}
 }
 
-// A step record and the writes Dispatch gets are the same fields, the record's id aside, and the
-// publication copies them one by one (stepWriteOf), since the dispatch package imports no record
-// of the daemon's. A field added to both types and left out of the copy compiles and drops that
-// field from every write. So the record's fields but its rating, its commits and its experiment
-// are held to the step write's, each under the same JSON name, and each of the same type but the
-// answers, which are of their mirror's type. Three are held to a mirror the copy converts to, each
-// struct of the same fields of the same types under the same JSON names:
-// the record's answers (record.ModelCalls) to the write's (dispatch.ModelCalls), its rating
-// (record.PlanRating) to the rating route's own argument (dispatch.PlanRating,
-// Client.PutStepRating), and its experiment (record.StepExperiment) to the experiment route's
-// (dispatch.StepExperiment, Client.PutStepExperiment). So a field added to one alone fails here or
-// stops the build. The record's two commits (StartCommit, EndCommit) are no field of the step
-// write either: they go to Dispatch on a route of their own. The fixtures are the writes
-// production makes, to a value in every field between them, which a new field must get in the
-// write that carries it: the end of a step carries every field but the rating, and the retro's
-// rating (workflow's rateRetro) carries the step's identity and the rating. A third fixture is the
-// end of a step with no call, whose empty list of answers must reach the write as an empty list,
-// not as nil. Each, as the write of an issue a draw put in an experiment, carries the experiment
-// and the variant. The run (outbox.run) sends each to its own route, the commits a record names to
-// the commits route, and then its pair to the experiment route, and each write carries its own
-// record's value of each field.
+// The queued record and the Dispatch write have matching fields except for values sent on other
+// routes or read at publication. Checking the HTTP write separately catches fields that match
+// in Go but are lost before they reach Dispatch.
 func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
 	recordType, writeType := reflect.TypeFor[record.StepRecord](), reflect.TypeFor[dispatch.StepWrite]()
@@ -617,20 +599,25 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 			recordFields[field.Name] = field
 		}
 	}
-	if len(recordFields) != writeType.NumField() {
-		t.Errorf("record.StepRecord has %d fields beside its ID, its rating, its commits and its experiment, dispatch.StepWrite %d: a field of one is not a field of the other",
-			len(recordFields), writeType.NumField())
-	}
+	var writeFields []reflect.StructField
 	// The record's answers reach the write as dispatch's mirror of them, which the copy converts.
 	answersType, writeAnswersType := reflect.TypeFor[*[]record.ModelCalls](), reflect.TypeFor[*[]dispatch.ModelCalls]()
 	for i := range writeType.NumField() {
 		field := writeType.Field(i)
+		if field.Name == "Repo" || field.Name == "PullRequest" {
+			continue
+		}
+		writeFields = append(writeFields, field)
 		mirror, ok := recordFields[field.Name]
 		sameType := ok && (mirror.Type == field.Type || mirror.Type == answersType && field.Type == writeAnswersType)
 		if !sameType || mirror.Tag.Get("json") != field.Tag.Get("json") {
 			t.Errorf("dispatch.StepWrite's %s is %s %q; record.StepRecord's is %s %q (present: %t)", field.Name,
 				field.Type, field.Tag.Get("json"), mirror.Type, mirror.Tag.Get("json"), ok)
 		}
+	}
+	if len(recordFields) != len(writeFields) {
+		t.Errorf("record.StepRecord has %d mirrored fields, dispatch.StepWrite has %d: a field of one is not a field of the other",
+			len(recordFields), len(writeFields))
 	}
 	for _, mirrored := range []struct{ record, write reflect.Type }{
 		{reflect.TypeFor[record.ModelCalls](), reflect.TypeFor[dispatch.ModelCalls]()},
@@ -713,9 +700,8 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 					t.Errorf("the write to %s is of record %s under %s, want record %s under %s", sent.route, put.ID, put.Issue, rec.ID, stepIssue)
 				}
 				written, value := reflect.ValueOf(put.Write), reflect.ValueOf(rec)
-				for i := range writeType.NumField() {
-					field := writeType.Field(i)
-					got, want := written.Field(i), value.FieldByName(field.Name)
+				for _, field := range writeFields {
+					got, want := written.FieldByName(field.Name), value.FieldByName(field.Name)
 					if field.Name == "Answers" {
 						want = reflect.ValueOf(dispatchAnswersOf(rec.Answers))
 					}
@@ -729,6 +715,83 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 				if !reflect.DeepEqual(put.Experiment, sent.experiment) {
 					t.Errorf("the write to %s carries the experiment %+v, want %+v", sent.route, put.Experiment, sent.experiment)
 				}
+			}
+		})
+	}
+	t.Run("the stored merge pull request", checkStepPullRequestPublication)
+}
+
+// The outbox payload has no pull request; the HTTP write must read it from the exact merge run.
+func checkStepPullRequestPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, role string
+		place            int
+		matchingRun      bool
+		pull, want       int
+	}{
+		{name: "known at the start", kind: "merge", role: "merger", matchingRun: true, pull: 12, want: 12},
+		{name: "learned after the start", kind: "merge", role: "merger", matchingRun: true},
+		{name: "no matching run", kind: "merge", role: "merger"},
+		{name: "a review with a pull request", kind: "step", role: "reviewer", place: 4, matchingRun: true, pull: 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			start := record.StepRecord{ID: stepRecordID, Task: "default", Kind: tc.kind, Step: tc.place, Role: tc.role,
+				Agent: "legion-legion-legion-1-" + tc.role, Generation: 1, StartedAt: new(time.Now().UTC())}
+			rig := newStepRecordRigOf(t, start, nil)
+			seed := func(attempt int, id string, number int) {
+				t.Helper()
+				if _, err := rig.pool.Exec(ctx, `insert into step_starts
+					(issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role, pr_repo, pr_number)
+					values ($1, 1, 'default', $2, $3, $4, $5, $6, 'ended', jsonb_build_object('id', $7::text), 0,
+						'legion/' || $1, $8, case when $9::integer > 0 then 'acme/widgets' end, nullif($9, 0))`,
+					stepIssue, tc.kind, tc.place, attempt, start.Agent, *start.StartedAt, id, tc.role, number); err != nil {
+					t.Fatalf("seed attempt %d of the step: %v", attempt, err)
+				}
+			}
+			seed(2, "01dd408a-375b-58a3-a3a5-0c65ea2bd9ae", 99)
+			if tc.matchingRun {
+				seed(1, start.ID, tc.pull)
+			}
+			var puts []map[string]json.RawMessage
+			path := "/api/v1/issues/" + stepIssue + "/steps/" + start.ID
+			rig.runner.dispatch = dispatch.New("https://dispatch.example", roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				if req.Method != http.MethodPut || req.URL.Path != path {
+					t.Errorf("got %s %s, want PUT %s", req.Method, req.URL.Path, path)
+				}
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					return nil, err
+				}
+				puts = append(puts, body)
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			}))
+			publish := func(repo, number string) {
+				t.Helper()
+				rig.run()
+				if len(puts) != 1 || rig.left() != 0 {
+					t.Fatalf("got %d PUTs and %d rows left, want one PUT and no rows left: %s", len(puts), rig.left(), rig.logs)
+				}
+				if gotRepo, gotNumber := string(puts[0]["repo"]), string(puts[0]["pull_request"]); gotRepo != repo || gotNumber != number {
+					t.Fatalf("PUT has repo %q and pull_request %q, want %q and %q (empty means omitted)", gotRepo, gotNumber, repo, number)
+				}
+				puts = nil
+			}
+			if tc.want != 0 {
+				publish(`"acme/widgets"`, "12")
+			} else {
+				publish("", "")
+			}
+			if tc.kind == "merge" && tc.matchingRun && tc.pull == 0 {
+				if _, err := rig.pool.Exec(ctx, `update step_starts set pr_repo = 'acme/widgets', pr_number = 12
+					where issue = $1 and record->>'id' = $2`, stepIssue, start.ID); err != nil {
+					t.Fatalf("bind the merge's pull request: %v", err)
+				}
+				end := start
+				end.EndedAt, end.Result = new(start.StartedAt.Add(time.Minute)), new("passed")
+				enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, stepIssue, end, rig.clock.Now()))
+				publish(`"acme/widgets"`, "12")
 			}
 		})
 	}

@@ -7,11 +7,15 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -297,27 +301,209 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 func TestIssueBlockerEvidenceIncludesAllAttributedPullRequests(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	createReferenceAPIProject(t, handler, "PULL")
-	key := createOutcomeIssue(t, handler, "PULL", "A code dependency")
-	other := createOutcomeIssue(t, handler, "PULL", "Not the dependency")
-	const repo = "acme/widgets"
-	writePullRequestHeads(t, database,
-		pullRequestHead{repo: repo, number: 41, state: "open", issue: key},
-		pullRequestHead{repo: repo, number: 42, state: "merged", issue: key},
-		pullRequestHead{repo: repo, number: 43, state: "merged", issue: other},
-	)
+	const project, repo, linkedRepo = "PULL", "acme/widgets", "acme/tools"
+	createReferenceAPIProject(t, handler, project)
+	key := createOutcomeIssue(t, handler, project, "A code dependency")
+	first := createOutcomeIssue(t, handler, project, "First dependent")
+	second := createOutcomeIssue(t, handler, project, "Second dependent")
+	other := createOutcomeIssue(t, handler, project, "Not a dependent")
 	path := "/api/v2/issues/" + key + "?exclude=artifacts"
 	plain := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	read := dispatchRequest(t, handler, http.MethodGet, path+"&include=blocker_evidence", nil, "alice")
-	if plain.Code != http.StatusOK || read.Code != http.StatusOK {
-		t.Fatalf("issue row: %d %s; blocker evidence: %d %s", plain.Code, plain.Body, read.Code, read.Body)
+	if plain.Code != http.StatusOK {
+		t.Fatalf("plain issue read: %d %s", plain.Code, plain.Body)
 	}
-	if base := decodeBody[issueReadV2](t, plain); base.BlockerEvidence != nil {
-		t.Fatalf("unrequested blocker evidence: %+v", base.BlockerEvidence)
+	if value, present := decodeBody[map[string]any](t, plain)["blocker_evidence"]; present {
+		t.Fatalf("plain issue read includes blocker_evidence: %v", value)
 	}
-	got := decodeBody[issueReadV2](t, read).BlockerEvidence
-	want := []issueBlockerPull{{Repo: repo, Number: 41}, {Repo: repo, Number: 42}}
-	if got == nil || got.Plan != nil || !slices.Equal(got.PullRequests, want) {
-		t.Fatalf("blocker evidence = %+v; want both attributed pulls %v and no plan", got, want)
+	createdAt := blockerEvidenceTime(t, database, `select created_at from issues where key = $1`, key)
+	wantEmpty := map[string]any{
+		"created_at": createdAt, "reopened_at": []any{}, "plans": []any{},
+		"merges": []any{}, "pull_requests": []any{}, "dependents": []any{},
 	}
+	if got := readBlockerEvidence(t, handler, key); !reflect.DeepEqual(got, wantEmpty) {
+		t.Errorf("empty blocker_evidence = %v, want %v", got, wantEmpty)
+	}
+	missing := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+project+"-999?include=blocker_evidence", nil, "alice")
+	if missing.Code != http.StatusNotFound {
+		t.Errorf("read blocker evidence for missing issue: %d %s, want 404", missing.Code, missing.Body)
+	}
+
+	patch := func(fields map[string]any) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, fields, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("patch blocker with %v: %d %s", fields, response.Code, response.Body)
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	reopen := func() string {
+		t.Helper()
+		opened := patch(map[string]any{"status": "todo"})
+		return blockerEvidenceTime(t, database, `select created_at from events where issue_key = $1 and seq = $2`, key, opened.LastSeq)
+	}
+	const linkedURL = "https://github.com/acme/tools/pull/45"
+	patch(map[string]any{"repo": repo})
+	linkPullRequests(t, handler, key, linkedURL)
+	closed := patch(map[string]any{"status": "done"})
+	stillDone := patch(map[string]any{"external_links": []map[string]string{{"url": linkedURL, "kind": "github_pr"}}})
+	if stillDone.Status != "done" || stillDone.LastSeq <= closed.LastSeq {
+		t.Fatalf("the edit of a done issue did not append a done state: status=%s seq=%d after %d",
+			stillDone.Status, stillDone.LastSeq, closed.LastSeq)
+	}
+	firstReopen := reopen()
+	patch(map[string]any{"title": "A renamed code dependency"})
+	closeIssue(t, handler, key)
+	secondReopen := reopen()
+
+	actor := daemonSessionOf(project)
+	firstPlan, secondPlan, artifact := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	writePlan := func(id string, generation, version int, tasks ...map[string]any) string {
+		t.Helper()
+		putPlanRecordOK(t, handler, key, id, map[string]any{
+			"actor": actor, "generation": generation, "source": "owner",
+			"artifact_id": artifact, "version": version, "tasks": tasks,
+		})
+		return blockerEvidenceTime(t, database, `
+			select at from workflow_tuples where from_kind = 'plan' and from_id = $1 and kind = 'tasks'
+			order by seq desc limit 1`, id)
+	}
+	firstMade := writePlan(firstPlan, 1, 1, map[string]any{"id": "old", "steps": defaultStepLine})
+	revisionMade := writePlan(firstPlan, 1, 2, map[string]any{"id": "old", "steps": defaultStepLine, "needs": []string{}})
+	secondMade := writePlan(secondPlan, 2, 1,
+		map[string]any{"id": "build", "steps": defaultStepLine, "needs": []string{}},
+		map[string]any{"id": "ship", "steps": defaultStepLine, "needs": []string{"build"}},
+	)
+
+	mergeRun := func(task string, generation int) map[string]any {
+		return map[string]any{"actor": actor, "task": task, "step": 0, "kind": "merge", "role": "merger", "generation": generation}
+	}
+	firstStart, secondStart := stepStart, stepStart.Add(time.Minute)
+	putStepOK(t, handler, key, uuid.NewString(), withFields(mergeRun("old", 1), map[string]any{
+		"started_at": firstStart, "repo": repo, "pull_request": 11,
+	}))
+	putStepOK(t, handler, key, uuid.NewString(), withFields(mergeRun("old", 1), map[string]any{"started_at": firstStart}))
+	putStepOK(t, handler, key, uuid.NewString(), withFields(mergeRun("ship", 2), map[string]any{
+		"started_at": secondStart, "repo": repo, "pull_request": 12,
+	}))
+	putStepOK(t, handler, key, uuid.NewString(), withFields(mergeRun("ship", 2), map[string]any{
+		"ended_at": secondStart, "result": "failed", "repo": repo, "pull_request": 14,
+	}))
+	putStepOK(t, handler, key, uuid.NewString(), withFields(implementerStart(actor), map[string]any{
+		"repo": repo, "pull_request": 13,
+	}))
+
+	writePullRequestHeads(t, database,
+		pullRequestHead{repo: repo, number: 41, state: "open", issue: key, eventAt: &firstStart},
+		pullRequestHead{repo: "Acme/Widgets", number: 41, state: "open", issue: key, eventAt: &firstStart},
+		pullRequestHead{repo: repo, number: 42, state: "merged", issue: key, eventAt: &secondStart, mergedAt: &secondStart},
+		pullRequestHead{repo: repo, number: 43, state: "merged", issue: other},
+		pullRequestHead{repo: repo, number: 44, state: "closed", issue: key},
+		pullRequestHead{repo: linkedRepo, number: 45, state: "open"},
+	)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into issue_links (issue_key, kind, target_key, created_at) values
+			($2, 'blocked_by', $3, $6), ($1, 'blocked_by', $3, $5), ($3, 'blocked_by', $4, $6)
+	`, first, second, key, other, secondStart, firstStart); err != nil {
+		t.Fatalf("seed the dependency links: %v", err)
+	}
+	got := readBlockerEvidence(t, handler, key)
+	if pulls, ok := got["pull_requests"].([]any); ok {
+		for _, value := range pulls {
+			if pull, ok := value.(map[string]any); ok && pull["number"] == float64(41) {
+				if name, ok := pull["repo"].(string); ok {
+					pull["repo"] = strings.ToLower(name)
+				}
+			}
+		}
+	}
+	want := map[string]any{
+		"created_at": createdAt, "reopened_at": []any{firstReopen, secondReopen},
+		"plans": []any{
+			map[string]any{"generation": float64(1), "made_at": firstMade, "tasks": []any{
+				map[string]any{"id": "old", "needs": nil},
+			}},
+			map[string]any{"generation": float64(1), "made_at": revisionMade, "tasks": []any{
+				map[string]any{"id": "old", "needs": []any{}},
+			}},
+			map[string]any{"generation": float64(2), "made_at": secondMade, "tasks": []any{
+				map[string]any{"id": "build", "needs": []any{}},
+				map[string]any{"id": "ship", "needs": []any{"build"}},
+			}},
+		},
+		"merges": []any{
+			map[string]any{"generation": float64(1), "task": "old", "repo": repo, "number": float64(11), "started_at": firstStart.Format(time.RFC3339Nano)},
+			map[string]any{"generation": float64(2), "task": "ship", "repo": repo, "number": float64(12), "started_at": secondStart.Format(time.RFC3339Nano)},
+		},
+		"pull_requests": []any{
+			map[string]any{"repo": repo, "number": float64(42)},
+			map[string]any{"repo": repo, "number": float64(41)},
+			map[string]any{"repo": linkedRepo, "number": float64(45)},
+		},
+		"dependents": []any{
+			map[string]any{"key": first, "linked_at": secondStart.Format(time.RFC3339Nano)},
+			map[string]any{"key": second, "linked_at": firstStart.Format(time.RFC3339Nano)},
+		},
+	}
+	for member, value := range want {
+		if !reflect.DeepEqual(got[member], value) {
+			t.Errorf("blocker_evidence.%s = %v, want %v", member, got[member], value)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("unexpected blocker_evidence members: %v", slices.Sorted(maps.Keys(got)))
+	}
+}
+
+func TestIssueBlockerEvidenceReadsReopenBeyondEventPageLimit(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "PULL")
+	key := createOutcomeIssue(t, handler, "PULL", "A dependency with a long event log")
+	const reopenAt = 4102
+	const cutoff = 8205
+	// Rows above the cut model a later commit seen by the evidence query but not the issue read.
+	if _, err := database.Pool.Exec(t.Context(), `
+		with added as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select i.key, i.last_seq + n,
+				case when n in ($2 - 2, $3 + 1) then 'issue.closed'
+				     when n in ($2, $3 + 2) then 'issue.updated'
+				     else 'comment.created' end,
+				'{"kind":"user","id":"alice"}',
+				case when n in ($2 - 2, $3 + 1) then '{"status":"done"}'::jsonb
+				     else '{"status":"todo"}'::jsonb end,
+				false, i.created_at + n * interval '1 microsecond'
+			from issues i cross join generate_series(1, $3 + 2) n where i.key = $1
+		)
+		update issues set last_seq = last_seq + $3 where key = $1
+	`, key, reopenAt, cutoff); err != nil {
+		t.Fatalf("seed the long event log: %v", err)
+	}
+	want := []any{blockerEvidenceTime(t, database, `
+		select created_at + $2::int * interval '1 microsecond' from issues where key = $1`, key, reopenAt)}
+	if got := readBlockerEvidence(t, handler, key)["reopened_at"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("reopened_at with %d events added = %v, want %v", cutoff, got, want)
+	}
+}
+
+func readBlockerEvidence(t *testing.T, handler http.Handler, key string) map[string]any {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?exclude=artifacts&include=blocker_evidence", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read blocker_evidence: %d %s", response.Code, response.Body)
+	}
+	evidence, ok := decodeBody[map[string]any](t, response)["blocker_evidence"].(map[string]any)
+	if !ok {
+		t.Fatalf("read did not include a blocker_evidence object: %s", response.Body)
+	}
+	return evidence
+}
+
+func blockerEvidenceTime(t *testing.T, database *store.Store, query string, args ...any) string {
+	t.Helper()
+	var at time.Time
+	if err := database.Pool.QueryRow(t.Context(), query, args...).Scan(&at); err != nil {
+		t.Fatalf("read fixture timestamp: %v", err)
+	}
+	return at.UTC().Format(time.RFC3339Nano)
 }

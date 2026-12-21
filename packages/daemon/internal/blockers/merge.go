@@ -1,10 +1,6 @@
 package blockers
 
-import (
-	"strings"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
-)
+import "github.com/sjawhar/legion/daemon/internal/record"
 
 func finished(rows map[string]Row, key string) bool {
 	row, ok := rows[key]
@@ -12,57 +8,30 @@ func finished(rows map[string]Row, key string) bool {
 }
 
 func (row Row) confirmedMerge() bool {
-	return row.Merge != nil && row.Merge.Seq == row.Seq && workMerged(row.Merge)
+	merge := row.currentMerge()
+	return merge != nil && merge.MergedAt(merge.ReadAt)
 }
 
-func workMerged(merge *record.BlockerMerge) bool {
-	if !merge.HistoryKnown {
-		return false
+func (row Row) currentMerge() *record.BlockerMerge {
+	if row.Merge != nil && row.Merge.Seq == row.Seq {
+		return row.Merge
 	}
-	if merge.Planned == nil {
-		return branchMerged(merge, "")
-	}
-	for _, branch := range merge.Planned {
-		if branch == "" || !branchMerged(merge, branch) {
-			return false
-		}
-	}
-	return merge.Repo != "" && len(merge.Planned) != 0
+	return nil
 }
 
-func branchMerged(merge *record.BlockerMerge, branch string) bool {
-	merged := false
-	for _, pull := range merge.Pulls {
-		of, may := ofPlanned(merge, branch, pull)
-		if !may {
+// UnfinishedStarted is the remaining blockers of a started issue. An acceptance belongs to the
+// generation the store read; a past merge window counts only from the time Dispatch linked it.
+func UnfinishedStarted(rows map[string]Row, key string) []string {
+	row := rows[key]
+	unfinished := []string{}
+	for _, blocker := range row.Blockers {
+		if row.Accepted[blocker] != "" || finished(rows, blocker) {
 			continue
 		}
-		switch pull.State {
-		case record.PullRequestClosed:
-		case record.PullRequestMerged:
-			if !of || pull.Base == "" || pull.DefaultBranch == "" || pull.MergedAt.IsZero() {
-				return false
-			}
-			merged = merged || pull.Base == pull.DefaultBranch && !pull.MergedAt.Before(merge.ReopenedAt)
-		default:
-			return false
+		merge := rows[blocker].currentMerge()
+		if linkedAt, found := merge.LinkedAt(key); !found || !merge.MergedSince(linkedAt) {
+			unfinished = append(unfinished, blocker)
 		}
 	}
-	return merged
-}
-
-func ofPlanned(merge *record.BlockerMerge, branch string, pull record.BlockerPull) (of, may bool) {
-	if pull.Repo != "" && pull.HeadRepo != "" && !strings.EqualFold(pull.Repo, pull.HeadRepo) {
-		return false, false
-	}
-	if branch == "" {
-		return pull.Repo != "" && pull.HeadRepo != "" && pull.Branch != "", true
-	}
-	matchesRepo := func(repo string) bool {
-		return repo != "" && (strings.EqualFold(repo, merge.Repo) || strings.EqualFold(repo, merge.Partner))
-	}
-	base, head := matchesRepo(pull.Repo), matchesRepo(pull.HeadRepo)
-	branchMatches := pull.Branch == branch
-	return base && head && branchMatches && pull.Branch != "",
-		(base || pull.Repo == "") && (head || pull.HeadRepo == "") && (branchMatches || pull.Branch == "")
+	return unfinished
 }

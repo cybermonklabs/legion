@@ -209,8 +209,16 @@ type Store interface {
 	// wait on an issue of another project and a blocker whose row the judgement cannot read
 	// counts as unfinished for ever.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
+	// BlockerMergesEnabled says whether the store reads and writes merge evidence and acceptances.
+	BlockerMergesEnabled() bool
+	// PutBlockerMergeReads keeps the newest observation of each blocker for the configured project.
 	PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []BlockerMerge) error
-	AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, keys []string) error
+	// AcceptBlockerMerges records done or merge for each key and returns the keys changed. It
+	// cannot downgrade a final acceptance or replace an acceptance of a newer generation.
+	AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, kind string, keys []string) ([]string, error)
+	// DeleteProvisionalBlockerMerges removes done acceptances of generation and returns the keys
+	// removed. It leaves final acceptances and other generations alone.
+	DeleteProvisionalBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, keys []string) ([]string, error)
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
 	// parents, grouped by parent and in key order within each group; a parent with no children has
 	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's

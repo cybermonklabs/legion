@@ -1,5 +1,5 @@
 kind: Added
-body: The Dispatch issue read schema describes the optional blocker evidence response.
+body: The Dispatch issue read schema describes how to request blocker evidence and lists the history and dependent links it returns.
 time: 2026-12-21T10:48:25Z
 custom:
   Issue: INFRA-3570

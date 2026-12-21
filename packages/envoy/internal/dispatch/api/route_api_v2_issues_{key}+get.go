@@ -35,8 +35,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
-			"that does not exist. include=blocker_evidence adds the issue's newest plan (null where none) " +
-			"and every attributed pull request, for readers that need to confirm a merge." +
+			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
+			"It includes the issue's creation time and each move out of done through the returned last_seq. " +
+			"It also lists every plan version, started merge steps with pull requests, open or merged pull requests " +
+			"attributed or linked to the issue, and current dependents with their link times. Each list is empty when it has no entries." +
+			" A plan task's needs is null if the plan did not record its dependencies." +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. This read " +

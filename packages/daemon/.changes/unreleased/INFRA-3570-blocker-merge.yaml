@@ -1,5 +1,7 @@
 kind: Added
-body: After a project records the removal of deploy-only start holds, its code waits can end when all of a blocker's planned branches merge into the default branch. The setting is off by default.
+body: >-
+  After recording the removal of deploy-only start holds, a project can enable `blocker_merge_ends_wait` to end code waits when the controller confirms the required merges.
+  A started issue keeps its slot if its blocker reopens after meeting the merge conditions.
 time: 2026-12-21T10:48:25Z
 custom:
   Issue: INFRA-3570

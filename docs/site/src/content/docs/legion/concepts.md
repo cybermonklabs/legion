@@ -137,7 +137,7 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: link it to that sibling before you release it, and Legion holds it until the sibling is `done`.
+A child can wait on a sibling's code by linking to that sibling before you release the child (see [Admission and the `legion` label](#admission-and-the-legion-label)).
 Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files the child, or with `dispatch issue blocker add` for a child that exists.
 
 **Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
@@ -406,10 +406,32 @@ The daemon sees a blocker in the same project close as a live event.
 It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
-By default a `blocked_by` dependency waits for `done`. A project can enable `blocker_merge_ends_wait`
-after it records the removal of its deploy-only start holds. The daemon then also ends a code wait
-at a controller tick that confirms every planned branch merged into the repository's default branch
-after the last reopen, with no open pull request on those branches.
+
+By default, a `blocked_by` link holds an issue until its blocker is `done`.
+Enable `blocker_merge_ends_wait` only after the project records the removal of its deploy-only start holds.
+With the setting on, the daemon can also end the wait when a controller read confirms the blocker's merges.
+Each merge must come from a branch of the repository it merges into, not from a fork, and land on that repository's default branch.
+The daemon counts only merges since the blocker last left `done`, or since the blocker was created if it never reopened.
+
+- For a blocker with a plan, the merges must land in the blocker's own repository.
+  The plan in force must list every task's dependencies and at least one task that merges.
+  Each task that merges needs a qualifying pull request on its merge step.
+  If several merge steps for a task name a pull request, only the latest of those steps counts.
+  No pull request from that source branch in the blocker's repository can remain open.
+
+- A blocker that Legion runs without a plan still holds the wait until `done`.
+
+- If the blocker has no plan and Legion does not run it, at least one pull request must meet the merge conditions.
+  Dispatch must attribute or link the merged pull request to the blocker.
+  No pull request attributed or linked to the blocker can remain open, including one from a fork.
+
+With the setting on, a started issue keeps its slot after a reopen if the blocker met the merge conditions since the link was made.
+This applies even if the merges, the move to `done`, and the reopen all occurred between controller reads.
+The daemon checks the plan that was in force when the merge conditions held.
+If the blocker reopens without meeting the merge conditions, the next controller read that confirms this restores the wait.
+Unless another rule keeps the slot, the daemon takes it back at that read.
+After a reopen, an issue that has not started waits for the blocker to reach `done` again or for the controller to confirm new merges.
+
 Three started issues keep their slot although a wait
 names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never
 opened, whose architect is writing the design; and a root that arrived from another tree

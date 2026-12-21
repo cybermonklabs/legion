@@ -228,13 +228,11 @@ type RoleHolder struct {
 }
 
 // StepWrite is the body of a step record's write, as Dispatch's route takes it, the actor aside:
-// every identity field of the step, written whatever its value, and each field the write may not
-// know as a pointer, left out when nil. Dispatch writes each field once and keeps what a write
-// leaves out, and it takes a text field sent as "" as left out; a time and ReturnedTo are pointers
-// because their zero is a value (a moment, and the retro's place 0). Answers is a pointer because
-// an empty list is a value too, a step with no call, apart from not knowing. It mirrors the
-// record's own StepRecord, the rating, the experiment and the commits aside, because this package
-// imports no record of the daemon's.
+// every identity field of the step, written whatever its value, and optional fields left out when
+// the write does not know them. Dispatch writes each field once and takes a text field sent as ""
+// as left out. A time and ReturnedTo are pointers because their zero is a value (a moment, and
+// the retro's place 0). Answers is a pointer because an empty list is a value too, a step with
+// no call, apart from not knowing.
 type StepWrite struct {
 	Task       string        `json:"task"`
 	Step       int           `json:"step"`
@@ -256,6 +254,10 @@ type StepWrite struct {
 	Result     *string    `json:"result,omitempty"`
 	ReturnedTo *int       `json:"returned_to,omitempty"`
 	Report     *string    `json:"report,omitempty"`
+	// Repo is the repository of the merge run's pull request. It travels with PullRequest.
+	Repo string `json:"repo,omitempty"`
+	// PullRequest is the number of the merge run's pull request in Repo.
+	PullRequest int `json:"pull_request,omitempty"`
 }
 
 // identity is w's identity fields alone, every field the write may not know left out: the body a

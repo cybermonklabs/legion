@@ -1,29 +1,49 @@
 {
   "additionalProperties": false,
   "properties": {
-    "plan": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/PlanRecord"
-        },
-        {
-          "type": "null"
-        }
-      ]
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "dependents": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerDependent"
+      },
+      "type": "array"
+    },
+    "merges": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerMerge"
+      },
+      "type": "array"
+    },
+    "plans": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlockerPlan"
+      },
+      "type": "array"
     },
     "pull_requests": {
       "items": {
         "$ref": "#/components/schemas/IssueBlockerPull"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
+    },
+    "reopened_at": {
+      "items": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [
-    "plan",
-    "pull_requests"
+    "created_at",
+    "reopened_at",
+    "plans",
+    "merges",
+    "pull_requests",
+    "dependents"
   ],
   "type": "object"
 }

@@ -1218,7 +1218,9 @@ type ControllerTick struct {
 	// rather than standing until the next boot's listing. Empty is the tick as it always was: an
 	// ordinary wake that writes nothing, which is almost every turn, and also what a failed read
 	// leaves.
-	Observed      []IssueStatus
+	Observed []IssueStatus
+	// BlockerMerges carries the tick's Dispatch and GitHub evidence, written by the mirror
+	// before admission judges the links. A partial read carries Known false, not a verdict.
 	BlockerMerges []record.BlockerMerge
 }
 

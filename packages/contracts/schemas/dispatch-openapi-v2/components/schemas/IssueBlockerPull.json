@@ -6,9 +6,6 @@
     },
     "repo": {
       "type": "string"
-    },
-    "task": {
-      "type": "string"
     }
   },
   "required": [

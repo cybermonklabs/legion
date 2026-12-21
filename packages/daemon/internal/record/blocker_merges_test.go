@@ -1,0 +1,156 @@
+package record_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+)
+
+func TestBlockerMergeUsesThePlanAndStepInForceAtTheMoment(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "feature/one"
+	start := time.Unix(100, 0).UTC()
+	at := func(s int) time.Time { return start.Add(time.Duration(s) * time.Second) }
+	merge := &BlockerMerge{
+		Known: true, Repo: repo, CreatedAt: start, ReadAt: at(15),
+		Plans: []BlockerPlan{
+			{Generation: 1, MadeAt: at(4), NeedsKnown: true, Merging: []string{"first"}},
+			{Generation: 1, MadeAt: at(6), NeedsKnown: true, Merging: []string{"replacement"}},
+			{Generation: 1, MadeAt: at(7), NeedsKnown: true, Merging: []string{"first"}},
+			{Generation: 2, MadeAt: at(9), NeedsKnown: true, Merging: []string{"next"}},
+			{Generation: 1, MadeAt: at(14), NeedsKnown: true, Merging: []string{"first"}},
+		},
+		Merges: []BlockerTaskMerge{
+			{Generation: 1, Task: "first", Repo: repo, Number: 1, StartedAt: at(13)},
+			{Generation: 1, Task: "first", Repo: repo, Number: 1, StartedAt: at(5)},
+			{Generation: 1, Task: "first", Repo: repo, Number: 2, StartedAt: at(8)},
+		},
+		Pulls: []BlockerPull{
+			{Repo: repo, Number: 1, HeadRepo: repo, Branch: branch, Base: "main", DefaultBranch: "main",
+				State: PullRequestMerged, CreatedAt: at(1), MergedAt: at(3), ClosedAt: at(3)},
+			{Repo: repo, Number: 2, HeadRepo: repo, Branch: "feature/replacement", Base: "main", DefaultBranch: "main",
+				State: PullRequestOpen, CreatedAt: at(7)},
+		},
+	}
+	for _, c := range []struct {
+		name string
+		at   int
+		want bool
+	}{
+		{name: "future plan does not apply", at: 3},
+		{name: "future step does not apply", at: 4},
+		{name: "first step now in force", at: 5, want: true},
+		{name: "later version changes the required task", at: 6},
+		{name: "another version restores the required task", at: 7, want: true},
+		{name: "newest step binds a different pull", at: 8},
+		{name: "new generation does not inherit old step", at: 9},
+		{name: "later older generation does not displace plan", at: 14},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.at == 3 {
+				merge.Merges[1].StartedAt = at(2)
+				defer func() { merge.Merges[1].StartedAt = at(5) }()
+			}
+			if got := merge.MergedAt(at(c.at)); got != c.want {
+				t.Fatalf("MergedAt(%d) = %t, want %t", c.at, got, c.want)
+			}
+		})
+	}
+	if !merge.MergedSince(at(4)) || merge.MergedSince(at(8)) || merge.MergedSince(at(16)) {
+		t.Fatal("the newer plan must preserve the earlier window, but it cannot count for a later link")
+	}
+}
+
+func TestBlockerMergeWindowChangesWhenABranchPullCloses(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "feature/one"
+	start := time.Unix(100, 0).UTC()
+	at := func(s int) time.Time { return start.Add(time.Duration(s) * time.Second) }
+	merge := &BlockerMerge{
+		Known: true, Repo: repo, CreatedAt: start, ReadAt: at(10), Reopened: []time.Time{at(9)},
+		Plans:  []BlockerPlan{{Generation: 1, MadeAt: start, NeedsKnown: true, Merging: []string{"first"}}},
+		Merges: []BlockerTaskMerge{{Generation: 1, Task: "first", Repo: repo, Number: 1, StartedAt: at(2)}},
+		Pulls: []BlockerPull{
+			{Repo: repo, Number: 1, HeadRepo: repo, Branch: branch, Base: "main", DefaultBranch: "main",
+				State: PullRequestMerged, CreatedAt: at(1), MergedAt: at(4), ClosedAt: at(4)},
+			{Repo: repo, Number: 2, HeadRepo: repo, Branch: branch, Base: "main", DefaultBranch: "main",
+				State: PullRequestClosed, CreatedAt: at(5), ClosedAt: at(7)},
+		},
+	}
+	for _, c := range []struct {
+		at   int
+		want bool
+	}{{4, true}, {5, false}, {7, true}, {9, false}} {
+		if got := merge.MergedAt(at(c.at)); got != c.want {
+			t.Errorf("MergedAt(%d) = %t, want %t", c.at, got, c.want)
+		}
+	}
+	if !merge.MergedSince(at(5)) || merge.MergedSince(at(9)) {
+		t.Fatal("the pull closing before reopen created a window, but it did not last through reopen")
+	}
+	merge.ReadAt = at(6)
+	if merge.MergedSince(at(5)) {
+		t.Fatal("a pull that closed beyond the read's horizon cannot open a window in that read")
+	}
+}
+
+func TestBlockerMergeStoreFencesReadsAndAcceptances(t *testing.T) {
+	ctx, st := t.Context(), migratedStore(t)
+	const project, dependent, blocker = "LEGION", "LEGION-21", "LEGION-22"
+	at := time.Unix(500, 0).UTC()
+	now := at.Add(time.Minute)
+	records := NewStoreWithBlockerMerges(project, time.Minute, func() time.Time { return now })
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := issueFixture(dependent)
+		issue.Generation = 2
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		mirror := func(seq int64) {
+			t.Helper()
+			must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: blocker, Project: project,
+				Seq: seq, Status: Carry("in_progress")}))
+		}
+		mirror(1)
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: dependent, Project: project,
+			Seq: 1, Status: Carry("in_progress"), Blockers: Carry([]string{blocker})}))
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: blocker, Seq: 1, ReadAt: at, Known: true}}))
+		read := func(store Store, wantRead bool, wantKind string) {
+			t.Helper()
+			rows, err := store.DispatchIssuesOf(ctx, tx, []string{dependent})
+			must(t, err)
+			if len(rows) != 2 || rows[0].Key != dependent || rows[1].Key != blocker {
+				t.Fatalf("read returned %+v, want dependent and its blocker", rows)
+			}
+			if evidence := rows[1].Merge; (evidence != nil) != wantRead || evidence != nil && !evidence.ReadAt.Equal(at) {
+				t.Errorf("evidence = %+v, want read at %s: %t", evidence, at, wantRead)
+			}
+			if got := rows[0].Accepted[blocker]; got != wantKind {
+				t.Errorf("acceptance = %q, want %q", got, wantKind)
+			}
+		}
+		accept := func(generation uint64, kind string) {
+			t.Helper()
+			_, err := records.AcceptBlockerMerges(ctx, tx, dependent, generation, kind, []string{blocker})
+			must(t, err)
+		}
+		accept(1, "merge")
+		read(records, true, "")
+		accept(2, "done")
+		read(records, true, "done")
+		accept(2, "merge")
+		accept(2, "done")
+		accept(1, "done")
+		_, err := records.DeleteProvisionalBlockerMerges(ctx, tx, dependent, 2, []string{blocker})
+		must(t, err)
+		read(records, true, "merge")
+		read(NewStore(), false, "")
+		now = now.Add(time.Microsecond)
+		read(records, false, "merge")
+		now = at
+		mirror(2)
+		read(records, false, "merge")
+	})
+}

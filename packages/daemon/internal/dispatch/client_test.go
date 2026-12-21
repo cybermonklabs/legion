@@ -2210,7 +2210,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // TestAnAnswerIsPostedAsTheAgentsSession holds to that session; and each name the lists hold is a
 // method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
+	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "BlockerEvidence", "IssueChildren", "IssueResults", "IssueResultsAt",
 		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "AskThread", "Thread",
 		"Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent", "ProjectEvent", "MessageBodiesSince", "Approval",
 		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Whoami", "DeliveryRank"}

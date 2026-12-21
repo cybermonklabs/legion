@@ -2619,7 +2619,13 @@ func (r *outbox) publishStepRecord(ctx context.Context, row record.OutboxRow, pa
 	if r.dispatch == nil {
 		return errors.New("step record executor has no Dispatch client")
 	}
-	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, stepWriteOf(payload)); err != nil {
+	pull, err := record.MergePullRequestOfStep(ctx, r.pool, row.Issue, &payload)
+	if err != nil {
+		return fmt.Errorf("read the pull request of step %s of %s: %w", payload.ID, row.Issue, err)
+	}
+	write := stepWriteOf(payload)
+	write.Repo, write.PullRequest = pull.Repo, pull.Number
+	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, write); err != nil {
 		return fmt.Errorf("write the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	return nil

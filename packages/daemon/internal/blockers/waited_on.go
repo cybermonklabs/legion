@@ -20,8 +20,11 @@ import (
 // can ask for is bounded on both sides of the choice.
 const ReadFanout = 25
 
+// WaitReads names what the controller re-reads: issue summaries, parents' children, and merge
+// evidence by blocker, with each blocker's dependent keys sorted.
 type WaitReads struct {
-	IssueKeys, ParentKeys, MergeKeys []string
+	IssueKeys, ParentKeys []string
+	MergeReads            map[string][]string
 }
 
 // WaitedOn is the distinct keys of everything project's daemon holds something back for, read in
@@ -83,31 +86,32 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		}
 	}
 	if readMerges {
-		// Refresh evidence for the links that admission can judge, even if their last read
-		// ended a wait. GitHub can show another pull request without changing the issue row.
-		links := make(map[string]struct{})
-		takeLinks := func(key string) {
+		// A provisional acceptance needs a read even while Dispatch still shows the blocker done.
+		takeLinks := func(key string, ordinary bool) {
 			row := rows[key]
 			for _, link := range row.Blockers {
-				if _, accepted := row.Accepted[link]; accepted {
+				kind := row.Accepted[link]
+				if kind == "merge" || kind != "done" && (!ordinary || rows[link].Status == record.DoneStatus) {
 					continue
 				}
-				if _, repeated := links[link]; !repeated {
-					links[link] = struct{}{}
-					reads.MergeKeys = append(reads.MergeKeys, link)
-					add(link)
+				if reads.MergeReads == nil {
+					reads.MergeReads = make(map[string][]string)
 				}
+				add(link)
+				reads.MergeReads[link] = append(reads.MergeReads[link], key)
 			}
 		}
 		for _, issue := range issues {
-			if Holdable(issue) || facts.KeepsSlot(issue) && !Exempt(issue) {
-				takeLinks(issue.Key)
-			}
+			takeLinks(issue.Key, Holdable(issue) || facts.KeepsSlot(issue))
 		}
 		for _, entry := range line {
 			if !Exempt(entry.Issue) {
-				takeLinks(entry.Issue.Key)
+				takeLinks(entry.Issue.Key, true)
 			}
+		}
+		for key, dependents := range reads.MergeReads {
+			slices.Sort(dependents)
+			reads.MergeReads[key] = slices.Compact(dependents)
 		}
 	}
 	var parents []string

@@ -3,41 +3,259 @@ package record
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// BlockerMerge is a controller turn's evidence, not a decision. A nil planned set means Dispatch
-// showed no selected plan. An empty non-nil set or a missing branch does not prove a merge.
+// BlockerMerge is what one controller read saw of a blocker: one Dispatch read at the blocker's
+// sequence and the GitHub reads of its pull requests. It is evidence, not a decision. Known is
+// false when any read failed, and such a read proves nothing.
 type BlockerMerge struct {
-	Issue            string        `json:"-"`
-	ReadAt           time.Time     `json:"-"`
-	Seq              int64         `json:"seq"`
-	Repo             string        `json:"repo"`
-	Partner          string        `json:"partner,omitempty"`
-	Planned          []string      `json:"planned"`
-	Pulls            []BlockerPull `json:"pulls"`
-	HistoryKnown     bool          `json:"historyKnown"`
-	ReopenedAt       time.Time     `json:"reopenedAt,omitzero"`
-	LocalGeneration  *uint64       `json:"localGeneration,omitempty"`
-	LocalPlanVersion *int          `json:"localPlanVersion,omitempty"`
+	Issue      string             `json:"-"`
+	ReadAt     time.Time          `json:"-"`
+	Seq        int64              `json:"seq"`
+	Known      bool               `json:"known"`
+	Done       bool               `json:"done"`
+	Repo       string             `json:"repo"`
+	Partner    string             `json:"partner,omitempty"`
+	LegionRun  bool               `json:"legionRun"`
+	CreatedAt  time.Time          `json:"createdAt,omitzero"`
+	Reopened   []time.Time        `json:"reopened,omitempty"`
+	Plans      []BlockerPlan      `json:"plans,omitempty"`
+	Merges     []BlockerTaskMerge `json:"merges,omitempty"`
+	Pulls      []BlockerPull      `json:"pulls,omitempty"`
+	Dependents []BlockerDependent `json:"dependents,omitempty"`
 }
 
+// BlockerPlan is one version of a blocker's plan as Dispatch holds it, in force from MadeAt.
+type BlockerPlan struct {
+	Generation uint64    `json:"generation"`
+	MadeAt     time.Time `json:"madeAt"`
+	Merging    []string  `json:"merging"`
+	NeedsKnown bool      `json:"needsKnown"`
+}
+
+// BlockerTaskMerge is a merge step Dispatch records for a task of a blocker's plan, with the pull
+// request it merges.
+type BlockerTaskMerge struct {
+	Generation uint64    `json:"generation"`
+	Task       string    `json:"task"`
+	Repo       string    `json:"repo"`
+	Number     int       `json:"number"`
+	StartedAt  time.Time `json:"startedAt"`
+}
+
+// BlockerPull is one pull request a read of a blocker saw. A zero field was not read.
 type BlockerPull struct {
 	Repo          string           `json:"repo"`
+	Number        int              `json:"number,omitempty"`
+	Attributed    bool             `json:"attributed,omitempty"`
 	HeadRepo      string           `json:"headRepo,omitempty"`
 	Branch        string           `json:"branch,omitempty"`
 	Base          string           `json:"base,omitempty"`
 	DefaultBranch string           `json:"defaultBranch,omitempty"`
 	State         PullRequestState `json:"state,omitempty"`
+	CreatedAt     time.Time        `json:"createdAt,omitzero"`
 	MergedAt      time.Time        `json:"mergedAt,omitzero"`
+	ClosedAt      time.Time        `json:"closedAt,omitzero"`
 }
 
-func NewStoreWithBlockerMergeReads(project string) *Postgres {
-	return &Postgres{blockerMergeProject: project}
+// BlockerDependent is an issue whose blocked_by link names the blocker, and when Dispatch made
+// that link.
+type BlockerDependent struct {
+	Key      string    `json:"key"`
+	LinkedAt time.Time `json:"linkedAt"`
 }
 
+// RequiresPlan reports whether merge evidence has to satisfy a plan in force.
+func (m *BlockerMerge) RequiresPlan() bool { return m.LegionRun || len(m.Plans) > 0 }
+
+// MergedAt reports whether the evidence proves the blocker's work merged at at.
+func (m *BlockerMerge) MergedAt(at time.Time) bool {
+	if m == nil || !m.Known {
+		return false
+	}
+	floor := m.CreatedAt
+	for _, reopened := range m.Reopened {
+		if reopened.After(floor) && !reopened.After(at) {
+			floor = reopened
+		}
+	}
+	if !m.RequiresPlan() {
+		return m.unplannedMergedAt(at, floor)
+	}
+	p := m.planAt(at)
+	if p == nil || !p.NeedsKnown || len(p.Merging) == 0 {
+		return false
+	}
+	for _, task := range p.Merging {
+		merge := m.taskMergeAt(at, p.Generation, task)
+		if merge == nil {
+			return false
+		}
+		pull := m.pullOf(merge)
+		if pull == nil || !m.matchesRepo(pull.Repo) || !pull.mergedBetween(floor, at) {
+			return false
+		}
+		for i := range m.Pulls {
+			candidate := &m.Pulls[i]
+			if (candidate.HeadRepo == "" || m.matchesRepo(candidate.HeadRepo)) &&
+				(candidate.Branch == "" || candidate.Branch == pull.Branch) && candidate.openAt(at) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (m *BlockerMerge) planAt(at time.Time) *BlockerPlan {
+	var selected *BlockerPlan
+	for i := range m.Plans {
+		p := &m.Plans[i]
+		if !p.MadeAt.IsZero() && !p.MadeAt.After(at) && (selected == nil ||
+			p.Generation > selected.Generation || p.Generation == selected.Generation && p.MadeAt.After(selected.MadeAt)) {
+			selected = p
+		}
+	}
+	return selected
+}
+
+func (m *BlockerMerge) taskMergeAt(at time.Time, generation uint64, task string) *BlockerTaskMerge {
+	var selected *BlockerTaskMerge
+	for i := range m.Merges {
+		step := &m.Merges[i]
+		if step.Generation == generation && step.Task == task && step.Repo != "" && step.Number > 0 &&
+			!step.StartedAt.IsZero() && !step.StartedAt.After(at) &&
+			(selected == nil || step.StartedAt.After(selected.StartedAt)) {
+			selected = step
+		}
+	}
+	return selected
+}
+
+func (m *BlockerMerge) matchesRepo(repo string) bool {
+	return repo != "" && (strings.EqualFold(repo, m.Repo) || strings.EqualFold(repo, m.Partner))
+}
+
+func (m *BlockerMerge) pullOf(step *BlockerTaskMerge) *BlockerPull {
+	for i := range m.Pulls {
+		pull := &m.Pulls[i]
+		if pull.Number == step.Number && (strings.EqualFold(pull.Repo, step.Repo) ||
+			m.matchesRepo(pull.Repo) && m.matchesRepo(step.Repo)) {
+			return pull
+		}
+	}
+	return nil
+}
+
+func (m *BlockerMerge) unplannedMergedAt(at, floor time.Time) bool {
+	merged := false
+	for i := range m.Pulls {
+		pull := &m.Pulls[i]
+		if !pull.Attributed {
+			continue
+		}
+		if pull.Repo == "" || pull.HeadRepo == "" || pull.Branch == "" || pull.Base == "" ||
+			pull.DefaultBranch == "" || pull.openAt(at) ||
+			pull.State == PullRequestMerged && pull.MergedAt.IsZero() {
+			return false
+		}
+		merged = merged || pull.mergedBetween(floor, at)
+	}
+	return merged
+}
+
+func (p *BlockerPull) mergedBetween(floor, at time.Time) bool {
+	return p.State == PullRequestMerged && p.Repo != "" && strings.EqualFold(p.Repo, p.HeadRepo) &&
+		p.Branch != "" && p.Base != "" && p.Base == p.DefaultBranch &&
+		!p.CreatedAt.IsZero() && !p.CreatedAt.After(at) && !p.MergedAt.IsZero() &&
+		!p.MergedAt.Before(floor) && !p.MergedAt.After(at)
+}
+
+func (p *BlockerPull) openAt(at time.Time) bool {
+	if p.CreatedAt.IsZero() {
+		return true
+	}
+	if p.CreatedAt.After(at) {
+		return false
+	}
+	switch p.State {
+	case PullRequestOpen, PullRequestMerged, PullRequestClosed:
+		return p.ClosedAt.IsZero() || p.ClosedAt.After(at)
+	default:
+		return true
+	}
+}
+
+// MergedSince reports whether a merge window was open at any moment from since through ReadAt.
+func (m *BlockerMerge) MergedSince(since time.Time) bool {
+	if m == nil || !m.Known || since.After(m.ReadAt) {
+		return false
+	}
+	if m.MergedAt(since) {
+		return true
+	}
+	hasMergedPull := false
+	for i := range m.Pulls {
+		if pull := &m.Pulls[i]; pull.State == PullRequestMerged && !pull.MergedAt.IsZero() {
+			hasMergedPull = true
+			break
+		}
+	}
+	if !hasMergedPull {
+		return false
+	}
+	mergedAtBoundary := func(at time.Time) bool {
+		return at.After(since) && !at.After(m.ReadAt) && m.MergedAt(at)
+	}
+	for _, reopened := range m.Reopened {
+		if mergedAtBoundary(reopened) {
+			return true
+		}
+	}
+	for i := range m.Plans {
+		if mergedAtBoundary(m.Plans[i].MadeAt) {
+			return true
+		}
+	}
+	for i := range m.Merges {
+		if mergedAtBoundary(m.Merges[i].StartedAt) {
+			return true
+		}
+	}
+	for i := range m.Pulls {
+		pull := &m.Pulls[i]
+		if mergedAtBoundary(pull.CreatedAt) || mergedAtBoundary(pull.MergedAt) || mergedAtBoundary(pull.ClosedAt) {
+			return true
+		}
+	}
+	return false
+}
+
+// LinkedAt returns when Dispatch made the dependent's current link, if the read lists it.
+func (m *BlockerMerge) LinkedAt(dependent string) (time.Time, bool) {
+	if m != nil {
+		for _, link := range m.Dependents {
+			if link.Key == dependent {
+				return link.LinkedAt, !link.LinkedAt.IsZero()
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+// NewStoreWithBlockerMerges turns on merge-ended waits for project and limits evidence to maxAge
+// on the caller's clock.
+func NewStoreWithBlockerMerges(project string, maxAge time.Duration, now func() time.Time) *Postgres {
+	return &Postgres{blockerMergeProject: project, blockerMergeMaxAge: maxAge, blockerMergeNow: now}
+}
+
+// BlockerMergesEnabled says whether the store reads and writes merge evidence and acceptances.
+func (s *Postgres) BlockerMergesEnabled() bool { return s.blockerMergeProject != "" }
+
+// PutBlockerMergeReads keeps the newest observation of each blocker for the configured project.
 func (s *Postgres) PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []BlockerMerge) error {
 	if s.blockerMergeProject == "" {
 		return nil
@@ -59,17 +277,50 @@ func (s *Postgres) PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []
 	return nil
 }
 
-func (s *Postgres) AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, keys []string) error {
-	if s.blockerMergeProject == "" || len(keys) == 0 {
-		return nil
+// AcceptBlockerMerges records a provisional done or final merge acceptance for each key and
+// returns the keys it changed. A final acceptance stands until the dependent starts a new
+// generation.
+func (s *Postgres) AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, kind string, keys []string) ([]string, error) {
+	if !s.BlockerMergesEnabled() || len(keys) == 0 {
+		return nil, nil
 	}
-	tag, err := tx.Exec(ctx, `insert into blocker_merge_acceptances as held (dependent, blocker, generation)
-		select $1, blocker, $2 from unnest($3::text[]) blocker
-		on conflict (dependent, blocker) do update set generation = excluded.generation
-		where held.generation < excluded.generation`, dependent, int64(generation), keys)
+	rows, err := tx.Query(ctx, `insert into blocker_merge_acceptances as held (dependent, blocker, generation, kind)
+		select $1::text, blocker, $2::bigint, $3::text from unnest($4::text[]) blocker
+		on conflict (dependent, blocker) do update set generation = excluded.generation, kind = excluded.kind
+		where held.generation < excluded.generation
+			or (held.generation = excluded.generation and held.kind = 'done' and excluded.kind = 'merge')
+		returning blocker`, dependent, int64(generation), kind, keys)
 	if err != nil {
-		return fmt.Errorf("accept merged blockers of %s: %w", dependent, err)
+		return nil, fmt.Errorf("accept blockers of %s: %w", dependent, err)
 	}
-	noteRowsWritten(ctx, tag)
-	return nil
+	written, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("accept blockers of %s: %w", dependent, err)
+	}
+	if len(written) != 0 {
+		noteRecordWrite(ctx)
+	}
+	return written, nil
+}
+
+// DeleteProvisionalBlockerMerges deletes only done acceptances of the named generation and
+// returns the blocker keys it changed.
+func (s *Postgres) DeleteProvisionalBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, keys []string) ([]string, error) {
+	if !s.BlockerMergesEnabled() || len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `delete from blocker_merge_acceptances
+		where dependent = $1 and generation = $2 and kind = 'done' and blocker = any($3)
+		returning blocker`, dependent, int64(generation), keys)
+	if err != nil {
+		return nil, fmt.Errorf("delete provisional blockers of %s: %w", dependent, err)
+	}
+	deleted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("delete provisional blockers of %s: %w", dependent, err)
+	}
+	if len(deleted) != 0 {
+		noteRecordWrite(ctx)
+	}
+	return deleted, nil
 }

@@ -845,7 +845,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Legion = &state
 	}
 	if wants("blocker_evidence") {
-		answer.BlockerEvidence, err = s.readIssueBlockerEvidence(r.Context(), key)
+		answer.BlockerEvidence, err = s.readIssueBlockerEvidence(r.Context(), key, parts.issue.LastSeq, parts.issue.CreatedAt)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

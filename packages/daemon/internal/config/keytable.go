@@ -453,7 +453,10 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "blocker_merge_ends_wait", Default: "`false`", RequiredBy: "no",
-			Description: "Enable only after the project records the removal of its deploy-only blocked_by links. A code dependency can then end when all planned branches of its blocker merge into the default branch.",
+			Description: "Enable only after the project records the removal of its deploy-only start holds. " +
+				"By default, a `blocked_by` link waits for `done`. " +
+				"With this setting on, the wait can also end when a controller read confirms the required merges into the default branch. " +
+				"A daemon of an earlier release refuses the key at load (`unknown key blocker_merge_ends_wait`), so remove it from `legion.yaml` before you pin such a release.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.BlockerMergeEndsWait = v }),
 		},
 		{

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -660,6 +661,23 @@ func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, 
 		return Run{}, false, fmt.Errorf("read %s: %w", ref.describe(), err)
 	}
 	return run, found, nil
+}
+
+// MergePullRequestOfStep reads the pull request of the exact merge run named by a step record.
+// It stays out of the queued payload so a previous daemon can still decode the row.
+func MergePullRequestOfStep(ctx context.Context, q pg.Querier, issue string, w *StepRecord) (RunPullRequest, error) {
+	if w.Kind != PlaceMerge {
+		return RunPullRequest{}, nil
+	}
+	var pull RunPullRequest
+	err := q.QueryRow(ctx, `select pr_repo, pr_number from step_starts
+		where issue = $1 and generation = $2 and task = $3 and kind = 'merge' and place = 0
+			and record->>'id' = $4 and pr_repo <> '' and pr_number > 0`,
+		issue, int64(w.Generation), w.Task, w.ID).Scan(&pull.Repo, &pull.Number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RunPullRequest{}, nil
+	}
+	return pull, err
 }
 
 // RunOfNotice resolves an owner-step notice against the issue's current generation.

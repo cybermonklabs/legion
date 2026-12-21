@@ -8,68 +8,106 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func unfinishedStarted(rows map[string]Row, issue record.Issue) []string {
-	row := rows[issue.Key]
-	unfinished := []string{}
-	for _, blocker := range row.Blockers {
-		if generation, accepted := row.Accepted[blocker]; accepted && generation == issue.Generation {
-			continue
-		}
-		if !finished(rows, blocker) {
-			unfinished = append(unfinished, blocker)
-		}
-	}
-	return unfinished
-}
-
+// AcceptMerges records what ended each link wait when admission starts the dependent, without
+// counting a window that had already closed before admission.
 func AcceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issue record.Issue) error {
-	row := rows[issue.Key]
-	var accepted []string
-	for _, blocker := range row.Blockers {
-		if generation, ok := row.Accepted[blocker]; ok && generation == issue.Generation {
-			continue
-		}
-		if rows[blocker].confirmedMerge() {
-			accepted = append(accepted, blocker)
-		}
-	}
-	if len(accepted) == 0 {
+	if !store.BlockerMergesEnabled() {
 		return nil
 	}
-	if err := store.AcceptBlockerMerges(ctx, tx, issue.Key, issue.Generation, accepted); err != nil {
-		return err
-	}
-	if row.Accepted == nil {
-		row.Accepted = make(map[string]uint64, len(accepted))
-	}
-	for _, blocker := range accepted {
-		row.Accepted[blocker] = issue.Generation
-	}
-	rows[issue.Key] = row
-	return nil
+	_, err := acceptMerges(ctx, tx, store, rows, issue, false)
+	return err
 }
 
-func AcceptStartedMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issues []record.Issue, slots []record.Slot, facts record.LineFacts) error {
-	if !hasMergeHistory(rows) {
-		return nil
+// AcceptStartedMerges records what ended each started issue's link waits. A provisional done
+// acceptance protects a slot until current evidence either confirms a merge window or disproves
+// it after reopen. The result says whether the pass must read its judgement again.
+func AcceptStartedMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issues []record.Issue, slots []record.Slot, facts record.LineFacts) (bool, error) {
+	if !store.BlockerMergesEnabled() {
+		return false, nil
 	}
-	started := startedIssues(issues, record.OwnSlots(issues, slots), facts)
+	changed := false
+	started := startedIssues(issues, slots, facts)
 	for _, issue := range issues {
 		if _, ok := started[issue.Key]; !ok {
 			continue
 		}
-		if err := AcceptMerges(ctx, tx, store, rows, issue); err != nil {
-			return err
+		wrote, err := acceptMerges(ctx, tx, store, rows, issue, true)
+		if err != nil {
+			return false, err
 		}
+		changed = changed || wrote
 	}
-	return nil
+	return changed, nil
 }
 
-func hasMergeHistory(rows map[string]Row) bool {
-	for _, row := range rows {
-		if row.Merge != nil && row.Merge.HistoryKnown {
-			return true
+func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issue record.Issue, started bool) (bool, error) {
+	row := rows[issue.Key]
+	var merged, done, reopened []string
+	for _, key := range row.Blockers {
+		kind := row.Accepted[key]
+		if kind == "merge" {
+			continue
+		}
+		blocker := rows[key]
+		var merge *record.BlockerMerge
+		var linked, window bool
+		if started {
+			merge = blocker.currentMerge()
+			linkedAt, found := merge.LinkedAt(issue.Key)
+			linked = found
+			window = linked && merge.MergedSince(linkedAt)
+		}
+		switch {
+		case kind == "done":
+			switch {
+			case window:
+				merged = append(merged, key)
+			case linked && merge.Known && !merge.Done && blocker.Status != record.DoneStatus:
+				reopened = append(reopened, key)
+			}
+		case window || blocker.confirmedMerge():
+			merged = append(merged, key)
+		case blocker.Status == record.DoneStatus:
+			done = append(done, key)
 		}
 	}
-	return false
+
+	changed := false
+	for _, write := range []struct {
+		kind string
+		keys []string
+	}{{"merge", merged}, {"done", done}} {
+		if len(write.keys) == 0 {
+			continue
+		}
+		written, err := store.AcceptBlockerMerges(ctx, tx, issue.Key, issue.Generation, write.kind, write.keys)
+		if err != nil {
+			return false, err
+		}
+		for _, key := range written {
+			if row.Accepted == nil {
+				row.Accepted = make(map[string]string, len(written))
+			}
+			row.Accepted[key] = write.kind
+		}
+		changed = changed || len(written) != 0
+	}
+	if len(reopened) != 0 {
+		deleted, err := store.DeleteProvisionalBlockerMerges(ctx, tx, issue.Key, issue.Generation, reopened)
+		if err != nil {
+			return false, err
+		}
+		for _, key := range deleted {
+			delete(row.Accepted, key)
+		}
+		changed = changed || len(deleted) != 0
+	}
+	if changed {
+		if len(row.Accepted) == 0 {
+			row.Accepted = nil
+		}
+		row.acceptedGeneration = issue.Generation
+		rows[issue.Key] = row
+	}
+	return changed, nil
 }
