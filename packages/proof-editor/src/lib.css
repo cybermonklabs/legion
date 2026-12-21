@@ -207,6 +207,12 @@
   font-style: italic;
 }
 
+.milkdown .editor.ProseMirror li > p::after {
+  content: " Tab indents, Shift+Tab outdents";
+  color: #adb5bd;
+  pointer-events: none;
+}
+
 .proof-task-checkbox {
   margin-right: 0.5em;
   transform: translateY(0.08em);
