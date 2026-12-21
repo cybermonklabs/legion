@@ -27,6 +27,16 @@ export type RunState =
   | "stopped_person"
   | "failed";
 
+/** Only these states allow the server to create a separate follow-up turn. */
+export function runEnded(state: RunState): boolean {
+  return (
+    state === "done" ||
+    state === "stopped_bound" ||
+    state === "stopped_person" ||
+    state === "failed"
+  );
+}
+
 /** The one action a run's end offers (design v2, state 9, rule 7): Continue on a stop that offers
  *  it, Try again on a failure, a new conversation where this one grew too long to go on, or
  *  none. */
