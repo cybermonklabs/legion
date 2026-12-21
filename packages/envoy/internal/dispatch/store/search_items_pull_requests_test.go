@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// The migration that keeps an issue's row current with the pull requests linked to it: the queue
-// triggers on pull_request_heads and issue_external_links, and the refresh reopened.
-const searchItemsIssuePullRequestsVersion = 20261220191941
+// The migration that writes an issue's pull requests into its row: the lines trigger, the lines
+// pass's record, and the queue triggers on pull_request_heads and issue_external_links.
+const searchItemsIssuePullRequestsVersion = 20261221015855
 
 // searchItemsPullRequestURL is the URL GitHub gives pull request number of repo.
 func searchItemsPullRequestURL(repo string, number int) string {

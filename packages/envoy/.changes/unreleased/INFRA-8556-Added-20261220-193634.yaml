@@ -8,7 +8,7 @@ body: |-
   once an issue, so an issue linked to hundreds of pull requests does not rank first for a word its
   titles repeat. A trigger on search_items writes the lines, so every build writes them, the
   release before during a rollback too, and queue triggers on pull_request_heads and
-  issue_external_links keep them current. Migration 20261220191941 adds an issue lines pass, which
+  issue_external_links keep them current. Migration 20261221015855 adds an issue lines pass, which
   runs after the search items refresh finishes and rewrites the rows of the issues that have a
   linked pull request; run the repack of search_items after its record reads done. An issue hit's
   snippet, a search at a past time and meaning search are unchanged.

@@ -17,7 +17,7 @@ import (
 // The search table reads an issue's external link as a pull request by the pattern delivery reads
 // the pull requests an issue links by, so an issue is found by every pull request the results read
 // takes for its link and by no other: the function that makes an issue's lines
-// (search_items_issue_lines, migration 20261220191941) matches each link against the very text of
+// (search_items_issue_lines, migration 20261221015855) matches each link against the very text of
 // refs.PullRequestURLPattern.
 //
 // Negative control: a function whose pattern drops the case of the scheme and the host fails.

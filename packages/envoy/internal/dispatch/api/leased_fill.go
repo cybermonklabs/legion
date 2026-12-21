@@ -176,7 +176,7 @@ func (fill fillLoop) runLeasedUnlessDone(ctx context.Context, c clock.Clock, lea
 // meaning_vectors_fill (20261212052520), priority_members_fill (20261203101734),
 // issue_resolved_fill (20261205103102), priority_members_fields_fill (20261206010102),
 // priority_members_order_fill (20261206095644), search_items_refresh (20261221014431) and
-// search_items_lines_refresh (20261220191941). No statement outside the tests removes
+// search_items_lines_refresh (20261221015855). No statement outside the tests removes
 // them. So a database without one is one somebody repaired by hand, one restored from a dump taken
 // before that migration, or one somebody is in the middle of moving; it is not a binary newer than
 // its database, since the boot migrates before it serves (cmd/dispatch/startup_database.go). Waiting does not

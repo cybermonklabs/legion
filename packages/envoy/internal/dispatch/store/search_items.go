@@ -147,7 +147,7 @@ type searchItemSource struct {
 // search_vector would then keep only the markdown's first half. A strict function is never handed
 // a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector the
 // empty vector. The insert then adds, to an issue's row, the lines of the pull requests linked to
-// it (search_items_lines, migration 20261220191941), and to every row the words of the text's
+// it (search_items_lines, migration 20261221015855), and to every row the words of the text's
 // slash-joined tokens, a document's name and slug among them (search_items' triggers,
 // upsertSearchItemsQuery).
 var searchItemSources = withSearchItemStatements([]searchItemSource{
@@ -582,7 +582,7 @@ const searchItemsFillProgressEvery = 30 * time.Second
 var ErrSearchItemsRefreshGone = errors.New("the search items refresh has no progress row to read")
 
 // ErrIssueLinesRefreshGone is ErrSearchItemsFillGone for the lines pass's record, the row
-// 20261220191941 creates in search_items_lines_refresh.
+// 20261221015855 creates in search_items_lines_refresh.
 var ErrIssueLinesRefreshGone = errors.New("the issue lines pass has no progress row to read")
 
 // IssueLinesBatch is the most items one batch of the lines pass (RefreshIssueLinesWhen) reads and
@@ -739,7 +739,7 @@ func (s *Store) RefreshSearchItemsWhen(ctx context.Context, pause func(context.C
 // RefreshIssueLinesWhen makes the lines pass, and answers how many rows it changed: once the words
 // refresh's record reads done, it records the pass begun (beginIssueLines), from which moment
 // search_items' trigger writes every issue row with the lines of its pull requests
-// (search_items_add_lines, migration 20261220191941), and it then writes every issue's row again,
+// (search_items_add_lines, migration 20261221015855), and it then writes every issue's row again,
 // as RefreshSearchItemsWhen writes every item's, in batches of at most IssueLinesBatch, paced as
 // the refresh paces itself. The upsert leaves an issue with no linked pull request as it is. While
 // the words refresh is not done, the pass writes nothing, leaves its record not begun and says so,

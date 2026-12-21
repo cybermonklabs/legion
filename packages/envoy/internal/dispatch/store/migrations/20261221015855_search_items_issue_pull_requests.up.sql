@@ -1,4 +1,4 @@
--- 20261220191941_search_items_issue_pull_requests.up.sql — an issue's search_items row holds the
+-- 20261221015855_search_items_issue_pull_requests.up.sql — an issue's search_items row holds the
 -- number and the title's words of each pull request linked to it: search_items' insert trigger
 -- writes them, the record of the pass that writes the rows stored before gates it, and queue
 -- triggers keep the rows current.
@@ -37,7 +37,7 @@
 -- found by any of them, and no word's frequency grows with the number of pull requests.
 --
 -- The trigger (search_items_add_lines, search_items_lines). Every writer of an issue's row writes
--- it through search_items' insert trigger, as 20261217015906's search_items_words adds the words of
+-- it through search_items' insert trigger, as 20261221014431's search_items_words adds the words of
 -- slash-joined tokens: the worker, the fill, the words refresh, the lines pass below, and a process
 -- of the release before, during a roll or after a rollback, since the trigger stays with the
 -- database whatever build runs. For an issue's row, once the lines pass's record reads begun, it
@@ -55,7 +55,7 @@
 --
 -- The record and the lines pass (search_items_lines_refresh). A database whose search table holds
 -- rows already keeps them in the form they were written in until the lines pass begins: store's
--- RefreshIssueLinesWhen begins it only once 20261217015906's words refresh reads done, setting
+-- RefreshIssueLinesWhen begins it only once 20261221014431's words refresh reads done, setting
 -- begun under the search items lock, so a worker batch either committed before it, and the pass
 -- writes that row again, or reads the record after it. It then walks the issue kind alone, in paced
 -- batches of its own size under the same lock and the fill's lease, after the words refresh
@@ -93,7 +93,7 @@
 --
 -- Each table and function every trigger and function below names is named with its schema: they
 -- run in the transaction of whatever writes the row, and a data-only restore loads with
--- search_path empty (20261217015906's header). coalesce is an SQL form, not a function. A
+-- search_path empty (20261221014431's header). coalesce is an SQL form, not a function. A
 -- pg_restore of a whole dump creates the triggers after it loads the data, so a restored database
 -- keeps its stored rows as they were dumped. A data-only restore into a database that has the
 -- triggers fires them: a row whose text already holds its lines takes nothing more, and a row
@@ -181,7 +181,7 @@ $$;
 -- takes nothing more, which is what a data-only restore of a stored row loads.
 --
 -- It reads the row's own text and writes it again, and calls no function that hands Postgres's
--- text-search parser anything, as search_items_add_words does (20261217015906): the parser's input
+-- text-search parser anything, as search_items_add_words does (20261221014431): the parser's input
 -- is normalised where it is read (search_items_issue_lines), so this function is no trigger of
 -- api's TestEverySearchTriggerHandsTheParserOnlyNormalisedText, whose six it leaves as they are.
 create function public.search_items_add_lines() returns trigger
