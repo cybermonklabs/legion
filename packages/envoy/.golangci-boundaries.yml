@@ -123,6 +123,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -197,6 +198,7 @@ linters:
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -213,6 +215,7 @@ linters:
           list-mode: lax
           files:
             - '**/packages/envoy/cmd/dispatch/**.go'
+            - '**/packages/envoy/cmd/dispatch-migrate/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
@@ -246,6 +249,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -337,6 +341,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -421,6 +426,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -504,6 +510,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -569,6 +576,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -653,6 +661,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -762,6 +771,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -835,6 +845,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -940,6 +951,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -1053,6 +1065,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -1146,6 +1159,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -1258,6 +1272,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -1458,6 +1473,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - github.com/sjawhar/envoy/cmd/dispatch$
+            - github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - github.com/sjawhar/envoy/cmd/dispatch-seed$
             - github.com/sjawhar/envoy/cmd/merge-bot-check$
             - github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -1641,6 +1657,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -1820,6 +1837,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -1909,6 +1927,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -2109,6 +2128,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -2225,6 +2245,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -2303,6 +2324,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -2421,6 +2443,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-migrate$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
@@ -2533,6 +2556,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/reviewer/**.go'
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
             - '**/packages/envoy/cmd/dispatch/**.go'
+            - '**/packages/envoy/cmd/dispatch-migrate/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
@@ -2719,6 +2743,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/reviewer/**.go'
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
             - '**/packages/envoy/cmd/dispatch/**.go'
+            - '**/packages/envoy/cmd/dispatch-migrate/**.go'
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
