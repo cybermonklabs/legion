@@ -354,7 +354,7 @@ test("a long changes-requested reason names its step and its reviewer whole, and
       if (width !== null) {
         await page.setViewportSize({ height: 844, width });
       }
-      await assertWhole(line);
+      await assertWhole(line, { scrollIntoView: true });
       await assertPageFits(page);
     }
   } finally {
@@ -459,7 +459,7 @@ test("the longest awaiting label alone without a gate fits every width @phone", 
       if (width !== null) {
         await page.setViewportSize({ height: 844, width });
       }
-      await assertWhole(chip);
+      await assertWhole(chip, { scrollIntoView: true });
       await assertPageFits(page);
     }
   } finally {
