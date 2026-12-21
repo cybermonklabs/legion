@@ -21,12 +21,14 @@ type CILane interface {
 }
 
 // GitHubOption is an optional setting of GitHubHandler; the route without one takes workflow_job
-// as any other event it does not record, and publishes workflow_run on the GitHub lane alone.
+// as any other event it does not record, publishes workflow_run on the GitHub lane alone, and
+// tells no merge-state observer.
 type GitHubOption func(*githubOptions)
 
 type githubOptions struct {
-	ciLane    CILane
-	ciCounted *metrics.Counter
+	ciLane     CILane
+	ciCounted  *metrics.Counter
+	mergeState MergeStateObserver
 }
 
 // WithCILane has GitHubHandler publish each CI-lane delivery, workflow_job or workflow_run, of

@@ -39,32 +39,32 @@ type issueComponentsInput struct {
 // {"mode":"explicit","ids":[...]} needs one or more bare component ids (`web`, `daemon`);
 // {"mode":"none","reason":"..."} needs a non-blank reason. Anything else → 400 COMPONENTS_INPUT.
 func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return &componentsInput{Mode: "inherit"}, true, nil
-	}
+	return decodeTriState(raw, func() *componentsInput {
+		return &componentsInput{Mode: "inherit"}
+	}, parseIssueComponentsValue)
+}
+
+func parseIssueComponentsValue(raw json.RawMessage) (*componentsInput, error) {
 	var input issueComponentsInput
 	if err := json.Unmarshal(raw, &input); err != nil || input.Mode == nil {
-		return nil, true, errorf(apicode.ComponentsInput, "components must be null or an object with mode inherit, explicit, or none")
+		return nil, errorf(apicode.ComponentsInput, "components must be null or an object with mode inherit, explicit, or none")
 	}
 	parsed := &componentsInput{Mode: strings.TrimSpace(*input.Mode)}
 	switch parsed.Mode {
 	case "inherit":
-		return parsed, true, nil
+		return parsed, nil
 	case "explicit":
 		if input.IDs == nil || len(*input.IDs) == 0 {
-			return nil, true, errorf(apicode.ComponentsInput, "components.ids must name at least one component for mode explicit")
+			return nil, errorf(apicode.ComponentsInput, "components.ids must name at least one component for mode explicit")
 		}
 		if len(*input.IDs) > contracts.MaxIssueComponents {
-			return nil, true, countExceededError(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
+			return nil, countExceededError(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
 		}
 		seen := make(map[string]struct{}, len(*input.IDs))
 		for _, raw := range *input.IDs {
 			id := strings.TrimSpace(raw)
 			if !text.IsComponentID(id) {
-				return nil, true, errorf(apicode.ComponentsInput, "%q is not a component id (a lowercase slug such as web or dispatch-server)", raw)
+				return nil, errorf(apicode.ComponentsInput, "%q is not a component id (a lowercase slug such as web or dispatch-server)", raw)
 			}
 			if _, dup := seen[id]; dup {
 				continue
@@ -73,7 +73,7 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 			parsed.IDs = append(parsed.IDs, id)
 		}
 		sort.Strings(parsed.IDs)
-		return parsed, true, nil
+		return parsed, nil
 	case "none":
 		// The reason is markdown every reader of the issue is shown as the tree the server reads it
 		// into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
@@ -82,12 +82,12 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 			reason = strings.TrimSpace(pmdoc.LineFeeds(*input.Reason))
 		}
 		if reason == "" {
-			return nil, true, errorf(apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
+			return nil, errorf(apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
 		}
 		parsed.Reason = reason
-		return parsed, true, nil
+		return parsed, nil
 	}
-	return nil, true, errorf(apicode.ComponentsInput, "components.mode must be inherit, explicit, or none")
+	return nil, errorf(apicode.ComponentsInput, "components.mode must be inherit, explicit, or none")
 }
 
 // writeIssueComponents replaces the issue's own attachment row inside tx. For mode explicit

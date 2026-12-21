@@ -508,6 +508,7 @@ describe("step-models-check.sh", () => {
       fix_check: null,
       repo: null,
       pull_request: null,
+      plan_document: null,
       ...fields,
     });
     const implementation = (
@@ -634,10 +635,16 @@ describe("step-models-check.sh", () => {
       return `${result.text}\n`;
     };
     expect(
-      await rendered({ issue: A, tasks: [{ task: "default", needs: null, steps: records }] })
+      await rendered({
+        issue: A,
+        tasks: [{ task: "default", needs: null, document: null, steps: records }],
+      })
     ).toBe(readFileSync(join(data, "printed-steps-16.txt"), "utf8"));
     expect(
-      await rendered({ issue: B, tasks: [{ task: "default", needs: null, steps: recordsB }] })
+      await rendered({
+        issue: B,
+        tasks: [{ task: "default", needs: null, document: null, steps: recordsB }],
+      })
     ).toBe(readFileSync(join(data, "printed-steps-16-b.txt"), "utf8"));
   });
 

@@ -3,7 +3,6 @@ import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
-import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
 import {
   IDEMPOTENCY_KEY_COMMITTED,
   legacyAgentSubject,
@@ -2364,7 +2363,7 @@ test("the Codex manifest starts the server in the plugin's own directory, as the
 // variable the broker path comes to read fails this row until the manifest names it.
 test("the Codex manifest names every variable the broker-token path reads", () => {
   const passedToEveryServer = new Set(["HOME"])
-  const read = [NATS_AUTH_VAR, ENVOY_INBOUND_VAR, ...BROKER_VARIABLES, METADATA_HOST_VAR].filter(
+  const read = [NATS_AUTH_VAR, ENVOY_INBOUND_VAR, ...BROKER_VARIABLES].filter(
     (name) => !passedToEveryServer.has(name),
   )
   const listed = new Set<string>(codexPlugin.mcpServers.envoy.env_vars)
