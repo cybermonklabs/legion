@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
@@ -28,7 +30,7 @@ func (f *moveVWSFake) Status(context.Context) (*vwsv1.StatusResult, error) {
 func (f *moveVWSFake) MoveBase(_ context.Context, request *vwsv1.MoveBaseRequest) (*vwsv1.MoveBaseResult, error) {
 	f.requests = append(f.requests, request)
 	if f.busy {
-		return nil, &vwsclient.Error{Code: vwsv1.Error_BUSY, Message: "holder pid 812 session held-session"}
+		return nil, &vwsclient.Error{Code: vwsv1.Error_BUSY, Message: "workspace is in use"}
 	}
 	return &vwsv1.MoveBaseResult{Carried: 1}, nil
 }
@@ -44,7 +46,7 @@ func TestMoveSkippedWhenBaseIsForkPoint(t *testing.T) {
 				fork = base
 			}
 			var commands [][]string
-			m := &workspaceMover{client: fake, dir: "/vws/workspaces/o/r/issue-1", logf: func(s string, args ...any) { fmt.Fprintf(log, s+"\n", args...) },
+			m := &workspaceMover{client: fake, dir: t.TempDir(), logf: func(s string, args ...any) { fmt.Fprintf(log, s+"\n", args...) },
 				jj: func(_ context.Context, args ...string) (string, error) {
 					commands = append(commands, args)
 					if reflect.DeepEqual(args, []string{"workspace", "vws-status", "--json"}) {
@@ -100,7 +102,7 @@ func TestMoveRefusedLeavesRolesRunning(t *testing.T) {
 	start(1)
 	t.Cleanup(role.stopActive)
 	fake := &moveVWSFake{busy: true}
-	mover := &workspaceMover{client: fake, dir: "/vws/workspaces/o/r/issue-1", managers: managers,
+	mover := &workspaceMover{client: fake, dir: t.TempDir(), managers: managers,
 		logf: func(s string, args ...any) { fmt.Fprintf(out, s+"\n", args...) },
 		jj: func(_ context.Context, args ...string) (string, error) {
 			return `{"base_commit":"` + strings.Repeat("a", 40) + `","fork_point":"` + strings.Repeat("b", 40) + `","carry":[]}`, nil
@@ -110,7 +112,7 @@ func TestMoveRefusedLeavesRolesRunning(t *testing.T) {
 	if err != nil || result.Commit != "" || len(fake.requests) != 1 {
 		t.Fatalf("busy move = %+v, %v, requests %d", result, err, len(fake.requests))
 	}
-	if !strings.Contains(out.String(), "holder pid 812 session held-session") {
+	if !strings.Contains(out.String(), "workspace is in use") {
 		t.Fatalf("log = %s", out.String())
 	}
 	role.mu.Lock()
@@ -131,7 +133,7 @@ func TestMoveRefusedLeavesRolesRunning(t *testing.T) {
 func TestMoveUpdateFailureKeepsRolesStopped(t *testing.T) {
 	t.Parallel()
 	fake := &moveVWSFake{}
-	m := &workspaceMover{client: fake, dir: "/vws/workspaces/o/r/issue-1", logf: func(string, ...any) {}, jj: func(_ context.Context, args ...string) (string, error) {
+	m := &workspaceMover{client: fake, dir: t.TempDir(), logf: func(string, ...any) {}, jj: func(_ context.Context, args ...string) (string, error) {
 		if len(args) > 1 && args[1] == "update-base" {
 			return "", errors.New("update failed")
 		}
@@ -192,5 +194,105 @@ func TestMoveNeverRequestsWindowForCheckoutMount(t *testing.T) {
 	mover.poll(context.Background())
 	if out.Len() != 0 {
 		t.Fatalf("checkout requested a base move: %s", out.String())
+	}
+}
+
+// The replacement keeps only explicitly carried entries, as the sidecar does.
+type replacingMoveClient struct {
+	moveVWSFake
+	dir string
+}
+
+func (f *replacingMoveClient) MoveBase(_ context.Context, req *vwsv1.MoveBaseRequest) (*vwsv1.MoveBaseResult, error) {
+	f.requests = append(f.requests, req)
+	stage := f.dir + "-replacement"
+	if err := os.Mkdir(stage, 0700); err != nil {
+		return nil, err
+	}
+	for _, path := range req.CarryPaths {
+		if err := os.Rename(filepath.Join(f.dir, string(path)), filepath.Join(stage, string(path))); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.RemoveAll(f.dir); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(stage, f.dir); err != nil {
+		return nil, err
+	}
+	return &vwsv1.MoveBaseResult{Carried: uint64(len(req.CarryPaths))}, nil
+}
+func TestMovePreservesWorkingCopyMetadata(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := filepath.Join(dir, ".jj", "working_copy", "vws_state")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("registered workspace"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client := &replacingMoveClient{dir: dir}
+	m := &workspaceMover{dir: dir, client: client, logf: t.Logf, jj: func(_ context.Context, args ...string) (string, error) {
+		if len(args) > 1 && args[1] == "update-base" {
+			_, err := os.ReadFile(file)
+			return "", err
+		}
+		return `{"base_commit":"` + strings.Repeat("a", 40) + `","fork_point":"` + strings.Repeat("b", 40) + `","carry":[]}`, nil
+	}}
+	result, err := m.execute(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || string(data) != "registered workspace" || result.Commit != strings.Repeat("b", 40) {
+		t.Fatalf("metadata=%q, %v; move=%+v", data, err, result)
+	}
+}
+func TestMoveRefusesInvalidUTF8BeforeReplacement(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{string([]byte{'n', 255}), filepath.Join("ignored", string([]byte{'d', 255}), "edit")} {
+		t.Run(fmt.Sprintf("%x", name), func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, ".jj"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("only copy of an edit"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			client := &replacingMoveClient{dir: dir}
+			var log strings.Builder
+			m := &workspaceMover{dir: dir, client: client, logf: func(s string, args ...any) { fmt.Fprintf(&log, s, args...) }, jj: func(context.Context, ...string) (string, error) {
+				return `{"base_commit":"` + strings.Repeat("a", 40) + `","fork_point":"` + strings.Repeat("b", 40) + `","carry":[]}`, nil
+			}}
+			result, err := m.execute(t.Context())
+			data, readErr := os.ReadFile(file)
+			if err != nil || result.Commit != "" || len(client.requests) != 0 || readErr != nil || string(data) != "only copy of an edit" || !strings.Contains(log.String(), "invalid UTF-8") {
+				t.Fatalf("result=%+v err=%v requests=%d data=%q read=%v log=%s", result, err, len(client.requests), data, readErr, log.String())
+			}
+		})
+	}
+}
+
+func TestMoveNameInspectionFailsClosed(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.Symlink("/does/not/exist", filepath.Join(dir, "ordinary-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := movePathNames(t.Context(), dir); err != nil {
+		t.Fatalf("link was followed: %v", err)
+	}
+	if err := movePathNames(t.Context(), filepath.Join(dir, "absent")); err == nil {
+		t.Fatal("unreadable walk accepted")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := movePathNames(ctx, dir); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled walk accepted: %v", err)
 	}
 }

@@ -154,14 +154,21 @@ A checkout fallback and a vwsd mount in `CHECKOUT` mode ask for no move.
 
 The daemon grants `workspace_move` only when no role of the pod is in a turn, sending a prompt, or waiting for an acknowledged prompt to start its turn.
 It holds every role's next decision until the launcher reports `workspace_moved`.
+New claims of that issue are refused during the boundary; an unanswered launcher holds no project-wide supervisor lock, so other issues can still be admitted.
 The launcher ends every role generation, giving each its full stop grace, before it runs `jj status` and then `jj workspace vws-status --json`.
 If `fork_point` equals `base_commit`, the base stays as it is.
-Otherwise, the launcher asks vwsd to move the workspace to `fork_point`, carrying the untracked and ignored paths jj names in `carry`, and runs `jj workspace update-base --base <fork_point>` as uid 1000.
+Otherwise, the launcher inspects every workspace filename, including inside ignored directories, without following symbolic links.
+A name with invalid UTF-8, an unreadable directory or an incomplete inspection refuses the move before vwsd replaces the mount, because jj can snapshot successfully while omitting such names from `carry`.
+The inspection skips the contents of `.jj`, which is carried whole.
+This full merged-tree walk adds work proportional to the workspace tree at each changed-base attempt and can exhaust the move budget; that also refuses the move without replacing the mount.
+After inspection, the launcher asks vwsd to move the workspace to `fork_point`, carrying `.jj` and the untracked and ignored paths jj names in `carry`, and runs `jj workspace update-base --base <fork_point>` as uid 1000.
 Every jj command runs behind the same secret and admin-socket covers as a role.
 
 A successful move writes `launcher: workspace moved to <commit> in <s>s (<n> carried)` and reports the commit, duration and carried count in `workspace_moved`.
 The daemon resumes the roles after that report, including when the base was already the fork point or vwsd refused the move with `BUSY`.
-A `BUSY` refusal leaves the mount unchanged, and the launcher's log names the holder vwsd reported.
+A `BUSY` refusal leaves the mount unchanged, and the launcher logs vwsd's diagnostic.
+The current sidecar reports that the workspace is in use, not a holder PID or session: the unmount interface returns only `EBUSY`, and the sidecar's PID namespace need not contain the process holding a propagated mount in the roles container.
+No holder identification is promised by this interface.
 If the move's outcome is unknown, or the lower layer moved but jj could not update its base, the launcher refuses new starts rather than run roles against an inconsistent workspace.
 Its log names that failure; the pod needs replacement to recover.
 An older daemon that advertises no move-window support is sent no move request.

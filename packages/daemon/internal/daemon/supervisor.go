@@ -81,6 +81,8 @@ type supervisor struct {
 
 	mu      sync.RWMutex
 	stopped bool
+	// moving holds issue membership only; no launcher callback holds mu.
+	moving  map[string]bool
 	feeding sync.WaitGroup
 	// members is each claim's member by its token (claim.Token to *member). add stores each member
 	// once, under mu, and nothing deletes one, so a reader that holds mu sees no add while it reads;
@@ -399,6 +401,9 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 	}
 	if s.stopped {
 		return nil, false, errors.New("the daemon is stopping")
+	}
+	if s.moving[c.Issue] {
+		return nil, false, fmt.Errorf("workspace base move holds membership of %s", c.Issue)
 	}
 	if rolePrompt != "" {
 		path := rolePromptPath(s.stateDir, c.Token)
@@ -1182,16 +1187,27 @@ func (b *inbox) close() {
 // workspaceMove keeps membership fixed while the machines grant the generation boundary.
 // Runtime observations and worker frames wait on the machines, not on the launcher's reader.
 func (s *supervisor) workspaceMove(ctx context.Context, issue, pod string, move func(context.Context) error) (bool, error) {
-	s.mu.RLock()
-	held := true
-	defer func() {
-		if held {
-			s.mu.RUnlock()
-		}
-	}()
-	if s.stopped {
+	s.mu.Lock()
+	if s.stopped || s.moving[issue] {
+		s.mu.Unlock()
 		return false, nil
 	}
+	if s.moving == nil {
+		s.moving = make(map[string]bool)
+	}
+	s.moving[issue] = true
+	s.mu.Unlock()
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		s.mu.Lock()
+		delete(s.moving, issue)
+		s.mu.Unlock()
+	}
+	defer release()
 	var machines []*supervise.Machine
 	for _, m := range s.supervised() {
 		c := m.Published()
@@ -1211,8 +1227,8 @@ func (s *supervisor) workspaceMove(ctx context.Context, issue, pod string, move 
 			}
 		}
 		err := move(ctx)
-		held = false
-		s.mu.RUnlock()
+		// The callback ended the generation boundary; relaunches may now admit members.
+		release()
 		return err
 	})
 }

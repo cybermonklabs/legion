@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient"
@@ -170,7 +172,14 @@ func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, err
 	if status.Fork == status.Base {
 		return shimwire.WorkspaceMoved{Commit: status.Base}, nil
 	}
-	carry := make([][]byte, len(status.Carry))
+	// jj reports skipped non-UTF-8 names as snapshot statistics, not carry paths.
+	// All role generations are gone; inspect even ignored directories before replacing the upper.
+	if err := movePathNames(ctx, m.dir); err != nil {
+		return shimwire.WorkspaceMoved{}, err
+	}
+	carry := make([][]byte, len(status.Carry)+1)
+	// Reserved metadata is deliberately absent from jj's record summary.
+	carry[len(status.Carry)] = []byte(".jj")
 	for i, path := range status.Carry {
 		carry[i] = []byte(path)
 	}
@@ -189,6 +198,27 @@ func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, err
 	seconds := time.Since(started).Seconds()
 	m.logf("launcher: workspace moved to %s in %.3fs (%d carried)", status.Fork, seconds, moved.GetCarried())
 	return shimwire.WorkspaceMoved{Commit: status.Fork, Seconds: seconds, Carried: moved.GetCarried()}, nil
+}
+
+// A complete walk is required: ignored directories may hide names jj never reports.
+// WalkDir does not follow links. Any unreadable directory refuses the destructive move.
+func movePathNames(ctx context.Context, root string) error {
+	metadata := filepath.Join(root, ".jj")
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return fmt.Errorf("inspect workspace names before base move: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !utf8.ValidString(entry.Name()) {
+			return fmt.Errorf("refuse base move: invalid UTF-8 filename %q", path)
+		}
+		if path == metadata && entry.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
+	})
 }
 
 // Each jj runs behind the role covers, without the launcher's tokens or admin socket. The admin
