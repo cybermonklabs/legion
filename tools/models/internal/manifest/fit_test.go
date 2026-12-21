@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// agentsessionDeep is Task A13.5's agentsession entry, kept as testdata until A13.5 writes it into
-// the manifest: its files do not exist yet, so it is read without validation.
+// agentsessionDeep is the agentsession entry with its inductive stage and its deep bounds, whose
+// figures these tests hold; its model files need not exist, so it is read without validation.
 func agentsessionDeep(t *testing.T, edit func(entry map[string]any)) Model {
 	t.Helper()
 	data, err := os.ReadFile("testdata/fit-agentsession-deep.json")
@@ -50,7 +50,7 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 	return m
 }
 
-// The serial sum of A13.5's deep bounds is 514 minutes, which the 350-minute cap refused; the
+// The serial sum of this entry's deep bounds is 514 minutes, above a 350-minute serial cap; the
 // runner's schedule ends them within 223 minutes on the hosted runner's 4 CPUs.
 func TestFitReplacesSerialCap(t *testing.T) {
 	m := agentsessionDeep(t, nil)
@@ -61,7 +61,7 @@ func TestFitReplacesSerialCap(t *testing.T) {
 		t.Fatalf("Fit = %+v, want %+v", got, want)
 	}
 	// Without simulation TLC runs the hold, the witness and the fault: 120 minutes each, 360 in
-	// series, which the serial cap refused; the schedule runs the hold and the witness side by side.
+	// series, above a 350-minute serial cap; the schedule runs the hold and the witness side by side.
 	f := newFixture(t)
 	delete(f.depth("deep"), "simulate")
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "120m", "witness": "120m", "fault": "120m", "transpile": "1s"}

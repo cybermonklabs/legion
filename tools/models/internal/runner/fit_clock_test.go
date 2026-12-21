@@ -98,7 +98,7 @@ func fitTree(t *testing.T, root string, m manifest.Model) {
 	file(t, root, manifest.ToolRows, "")
 }
 
-// fitModels reads A13.5's agentsession entry, kept as the manifest package's testdata, and the
+// fitModels reads the fit rule's agentsession entry, from the manifest package's testdata, and the
 // repository manifest's fixture entry.
 func fitModels(t *testing.T) []manifest.Model {
 	t.Helper()

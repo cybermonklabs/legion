@@ -108,6 +108,7 @@ exports_files(
     visibility = [
         "//packages/envoy/cmd/spec-check:__pkg__",
         "//tools/models/cmd/models:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
     ],
 )
 
