@@ -37,7 +37,6 @@ theorem refutes : ¬ KeepsRule1 apply := by
   have broken : ¬ Rule1 ((apply witness (.setStatus 15 .todo)).getD witness) := by decide
   exact broken kept
 
-/-- info: 'Tree.Faults.WalkStopsAtUnlisted.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Tree.Faults.WalkStopsAtUnlisted

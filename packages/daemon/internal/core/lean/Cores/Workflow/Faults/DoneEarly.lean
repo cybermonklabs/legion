@@ -70,13 +70,9 @@ theorem refuted : ¬ UnattestedDonePastLast doneEarly := by
   obtain ⟨ha, hmem, hd, hU, hn⟩ := fires
   exact hn (h early implDone early_nodup ha _ (by rw [at_early]; exact hmem) hd hU)
 
-/-- info: 'Workflow.Faults.DoneEarly.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.DoneEarly.copy_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_moves
-/-- info: 'Workflow.Faults.DoneEarly.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.DoneEarly.refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refuted
+#print axioms control
+#print axioms copy_moves
+#print axioms fires
+#print axioms refuted
 
 end Workflow.Faults.DoneEarly

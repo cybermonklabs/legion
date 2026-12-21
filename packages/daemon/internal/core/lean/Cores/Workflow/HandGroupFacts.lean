@@ -1,4 +1,5 @@
 import Cores.Workflow.Rows.EnterExact
+set_option maxErrors 100000
 
 /-!
 # The members of a group of joined steps: what each member's entry writes
@@ -90,10 +91,8 @@ theorem mootOwed_owed (q : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal)
   split
   · exact h2
   · rename_i hlen
-    have hk : r2.length = r1.s.owed.length := by
-      have h := hlen
-      simp at h
-      exact h
+    change ¬ ((r2.length != r1.s.owed.length) = true) at hlen
+    have hk : r2.length = r1.s.owed.length := by simpa using hlen
     rw [h1, h2] at hk
     show r1.s.owed = q.s.owed.filter (fun o => !m o)
     rw [h1]

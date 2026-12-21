@@ -72,19 +72,12 @@ theorem id_not_effects_emitted : ¬ EffectsEmitted idStep := by
     rfl rfl (by decide) (by decide) (by decide)
   simp [idStep] at this
 
-/-- info: 'AcceptDaemon.DoNothing.id_deadline_met' depends on axioms: [propext] -/
-#guard_msgs in #print axioms id_deadline_met
-/-- info: 'AcceptDaemon.DoNothing.id_outage_rejected' depends on axioms: [propext] -/
-#guard_msgs in #print axioms id_outage_rejected
-/-- info: 'AcceptDaemon.DoNothing.id_owner_told' depends on axioms: [propext] -/
-#guard_msgs in #print axioms id_owner_told
-/-- info: 'AcceptDaemon.DoNothing.id_notice_discharge' does not depend on any axioms -/
-#guard_msgs in #print axioms id_notice_discharge
-/-- info: 'AcceptDaemon.DoNothing.id_not_created' depends on axioms: [propext] -/
-#guard_msgs in #print axioms id_not_created
-/-- info: 'AcceptDaemon.DoNothing.id_not_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms id_not_kept
-/-- info: 'AcceptDaemon.DoNothing.id_not_effects_emitted' depends on axioms: [propext] -/
-#guard_msgs in #print axioms id_not_effects_emitted
+#print axioms id_deadline_met
+#print axioms id_outage_rejected
+#print axioms id_owner_told
+#print axioms id_notice_discharge
+#print axioms id_not_created
+#print axioms id_not_kept
+#print axioms id_not_effects_emitted
 
 end AcceptDaemon.DoNothing

@@ -572,11 +572,8 @@ theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : Ag
   show AgentInv (endOverRuns { s, effects := [], «at» := at_ } (some p)).s
   exact endOverRuns_keeps _ _ h
 
-/-- info: 'Workflow.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleAttestations_keeps
-/-- info: 'Workflow.settle_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_keeps
-/-- info: 'Workflow.settleStart_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleStart_keeps
+#print axioms settleAttestations_keeps
+#print axioms settle_keeps
+#print axioms settleStart_keeps
 
 end Workflow

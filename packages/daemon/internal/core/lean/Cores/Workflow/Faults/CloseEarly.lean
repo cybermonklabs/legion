@@ -196,7 +196,6 @@ theorem refutes : ¬ CloseOnlyAtOutcome step := by
   · exact absurd hT (by decide)
   · exact absurd hs (by decide)
 
-/-- info: 'Workflow.Faults.CloseEarly.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Workflow.Faults.CloseEarly

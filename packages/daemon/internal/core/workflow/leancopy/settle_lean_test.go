@@ -640,6 +640,35 @@ func TestLean_report_keeps(t *testing.T) {
 	saStartAgentReport.Check(t, "Workflow.report_keeps")
 }
 
+var saStartAgentGroup = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentGroup",
+	"Workflow.ReportedGroupHead.witness", "Workflow.ReportedGroupHead.control",
+	"Workflow.ReportedGroupHead.blocked_member", "Workflow.ReportedGroupHead.blocked_no_settle",
+	"Workflow.ReportedGroupHead.missing_member", "Workflow.ReportedGroupHead.missing_no_settle")
+
+func TestLean_reportedGroupHead_witness(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.witness")
+}
+
+func TestLean_reportedGroupHead_control(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.control")
+}
+
+func TestLean_reportedGroupHead_blocked_member(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.blocked_member")
+}
+
+func TestLean_reportedGroupHead_blocked_no_settle(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.blocked_no_settle")
+}
+
+func TestLean_reportedGroupHead_missing_member(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.missing_member")
+}
+
+func TestLean_reportedGroupHead_missing_no_settle(t *testing.T) {
+	saStartAgentGroup.Check(t, "Workflow.ReportedGroupHead.missing_no_settle")
+}
+
 var saStartAgentWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentWhole",
 	"Workflow.step_keeps_inv", "Workflow.step_keeps_one_live_start", "Workflow.run_keeps_one_live_start", "Workflow.awaitAgent_keeps")
 

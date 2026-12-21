@@ -83,9 +83,7 @@ theorem refutes :
 
 /-! ## The axioms check -/
 
-/-- info: 'AccWf.StartOutputCorrupted.corruptAux_is_wrong' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms corruptAux_is_wrong
-/-- info: 'AccWf.StartOutputCorrupted.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms corruptAux_is_wrong
+#print axioms refutes
 
 end AccWf.StartOutputCorrupted

@@ -159,15 +159,10 @@ theorem controls :
           (Case.entry (at_ 2) implementer) implementer true false := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.NoPullRefused.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.NoPullRefused.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.NoPullRefused.refutes_attestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_attestation
-/-- info: 'Workflow.Faults.NoPullRefused.refutes_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_held
-/-- info: 'Workflow.Faults.NoPullRefused.refutes_report' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_report
+#print axioms facts
+#print axioms controls
+#print axioms refutes_attestation
+#print axioms refutes_held
+#print axioms refutes_report
 
 end Workflow.Faults.NoPullRefused

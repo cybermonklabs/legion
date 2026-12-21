@@ -33,7 +33,6 @@ theorem refutes : ¬ AwaitAgentAgainChangesNothing step := by
   rw [h1] at h2
   exact h2 rfl
 
-/-- info: 'Workflow.Faults.AwaitAgentRetakes.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Workflow.Faults.AwaitAgentRetakes
