@@ -2,8 +2,9 @@
 # (bazel/tools/defs.bzl) supplies, on Ubuntu 24.04, the system of CI's ubuntu-24.04 and
 # ubuntu-24.04-arm runners. The remote executors' default pools run Legion's test actions in it
 # (dispatch://INFRA-6469, plan task t-re-worker-image), by digest, on each architecture.
-# image-publish.yaml's ci-tools-image job calls ci-image-build.yaml to publish it as an index of
-# linux/amd64 and linux/arm64, each leg built on a runner of its own architecture.
+# .github/workflows/ci-tools-image.yaml publishes it from main as an index of linux/amd64 and
+# linux/arm64, each leg built on a runner of its own architecture, labelled with the commit it was
+# built from and attested, as agent-infra's pin check requires.
 #
 # What it carries, and why each:
 #   - the programs the measurement's image lacked, which failed 12 cacheable targets that pass on

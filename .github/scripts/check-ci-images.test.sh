@@ -698,38 +698,6 @@ LABELS="$amd64=$published $arm64=${UNKNOWN#sha256:}" run_check package "$root"
 check "refuses an old arm64 child even when amd64 matches" "$(is "$status" 1)"
 check "names the stale arm64 label" "$(contains "$out" "carries sha256 ${UNKNOWN#sha256:} in its $PGVECTOR_LABEL label for linux/arm64")"
 
-echo "case: rules 8 and 10 — the CI tools image, an index of amd64 and arm64"
-# The remote executors' default image: ci-image-build.yaml builds it on a runner of each
-# architecture and publishes an index, and rule 10 reads its recipe label out of both children.
-CI_TOOLS_DOCKERFILE=.github/ci-tools/ci-tools.Dockerfile
-CI_TOOLS_LABEL=legion.ci-tools-image.source-sha256
-CI_TOOLS=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f9
-root=$(fixture ci-tools)
-outputs=$(cd "$root" && python3 .github/scripts/ci_images.py "$CI_TOOLS_DOCKERFILE" "${CI_TOOLS_DOCKERFILE%/*}")
-check "the first push has no CI tools row" "$(contains "$outputs" '^digest=$')"
-check "the workflow selects the CI tools image key" "$(contains "$outputs" '^image-key=ci-tools$')"
-check "the workflow reads the CI tools label" "$(contains "$outputs" "^label=$CI_TOOLS_LABEL$")"
-check "the CI tools image builds on amd64 and arm64" \
-  "$(contains "$outputs" '^platforms=\["linux/amd64", "linux/arm64"\]$')"
-cat >> "$root/.github/ci-images.yaml" <<YAML
-  - built: $CI_TOOLS_DOCKERFILE
-    tag: ci-tools-8293a4b5
-    digest: $CI_TOOLS
-YAML
-run_check tree "$root"
-check "rule 8 accepts the CI tools row" "$(is "$status" 0)"
-published=$(recipe "$root" "$CI_TOOLS_DOCKERFILE")
-amd64="$CI_TOOLS:$CI_TOOLS_LABEL:linux/amd64"
-arm64="$CI_TOOLS:$CI_TOOLS_LABEL:linux/arm64"
-LABELS="$amd64=$published $arm64=$published" run_check package "$root"
-check "rule 10 passes when both children carry the recipe" "$(is "$status" 0)"
-LABELS="$amd64=$published" run_check package "$root"
-check "rule 10 refuses a CI tools index with no arm64 child" "$(is "$status" 1)"
-check "and names the arm64 read" "$(contains "$out" "no $CI_TOOLS_LABEL label after it for linux/arm64")"
-LABELS="$arm64=$published" run_check package "$root"
-check "rule 10 refuses a CI tools index with no amd64 child" "$(is "$status" 1)"
-check "and names the amd64 read" "$(contains "$out" "no $CI_TOOLS_LABEL label after it for linux/amd64")"
-
 echo "case: rule 10 — a built row whose image was built from another Dockerfile"
 # The hole this rule closes: a one-line edit to the Dockerfile that no build pushed. The row
 # still names a digest the package holds, so rule 9 passes and the tag rule passes, and every
@@ -1054,6 +1022,16 @@ run_check tree "$root"
 check "a FROM named by a tag alone fails" "$(is "$status" 1)"
 check "names the file and the line" \
   "$(contains "$out" "merge-window.Dockerfile:3: this FROM is $REGISTRY:nats-2.10-0a1b2c3d, which names tag")"
+
+echo "case: the CI tools image's Dockerfile is in CI's reach"
+# .github/workflows/ci-tools-image.yaml builds it on main and no row names the image it pushes,
+# but its FROM is held to a row like every other image a CI job fetches.
+root=$(fixture ci-tools-from-unknown)
+sed -i "s|FROM $REGISTRY@$NATS|FROM $REGISTRY@$UNKNOWN|" "$root/.github/ci-tools/ci-tools.Dockerfile"
+run_check tree "$root"
+check "a FROM on a digest no row holds fails" "$(is "$status" 1)"
+check "names the file and the line" \
+  "$(contains "$out" ".github/ci-tools/ci-tools.Dockerfile:1: this FROM names a digest no row of .github/ci-images.yaml holds")"
 
 echo "case: rule 7 — a FROM on a golang row at another version than ARG GO_VERSION"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. Its

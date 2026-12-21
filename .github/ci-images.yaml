@@ -188,7 +188,9 @@ images:
 
   # The judge container of pi-legion's skill scenarios: rig.sh's judge_image. Ubuntu 24.04, an index
   # whose linux/amd64 and linux/arm64 images are the base of .github/ci-tools/ci-tools.Dockerfile,
-  # the CI tools image (the last row below).
+  # the CI tools image, which .github/workflows/ci-tools-image.yaml publishes from main. That image
+  # has no row: no job of this repository runs in it, and agent-infra pins the digest each run
+  # prints.
   - upstream: docker.io/library/ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
     tag: ubuntu-534baea6
     digest: sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
@@ -331,12 +333,3 @@ images:
   - built: .github/tar-build/tar-build.Dockerfile
     tag: tar-build-47667228
     digest: sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700
-
-  # The CI tools image, an index for linux/amd64 and linux/arm64: the host programs CI's test legs
-  # run that no declared tool supplies, on Ubuntu 24.04 (the ubuntu row above), for the remote
-  # executors' default pools. image-publish.yaml's ci-tools-image job calls
-  # .github/workflows/ci-image-build.yaml to build and push it. Nothing copies it. The header of
-  # .github/ci-tools/ci-tools.Dockerfile says what it holds and why.
-  - built: .github/ci-tools/ci-tools.Dockerfile
-    tag: ci-tools-540350de
-    digest: sha256:540350de7bf5ab14a4719bd8173da56bde86801af0ac3a46506407fd5d930707

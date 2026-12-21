@@ -1303,9 +1303,9 @@ no_second_source:
   # gh and yq of the CI tools image (.github/ci-tools/ci-tools.Dockerfile), one entry for each
   # architecture's address: the releases packages/daemon/docker/worker.Dockerfile pins (ARG GH_TOOL,
   # ARG YQ_VERSION), whose amd64 digests are that file's ARG GH_SHA256 and ARG YQ_SHA256, and whose
-  # tools and toolchain stages fetch the same amd64 assets. The CI tools image builds only when its
-  # recipe changes, in .github/workflows/ci-image-build.yaml and never in a test job, so an outage
-  # of release assets fails that build by name and pushes nothing.
+  # tools and toolchain stages fetch the same amd64 assets. The CI tools image builds only on a push
+  # to main that changes its recipe, in .github/workflows/ci-tools-image.yaml and never in a test
+  # job, so an outage of release assets fails that build by name and pushes nothing.
   - url: https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz
     digest: 3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
     pinned_in: .github/ci-tools/ci-tools.Dockerfile

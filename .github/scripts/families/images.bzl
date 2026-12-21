@@ -13,14 +13,14 @@ _PYYAML = ["pyyaml"]
 
 # The files of CI's reach (check-ci-images.sh) besides the workflows, the actions and the built
 # images' Dockerfiles, which //:github_workflows, //.github/actions:tree, //:github_docker,
-# //:github_pgvector_textsearch, //:github_tar_build and //:github_ci_tools hold: its REACH, file
-# for file. The package
+# //:github_pgvector_textsearch and //:github_tar_build hold: its REACH, file for file. The package
 # mode reads each for the digests of the package its references pin (rule 9), so a change to any
 # pin reaches the targets below that run that mode, and it refuses a REACH file it cannot read, so
 # a file REACH gains and this list lacks fails that mode by name.
 _CI_IMAGES_REACH = [
     "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
+    "//:.github/ci-tools/ci-tools.Dockerfile",
     "//:MODULE.bazel",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/daemon/internal/ompsessions:searchpath_test.go",
@@ -56,7 +56,6 @@ _CI_IMAGES_PACKAGE_DATA = [
     "//:.bun-version",
     "//:.github/ci-images.yaml",
     "//:.github/workflows/ci-image-build.yaml",
-    "//:github_ci_tools",
     "//:github_docker",
     "//:github_pgvector_textsearch",
     "//:github_tar_build",
@@ -170,8 +169,7 @@ def images_targets():
     # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
     # every file of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image, .github/ci-tools for the CI tools image) and
-    # .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
+    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
     # it reads in every file of CI's reach.
     tool_harness_test(
         name = "check_ci_images_test",
@@ -403,8 +401,7 @@ def images_targets():
     # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
     # of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image, .github/ci-tools for the CI tools image) and
-    # .github/workflows/ci-image-build.yaml, the build workflow. Every
+    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
     # workflow, action and file of REACH is in its data, so a change to any pin selects it. The
     # copies into the package run outside Bazel, in .github/workflows/image-publish.yaml.
     tool_harness_test(

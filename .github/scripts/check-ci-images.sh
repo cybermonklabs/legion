@@ -474,6 +474,9 @@ CRANE_TIMEOUT = 120
 # grow a file this check never read.
 REACH = (
     *BUILT_IMAGES,
+    # The CI tools image, which .github/workflows/ci-tools-image.yaml builds on main: no row names
+    # it, but its FROM is held to a row like every other image a CI job fetches.
+    ".github/ci-tools/ci-tools.Dockerfile",
     # The oci.pull calls, which fetch the images a requires-docker test loads.
     "MODULE.bazel",
     "packages/envoy/docker/Dockerfile",

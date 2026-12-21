@@ -426,6 +426,7 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
+        ".github/ci-tools/ci-tools.Dockerfile",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
@@ -539,21 +540,10 @@ filegroup(
     ],
 )
 
-# The CI tools image's complete context, hashed by ci_images.recipe_sha256.
-# keep
-filegroup(
-    name = "github_ci_tools",
-    srcs = glob([".github/ci-tools/**"]),
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
 # No test builds the images of .github/ci-images.yaml's `built:` rows
-# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile,
-# .github/tar-build/tar-build.Dockerfile and .github/ci-tools/ci-tools.Dockerfile).
-# .github/workflows/ci-image-build.yaml, which .github/workflows/image-publish.yaml calls, builds
-# each one and pushes it.
+# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
+# .github/workflows/image-publish.yaml calls, builds each one and pushes it.
 # //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
 # a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
 # change lands with the row of an image built from it; each job pins a digest of the package, the
