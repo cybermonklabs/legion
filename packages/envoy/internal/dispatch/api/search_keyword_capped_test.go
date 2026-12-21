@@ -818,20 +818,24 @@ const (
 // must end its statement with SQLSTATE 57014 on a connection that stays whole, so the search runs
 // its capped pass, and never let the transaction's transaction_timeout, searchTransactionMargin past
 // that bound, end the session first with 25P04, whatever the round trips before the statement and
-// its description took. The test holds the table both passes read, waits until the capped pass
-// waits on it in a transaction begun after the exact pass's bound could end, and releases it. The
-// capped pass then answers its issue with a total marked as a lower bound, or, where it ran out of
-// its own bound, as it can on a loaded machine, 503 SEARCH_TIMEOUT from a statement its bound ended
-// with 57014; the test logs which. No answer is 500, and no statement on the server's store ends in
-// 25P04.
+// its description took. The test holds what both passes read, waits until the capped pass waits on
+// it in a transaction begun after the exact pass's bound could end, and releases it: of the present
+// search_items, whose bm25 read has no description; at a cut an index of search_text_versions,
+// which a statement locks in its planning, not in its parse, so the cut's statement is described
+// before it waits, and its own timer starts after that description's round trip, as in production.
+// Holding that table would stop the description itself, under a timer of its own that starts
+// before that round trip. The capped pass then answers its issue with a total marked as a lower
+// bound, or, where it ran out of its own bound, as it can on a loaded machine, 503 SEARCH_TIMEOUT
+// from a statement its bound ended with 57014; the test logs which. No answer is 500, and no
+// statement on the server's store ends in 25P04.
 func TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, held string
+		name, hold string
 		atCut      bool
 	}{
-		{"at a cut", "search_text_versions", true},
-		{"of the present", "search_items", false},
+		{"at a cut", "reindex index search_text_versions_item_start", true},
+		{"of the present", "lock table search_items in access exclusive mode", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -857,7 +861,7 @@ func TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip(
 				drainSearchItems(t, t.Context(), raw)
 			}
 			w.served.searchExactRead = time.Second
-			release := holdLock(t, raw, "lock table "+row.held+" in access exclusive mode")
+			release := holdLock(t, raw, row.hold)
 			var began time.Time
 			if err := raw.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&began); err != nil {
 				t.Fatalf("read the database's clock: %v", err)
