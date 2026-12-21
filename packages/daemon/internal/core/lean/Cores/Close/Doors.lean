@@ -180,7 +180,7 @@ inductive FinishWrite where
 
 def FinishWrite.isFinish : FinishWrite → Bool
   | .noFinish => false
-  | .engineMove beforePassed afterPassed => !beforePassed && afterPassed
+  | .engineMove _ _ => true
   | .coreTasks writes returnDeferred => !returnDeferred && writes.any (fun w => w.2 && !w.1)
 
 /-- A move to a non-final step or a write of an already-passed task cannot finish it. -/
