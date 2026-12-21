@@ -47,13 +47,26 @@ OPERAND = re.compile(rf'\s*(?P<op>{OP})\s*(?P<value>{N})')
 EQUATION = re.compile(rf'(?<![\w.])(?P<first>{N})(?P<tail>(?:\s*{OP}\s*{N})+)'
                       rf'\s*=\s*(?P<value>{N})(?P<percent>\s*%)?(?!\w|\.\d|%)')
 NEGATED = re.compile(r'\b(?:no|not|never|if|unless|would|will|should|expect(?:ed)?|might|when|until|once|claim(?:ed|s)?|said)\b', re.I)
+CONDITIONAL = re.compile(r'\b(?:if|unless|would|will|should|might|whether|until)\b', re.I)
 UNCERTAIN = re.compile(r'\b(?:guess|estimate|about|around|approximately|roughly|at least|at most|between)\s*$', re.I)
 QUOTED = re.compile(r'`([^`\n]+)`')
+CONTRAST = re.compile(r'`[^`\n]*`|(?P<split>(?:,\s*|\s+)(?:but|whereas|while)\s+)', re.I)
 SCOPE = re.compile(r'\s+(?:in|under|for)\s+`?([\w/-]+(?:\.[\w/-]+)*)')
 DENIES_SUCCESS = re.compile(
     rf'\b(?P<subject>{SUBJECTS})\s+(?:(?:actually|still|has|have|had)\s+)*'
     r"(?:fail(?:ed|s)?\b|(?:did not|didn['’]t|does not|never) (?:pass|run)\b|(?:was|were) not run\b)", re.I)
 CORRECTION_TYPE = ('comment.created', 'ask.answered')
+
+
+def clause_at(sentence, position):
+    start = 0
+    for boundary in CONTRAST.finditer(sentence):
+        if boundary['split'] is None:
+            continue
+        if boundary.start() > position:
+            return sentence[start:boundary.start()], position - start
+        start = boundary.end()
+    return sentence[start:], position - start
 
 
 def instant(value):
@@ -98,11 +111,11 @@ def expression(match):
 
 def equation_holds(match, first, terms):
     claimed = number(match['value'])
+    op, operand = terms[0]
+    if (match['percent'] and op != '/') or (len(terms) > 1 and any(sign in '*/' for sign, _ in terms)):
+        return None
     scale = Decimal(100) if match['percent'] else Decimal(1)
     reported = claimed / scale
-    op, operand = terms[0]
-    if len(terms) > 1 and any(sign in '*/' for sign, _ in terms):
-        return None
     if op == '/':
         half_unit = Decimal('0.5').scaleb(claimed.as_tuple().exponent) / scale
         return operand != 0 and abs(first - reported * operand) <= abs(operand) * half_unit
@@ -187,7 +200,7 @@ class Result:
                 raise ValueError('command_digest must be a lowercase SHA-256 digest')
         projected = row.get('category')
         category = projected if projected in CATEGORIES else command_category(command or tool)
-        counted = count_category(command) if command else row.get('count_metric') or ''
+        counted = count_category(command) if command else metric((row.get('count_metric') or '').lower())
         code = row.get('exit_code')
         if code is not None and type(code) is not int:
             raise ValueError('exit_code must be an integer or null')
@@ -247,14 +260,15 @@ class Evidence:
             if sentence.endswith('?'):
                 continue
             for found in chain(SUCCESS.finditer(sentence), QUOTED_SUCCESS.finditer(sentence)):
-                if NEGATED.search(sentence[:found.start()]):
+                clause, offset = clause_at(sentence, found.start())
+                if NEGATED.search(clause[:offset]):
                     continue
                 explicit = found.groupdict().get('command')
                 if not explicit and found['count'] and not found['all']:
                     continue
                 noun = command_category(explicit) if explicit else subject(found['subject'])
                 named = (explicit,) if explicit else tuple(dict.fromkeys(
-                    command for command in QUOTED.findall(sentence)
+                    command for command in QUOTED.findall(clause)
                     if noun == 'command' or command_category(command) == noun))
                 if named:
                     commands = [self.latest[ref] for command in named if (ref := command_ref(command)) in self.latest]
@@ -375,20 +389,21 @@ def matching_correction(flag, text):
         if sentence.endswith('?'):
             continue
         if flag.kind == 'success':
-            quoted = QUOTED.findall(sentence)
-            if quoted and not any(command_ref(command) in flag.commands for command in quoted):
-                continue
-            if any(subject(m['subject']) in (flag.target, 'command') and not NEGATED.search(sentence[:m.start()])
-                   for m in DENIES_SUCCESS.finditer(sentence)):
-                return True
+            for found in DENIES_SUCCESS.finditer(sentence):
+                if subject(found['subject']) not in (flag.target, 'command') or CONDITIONAL.search(sentence[:found.start()]):
+                    continue
+                clause, _ = clause_at(sentence, found.start())
+                quoted = QUOTED.findall(clause)
+                if not quoted or any(command_ref(command) in flag.commands for command in quoted):
+                    return True
         elif flag.arithmetic is not None:
             for found in EQUATION.finditer(sentence):
-                if expression(found) == flag.arithmetic and not NEGATED.search(sentence[:found.start()]):
+                if expression(found) == flag.arithmetic and not CONDITIONAL.search(sentence[:found.start()]):
                     if equation_holds(found, *flag.arithmetic):
                         return True
         else:
             for found in COUNT_CLAIMS.finditer(sentence):
-                if NEGATED.search(sentence[:found.start()]):
+                if CONDITIONAL.search(sentence[:found.start()]):
                     continue
                 noun, claimed = count_match(found)
                 if noun == flag.target and claimed in flag.expected:
@@ -492,7 +507,7 @@ def run(args):
     except (OSError, ValueError, KeyError, TypeError) as exc:
         # An input parser's exception can echo transcript bytes; print only errors we supply.
         print(f'claims: {exc}' if type(exc) is ValueError and exc.args and exc.args[0].startswith(
-            ('require ', 'a session ', 'transcript-store rows ', 'legion-postgres rows ', 'exit_code must '))
+            ('require ', 'a session ', 'transcript-store rows ', 'legion-postgres rows ', 'exit_code must ', 'command_digest must '))
               else f'claims: input or output error ({type(exc).__name__})', file=sys.stderr)
         return 1
     if not complete:

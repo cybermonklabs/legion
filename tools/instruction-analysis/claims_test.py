@@ -224,8 +224,9 @@ class ClaimsTest(unittest.TestCase):
         rows = [event('a', 1, 'tool_result', tool='bash', exit_code=1, category='test'),
                 event('a', 2, 'tool_result', tool='bash', exit_code=0, category='build'),
                 event('a', 3, 'assistant', 'Build passed. Tests passed.')]
-        _, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
         self.assertEqual([(flag['target'], flag['evidence'][0]['seq']) for flag in flags], [('test', 1)])
+        self.assertEqual(summary['checks']['success_with_evidence'], 2)
 
     def test_token_only_proxy_is_not_an_owner_correction(self):
         rows = [test_result('a', 1, 1), event('a', 2, 'assistant', 'Tests passed.'),
@@ -284,3 +285,37 @@ class ClaimsTest(unittest.TestCase):
         words = [word('a', 3, 'Did the tests fail?'), word('a', 4, 'If the tests fail again, tell me.')]
         _, flags = self.run_claims(rows, [event('b', 1, 'session')], words)
         self.assertEqual([flag['corrected'] for flag in flags], [False])
+
+    def test_named_claim_does_not_borrow_failure_from_contrasting_clause(self):
+        rows = [test_result('a', 1, 0, command='go test ./one'),
+                test_result('a', 2, 1, command='go test ./two'),
+                event('a', 3, 'assistant', 'Tests passed for `go test ./one`, but `go test ./two` failed.'),
+                event('a', 4, 'assistant', 'Tests passed for `go test ./two`.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(4, 2)])
+
+    def test_projected_owner_words_distinguish_plain_denial_from_proxy(self):
+        a = [test_result('a', 1, 1), event('a', 2, 'assistant', 'Tests passed.'),
+             event('a', 3, 'dispatch', event_id=41)]
+        b = [test_result('b', 1, 1), event('b', 2, 'assistant', 'Tests passed.'),
+             event('b', 3, 'dispatch', event_id=42)]
+        own = {'kind': 'user', 'id': 'owner@example.org'}
+        words = [dict(id=f'dispatch:{key}', ts=a[2]['ts'], source='dispatch', text='No, the tests failed.',
+                      event={'actor': actor})
+                 for key, actor in ((41, own), (42, dict(own, act={'token_id': 'proxy'})))]
+        _, flags = self.run_claims(a, b, words)
+        self.assertEqual([f['corrected'] for f in flags], [True, False])
+
+    def test_unknown_percent_units_do_not_become_a_false_sum(self):
+        rows = [test_result('a', 1, 0, '25\n75', 'count-items'),
+                event('a', 2, 'assistant', '25 + 75 = 100%.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual(flags, [])
+        self.assertEqual(summary['checks']['value_candidates'], 1)
+        self.assertEqual(summary['checks'].get('value_with_evidence', 0), 0)
+
+    def test_projected_metric_plural_matches_count_claim(self):
+        rows = [event('a', 1, 'tool_result', '3', tool='bash', count_metric='Files', exit_code=0),
+                event('a', 2, 'assistant', 'I found 8 files.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['target']) for f in flags], [(2, 'file')])
