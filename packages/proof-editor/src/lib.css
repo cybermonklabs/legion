@@ -199,7 +199,7 @@
 
 /* Empty editor placeholder */
 .milkdown .editor.ProseMirror > p.is-editor-empty:first-child::before {
-  content: attr(data-placeholder);
+  content: "Start writing. In a list, Tab indents an item.";
   float: left;
   color: #adb5bd;
   pointer-events: none;
