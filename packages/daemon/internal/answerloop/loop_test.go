@@ -177,9 +177,9 @@ func TestTwoQuestionsToOneConversationAreAnsweredInOrder(t *testing.T) {
 	}
 }
 
-func a9StartsBeforeRelease(started, posted []string) error {
-	if !reflect.DeepEqual(started, []string{"First?"}) || !reflect.DeepEqual(posted, []string{"First?", "Second?"}) {
-		return fmt.Errorf("starts while the first answer was held = %q, post order = %q", started, posted)
+func a9StartsBeforeRelease(started, posted []string, overlapped bool) error {
+	if overlapped || !reflect.DeepEqual(started, []string{"First?"}) || !reflect.DeepEqual(posted, []string{"First?", "Second?"}) {
+		return fmt.Errorf("starts while the first answer was held = %q, overlapped = %t, post order = %q", started, overlapped, posted)
 	}
 	return nil
 }
@@ -188,6 +188,7 @@ func TestA9SecondAnswerCannotStartWhileFirstIsHeld(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
 	held, release := make(chan struct{}), make(chan struct{})
+	var firstFinished, overlapped atomic.Bool
 	defer func() {
 		select {
 		case <-release:
@@ -199,6 +200,9 @@ func TestA9SecondAnswerCannotStartWhileFirstIsHeld(t *testing.T) {
 		if req.Question.Text == "First?" {
 			close(held)
 			<-release
+			firstFinished.Store(true)
+		} else if !firstFinished.Load() {
+			overlapped.Store(true)
 		}
 		return answered(req, req.Question.Text), nil
 	}
@@ -229,11 +233,11 @@ func TestA9SecondAnswerCannotStartWhileFirstIsHeld(t *testing.T) {
 		text, _, _ := strings.Cut(fmt.Sprint(post.Body["body"]), "\n\n")
 		postOrder = append(postOrder, text)
 	}
-	if err := a9StartsBeforeRelease(beforeRelease, postOrder); err != nil {
+	if err := a9StartsBeforeRelease(beforeRelease, postOrder, overlapped.Load()); err != nil {
 		t.Fatal(err)
 	}
 	t.Run("ordered_posts_do_not_hide_an_overlapping_start", func(t *testing.T) {
-		if err := a9StartsBeforeRelease(append(beforeRelease, "Second?"), postOrder); err == nil {
+		if err := a9StartsBeforeRelease(beforeRelease, postOrder, true); err == nil {
 			t.Fatal("an overlapping second start passed with unchanged post order")
 		}
 	})

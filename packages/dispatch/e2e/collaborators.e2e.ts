@@ -137,7 +137,10 @@ for (const control of ["other issue", "unrecorded session"] as const) {
         if (!targetTester) throw new Error("the target issue did not return its recorded tester");
         const extra =
           control === "other issue" ? other : { ...targetTester, session_id: a11UnrecordedAgent };
-        await route.fulfill({ json: { ...body, agents: [...(body.agents ?? []), extra] }, response });
+        await route.fulfill({
+          json: { ...body, agents: [...(body.agents ?? []), extra] },
+          response,
+        });
       });
       await page.reload();
       const actual = await collaboratorIdentities(tab);

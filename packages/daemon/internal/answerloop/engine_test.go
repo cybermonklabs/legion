@@ -380,9 +380,9 @@ func TestA14AnAdmittedAnswerFinishesAfterAnotherAnswerExhaustsTheBudget(t *testi
 
 func TestA14OhMyPiAdmissionAt49AndAtOrAbove50(t *testing.T) {
 	for _, c := range []struct {
-		name string
+		name            string
 		spend, override float64
-		want, observed int
+		want, observed  int
 	}{
 		{"49_allows", 49, 49, 1, 1},
 		{"50_refuses", 50, 50, 0, 0},
