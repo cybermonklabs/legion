@@ -1423,28 +1423,60 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 		return nil, err
 	}
 	if gitCache != nil {
-		if _, ok := GitCacheAddress(*gitCache); !ok || strings.HasSuffix(*gitCache, "/") {
-			return nil, fmt.Errorf("%s.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /", virtualKey)
+		if _, ok := GitCacheAddress(*gitCache); !ok {
+			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
 		}
 		block.GitCache = *gitCache
 	}
 	return block, nil
 }
 
-// GitCacheAddress parses address and holds it to the form every reader of a git cache's address
-// takes: an https:// URL with a host, a path written with no escape (url.URL's RawPath empty), and
-// no user information, query or fragment, written exactly as url.URL writes it back. That last
-// rule refuses a marker the parse drops, such as an empty fragment ("…/mirror#"), which the
-// fields above cannot see: appending the repository to such a base moves the repository into the
-// fragment. The virtual block's git_cache and workspace-init's LEGION_GIT_CACHE_URL are both held
-// to it, so a base the loader takes is one the pod's init takes once the repository is appended.
-func GitCacheAddress(address string) (*url.URL, bool) {
-	parsed, err := url.Parse(address)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawPath != "" ||
-		parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.String() != address {
-		return nil, false
+// GitCacheAddress holds address to the one form a git cache's address takes, and answers its path.
+// The virtual block's git_cache and workspace-init's LEGION_GIT_CACHE_URL (the base with
+// /<owner>/<repo> appended) are both held to it, so a base the loader takes is one the pod's init
+// takes. The form is exact, character by character:
+//
+//   - the scheme is "https://" in lowercase: another case of it is refused, by design;
+//   - the host is ASCII letters, digits, '.' and '-', with an optional ':' and port of digits;
+//   - the path is empty, or '/'-separated segments, each one or more unreserved characters of
+//     RFC 3986 (A-Z a-z 0-9 - . _ ~).
+//
+// So no '%' escape, '#', '?', '@' or empty segment is taken anywhere, nor a trailing '/'.
+func GitCacheAddress(address string) (path string, ok bool) {
+	rest, ok := strings.CutPrefix(address, "https://")
+	if !ok {
+		return "", false
 	}
-	return parsed, true
+	authority, segments, hasPath := strings.Cut(rest, "/")
+	host, port, hasPort := strings.Cut(authority, ":")
+	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) ||
+		hasPort && (port == "" || !onlyOf(port, func(c rune) bool { return c >= '0' && c <= '9' })) {
+		return "", false
+	}
+	if !hasPath {
+		return "", true
+	}
+	for _, segment := range strings.Split(segments, "/") {
+		if segment == "" || !onlyOf(segment, func(c rune) bool { return isASCIIAlnum(c) || strings.ContainsRune("-._~", c) }) {
+			return "", false
+		}
+	}
+	return "/" + segments, true
+}
+
+// onlyOf reports whether allowed takes every character of s.
+func onlyOf(s string, allowed func(rune) bool) bool {
+	for _, c := range s {
+		if !allowed(c) {
+			return false
+		}
+	}
+	return true
+}
+
+// isASCIIAlnum reports whether c is an ASCII letter or digit.
+func isASCIIAlnum(c rune) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 // readMicroVM reads `runtime.kubernetes.sandbox.microvm`: its compute_class, which readSandbox

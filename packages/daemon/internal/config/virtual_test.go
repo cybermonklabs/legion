@@ -98,24 +98,8 @@ func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 		{"a listing that is neither word", "      virtual: {listing: eager}\n",
 			"runtime.kubernetes.sandbox.virtual.listing must be 'whole' or 'lazy'"},
 		{"store, which the git cache replaced", "      virtual: {store: git-cache}\n", "unknown key runtime.kubernetes.sandbox.virtual.store"},
-		{"a git cache that is not https", "      virtual: {git_cache: http://git-cache.example}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
 		{"a git cache with user information", "      virtual: {git_cache: 'https://x-access-token:" + fakeTokens()[0].text + "@git-cache.example'}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
-		{"a git cache with a trailing /", "      virtual: {git_cache: https://git-cache.example/}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
-		{"a git cache with a query", "      virtual: {git_cache: 'https://git-cache.example?x=1'}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
-		{"a git cache whose path holds an escape", "      virtual: {git_cache: 'https://git-cache.example/%6dirror'}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
-		{"a git cache ending in an empty fragment", "      virtual: {git_cache: 'https://git-cache.example#'}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
-		{"a git cache path ending in an empty fragment", "      virtual: {git_cache: 'https://git-cache.example/mirror#'}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
-		{"a git cache ending in an empty query", "      virtual: {git_cache: 'https://git-cache.example?'}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
-		{"a git cache path ending in an empty query", "      virtual: {git_cache: 'https://git-cache.example/mirror?'}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
+			"runtime.kubernetes.sandbox.virtual.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+tc.block), noEnv)
@@ -126,6 +110,55 @@ func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 				t.Errorf("the refusal %q prints the token", err)
 			}
 		})
+	}
+}
+
+// gitCacheBases are git_cache bases against the one character rule (GitCacheAddress): the scheme
+// https in lowercase, a host of letters, digits, '.' and '-' with an optional :port, and a path of
+// '/'-separated segments of unreserved characters alone. ok is whether the rule takes the base.
+// workspace-init's table (cmd/legion) holds the same bases with the repository appended, but for
+// the trailing '/', which the runtime trims before it appends the repository.
+var gitCacheBases = []struct {
+	base string
+	ok   bool
+}{
+	{"https://git-cache-serving.git-cache.svc.cluster.local", true},
+	{"https://host:8443/mirror", true},
+	{"https://GIT-CACHE.example/Mirror_1.2~x", true},
+	{"HTTPS://git-cache.example/mirror", false},
+	{"HtTpS://git-cache.example/mirror", false},
+	{"https://git-cache.example/%23", false},
+	{"https://git-cache.example/mirror%23", false},
+	{"https://git-cache.example/a%20b", false},
+	{"https://git-cache.example/%C3%A9", false},
+	{"https://git-cache.example/%6dirror", false},
+	{"https://git-cache.example#", false},
+	{"https://git-cache.example/mirror#", false},
+	{"https://git-cache.example?", false},
+	{"https://git-cache.example/mirror?", false},
+	{"https://user@git-cache.example/mirror", false},
+	{"https://git-cache.example//mirror", false},
+	{"https://git-cache.example:/mirror", false},
+	{"https://git-cache_example/mirror", false},
+	{"http://git-cache.example", false},
+	{"https://git-cache.example?x=1", false},
+	{"https://git-cache.example/", false},
+	{"https://git-cache.example/mirror/", false},
+}
+
+// The loader takes each git_cache base the character rule takes, keeping it as written, and
+// refuses each other one, naming the rule. The controls are the cluster's own git-cache-serving
+// address and a base with a port and a path.
+func TestTheLoaderHoldsGitCacheToTheCharacterRule(t *testing.T) {
+	const rule = "runtime.kubernetes.sandbox.virtual.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /"
+	for _, tc := range gitCacheBases {
+		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+"      virtual: {git_cache: '"+tc.base+"'}\n"), noEnv)
+		switch {
+		case tc.ok && (err != nil || cfg.Runtime.Kubernetes.Sandbox.Virtual == nil || cfg.Runtime.Kubernetes.Sandbox.Virtual.GitCache != tc.base):
+			t.Errorf("git_cache %s: LoadForValidation = %v, want it loaded as written", tc.base, err)
+		case !tc.ok && (err == nil || err.Error() != rule):
+			t.Errorf("git_cache %s: LoadForValidation error = %v, want %q", tc.base, err, rule)
+		}
 	}
 }
 

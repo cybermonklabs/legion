@@ -19,9 +19,11 @@ body: |-
   20261219182905 (`virtual-workspace-pod`). A virtual pod reads its repository from the cluster's
   git cache, stock git over HTTPS (INFRA-4651), and from no repository cache: none is made or
   waited for, and the pod is told none. The block's `git_cache` is the git cache's base URL
-  (default `https://git-cache-serving.git-cache.svc.cluster.local`; an `https://` URL with a host,
-  a path with no escape, and no user information, query, fragment or trailing `/`, the rule
-  workspace-init holds the pod's address to as well), and the pod reads
+  (default `https://git-cache-serving.git-cache.svc.cluster.local`), held to one character rule
+  that workspace-init holds the pod's address to as well: `https://` in lowercase (another case is
+  refused by design), a host of letters, digits, `.` and `-` with an optional `:port`, and a path
+  that is empty or `/`-separated segments of `A-Z a-z 0-9 - . _ ~` alone, so no `%` escape, `#`,
+  `?`, `@`, empty segment or trailing `/`. The pod reads
   `<git_cache>/<owner>/<repo>`. The `vws` sidecar runs `vwsd pod` with `--git-cache <git_cache>`,
   `--git-cache-ca-file /etc/git-cache/ca.crt`, `--git-token-file` the pod's provisioning token
   `LEGION_PROVISION_TOKEN` and `--repo <owner>/<repo>`, from which vwsd builds the address. That

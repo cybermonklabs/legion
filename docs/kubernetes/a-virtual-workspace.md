@@ -39,7 +39,7 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 ## The cache
 
 A virtual-mode pod reads its repository from the git cache, stock git served over HTTPS (INFRA-4651), and from no repository cache: none is made or waited for, and the pod is told none.
-`runtime.kubernetes.sandbox.virtual.git_cache` is the git cache's base URL, `https://git-cache-serving.git-cache.svc.cluster.local` by default: an `https://` URL with a host, a path with no escape, and no user information, query, fragment (not even an empty `?` or `#`) or trailing `/` (`config.GitCacheAddress`, the rule `workspace-init` holds its address to as well, so a base the loader takes is one the pod's init takes).
+`runtime.kubernetes.sandbox.virtual.git_cache` is the git cache's base URL, `https://git-cache-serving.git-cache.svc.cluster.local` by default. It is held to one character rule (`config.GitCacheAddress`), which `workspace-init` holds the pod's address to as well, so a base the loader takes is one the pod's init takes: the scheme is `https://` in lowercase (another case, such as `HTTPS://`, is refused by design); the host is letters, digits, `.` and `-`, with an optional `:port` of digits; and the path is empty or `/`-separated segments of the unreserved characters `A-Z a-z 0-9 - . _ ~` alone. So no `%` escape, `#`, `?`, `@`, empty segment or trailing `/` is taken.
 The pod reads the repository at `<git_cache>/<owner>/<repo>`, exactly as `--repo` names it:
 
 - The vws sidecar runs `vwsd pod` with `--git-cache <git_cache>`, `--git-cache-ca-file /etc/git-cache/ca.crt`, `--git-token-file /var/run/legion/provision/LEGION_PROVISION_TOKEN` and `--repo <owner>/<repo>`, and no other flag of the cache; vwsd builds the address from the first and the last, `<git_cache>/<owner>/<repo>`.
@@ -48,7 +48,7 @@ The pod reads the repository at `<git_cache>/<owner>/<repo>`, exactly as `--repo
 
 - `workspace-init` reads it from `LEGION_GIT_CACHE_URL`, and the CA's file from `LEGION_GIT_CACHE_CA_FILE`.
   It fetches the default branch's commits from it with no tree and no blob, once a provision, where it must tell which commits are on the default branch, and runs `git merge-base --independent` over them; a checkout instead fetches the default branch from it (`git-cache-fetch`) before the delta from GitHub.
-  `workspace-init --virtual` holds the address to `https://HOST[:PORT][/PATH]/<owner>/<repo>` with no escape in its path and no user information, query or fragment; it leaves the host free, so a test's cache on a loopback address passes the same check. It refuses a pod told no git cache, and one told a repository cache (`LEGION_REPOSITORY_CACHE_URL`).
+  `workspace-init --virtual` holds the address to the same rule, and its path must end with `/<owner>/<repo>`: `https://HOST[:PORT][/PATH]/<owner>/<repo>`. The rule leaves the host free, so a test's cache on a loopback address passes the same check. It refuses a pod told no git cache, and one told a repository cache (`LEGION_REPOSITORY_CACHE_URL`).
 
 The git cache checks the pod's GitHub lease, `LEGION_PROVISION_TOKEN`, sent as HTTP Basic auth of `x-access-token`.
 `workspace-init` sends the lease to the cache's address alone and follows no redirect from it (`stockgit.Remote.Env`), so a redirect cannot carry the lease to another host.

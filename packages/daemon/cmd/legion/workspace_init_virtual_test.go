@@ -173,3 +173,51 @@ func TestACacheAddressRefusalWithholdsItsUserInformation(t *testing.T) {
 		}
 	}
 }
+
+// workspace-init takes the address a virtual pod's launch derives from each git_cache base the
+// character rule takes (config.GitCacheAddress), the base with /<owner>/<repo> appended as the
+// runtime appends it, and refuses it for each other base, before it reads the CA. The bases are
+// the loader's table's (internal/config's gitCacheBases) but for a trailing '/', which the runtime
+// trims; the controls are the cluster's own git-cache-serving address and a base with a port and a
+// path.
+func TestWorkspaceInitHoldsTheGitCacheAddressToTheCharacterRule(t *testing.T) {
+	t.Parallel()
+	repository := ghrepo.MustParse(winitRepo)
+	ca := writeGitCacheCA(t)
+	for _, tc := range []struct {
+		base string
+		ok   bool
+	}{
+		{"https://git-cache-serving.git-cache.svc.cluster.local", true},
+		{"https://host:8443/mirror", true},
+		{"https://GIT-CACHE.example/Mirror_1.2~x", true},
+		{"HTTPS://git-cache.example/mirror", false},
+		{"HtTpS://git-cache.example/mirror", false},
+		{"https://git-cache.example/%23", false},
+		{"https://git-cache.example/mirror%23", false},
+		{"https://git-cache.example/a%20b", false},
+		{"https://git-cache.example/%C3%A9", false},
+		{"https://git-cache.example/%6dirror", false},
+		{"https://git-cache.example#", false},
+		{"https://git-cache.example/mirror#", false},
+		{"https://git-cache.example?", false},
+		{"https://git-cache.example/mirror?", false},
+		{"https://user@git-cache.example/mirror", false},
+		{"https://git-cache.example//mirror", false},
+		{"https://git-cache.example:/mirror", false},
+		{"https://git-cache_example/mirror", false},
+		{"http://git-cache.example", false},
+		{"https://git-cache.example?x=1", false},
+	} {
+		address := strings.TrimSuffix(tc.base, "/") + "/" + winitRepo
+		inputs := provisionInput{repository: repository}
+		ws := workspaceProcess{environ: []string{workspace.GitCacheURLVariable + "=" + address, workspace.GitCacheCAFileVariable + "=" + ca}}
+		err := inputs.cacheInputs(ws, true)
+		switch {
+		case tc.ok && (err != nil || inputs.gitCache.URL != address):
+			t.Errorf("the address %s of base %s: %v (kept %q), want it taken as written", address, tc.base, err, inputs.gitCache.URL)
+		case !tc.ok && (err == nil || !strings.Contains(err.Error(), "is not the address of "+winitRepo+" on a git cache")):
+			t.Errorf("the address %s of base %s: %v, want it refused as no git cache address", address, tc.base, err)
+		}
+	}
+}
