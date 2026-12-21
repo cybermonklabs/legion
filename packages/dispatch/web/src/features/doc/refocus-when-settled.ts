@@ -3,8 +3,6 @@ import {
   acrossTheBox,
   scrollportTop,
   thePageLeftIt,
-  thePageLeftItThere,
-  thePageLeftItThereSince,
   thePageWillScroll,
   whatScrolls,
   whereTheReaderIs,
@@ -14,6 +12,7 @@ import {
   movesTheReader,
   THE_READERS_EVENTS,
   theHeldPressMark,
+  thePageMovedIt,
 } from "./readers-scroll";
 
 /** How long a correction is made at all. A drawing that never settles - a card that re-measures
@@ -154,14 +153,12 @@ function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): bo
  * before the table is asked, so this watch's own correction, a keeper's write and the browser's
  * scroll anchoring stay what they are while a mouse button or a finger rests on the page, and
  * only a scroll none of them made is the press's own movement - a drag on the scroll bar, which
- * ends this at once. While the press is held, a write of the page's counts as the table counts it:
- * only one recorded since the press went down, down the box and across it, so a press that drags
- * the box back to where the page once left it, or across the line the page left it on, ends this
- * as any other drag does. Each correction's own scroll is recorded as the page's own, where the
- * keepers read it too (`thePageLeftIt`): the editor's focus scrolls the box through no call of
- * `readers-place.ts`, and read as the press's movement, a press held across a correction ended
- * this at that correction and opened the keepers' window on it, which took whatever grew
- * meanwhile as the reader's place.
+ * ends this at once. While the press is held, a write of the page's counts as the table counts it
+ * (`thePageMovedIt`, `readers-scroll.ts`). Each correction's own scroll is recorded as the page's
+ * own, where the keepers read it too (`thePageLeftIt`): the editor's focus scrolls the box through
+ * no call of `readers-place.ts`, and read as the press's movement, a press held across a
+ * correction ended this at that correction and opened the keepers' window on it, which took
+ * whatever grew meanwhile as the reader's place.
  *
  * Returns the dispose, which removes the listeners and drops any correction still to come;
  * they also go once the limit has passed.
@@ -280,20 +277,15 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     const pressedAt = theHeldPressMark();
     // The box stands where this watch last read it, down it and across it: this is the event of
     // a scroll it has already read, or some other box's, which moved the document by nothing.
-    // While a press is held only the table's rule answers, below: where this watch last read the
-    // box says where it stood, and not that the page put it there since the press went down.
+    // A held press is read by the page's record alone (`thePageMovedIt`).
     if (pressedAt === undefined && at === left && across === leftAcross) return;
     // The page's own place-keeping put it there - the document's keeper (`keepTheReadersPlace`,
     // through `moveTheScroll`), this watch's own correction, or another scroll the page made
     // through `readers-place.ts`, each of which records where it left the box, down it and
     // across it. That is the page moving what it draws, not the reader moving themselves, and
     // the growth it answers is one that moves this watch's target as well, so it goes on
-    // watching from where the page left the box. While a press is held, only a record written
-    // since it went down counts, as the table counts it (`theHeldPressMark`): an older one says
-    // where the page once left the box, and a press that drags the box back there has moved.
-    if (
-      pressedAt === undefined ? thePageLeftItThere(box) : thePageLeftItThereSince(box, pressedAt)
-    ) {
+    // watching from where the page left the box.
+    if (thePageMovedIt(box)) {
       corrected(box);
       return;
     }

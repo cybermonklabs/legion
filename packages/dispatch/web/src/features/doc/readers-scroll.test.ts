@@ -250,32 +250,45 @@ test("a scroll the page itself made while a press is held is not the press's mov
   }
 });
 
-/** A box on the page whose scroll events the table reads as each reaches it, in order, while a
- *  watch follows the reader's press (`followThePress`). `release` lets the press go, stops the
- *  following and takes the box off the page. */
-function aBoxThePressFollows(): {
+/** A box on the page whose scroll events the table reads as each reaches it, in order. `follow`
+ *  stands a watch that follows the reader's press (`followThePress`), and `release` lets the
+ *  press go, stops that following and takes the box off the page. */
+interface BoxOnThePage {
   box: HTMLElement;
+  follow: () => void;
   read: WhatItDoes[];
   release: () => void;
   scrolled: () => void;
-} {
+}
+
+function aBoxOnThePage(): BoxOnThePage {
   const box = document.createElement("div");
   document.body.append(box);
   const read: WhatItDoes[] = [];
   box.addEventListener("scroll", (scroll) => read.push(whatItDoes(scroll)));
-  const stopFollowing = followThePress();
+  let stopFollowing: (() => void) | undefined;
   return {
     box,
+    follow: () => {
+      stopFollowing = followThePress();
+    },
     read,
     release: () => {
       window.dispatchEvent(new Event("pointerup"));
-      stopFollowing();
+      stopFollowing?.();
       box.remove();
     },
     scrolled: () => {
       box.dispatchEvent(new Event("scroll"));
     },
   };
+}
+
+/** That box, with the watch standing from the start. */
+function aBoxThePressFollows(): BoxOnThePage {
+  const page = aBoxOnThePage();
+  page.follow();
+  return page;
 }
 
 // A keeper writes from an observer's callback and records its scroll at once, and the browser
@@ -307,6 +320,27 @@ test("a press that drags a box back to where the page left it before the press b
     scrolled();
 
     expect(read).toEqual(["moves nothing", "moves the reader", "moves the reader"]);
+  } finally {
+    release();
+  }
+});
+
+// The page records where it left a box while no watch stands - a placement, a landing's sideways
+// scroll - and that scroll's event still comes before the next watch's press. So the record is
+// older than the press, and a press that drags the box back to it has moved the reader.
+test("a press that drags a box back to where the page left it while no watch stood moves the reader", () => {
+  const { box, follow, read, release, scrolled } = aBoxOnThePage();
+  try {
+    moveTheBox(box, 120);
+    scrolled();
+    box.scrollTop = 300;
+    scrolled();
+    follow();
+    window.dispatchEvent(pointerdown("mouse"));
+    box.scrollTop = 120;
+    scrolled();
+
+    expect(read).toEqual(["moves nothing", "moves nothing", "moves the reader"]);
   } finally {
     release();
   }

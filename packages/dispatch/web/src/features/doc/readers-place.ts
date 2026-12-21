@@ -175,9 +175,8 @@ export function resetWhereThePageLeftIt(): void {
 }
 
 /** Whether the page's own place-keeping is what left `scroller` - the page itself where null -
- *  standing where it stands now, down it and across it, by any record it has written: each is
- *  counted after 0 (`pageScrollsRecorded`). A box the page moved and somebody else then moved
- *  stands somewhere else, and reads false. */
+ *  standing where it stands now, down it and across it. A box the page moved and somebody else
+ *  then moved stands somewhere else, and reads false. */
 export function thePageLeftItThere(scroller: HTMLElement | null): boolean {
   return thePageLeftItThereSince(scroller, 0);
 }
@@ -236,9 +235,8 @@ export function changeTheBoxRange(scroller: HTMLElement, change: () => void): vo
   if (scroller.scrollTop !== top || scroller.scrollLeft !== across) thePageLeftIt(scroller);
 }
 
-// The table of the reader's inputs reads a scroll while a press is held as the press's first
-// movement, and this record is what says which scrolls the page made itself since the press
-// began, down the box and across it.
+// The table of the reader's inputs tells the page's own scroll from a held press's by this record
+// (`thePageMovedIt`, `readers-scroll.ts`).
 knowThePagesOwnScroll(thePageLeftItThereSince, thePagesOwnScrollCount);
 
 /** Records that the page's own place-keeping has just left `scroller` - the page itself where
