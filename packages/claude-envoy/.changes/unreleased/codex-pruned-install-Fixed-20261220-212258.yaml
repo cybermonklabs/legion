@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Codex session's Envoy server keeps its `dispatch` tool, its deliveries through `codex queue` and its standby after Codex installs another version of the plugin and deletes the version the server started from. The server copies its build's `dist/` and `package.json` once into the plugin's state directory, `runtime/<version>-<digest>/`, works there and records itself in the copy; a copy is deleted only when none of the processes it records still runs and it was last touched three days ago or more. Before, each of those failed with ENOENT, or "failed to resolve config cwd" from `codex queue`, until the session restarted. Codex still runs none of that session's hooks once its version is deleted, and asks a person to approve each new version's hooks again, so restart that session to get mid-turn delivery back.
+time: 2026-12-20T21:22:58Z
+custom:
+    Issue: codex-pruned-install
