@@ -25,7 +25,7 @@ import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useCatchUp } from "../steps/StepsTab";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
-import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
+import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-list-pages";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
@@ -539,7 +539,7 @@ export function IssueHistory({
   };
   // The control under the last entry drawn, Show more, draws the next entries and moves the
   // focus to the first entry it added, as Show more under every other list of Details does
-  // (`details-leaves.tsx`'s `useListPages`), whether the control stays or goes: to that entry's
+  // (`details-list-pages.tsx`'s `useListPages`), whether the control stays or goes: to that entry's
   // first control, wherever it stands, and where it holds none - a run that reports no handoff -
   // to the entry itself, which takes a focus moved to it and names its run (`Entry`). Only a
   // press that adds no entry - a page whose events are all events the outline draws - hands the

@@ -9,8 +9,17 @@
  * here joins the page's declared vocabulary by itself. Nothing here imports that module, which
  * is why the derivation can run one way.
  *
- * This module is data. It holds no React, touches no DOM and imports nothing.
+ * This module is data. It holds no React and touches no DOM.
  */
+
+import { SHARED_PROPERTY_LABELS } from "../issue/shared-page-words";
+
+export {
+  AUTHOR_TEXT_ATTRIBUTE,
+  authorText,
+  PAGE_CHROME_ATTRIBUTE,
+  pageChrome,
+} from "./page-text-marks";
 
 /**
  * Freezes `value` and everything it holds. Each declaration in this module and in `page-words.ts`
@@ -25,29 +34,6 @@ export function freeze<T>(value: T): T {
   }
   return Object.freeze(value);
 }
-
-/** The attribute every element carries whose visible text is the page's own vocabulary. */
-export const PAGE_CHROME_ATTRIBUTE = "data-page-chrome";
-
-/**
- * The attribute every element carries whose visible text is not the page's own vocabulary: what
- * a person or an agent wrote - a title, a name, a node's own text, a value - and what another
- * surface the page hosts draws in its own words, such as a document's rendered body on its
- * stage (`document-stage.tsx`) or the margin's own cards inside the panel (`IssueMargin.tsx`).
- * The page declares the words it says itself, and marks the rest as text it did not author.
- */
-export const AUTHOR_TEXT_ATTRIBUTE = "data-author-text";
-
-/** The mark an element wears whose text is the page's own vocabulary: `<span {...pageChrome}>`,
- *  so the attribute is spelled once. */
-export const pageChrome: Readonly<Record<string, string>> = freeze({
-  [PAGE_CHROME_ATTRIBUTE]: "",
-});
-
-/** The same, for text the page did not author (`AUTHOR_TEXT_ATTRIBUTE`). */
-export const authorText: Readonly<Record<string, string>> = freeze({
-  [AUTHOR_TEXT_ATTRIBUTE]: "",
-});
 
 /**
  * The name of every property the page draws beside its value, in the identity block and in the
@@ -71,7 +57,7 @@ export const PROPERTY_LABELS = freeze({
   /** Who is working the issue, which is not where its messages go. */
   claim: "Claimed by",
   /** Everyone who worked the issue, running or not, which the panel opens on request. */
-  collaborators: "Collaborators",
+  collaborators: SHARED_PROPERTY_LABELS.collaborators,
   components: "Components",
   /** The day the issue is due, a day of the calendar (`due_date`), which a row of Details draws
    *  beside Blocked by (`DueDateControl`). */
@@ -89,7 +75,7 @@ export const PROPERTY_LABELS = freeze({
   priority: "Priority",
   /** The issue's pull requests, each with its state (R13). */
   pull_request: "Pull request",
-  referenced_by: "Referenced by",
+  referenced_by: SHARED_PROPERTY_LABELS.referenced_by,
   repository: "Repository",
   /** Where a message on this issue goes, said rather than named (R11). */
   route: "Messages go to",

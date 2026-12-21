@@ -1,8 +1,8 @@
 import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { dsGhostControl, dsGhostControlStart } from "../../components/design-controls";
 import { TruncatedText } from "../../components/TruncatedText";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
 import {
@@ -22,6 +22,7 @@ import {
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
+import { closesOnEscape } from "./closes-on-escape";
 import type { IssueDrafts } from "./useIssueDrafts";
 
 /** What the issue's message route is, said under its value in Details, with the id
@@ -116,7 +117,12 @@ export function IssueRouteForm({
     if (drafts.requestRouteSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
+    <form
+      className="flex flex-wrap items-center gap-2"
+      onKeyDown={closesOnEscape(onCancel)}
+      onSubmit={save}
+      ref={ref}
+    >
       <input
         aria-label="Message route"
         aria-describedby={`${routeHintId} issue-route-help`}
@@ -124,13 +130,6 @@ export function IssueRouteForm({
         disabled={isClosed}
         id="issue-route"
         onChange={(event) => drafts.writeRoute(event.target.value)}
-        onKeyDown={(event) => {
-          // The Escape that drops an input method's composition is no key of the reader's: it
-          // gives up the composition, not the edit. Safari sends it after its compositionend, with
-          // `isComposing` false and keyCode 229 (`inputMethodKey`).
-          if (inputMethodKey(event)) return;
-          if (event.key === "Escape") onCancel();
-        }}
         placeholder="role:legion-controller-core"
         ref={input}
         value={drafts.route}
@@ -177,7 +176,12 @@ export function IssueParentForm({
     if (drafts.requestParentSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
+    <form
+      className="flex flex-wrap items-center gap-2"
+      onKeyDown={closesOnEscape(onCancel)}
+      onSubmit={save}
+      ref={ref}
+    >
       <label className="sr-only" htmlFor="issue-parent">
         Parent
       </label>
@@ -187,11 +191,6 @@ export function IssueParentForm({
         disabled={isClosed}
         id="issue-parent"
         onChange={(event) => drafts.writeParent(event.target.value)}
-        onKeyDown={(event) => {
-          // The Escape that drops an input method's composition is no key of the reader's.
-          if (inputMethodKey(event)) return;
-          if (event.key === "Escape") onCancel();
-        }}
         placeholder={`${project}-12`}
         ref={input}
         value={drafts.parent}
@@ -241,11 +240,14 @@ export function IssueRouteDetails({
         ? drafts.route
         : agentText.sessionText(routeSession, undefined)
   }`;
+  // A design control of the one control height (28 px with a mouse, 36 px with a finger, with
+  // its 44 px press square), whose words start on the value's column and end in an ellipsis
+  // where the route runs past the row (the design's Part 5, 21.2 rules 1 and 3).
   const routeButton = (name: ReactNode) => (
     <button
       aria-describedby={routeHintId}
       aria-label={routeLabel}
-      className={`inline-flex min-h-11 min-w-0 max-w-full items-center truncate rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+      className={`${dsGhostControlStart} min-w-0 max-w-full text-left ${textSecondaryOnSurface}`}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
       ref={handOff.opener}
@@ -300,22 +302,26 @@ export function IssueParentDetails({
       />
     );
   }
+  // The parent's key is a link in the row's words, inline, and the control that opens the editor
+  // follows it, a design control of the one control height (the design's Part 5, 21.2 rule 3).
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-2">
+    <span className="min-w-0">
       {parent === null ? null : (
-        <Link
-          className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
-          to={buildIssuePath({ key: parent, kind: "issue" })}
-        >
-          {parent}
-        </Link>
+        <>
+          <Link
+            className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
+            to={buildIssuePath({ key: parent, kind: "issue" })}
+          >
+            {parent}
+          </Link>{" "}
+        </>
       )}
       <button
         // The name starts with the word on the button - "None" or "Edit" - because a name that
         // does not contain the visible text leaves the control out of reach of a voice user
         // (WCAG 2.5.3, axe's `label-content-name-mismatch`).
         aria-label={parent === null ? "None, set parent issue" : "Edit parent issue"}
-        className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+        className={`${parent === null ? dsGhostControlStart : dsGhostControl} align-middle ${textSecondaryOnSurface}`}
         disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
         ref={handOff.opener}

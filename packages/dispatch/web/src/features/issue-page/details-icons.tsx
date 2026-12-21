@@ -5,12 +5,10 @@ import type { ReactNode } from "react";
  * The page ships its own cut of Inter (`Dispatch Inter`, `styles.css`), and a character outside
  * that cut's `unicode-range`, or inside it where Inter has no glyph for it (⇄, in the Arrows
  * block the range takes whole), is drawn in whatever font the reader's machine holds for it, at
- * that font's width: ☺ is 13.7 px wide in DejaVu Sans and 15.3 px in Arial or Liberation Sans,
- * in a column of 14 px, and on a Mac an emoji face can draw it. Each icon is the shape of the
- * character it stands for, 12 px square, so it sits inside the rows' 14 px glyph column
- * (`details-leaves.tsx`'s `Row`) and the files list's 16 px one whatever fonts the machine holds,
- * on the text's baseline and in the text's colour. Each is decoration (`aria-hidden`): the
- * row's name, or the file's kind in words, says what it is.
+ * that font's width and sometimes as emoji. The 12 px icons fit the 16 px glyph columns in
+ * `details-leaves.tsx`'s `Row` and the files list. They sit on the text's baseline and use
+ * its colour. Each is decoration (`aria-hidden`): the row's name or the file's kind says
+ * what it is.
  */
 
 /** One icon: a 12 px square on a 12-unit grid, drawn in `currentColor`, its foot 1 px under the

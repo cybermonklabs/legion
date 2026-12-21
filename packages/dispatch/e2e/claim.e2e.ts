@@ -2,6 +2,7 @@
  *  it decided */
 import { setLiveSessions } from "./agents";
 import { claimIssue, createIssue, createProject, getIssue, mintAgentToken } from "./api";
+import { openIssueDetails } from "./issue-details";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -70,7 +71,8 @@ test("Release beside the claim on today's issue header frees the issue", async (
   try {
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/issues/${issue.key}`);
-    const attention = page.getByTestId("issue-attention");
+    // The claim and its Release stand in the sidebar's People group (the design's 11.2, People).
+    const attention = (await openIssueDetails(page)).locator('[data-sidebar-row="Claimed by"]');
     const chip = attention.getByTestId("issue-claim");
     const release = attention.getByRole("button", { name: `Release the claim on ${issue.key}` });
     await expect(chip).toBeVisible();

@@ -1,4 +1,4 @@
-import { type FocusEvent, type ReactNode, useMemo } from "react";
+import { type FocusEvent, type ReactNode, type Ref, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
@@ -284,6 +284,7 @@ export function WaitingList({
   names,
   onMore,
   page,
+  ref,
   viewer,
 }: {
   drawn: number;
@@ -295,12 +296,15 @@ export function WaitingList({
   onMore: () => void;
   /** The page the list is drawn on. */
   page: DashboardPage;
+  /** The list's own section, which the header's press of "Waiting on you · N" brings into view
+   *  (`DashboardTab`, `waiting-in-view.ts`). */
+  ref?: Ref<HTMLElement>;
   viewer: string | undefined;
 }): ReactNode {
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
   return (
-    <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
+    <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3" ref={ref}>
       <div className="flex items-baseline gap-3">
         {items === undefined ? null : (
           <p

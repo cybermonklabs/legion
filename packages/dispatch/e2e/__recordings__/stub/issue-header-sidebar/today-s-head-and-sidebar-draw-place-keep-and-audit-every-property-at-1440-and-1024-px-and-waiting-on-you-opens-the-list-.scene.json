@@ -1,0 +1,28 @@
+{
+  "blocked": "HSB-5",
+  "blockers": [
+    "HSB-3",
+    "HSB-4"
+  ],
+  "issue": "HSB-2",
+  "long": "HSB-6",
+  "longTitle": "A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A title of a thousand characters wraps whole and is never cut A titlex",
+  "parent": "HSB-1",
+  "parentTitle": "The parent whose title runs on well past the head's room The parent whose title runs on well past the head's room The parent whose title runs on well past the head's room The parent whose title runsxx",
+  "project": "HSB",
+  "pullRequest": "https://github.com/sjawhar/legion/pull/1051",
+  "reviews": {
+    "asks the reader": "HSB-7",
+    "asks another person": "HSB-8",
+    "stale": "HSB-9",
+    "changes requested": "HSB-10",
+    "approved": "HSB-11",
+    "draft, a request open on another document": "HSB-12",
+    "draft, no request": "HSB-13"
+  },
+  "title": "The issue the head and the sidebar draw",
+  "waiting": {
+    "question": "cb98b316-416a-4034-9dbb-c5276546e096",
+    "thread": "2c85b319-0cb8-4dc0-ab74-dc623710485d"
+  }
+}

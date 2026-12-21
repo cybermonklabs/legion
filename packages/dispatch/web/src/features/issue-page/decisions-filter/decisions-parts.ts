@@ -6,12 +6,12 @@ import type {
   DecisionEntry as ReadEntry,
 } from "../../../api/types";
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
+import { type ChangeComment, inReviewList } from "../../decision-card/decision-changes";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
 import { blockFragment } from "../../refs/block-reference";
 import { buildIssuePath } from "../../refs/page-routes";
 import { parseNodeReference } from "../../refs/routes";
 import type { TextSource } from "../../refs/text-references";
-import { type ChangeComment, inReviewList } from "../decision-review";
 import { presetPath } from "../issue-address";
 import { type ParentLine, parentLineOf, type TreeAsk, type TreeNode } from "../issue-tree";
 import { type DecisionState, isReader } from "../page-words";
@@ -28,7 +28,7 @@ import { deciderOf } from "../tree-drafts";
  *    next-question key walks.
  * 2. **The decisions that wait for the reader's review** (R35): each agent decision that waits
  *    and that a `shaped` tie names a statement of this issue for, newest first. The list is
- *    read from the ties alone (`decision-review.ts`'s `inReviewList`): a decision that waits and
+ *    read from the ties alone (`decision-changes.ts`'s `inReviewList`): a decision that waits and
  *    is tied to nothing, or to a node that is no statement, is no entry of it, and neither is
  *    one the reader sent a Change on, which waits on its agent.
  * 3. **The reader's own decisions**, newest first: each ask the reader answered or declined,

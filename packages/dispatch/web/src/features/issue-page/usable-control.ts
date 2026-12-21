@@ -101,3 +101,11 @@ export function firstUsableIn(container: ParentNode | null): HTMLElement | undef
     ...(container?.querySelectorAll<HTMLElement>("input, textarea, select, button, a[href]") ?? [])
   );
 }
+
+/** A row's own first control that takes a press: `firstUsableIn` without links, which leave the
+ *  page, so a reach into the Parent row opens its editor rather than following the parent. */
+export function firstUsableControlIn(container: ParentNode | null): HTMLElement | undefined {
+  return firstUsable(
+    ...(container?.querySelectorAll<HTMLElement>("input, textarea, select, button") ?? [])
+  );
+}
