@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "textcheck",
@@ -25,9 +26,9 @@ go_test(
         "without_jit_test.go",
     ],
     # The tests that run the host's go (go list ./... and go list -deps ./cmd/cipher from
-    # packages/envoy, and go list over fixture modules) are textcheck_go_list_test's, and the
-    # census of the key-set routes' callers, which walks packages/, is
-    # textcheck_packages_walk_test's (both below).
+    # packages/envoy, and go list over fixture modules) are textcheck_go_list_test's and
+    # textcheck_cipher_deps_test's, and the census of the key-set routes' callers, which walks
+    # packages/, is textcheck_packages_walk_test's (all below).
     args = [
         "-test.skip",
         "^(TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
@@ -50,22 +51,50 @@ go_test(
     ],
 )
 
-# The support census parses Go files across the repository, uses go.mod to detect modules under
-# Envoy, and lists Envoy's packages with go list -json fields that need no embedded file. The
-# environment-read check runs go list -deps -f ./cmd/cipher in the checkout's copy, which resolves
-# the embeds of the command's closure (cmd/cipher's go_tree_srcs), and opens its exact inventory.
+# The module check (test_support_test.go), which runs go list -json ./... from packages/envoy with
+# fields that need no embedded file, with the declared go and module proxy, in the tree of the files
+# declared here (source_tree, testcheckout), and also walks the repository and parses every Go
+# file: every Go file, and every go.mod and go.work under packages/, which the go command finds by
+# walking up (a new go.mod moves the packages below it out of the module, and a new go.work
+# replaces the root workspace).
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
     of = "textcheck_test",
     args = [
         "-test.run",
-        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+        "^TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram$$",
     ],
     data = [
         "//:go_source_tree",
         "//packages:go_module_tree",
-        "//packages/envoy/cmd/cipher:go_tree_srcs",
+    ],
+    deadline = 900,
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# The test support rules over fixture modules in temporary directories, and the agent-secrets
+# client's environment reads, which runs go list -deps -f ./cmd/cipher with the declared go and
+# module proxy in the checkout's copy of packages/envoy (source_tree, testcheckout), where go:embed
+# takes real files: -f resolves the embeds of the command's closure. It reads the command's sources,
+# those of every package of this repository it imports and the files they embed (cipher_go_srcs),
+# every go.mod and go.work under packages/ (the go command walks up for both), and pi-legion's
+# inventory of those reads.
+# keep
+go_test_part(
+    name = "textcheck_cipher_deps_test",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        "^(TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+    ],
+    data = [
+        ":cipher_go_srcs",
+        "//packages:go_module_tree",
         "//packages/pi-legion:scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt",
     ],
     deadline = 900,
@@ -74,6 +103,14 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+# What go list -deps ./cmd/cipher reads: the command's sources and those of every package of this
+# repository it imports, with the files they embed (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "cipher_go_srcs",
+    deps = ["//packages/envoy/cmd/cipher"],
 )
 
 # The census reads the broker route table, scans Go and TypeScript under packages/, and checks
