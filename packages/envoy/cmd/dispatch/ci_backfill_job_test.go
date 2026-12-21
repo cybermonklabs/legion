@@ -238,8 +238,8 @@ func TestTheBackfillJobNeverRestarts(t *testing.T) {
 // Cloud SQL Auth Proxy sidecar as deployed and not seed-stat, the app container's image and
 // security context, the entries of the settings the backfill reads as the app declares them (a
 // value from a Secret stays a reference to it), and the NATS credential's mount and volume; the
-// run's arguments are the filter's. Control: the manifest that took every setting from one Secret
-// by envFrom (ci-backfill-job.yaml) fails each of these.
+// run's arguments are the filter's. Control: the Job manifest this filter replaced, which took
+// every setting from one Secret by envFrom, fails each of these.
 func TestTheBackfillJobTakesTheAppsSettingsProxyAndNATSCredentialAlone(t *testing.T) {
 	args := []string{"--steady-hour", "acme=5400", "--steady-hour", "beta=120", "--hours", "00-06"}
 	job := renderBackfillJob(t, backfillDeployment, args...)
