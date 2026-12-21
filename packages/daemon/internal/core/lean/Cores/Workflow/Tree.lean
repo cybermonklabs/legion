@@ -145,7 +145,8 @@ def restingNames (roots : List RestingRoot) : String :=
     if steps != "" then s!"{root.key} (its {steps}, in {root.phase})" else s!"{root.key} (in {root.phase})")
 
 def openChildNames («open» : List OpenChild) : String :=
-  ", ".intercalate («open».map fun child => s!"{child.key} ({child.status})")
+  ", ".intercalate («open».map fun child =>
+    if child.status == "" then child.key else s!"{child.key} ({child.status})")
 
 def childCycleSentences («open» : List OpenChild) : String := Id.run do
   let mut sentences := ""
@@ -168,8 +169,10 @@ def startNamed (t : Task) (place : Int64) : String :=
   if step.phase == StepPhase && step.role != "" then s!"the {step.role}'s step" else step.phase
 
 def awaitingChildrenWords (parent : String) (t : Task) (cause : String) («open» : List OpenChild) : String := Id.run do
+  if terminalChildPhase (stepAt t t.«at»).1.phase then
+    return s!"{parent} is in awaiting_children, holding the start of {startNamed t t.«at»}: {cause}. The default task waits for this included work: {openChildNames «open»}. It starts there once the work finishes. " ++ childrenLeave
   let words :=
-    s!"{parent} is in awaiting_children, holding the start of {startNamed t t.«at»}: {cause}. No phase of {parent} starts while Dispatch shows an open child under it: {openChildNames «open»}." ++
+    s!"{parent} is in awaiting_children, holding the start of {startNamed t t.«at»}: {cause}. The default task waits for these open children: {openChildNames «open»}." ++
       childCycleSentences «open»
   let mut back := ""
   let place := childrenReturnPlace t
@@ -178,7 +181,7 @@ def awaitingChildrenWords (parent : String) (t : Task) (cause : String) («open�
   return words ++
     s!" The wait ends when no child under {parent} is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under {parent} to an issue outside its tree or to no parent." ++
     s!" Then {parent} goes back to the start it held by itself{back}, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of {parent} runs on its head merged with the tip of the pull request's base branch." ++
-    s!" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused ({waitingOnChildren})." ++
+    s!" It holds no admission slot while it waits. Legion refuses request_backward_move and sign_off ({waitingOnChildren}). The owner can use stop_task to discard the saved default start." ++
     s!" {childrenLeave}"
 
 /-! ## Holds on a start -/
@@ -196,15 +199,22 @@ def mergedToMain (pr : PullRequest) : Bool :=
 def childrenAreTaskInputs (s : State) : Bool :=
   !s.explicitPlan && !mergedToMain s.pullRequest
 
+/-- The first of the three holds on the issue's acceptance, in R8's order, with the issues it names (the engine's
+`acceptanceHeld`, `workflow/engine.go:3704-3731`): the one reader of the holds the sign-off reads, the settle's pass
+(`signOffHeld`) and the sign-off event alike. -/
+def acceptanceHoldOf (s : State) : String × String × Bool :=
+  if childrenAreTaskInputs s && !s.beneath.isEmpty then
+    (signOffChildInWorkflow, ", ".intercalate s.beneath, true)
+  else if !s.resting.isEmpty then (signOffRestingRoot, restingNames s.resting, true)
+  else if childrenAreTaskInputs s && !s.openChildren.isEmpty then
+    (signOffChildOpen, openChildNames s.openChildren, true)
+  else ("", "", false)
 def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
   let (before, at_) := heldBefore t
   if !at_ then (default, false)
-  else if childrenAreTaskInputs s && s.beneath.length > 0 then
-    ({ code := signOffChildInWorkflow, names := ", ".intercalate s.beneath, before }, true)
-  else if s.resting.length > 0 then ({ code := signOffRestingRoot, names := restingNames s.resting, before }, true)
-  else if childrenAreTaskInputs s && s.openChildren.length > 0 then
-    ({ code := signOffChildOpen, names := openChildNames s.openChildren, before }, true)
-  else (default, false)
+  else
+    let (code, names, holds) := acceptanceHoldOf s
+    if holds then ({ code, names, before }, true) else (default, false)
 
 def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) : Stepping := Id.run do
   let mut st := st
@@ -227,25 +237,26 @@ def childrenHold (st : Stepping) (t : Task) («from» : Phase) : Bool :=
   s.openChildren.length > 0 && openChildHolds «from» && openChildHolds (stepAt t t.«at»).1.phase &&
     childrenAreTaskInputs s && s.childrenWait.start == ""
 
-def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice) :
-    Stepping := Id.run do
+def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice)
+    («open» : List OpenChild := st.s.openChildren) : Stepping := Id.run do
   let s := st.s
   let mut st := st
   let step := (stepAt t t.«at»).1
   let «from» := ended.phase
   let cause := heldCause «from» ended.role movedBack
   let mut children : List String := []
-  for child in s.openChildren do
+  for child in «open» do
     if !children.contains child.key then
       children := children ++ [child.key]
   let t := { t with state := TaskAwaitingChildren }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := { st with s.childrenWait := { owner := t.id, start := step.phase,
-                                      reason := childrenWaitReason s.issue cause s.openChildren, since := st.«at»,
+                                      reason := childrenWaitReason s.issue cause «open», since := st.«at»,
                                       children } }
-  st := { st with s.childrenWaitedAt := st.«at» }
-  if st.s.runs.any (fun run => !run.beforeWait) then
-    st := { st with s.runs := st.s.runs.map fun run => { run with beforeWait := true } }
+  if !terminalChildPhase step.phase then
+    st := { st with s.childrenWaitedAt := st.«at» }
+    if st.s.runs.any (fun run => !run.beforeWait) then
+      st := { st with s.runs := st.s.runs.map fun run => { run with beforeWait := true } }
   st := (emit st { (default : Effect) with
     kind := EffectAwaitChildren
     owe := { (default : Owe) with
@@ -256,15 +267,21 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
     notice := { (default : Notice) with
       to := s.owner, kind := NoticeAwaitingChildren, task := t.id, place := t.«at», role := Architect, phase := «from»,
       summary := carried.summary, verdict := carried.verdict,
-      why := awaitingChildrenWords s.issue t cause s.openChildren } }).2
+      why := awaitingChildrenWords s.issue t cause «open» } }).2
   return st
+
+def completionChildren (s : State) : List OpenChild :=
+  s.beneath.foldl (fun kids key =>
+    if kids.any (fun child => child.key == key) then kids
+    else kids ++ [{ (default : OpenChild) with key }]) s.openChildren
 
 def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice) :
     Bool × Stepping := Id.run do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (hold, ok) := retroHoldOf st.s t
   if ok then
-    return (true, holdRetro st ti t hold ended)
+    return (true, if hold.code == signOffRestingRoot then holdRetro st ti t hold ended
+      else awaitChildren (tellEnded st ended) ti t movedBack carried ended (completionChildren st.s))
   if childrenHold st t ended.phase then
     return (true, awaitChildren st ti t movedBack carried ended)
   let mut st := st
@@ -344,16 +361,6 @@ def issueStanding (s : State) : Phase :=
     else if p == Admitted && s.ownState == "done" then Done
     else p
 
-/-- The first of the three holds on the issue's acceptance, in R8's order, with the issues it names (the engine's
-`acceptanceHeld`, `workflow/engine.go:3704-3731`): the one reader of the holds the sign-off reads, the settle's pass
-(`signOffHeld`) and the sign-off event alike. -/
-def acceptanceHoldOf (s : State) : String × String × Bool :=
-  if childrenAreTaskInputs s && !s.beneath.isEmpty then
-    (signOffChildInWorkflow, ", ".intercalate s.beneath, true)
-  else if !s.resting.isEmpty then (signOffRestingRoot, restingNames s.resting, true)
-  else if childrenAreTaskInputs s && !s.openChildren.isEmpty then
-    (signOffChildOpen, openChildNames s.openChildren, true)
-  else ("", "", false)
 
 def ownTreeChildMover : String := "A child that runs as a tree of its own is moved by its own architect or a person."
 

@@ -775,7 +775,7 @@ theorem Ph.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   repeat' ph_step
 
 theorem Ph.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Ph st) : Ph (awaitChildren st ti t mb c n) := by
+    {kids : List OpenChild} (h : Ph st) : Ph (awaitChildren st ti t mb c n kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ph_step
 

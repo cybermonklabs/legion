@@ -272,9 +272,8 @@ theorem planning_retro_control :
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
-/-- (2), an issue beneath in the workflow: the planner's completion moves task `a` to its retro, which `holdsStart`
-holds (`retroHoldOf`, `SIGNOFF_CHILD_IN_WORKFLOW`): task `a` is `held_for_children` and the owner is told `retro-held`;
-the close's `releaseHeldRetro` holds it again. No next move. -/
+/-- A live issue beneath the default task parks its retro in `awaiting_children`. The close
+cannot release this child wait, so the task has no next move. -/
 theorem beneath_cx :
     Contract beneathHeld ∧ Ledger [] beneathHeld ∧ Occupants beneathHeld ∧ ¬ NoHolds beneathHeld ∧
     beneathHeld = { planning retroStep with beneath := ["L-8"] } ∧
@@ -286,7 +285,7 @@ theorem beneath_cx :
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
 
-/-- (2), a root resting on the issue's approval: as `beneath_cx`, the hold `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`. -/
+/-- A resting root holds the retro without recording a child wait. -/
 theorem resting_cx :
     Contract restingHeld ∧ Ledger [] restingHeld ∧ Occupants restingHeld ∧ ¬ NoHolds restingHeld ∧
     restingHeld = { planning retroStep with resting := [restingRoot] } ∧
@@ -298,7 +297,7 @@ theorem resting_cx :
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (stopped_no_move (by decide +kernel) (by decide +kernel))
 
-/-- (2), an open Dispatch child: as `beneath_cx`, the hold `SIGNOFF_CHILD_OPEN`. -/
+/-- An open Dispatch child parks the retro in `awaiting_children`. -/
 theorem child_retro_cx :
     Contract childOpenRetro ∧ Ledger [] childOpenRetro ∧ Occupants childOpenRetro ∧ ¬ NoHolds childOpenRetro ∧
     childOpenRetro = { planning retroStep with openChildren := [openChild] } ∧

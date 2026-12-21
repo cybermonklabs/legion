@@ -1053,8 +1053,9 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
                            reason := childrenWaitReason st.s.issue (heldCause ended.phase ended.role mb)
                              st.s.openChildren,
                            since := st.«at», children := (st.s.openChildren.map (·.key)).eraseDups } ∧
-    out.s.childrenWaitedAt = st.«at» ∧
-    out.s.runs = st.s.runs.map (fun r => { r with beforeWait := true }) ∧
+    out.s.childrenWaitedAt = (if terminalChildPhase (stepAt t t.«at»).1.phase then st.s.childrenWaitedAt else st.«at») ∧
+    out.s.runs = (if terminalChildPhase (stepAt t t.«at»).1.phase then st.s.runs
+      else st.s.runs.map (fun r => { r with beforeWait := true })) ∧
     out.s.agentWaiters = st.s.agentWaiters ∧ out.s.owed = st.s.owed ∧
     ∃ aw n, out.effects = st.effects ++ [aw] ++ [n] ∧ aw.kind = EffectAwaitChildren ∧
       aw.owe = { (default : Owe) with
@@ -1069,10 +1070,14 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
   simp only [out]
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hk]
-  split
-  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · rename_i h
-    exact ⟨rfl, rfl, rfl, map_beforeWait _ h, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  cases hh : terminalChildPhase (stepAt t t.«at»).1.phase
+  · simp only [hh, Bool.not_false, Bool.false_eq_true, ↓reduceIte, id_pure, Id.run_pure]
+    split
+    · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · rename_i h
+      exact ⟨rfl, rfl, rfl, map_beforeWait _ h, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · simp only [hh, Bool.not_true, Bool.false_eq_true, ↓reduceIte, id_pure, Id.run_pure]
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `enter` does where the agent of the step is busy: the row of the place, the withdrawal of the tasks owed
 there, the wait for the agent, and the move's phase-finished notice. -/
@@ -1559,6 +1564,9 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     rw [hrh]
     obtain ⟨a1, a2, a3, a4, a5, a6, aw, n, a7, a8, a9, a10, a11, a12⟩ :=
       awaitChildren_shape { st with s.runningAgents := ra } k t true c ended
+    have hterm : terminalChildPhase (stepAt t t.«at»).1.phase = false := by
+      simp [terminalChildPhase, hr, hm]
+    simp only [hterm, Bool.false_eq_true, ↓reduceIte] at a3 a4
     refine ⟨?_, ?_, a3, a4, a5, a6, aw, n, by rw [a7]; simp, a8, ?_, a10, a11, a12⟩
     · show (awaitChildren _ k t true c ended).s.tasks.getD k default = _
       rw [a1]

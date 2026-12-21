@@ -1547,7 +1547,8 @@ theorem Ok.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   repeat' ok_step
 
 theorem Ok.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (awaitChildren st ti t mb c n) := by
+    {kids : List OpenChild} (h : Ok s e A st) (ht : C5Frames.Linked s t) :
+    Ok s e A (awaitChildren st ti t mb c n kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ok_step
 

@@ -611,6 +611,31 @@ def heldRetroAgents (s : State) (t : Task) : List AgentOccupant :=
 def childKeys (cs : List OpenChild) : List String :=
   cs.foldl (fun acc c => if acc.contains c.key then acc else acc ++ [c.key]) []
 
+def childWaitState (s : State) (at_ : Core.Time) (i : Nat) (t : Task) (mb : Bool)
+    (n : Notice) (kids : List OpenChild) : State :=
+  let phase := (stepAt t t.«at»).1.phase
+  let terminal := terminalChildPhase phase
+  { s with
+    tasks := s.tasks.set i { t with state := TaskAwaitingChildren }
+    childrenWait := {
+      owner := t.id, start := phase, since := at_, children := childKeys kids
+      reason := childrenWaitReason s.issue (heldCause n.phase n.role mb) kids }
+    childrenWaitedAt := if terminal then s.childrenWaitedAt else at_
+    runs := if terminal then s.runs else s.runs.map ({ · with beforeWait := true }) }
+
+def childWaitEffects (s : State) (last : Core.EffectID) (t : Task) (mb : Bool) (c : Handoff)
+    (n : Notice) (kids : List OpenChild) : List Effect :=
+  let step := (stepAt t t.«at»).1
+  let held := { t with state := TaskAwaitingChildren }
+  [{ (default : Effect) with
+      id := last + 1, kind := EffectAwaitChildren
+      owe := { (default : Owe) with
+        claim := claimOf s held t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase,
+        movedBack := mb, report := c } },
+    { noticeOf { (default : Notice) with to := s.owner, kind := NoticeAwaitingChildren, task := t.id,
+        place := t.«at», role := Architect, phase := n.phase, summary := c.summary, verdict := c.verdict,
+        why := awaitingChildrenWords s.issue held (heldCause n.phase n.role mb) kids } with id := last + 1 + 1 }]
+
 /-- The whole output of an entry: the state is `next` with the last effect id after the entry's own effects and the
 `suffix`, `last` being the id after its own, and the running agents `ra`; the effects are `before`, which holds the
 entry's own effects numbered, then the `suffix` numbered from `last` (doc.go:16-18). -/
@@ -675,33 +700,21 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
   let left := leftAgents B.s T'.id
   let toldLast := afterTold ended B.s.lastEffect
   (hold.2 = true →
+    let resting := hold.1.code == signOffRestingRoot
     let held := { T' with
       state := TaskHeldForChildren,
       retroHeldTold := if fresh = true then sortStrings (T'.retroHeldTold ++ [hold.1.code]) else T'.retroHeldTold }
-    EntryOutput { B.s with tasks := B.s.tasks.set i held } (if fresh = true then toldLast + 1 else toldLast)
-      (heldRetroAgents { B.s with tasks := B.s.tasks.set i held, runningAgents := left } held)
+    let kids := completionChildren B.s
+    EntryOutput (if resting then { B.s with tasks := B.s.tasks.set i held }
+        else childWaitState B.s B.«at» i T' movedBack ended kids)
+      (if resting then (if fresh = true then toldLast + 1 else toldLast) else toldLast + 1 + 1)
+      (if resting then heldRetroAgents { B.s with tasks := B.s.tasks.set i held, runningAgents := left } held else left)
       (B.effects ++ toldAt ended (B.s.lastEffect + 1) ++
-        (if fresh = true then [{ retroHeldOf B.s T' hold.1 with id := toldLast + 1 }] else [])) suffix s' effs) ∧
+        (if resting then (if fresh = true then [{ retroHeldOf B.s T' hold.1 with id := toldLast + 1 }] else [])
+          else childWaitEffects B.s toldLast T' movedBack c ended kids)) suffix s' effs) ∧
   (hold.2 = false → childrenHold B T' «from» = true →
-    let held := { T' with state := TaskAwaitingChildren }
-    let cause := heldCause «from» ended.role movedBack
-    EntryOutput { B.s with
-        tasks := B.s.tasks.set i held,
-        childrenWait :=
-          { owner := T'.id, start := step.phase, reason := childrenWaitReason B.s.issue cause B.s.openChildren,
-            since := B.«at», children := childKeys B.s.openChildren },
-        childrenWaitedAt := B.«at», runs := B.s.runs.map ({ · with beforeWait := true }) }
-      (B.s.lastEffect + 1 + 1) left
-      (B.effects ++
-      [{ (default : Effect) with
-          id := B.s.lastEffect + 1, kind := EffectAwaitChildren
-          owe := { (default : Owe) with
-            claim := claimOf B.s held n, role := step.role, task := T'.id, place := n, phase := step.phase, movedBack,
-            report := c } },
-        { noticeOf { (default : Notice) with
-          to := B.s.owner, kind := NoticeAwaitingChildren, task := T'.id, place := n, role := Architect,
-          phase := «from», summary := c.summary, verdict := c.verdict,
-          why := awaitingChildrenWords B.s.issue held cause B.s.openChildren } with id := B.s.lastEffect + 1 + 1 }])
+    EntryOutput (childWaitState B.s B.«at» i T' movedBack ended B.s.openChildren)
+      (B.s.lastEffect + 1 + 1) left (B.effects ++ childWaitEffects B.s B.s.lastEffect T' movedBack c ended B.s.openChildren)
       suffix s' effs) ∧
   (hold.2 = false → childrenHold B T' «from» = false → step.phase = Accepting →
     EntryOutput { B.s with
@@ -1007,13 +1020,16 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
   let mergedBase := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
   let closeHolds := step.phase == Merging && onMainByOwnPullRequest waiting
   (hold.2 = true →
-    StartOutput { B.s with
-        tasks := B.s.tasks.set ti { T₀ with
-          state := TaskHeldForChildren,
-          retroHeldTold := if fresh = true then sortStrings (T₀.retroHeldTold ++ [hold.1.code]) else T₀.retroHeldTold },
-        agentWaiters := waiters, runningAgents := heldRetroAgents B.s T }
+    let resting := hold.1.code == signOffRestingRoot
+    let base := { B.s with agentWaiters := waiters }
+    let held := { T₀ with state := TaskHeldForChildren,
+      retroHeldTold := if fresh = true then sortStrings (T₀.retroHeldTold ++ [hold.1.code]) else T₀.retroHeldTold }
+    StartOutput (if resting then { base with tasks := B.s.tasks.set ti held, runningAgents := heldRetroAgents B.s T }
+        else childWaitState base B.«at» ti T₀ w.start.movedBack default (completionChildren B.s))
       B.effects
-      ([closed] ++ (if fresh = true then [{ retroHeldOf B.s T₀ hold.1 with id := B.s.lastEffect + 1 + 1 }] else []))
+      ([closed] ++ (if resting then
+          (if fresh = true then [{ retroHeldOf B.s T₀ hold.1 with id := B.s.lastEffect + 1 + 1 }] else [])
+        else childWaitEffects B.s (B.s.lastEffect + 1) T₀ w.start.movedBack w.start.report default (completionChildren B.s)))
       s' effs) ∧
   (hold.2 = false → take = true →
     let entry := entryRun B.s.runs T.id T.«at» step.role
@@ -1958,7 +1974,9 @@ theorem enter_eq (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : 
 
 theorem holdsStart_retro {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {ti : Nat}
     (hti : (taskIndex st.s.tasks t.id).1 = ti) (hr : (retroHoldOf st.s t).2 = true) :
-    holdsStart st t mb c n = (true, holdRetro st ti t (retroHoldOf st.s t).1 n) := by
+    holdsStart st t mb c n =
+      (true, if (retroHoldOf st.s t).1.code == signOffRestingRoot then holdRetro st ti t (retroHoldOf st.s t).1 n
+        else awaitChildren (tellEnded st n) ti t mb c n (completionChildren st.s)) := by
   unfold holdsStart
   simp only [hti, hr, ↓reduceIte, Id.run_pure]
 
@@ -2375,18 +2393,19 @@ theorem runs_beforeWait (runs : List Run) :
     cases run
     simp_all
 
-theorem awaitChildren_eq (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
+theorem awaitChildren_eq (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    («open» : List OpenChild := st.s.openChildren) :
     let held := { t with state := TaskAwaitingChildren }
     let step := (stepAt t t.«at»).1
     let cause := heldCause n.phase n.role mb
-    ∃ cs, awaitChildren st ti t mb c n =
+    ∃ cs, awaitChildren st ti t mb c n «open» =
       { s := { st.s with
           tasks := st.s.tasks.set ti held,
           childrenWait := {
             owner := t.id, start := step.phase,
-            reason := childrenWaitReason st.s.issue cause st.s.openChildren, since := st.«at», children := cs },
-          childrenWaitedAt := st.«at»,
-          runs := st.s.runs.map ({ · with beforeWait := true }),
+            reason := childrenWaitReason st.s.issue cause «open», since := st.«at», children := cs },
+          childrenWaitedAt := if terminalChildPhase step.phase then st.s.childrenWaitedAt else st.«at»,
+          runs := if terminalChildPhase step.phase then st.s.runs else st.s.runs.map ({ · with beforeWait := true }),
           lastEffect := st.s.lastEffect + 1 + 1 },
         effects := st.effects ++
           [{ (default : Effect) with
@@ -2397,20 +2416,24 @@ theorem awaitChildren_eq (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : 
             { noticeOf { (default : Notice) with
                 to := st.s.owner, kind := NoticeAwaitingChildren, task := t.id, place := t.«at», role := Architect,
                 phase := n.phase, summary := c.summary, verdict := c.verdict,
-                why := awaitingChildrenWords st.s.issue held cause st.s.openChildren } with
+                why := awaitingChildrenWords st.s.issue held cause «open» } with
               id := st.s.lastEffect + 1 + 1 }],
         «at» := st.«at» } := by
   dsimp only
   unfold awaitChildren
   simp only [Id.run_pure, Id.run_bind, putTask, emit_eq, List.append_assoc, List.cons_append, List.nil_append]
-  by_cases ha : (st.s.runs.any fun run => !run.beforeWait) = true
-  · simp only [ha, ↓reduceIte]
-    exact ⟨_, rfl⟩
-  · have hm : st.s.runs.map ({ · with beforeWait := true }) = st.s.runs := by
-      have := runs_beforeWait st.s.runs
-      simp only [ha, Bool.false_eq_true, ↓reduceIte] at this
-      exact this.symm
-    simp only [ha, Bool.false_eq_true, ↓reduceIte, hm]
+  cases hp : terminalChildPhase (stepAt t t.«at»).1.phase
+  · simp only [hp, Bool.not_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+    by_cases ha : (st.s.runs.any fun run => !run.beforeWait) = true
+    · simp only [ha, ↓reduceIte]
+      exact ⟨_, rfl⟩
+    · have hm : st.s.runs.map ({ · with beforeWait := true }) = st.s.runs := by
+        have := runs_beforeWait st.s.runs
+        simp only [ha, Bool.false_eq_true, ↓reduceIte] at this
+        exact this.symm
+      simp only [ha, Bool.false_eq_true, ↓reduceIte, hm]
+      exact ⟨_, rfl⟩
+  · simp only [hp, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
     exact ⟨_, rfl⟩
 
 /-! ## An entry keeps the event's time -/
@@ -2437,9 +2460,14 @@ theorem holdsStart_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : 
     · rw [holdsStart_children rfl hr hc]
       obtain ⟨cs, h⟩ := awaitChildren_eq st (taskIndex st.s.tasks t.id).1 t mb c n
       rw [h]
-  · rw [holdsStart_retro rfl hr, holdRetro_eq]
-    dsimp only
-    split <;> simp only [emit_eq, tellEnded_spec]
+  · rw [holdsStart_retro rfl hr]
+    split
+    · rw [holdRetro_eq]
+      dsimp only
+      split <;> simp only [emit_eq, tellEnded_spec]
+    · obtain ⟨cs, h⟩ := awaitChildren_eq (tellEnded st n) (taskIndex st.s.tasks t.id).1 t mb c n
+        (completionChildren st.s)
+      rw [h, tellEnded_spec]
 
 theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) : (enterReady st t step claim mb c reason n false default).«at» = st.«at» := by
@@ -2941,11 +2969,38 @@ theorem childKeys_forIn (cs : List OpenChild) (acc : List String) :
     · simp only [h, Bool.not_false, ↓reduceIte, Bool.false_eq_true]; exact ih _
 
 /-- The wait on open children names the keys of the open children, each once (`childKeys`). -/
-theorem awaitChildren_keys (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    (awaitChildren st ti t mb c n).s.childrenWait.children = childKeys st.s.openChildren := by
+theorem awaitChildren_keys (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    («open» : List OpenChild := st.s.openChildren) :
+    (awaitChildren st ti t mb c n «open»).s.childrenWait.children = childKeys «open» := by
   unfold awaitChildren childKeys
   simp only [Id.run_bind, putTask, emit_eq]
-  split <;> exact childKeys_forIn _ _
+  repeat' split <;> exact childKeys_forIn _ _
+
+theorem awaitChildren_spec (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff)
+    (n : Notice) (kids : List OpenChild) :
+    awaitChildren st ti t mb c n kids =
+      ⟨{ childWaitState st.s st.«at» ti t mb n kids with lastEffect := st.s.lastEffect + 1 + 1 },
+        st.effects ++ childWaitEffects st.s st.s.lastEffect t mb c n kids, st.«at»⟩ := by
+  obtain ⟨cs, h⟩ := awaitChildren_eq st ti t mb c n kids
+  have hk := awaitChildren_keys st ti t mb c n kids
+  rw [h] at hk
+  change cs = childKeys kids at hk
+  subst cs
+  exact h
+
+theorem rememberHeldRetroAgent_awaitChildren (st : Stepping) (ti : Nat) (t : Task)
+    (mb : Bool) (c : Handoff) (n : Notice) (kids : List OpenChild)
+    (hti : (taskIndex st.s.tasks t.id).1 = ti) (hi : ti < st.s.tasks.length)
+    (hid : (st.s.tasks.getD ti default).id = t.id) :
+    rememberHeldRetroAgent (awaitChildren st ti t mb c n kids) t.id = awaitChildren st ti t mb c n kids := by
+  apply rememberHeldRetroAgent_other
+  rw [awaitChildren_spec]
+  change ((st.s.tasks.set ti { t with state := TaskAwaitingChildren }).getD
+    (taskIndex (st.s.tasks.set ti { t with state := TaskAwaitingChildren }) t.id).1 default).state ≠ TaskHeldForChildren
+  have hs : (taskIndex (st.s.tasks.set ti { t with state := TaskAwaitingChildren }) t.id).1 = ti := by
+    rw [taskIndex_set (x := { t with state := TaskAwaitingChildren }) hid, hti]
+  rw [hs, getD_set_self_proof hi]
+  decide
 
 theorem startedAgents_id {s : State} {t u : Task} (step : LineStep) (claim : String) (h : t.id = u.id)
     (hp : t.«at» = u.«at») : startedAgents s t step claim = startedAgents s u step claim := by
@@ -3199,37 +3254,40 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
       have hE : E = rememberHeldRetroAgent (awaitChildren { X with s.runningAgents := ra } i T' mb c ended) T'.id := by
         rw [hEF, holdsStart_children htiF (by rw [hrh, hr]) (by rw [hch, hcw])]
         rfl
-      obtain ⟨cs, hA⟩ := awaitChildren_eq { X with s.runningAgents := ra } i T' mb c ended
-      have hcs : cs = childKeys B.s.openChildren := by
-        have := awaitChildren_keys { X with s.runningAgents := ra } i T' mb c ended
-        rw [hA] at this
-        exact this
-      subst hcs
-      have hheld : ((awaitChildren { X with s.runningAgents := ra } i T' mb c ended).s.tasks.getD
-          (taskIndex (awaitChildren { X with s.runningAgents := ra } i T' mb c ended).s.tasks T'.id).1
-            default).state ≠ TaskHeldForChildren := by
-        rw [hA]
-        show (((B.s.tasks.set i T').set i { T' with state := TaskAwaitingChildren }).getD
-          (taskIndex ((B.s.tasks.set i T').set i { T' with state := TaskAwaitingChildren }) T'.id).1
-            default).state ≠ TaskHeldForChildren
-        rw [List.set_set, show T'.id = ({ T' with state := TaskAwaitingChildren } : Task).id from rfl,
-          taskIndex_set (by rw [hidB]), ← show T'.id = ({ T' with state := TaskAwaitingChildren } : Task).id from rfl,
-          hti, getD_set_self_proof hlt]
-        show TaskAwaitingChildren ≠ TaskHeldForChildren
-        decide
-      rw [rememberHeldRetroAgent_other _ _ hheld, hA] at hE
+      have hID : ({ X with s.runningAgents := ra } : Stepping).s.tasks.getD i default = T' :=
+        getD_set_self_proof hlt
+      rw [rememberHeldRetroAgent_awaitChildren _ _ _ _ _ _ _ htiF (by simp [X, hlt])
+        (congrArg Task.id hID), awaitChildren_spec] at hE
       refine ⟨fun h => by simp at h, fun _ _ => entryOutput_of_eq ?_ ?_,
         fun _ h => by simp at h, fun _ h => by simp at h, fun _ h => by simp at h,
         fun _ h => by simp at h, fun _ h => by simp at h⟩
       all_goals rw [hE]
       all_goals first
         | rfl
-        | (simp only [X, List.set_set]; done)
-        | (simp only [X, List.set_set]; rfl)
+        | (simp only [X, childWaitState, childWaitEffects, List.set_set]; done)
+        | (simp only [X, childWaitState, childWaitEffects, List.set_set]; rfl)
   · -- The retro's hold.
+    by_cases hrest : ((retroHoldOf B.s T').1.code == signOffRestingRoot) = true
+    case neg =>
+      let Q := tellEnded ({ X with s.runningAgents := ra } : Stepping) ended
+      let kids := completionChildren B.s
+      have hQ : Q = { X with s.runningAgents := ra, s.lastEffect := afterTold ended B.s.lastEffect,
+          effects := B.effects ++ toldAt ended (B.s.lastEffect + 1) } := tellEnded_spec _ _
+      have hE : E = rememberHeldRetroAgent (awaitChildren Q i T' mb c ended kids) T'.id := by
+        rw [hEF, holdsStart_retro htiF (by rw [hrh, hr]), hrh, if_neg hrest]
+        rfl
+      have hqt : Q.s.tasks = X.s.tasks := by rw [hQ]
+      rw [rememberHeldRetroAgent_awaitChildren _ _ _ _ _ _ _ (by rw [hqt]; exact hti')
+        (by rw [hqt]; simp [X, hlt]) (by rw [hqt]; exact congrArg Task.id (getD_set_self_proof hlt)),
+        awaitChildren_spec, hQ] at hE
+      simp only [hrest, ↓reduceIte]
+      refine ⟨fun _ => entryOutput_of_eq ?_ ?_, fun h => by simp at h, fun h => by simp at h,
+        fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
+      all_goals rw [hE]
+      all_goals simp only [X, kids, childWaitState, childWaitEffects, List.set_set, claimOf, List.append_nil] <;> rfl
     have hE : E = rememberHeldRetroAgent
         (holdRetro { X with s.runningAgents := ra } i T' (retroHoldOf B.s T').1 ended) T'.id := by
-      rw [hEF, holdsStart_retro htiF (by rw [hrh, hr])]
+      rw [hEF, holdsStart_retro htiF (by rw [hrh, hr]), hrh, if_pos hrest]
       rfl
     have hheldF : ∀ (H : Task) (q : Stepping), H.id = T'.id → H.state = TaskHeldForChildren →
         q.s.tasks = B.s.tasks.set i H → (rememberHeldRetroAgent q T'.id).s.runningAgents = heldRetroAgents q.s H := by
@@ -3260,7 +3318,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
     subst hra'v hHdef
     rw [hra', holdRetro_eq, tellEnded_spec] at hE
     by_cases hf : (!T'.retroHeldTold.contains (retroHoldOf B.s T').1.code) = true
-    · simp only [hf, ↓reduceIte] at hE ⊢
+    · simp only [hrest, hf, ↓reduceIte] at hE ⊢
       refine ⟨fun _ => entryOutput_of_eq ?_ ?_, fun h => by simp at h, fun h => by simp at h,
         fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
       all_goals rw [hE]
@@ -3269,7 +3327,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
         | (simp only [X, List.set_set, emit_eq]; done)
         | (simp only [X, List.set_set, emit_eq]; rfl)
     · have hf0 : (!T'.retroHeldTold.contains (retroHoldOf B.s T').1.code) = false := by simpa using hf
-      simp only [hf0, Bool.false_eq_true, ↓reduceIte] at hE ⊢
+      simp only [hrest, hf0, Bool.false_eq_true, ↓reduceIte] at hE ⊢
       refine ⟨fun _ => entryOutput_of_eq ?_ ?_, fun h => by simp at h, fun h => by simp at h,
         fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
       all_goals rw [hE]
@@ -6169,7 +6227,7 @@ theorem Al.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   repeat' al_step
 
 theorem Al.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Al L st) : Al L (awaitChildren st ti t mb c n) := by
+    {kids : List OpenChild} (h : Al L st) : Al L (awaitChildren st ti t mb c n kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' al_step
 
@@ -9109,7 +9167,8 @@ theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effec
         exact ⟨rfl, rfl, rfl⟩
   · obtain ⟨hs, -⟩ := h1 hr
     rw [hs]
-    exact ⟨rfl, rfl, rfl⟩
+    by_cases hrest : ((retroHoldOf B.s T₀).1.code == signOffRestingRoot) = true <;>
+      simp [hrest, childWaitState]
 
 set_option maxHeartbeats 4000000 in
 /-- What `agentAvailable` makes of the held start `j` it starts from the stepping `B`. -/
@@ -9212,9 +9271,32 @@ theorem starts (B : Stepping) (j : Nat)
       all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
         simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte] <;> start_out hYti
   · -- The retro's hold.
+    by_cases hrest : ((retroHoldOf B.s { T with wait := "" }).1.code == signOffRestingRoot) = true
+    case neg =>
+      let kids := completionChildren B.s
+      let W : Task := { T with wait := "" }
+      have htell : tellEnded st2 default = st2 := by
+        rw [tellEnded_spec]
+        simp [afterTold, toldAt, default_notice_kind]
+      have hH : H = (true, awaitChildren st2 ti W w.start.movedBack w.start.report default kids) := by
+        show holdsStart st2 _ _ _ _ = _
+        rw [holdsStart_retro hti2 (by rw [hrh, hr]), hrh, if_neg hrest, htell]
+        rfl
+      have hts : st2.s.tasks = B.s.tasks.set ti W := rfl
+      have hID : (st2.s.tasks.getD ti default).id = W.id := by
+        rw [hts, getD_set_self_proof hlt]
+      have hS : S = awaitChildren st2 ti W w.start.movedBack w.start.report default kids := by
+        show (if H.1 = true then _ else _) = _
+        rw [hH, if_pos rfl, rememberHeldRetroAgent_awaitChildren _ _ _ _ _ _ _ hti2
+          (by rw [hts, List.length_set]; exact hlt) hID]
+      simp only [hrest, ↓reduceIte]
+      refine ⟨fun _ => ?_, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
+      refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS, awaitChildren_spec] <;>
+        simp only [st2, st1, W, kids, removeAgentWait, childWaitState, childWaitEffects, emit_eq, putTask,
+          List.set_set, List.append_assoc, List.cons_append, List.nil_append] <;> start_out hti2
     have hH : H = (true, holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default) := by
       show holdsStart st2 _ _ _ _ = _
-      rw [holdsStart_retro hti2 (by rw [hrh, hr]), hrh]
+      rw [holdsStart_retro hti2 (by rw [hrh, hr]), hrh, if_pos hrest]
     -- The task the hold writes at its index, and the running agents the start reads from it.
     have hX : ∃ t₁ : Task, t₁.id = T.id ∧ t₁.state = TaskHeldForChildren ∧
         (holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default).s.tasks =
@@ -9259,6 +9341,7 @@ theorem starts (B : Stepping) (j : Nat)
       exact hra'
     rw [holdRetro_eq, tellEnded_spec] at hS
     refine ⟨fun _ => ?_, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
+    simp only [hrest, ↓reduceIte]
     split
     · rename_i hfr
       have hf' : (!({ T with wait := "" } : Task).retroHeldTold.contains

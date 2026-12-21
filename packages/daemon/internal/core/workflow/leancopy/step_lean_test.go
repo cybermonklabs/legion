@@ -3225,10 +3225,12 @@ func stepCases() []stepCase {
 		{
 			name: "stacked_merge_and_retro_held_by_child", start: treeMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "tree holds merge", effects[0], workflow.EffectNotice, workflow.EffectNotice, workflow.EffectEndStep)
-				if states[0].Tasks[0].State != workflow.TaskHeldForChildren ||
-					!strings.Contains(effects[0][1].Notice.Why, "before its merge and its retro") {
-					t.Fatalf("tree hold state/effects: %+v %+v", states[0].Tasks[0], effects[0])
+				wantKinds(t, "child holds terminal merge", effects[0], workflow.EffectNotice, workflow.EffectAwaitChildren,
+					workflow.EffectNotice, workflow.EffectEndStep)
+				got := states[0]
+				if got.Tasks[0].State != workflow.TaskAwaitingChildren || got.ChildrenWait.Owner != "a" ||
+					got.ChildrenWait.Start != workflow.Merging || !slices.Equal(got.ChildrenWait.Children, []string{"LEG-8"}) {
+					t.Fatalf("terminal merge did not record a child wait: task=%+v wait=%+v", got.Tasks[0], got.ChildrenWait)
 				}
 			},
 		},
@@ -5377,12 +5379,12 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 		beneath, resting              bool
 		wantStep, wantRetro           workflow.TaskState
 	}{
-		{"default", false, false, false, false, false, false, workflow.TaskAwaitingChildren, workflow.TaskHeldForChildren},
+		{"default", false, false, false, false, false, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
 		{"owner_one", true, false, false, false, false, false, workflow.TaskRunning, workflow.TaskRunning},
 		{"owner_several", true, true, false, false, false, false, workflow.TaskRunning, workflow.TaskRunning},
 		{"own_merged", false, false, true, false, false, false, workflow.TaskRunning, workflow.TaskRunning},
-		{"stacked_merge", false, false, false, true, false, false, workflow.TaskAwaitingChildren, workflow.TaskHeldForChildren},
-		{"live_child", false, false, false, false, true, false, workflow.TaskAwaitingChildren, workflow.TaskHeldForChildren},
+		{"stacked_merge", false, false, false, true, false, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
+		{"live_child", false, false, false, false, true, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
 		{"owner_live_child", true, false, false, false, true, false, workflow.TaskRunning, workflow.TaskRunning},
 		{"owner_live_child_resting", true, false, false, false, true, true, workflow.TaskRunning, workflow.TaskHeldForChildren},
 	} {
@@ -5407,7 +5409,7 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 					s.PullRequest, s.ExplicitPlan = pr, tc.explicit
 					s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "in_progress"}}
 					if tc.beneath {
-						s.Beneath = []string{"LEG-8"}
+						s.Beneath = []string{"LEG-8", "LEG-9", "LEG-9"}
 					}
 					if tc.resting {
 						s.Resting = []workflow.RestingRoot{{Key: "LEG-9", Phase: workflow.Planning}}
@@ -5417,7 +5419,11 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 							Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "other", Implements: true}}})
 					}
 					events := []workflow.Event{workflow.NewReport(200, move.r)}
-					verifyChildBoundary(t, s, events, move.want)
+					keys := []string{"LEG-8"}
+					if tc.beneath && move.name == "retro" {
+						keys = append(keys, "LEG-9")
+					}
+					verifyChildBoundary(t, s, events, move.want, keys)
 					// Restore the input bit in the result so a wire-only difference cannot kill either plant.
 					if tc.name == "owner_one" {
 						fault := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
@@ -5431,9 +5437,7 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 							next.ExplicitPlan = explicit
 							return next, effects
 						}
-						verifyChildPlant(t, fault, s, events, map[string]workflow.TaskState{
-							"next_step": workflow.TaskAwaitingChildren, "retro": workflow.TaskHeldForChildren,
-						}[move.name])
+						verifyChildPlant(t, fault, s, events, workflow.TaskAwaitingChildren)
 					}
 				})
 			}
@@ -5441,11 +5445,62 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 	}
 }
 
-func verifyChildBoundary(t *testing.T, s workflow.State, events []workflow.Event, want workflow.TaskState) {
+func TestTerminalChildWaitKeepsFinalReviewReport(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, tc := range []struct {
+		name  string
+		owner string
+		stamp bool
+		want  workflow.EffectKind
+	}{
+		{"exact_owner_unreported", "a", false, workflow.EffectReportStep},
+		{"wrong_owner", "b", false, workflow.EffectRefuse},
+		{"run_preceded_ordinary_wait", "a", true, workflow.EffectRefuse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := caseAt(4, false)
+			s.Tasks[0].At, s.Tasks[0].State = 5, workflow.TaskAwaitingChildren
+			s.Runs[3].BeforeWait = tc.stamp
+			s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+			s.ChildrenWait = workflow.ChildrenWait{Owner: tc.owner, Start: workflow.Retro, Since: 200,
+				Children: []string{"LEG-8"}}
+			events := []workflow.Event{workflow.NewReport(300, caseReviewer())}
+			next, effects := workflow.Step(s, events[0])
+			wantKinds(t, "review report during terminal child wait", effects, tc.want)
+			if next.Tasks[0].State != workflow.TaskAwaitingChildren || !reflect.DeepEqual(next.ChildrenWait, s.ChildrenWait) {
+				t.Fatalf("a late review moved the child wait: task=%+v wait=%+v", next.Tasks[0], next.ChildrenWait)
+			}
+			if tc.want == workflow.EffectRefuse && effects[0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+				t.Fatalf("wrong refusal: %+v", effects[0].Refuse)
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
+				t.Fatalf("copy comparison: difference=%v error=%v", d, err)
+			}
+		})
+	}
+}
+
+func verifyChildBoundary(t *testing.T, s workflow.State, events []workflow.Event, want workflow.TaskState, keys []string) {
 	t.Helper()
-	next, _ := workflow.Step(s, events[0])
+	next, effects := workflow.Step(s, events[0])
 	if a := next.Tasks[0]; a.At != s.Tasks[0].At+1 || a.State != want {
 		t.Fatalf("task a at %d in %s, want %d in %s", a.At, a.State, s.Tasks[0].At+1, want)
+	}
+	if want == workflow.TaskAwaitingChildren {
+		a := next.Tasks[0]
+		phase := a.Line[a.At-1].Phase
+		if next.ChildrenWait.Owner != a.ID || next.ChildrenWait.Start != phase ||
+			!slices.Equal(next.ChildrenWait.Children, keys) || !slices.ContainsFunc(effects, func(e workflow.Effect) bool {
+			return e.Kind == workflow.EffectAwaitChildren && e.Owe.Task == a.ID && e.Owe.Place == a.At && e.Owe.Phase == phase
+		}) {
+			t.Fatalf("the wait did not save the task's start and child keys: wait=%+v effects=%+v", next.ChildrenWait, effects)
+		}
+		if phase == workflow.Retro || phase == workflow.Merging {
+			if next.ChildrenWaitedAt != s.ChildrenWaitedAt || !reflect.DeepEqual(next.Runs, s.Runs) {
+				t.Fatalf("the terminal wait marked earlier runs: before=%+v after=%+v", s.Runs, next.Runs)
+			}
+		}
 	}
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
 		t.Fatalf("copy comparison: difference=%v error=%v", d, err)
