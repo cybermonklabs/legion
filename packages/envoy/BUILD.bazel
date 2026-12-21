@@ -1952,12 +1952,16 @@ filegroup(
 )
 
 # The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve
-# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test).
+# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test), and the listener's tests
+# read the single-node file of (cmd/listener's single_node_compose_test.go).
 # keep
 filegroup(
     name = "deploy_compose",
     srcs = glob(["deploy/compose/**"]),
-    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/deploy/scripts:__pkg__",
+    ],
 )
 
 # The Go sources a test of another package builds with the host go in this module
