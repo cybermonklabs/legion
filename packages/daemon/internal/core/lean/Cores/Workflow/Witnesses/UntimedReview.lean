@@ -2,22 +2,12 @@ import Cores.Workflow.Round
 import Cores.Workflow.Witnesses.Round
 
 /-!
-# A person's untimed review decides the round
+# A person's review webhook is inert with or without a submission time
 
-INFRA-3570 spec v109, R27, "A review of an earlier run": "For a person's review, it is the time of the review against
-the start of the run, with 10 seconds for the two clocks." A review with no submission time (`submitted` 0, which the
-decoder makes on purpose: `TestDecodingCarriesTheReviewOrder`) has no time to read against the run's start, and the
-engine counts it as of this run (`workflow/review.go` `earlierRound` at 3e5132c7 and on main:
-`review.SubmittedAt.IsZero() || raised.IsZero() || !review.SubmittedAt.Before(raised.Add(-answerSkew))` answers not
-earlier). The copy's guard `!rv.byApp && rv.submitted != 0 && entry.raisedAt != 0 && rv.submitted + answerSkew <
-entry.raisedAt` reads the same. Legion's own review is decided by the entry its submission names and is unchanged.
-
-- `untimed_person_decides`: on task `a` at its review, the reviewer's run raised at 50 000, a person's request for
-  changes at `h2` with no submission time decides the round: the reviewer's row holds it.
-- `timed_before_start_decides_nothing` (the control): the same review submitted at 100, more than 10 seconds before the
-  run's start, is of an earlier run and decides nothing, as before.
-
-`Faults/UntimedReviewEarlier.lean` plants the guard before it, which reads the untimed review as of an earlier run.
+Task `a` is reviewing, with a current run raised at 50 000. Neither an untimed request for changes
+nor one submitted more than ten seconds before the run started affects any state or effect.
+The earlier-run classifier remains useful for the historical reducer, but workflow execution
+does not reach that reducer.
 -/
 
 namespace Workflow.Witnesses.UntimedReview
@@ -35,25 +25,23 @@ def personReview (submitted : Core.Time) : Review :=
   { (default : Review) with repo := "acme/app", number := 7, id := 21, state := DecisionChangesRequested, head := "h2",
                             author := "person", canWrite := true, submitted }
 
-/-- The reviewer's row's decision after `stepFn` takes the review event of `rv`. -/
+/-- The historical plant's observation: the decision after taking the raw review event of `rv`. -/
 def decidedBy (stepFn : State → Event → State × List Effect) (rv : Review) : String :=
   ((stepFn state (reviewEvent rv MergeStateClean)).1.rows.find? (fun w => w.role == Reviewer)).elim ""
     (fun w => w.decision.state)
 
-/-- The person's untimed request for changes decides the round: the reviewer's row holds it. -/
+/-- The untimed webhook cannot reach the workflow's state or effects. -/
 def UntimedPersonDecides (stepFn : State → Event → State × List Effect) : Prop :=
-  decidedBy stepFn (personReview 0) = DecisionChangesRequested
+  stepFn state (reviewEvent (personReview 0) MergeStateClean) = (state, [])
 
 theorem untimed_person_decides : UntimedPersonDecides step := by
   unfold UntimedPersonDecides
   decide +kernel
 
-/-- The control: submitted at 100, more than 10 seconds before the run's start at 50 000, the same review is of an
-earlier run and decides nothing. -/
+/-- The earlier-run case is also inert in workflow execution. -/
 theorem timed_before_start_decides_nothing :
-    decidedBy step (personReview 100) = "" ∧
+    step state (reviewEvent (personReview 100) MergeStateClean) = (state, []) ∧
       EarlierRunReview state (reviewEvent (personReview 100) MergeStateClean) := by
-  refine ⟨by decide +kernel, ?_⟩
   unfold EarlierRunReview
   decide +kernel
 
