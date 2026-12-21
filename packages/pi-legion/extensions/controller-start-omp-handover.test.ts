@@ -147,13 +147,14 @@ test.skipIf(skip || !dispatchStackEnabled)(
 // Dispatch answers 503 to the read of a person's stored message for the first three deliveries of
 // its frame, as a Dispatch that restarts does. The controller cannot check the frame against the
 // copy Dispatch stored, so it sends the frame back to the relay each time, and takes it as its turn
-// once the read answers.
+// once the read answers. The stored copy is read where its frame says the post is: a message's
+// thread, or the comment a person's post to the session is.
 test.skipIf(skip || !dispatchStackEnabled)(
   "a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, and reaches the model after recovery",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let unavailable = true;
-    let threadPath: string | undefined;
+    let storedPaths: ReadonlySet<string> = new Set();
     let refusedCalls = 0;
     const { session, live, listener, controller, taken } = await startRecordsController(
       outageDirectories,
@@ -164,7 +165,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
             port: 0,
             fetch(request) {
               const url = new URL(request.url);
-              if (unavailable && request.method === "GET" && url.pathname === threadPath) {
+              if (unavailable && request.method === "GET" && storedPaths.has(url.pathname)) {
                 refusedCalls += 1;
                 return Response.json(
                   { code: "UNAVAILABLE", message: "Dispatch restarting" },
@@ -186,7 +187,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
       `/api/v1/agents/${controller}/messages`,
       { body: words, delivery: "steer" }
     );
-    threadPath = `/api/v1/messages/${sent.id}`;
+    storedPaths = new Set([`/api/v1/messages/${sent.id}`, `/api/v1/comments/${sent.id}`]);
     const frame = await session.until(
       "Dispatch's stored delivery",
       () => listener.held(controller)[0]

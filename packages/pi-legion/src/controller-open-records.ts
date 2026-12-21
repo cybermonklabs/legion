@@ -32,18 +32,19 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * the current session's alone, and a filter on an issue's author would have to list every open
  * issue of the project, thousands for some, since the issue list takes no author. Each labelled
  * issue's own asks (`GET /api/v1/issues/{key}/asks`) give its open asks and the asks answered or
- * resolved since the last read, and a closed issue's messages (`GET /api/v1/issues/{key}/messages`)
- * give its outcome: `dispatch issue-update --status done --reason` posts the reason as the issue's
- * last message before it closes. The same list read at the last read's time (`&as_of=`) gives the
- * issues that held the label then. Each one's events after its `last_seq` at that time (`GET
- * /api/v1/issues/{key}/events?after=`) give each time the label came off since, whether the issue
- * holds it again now or not: an issue event whose labels lack `REQUEST_LABEL` while the issue held
- * it. Each such record's outcome is the last comment or message written while the label was on and
- * after the last read, as it stood when the label came off; what was written before the last read
- * is not read, so a first record with nothing written since says that its outcome was not read. A
- * label put on after the last read and taken off before this one is in no list, so no re-read
- * names that record. A task in a labelled issue's plan is the controller's to read in that plan.
- * Each of these reads exists, so the re-read needs no change to Dispatch.
+ * resolved since the last read. A closed issue's comments and messages give its outcome:
+ * `dispatch issue-update --status done --reason` posts the reason before it closes. Both routes
+ * are read because either post kind can hold an existing close reason. The same issue list read
+ * at the last read's time (`&as_of=`) gives the issues that held the label then. Each one's events
+ * after its `last_seq` at that time (`GET /api/v1/issues/{key}/events?after=`) give each time the
+ * label came off since, whether the issue holds it again now or not: an issue event whose labels
+ * lack `REQUEST_LABEL` while the issue held it. Each such record's outcome is the last comment or
+ * message written while the label was on and after the last read, as it stood when the label came
+ * off. What was written before the last read is not read, so a first record with nothing written
+ * since says that its outcome was not read. A label put on after the last read and taken off before
+ * this one is in no list, so no re-read names that record. A task in a labelled issue's plan is the
+ * controller's to read in that plan. Each of these reads exists, so the re-read needs no change to
+ * Dispatch.
  *
  * The message is placed the way pi-envoy places people's answers (`withSessionAnswers`): it goes
  * after the request's last message and is recorded in the session (`REREAD_ENTRY`) with that
@@ -110,7 +111,7 @@ export type ClosedRecord =
       readonly key: string;
       readonly title: string;
       readonly closedAt: string;
-      /** The issue's last message before its close, none, or why it could not be read. */
+      /** The issue's last comment or message before its close, none, or why it could not be read. */
       readonly outcome: string | undefined | { readonly failed: string };
       /** Where it held the label at the last read, why its events since then could not be read,
        *  where they could not: a record it closed before its close is then unread. */
@@ -264,22 +265,31 @@ async function issueAsks(
   return { open, closed };
 }
 
-/** The last message closed issue `key` holds from before its close, `closedAt`: the reason that a
- *  close with `--reason` posts. Undefined when it holds none. */
+/** The last comment or message before `closedAt`, or undefined when neither exists. Both lists
+ *  are needed because either post kind can hold an existing close reason. */
 async function closingMessage(
   client: RecordsClient,
   key: string,
   closedAt: string
 ): Promise<string | undefined> {
-  const path = `/api/v1/issues/${encodeURIComponent(key)}/messages`;
+  const issue = `/api/v1/issues/${encodeURIComponent(key)}`;
+  const messages = `${issue}/messages`;
+  const comments = `${issue}/comments`;
+  const [threads, written] = await Promise.all([
+    readJSON(client, messages),
+    readJSON(client, comments),
+  ]);
+  const posts = [
+    ...rowsOf(threads, messages).map((thread) => row(thread.message)),
+    ...rowsOf(written, comments),
+  ];
   const closed = Date.parse(closedAt);
   let last: { readonly at: number; readonly body: string } | undefined;
-  for (const thread of rowsOf(await readJSON(client, path), path)) {
-    const message = row(thread.message);
-    if (message === undefined || message.deleted_at != null) continue;
-    const at = Date.parse(text(message.created_at));
+  for (const post of posts) {
+    if (post === undefined || post.deleted_at != null) continue;
+    const at = Date.parse(text(post.created_at));
     if (Number.isNaN(at) || at > closed || (last !== undefined && at < last.at)) continue;
-    last = { at, body: text(message.body) };
+    last = { at, body: text(post.body) };
   }
   return last === undefined ? undefined : summary(last.body);
 }
@@ -540,7 +550,7 @@ function closedLine(record: ClosedRecord): string {
       ? ""
       : ` Its events since the last read could not be read, so a record it closed before then may be missing here: ${record.history.failed}.`;
   if (record.outcome === undefined)
-    return `${head} The issue holds no message from before its close.${history}`;
+    return `${head} The issue holds no comment or message from before its close.${history}`;
   if (failedRead(record.outcome)) {
     return `${head} Its outcome could not be read: ${record.outcome.failed}.${history} ${read}`;
   }

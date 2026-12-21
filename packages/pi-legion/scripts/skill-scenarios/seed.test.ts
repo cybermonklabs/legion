@@ -726,18 +726,18 @@ const writes = () =>
 describe("spec-writing", () => {
   // Catches: a seeding that posts the source out of time order, posts a person's words as the
   // agent, opens a seeded ask as the run's session, or seeds the open and the approval asks.
-  test("posts the source's input in time order, the messages and answers as alice", async () => {
+  test("posts the source's input in time order, the comments and answers as alice", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.specWriting(file, source());
     expect(writes()).toEqual([
       "alice /api/v1/issues",
-      "alice /api/v1/issues/<id>/messages",
+      "alice /api/v1/issues/<id>/comments",
       "agent /api/v1/issues/<id>/asks",
-      "alice /api/v1/issues/<id>/messages",
+      "alice /api/v1/issues/<id>/comments",
       "alice /api/v1/asks/<id>/answer",
-      "alice /api/v1/issues/<id>/messages",
-      "alice /api/v1/issues/<id>/messages",
+      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v1/issues/<id>/comments",
     ]);
     const posts = dispatch.calls.filter((call) => call.method === "POST");
     expect(posts[0]?.body).toEqual({
@@ -843,8 +843,8 @@ describe("spec-writing", () => {
       expect(writes(), ask).toEqual([
         "alice /api/v1/issues",
         "agent /api/v1/issues/<id>/asks",
-        "alice /api/v1/issues/<id>/messages",
-        "alice /api/v1/issues/<id>/messages",
+        "alice /api/v1/issues/<id>/comments",
+        "alice /api/v1/issues/<id>/comments",
         "alice /api/v1/asks/<id>/answer",
       ]);
     }
