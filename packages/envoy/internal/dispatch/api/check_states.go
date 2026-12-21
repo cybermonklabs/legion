@@ -87,17 +87,17 @@ import (
 // GitHub and the record differ at a head, `dispatch results` and the stored state can name two
 // states of one check there, and the stored state follows the record.
 // Both read a run of ci-ok's (ci-ok, or ci-ok (<why>)) that started at or after
-// contracts.CIOKEvidenceEnd as no run, the case absent, since from then a pull request's run of
-// ci.yaml runs no test job; of a head's runs of ci-ok's, the newest that started before then
-// decides, whatever later run of the name the head holds. The route compares GitHub's started_at,
-// and a settle the run's start as the listener's record holds it (cistore.Check.StartedAt, from
-// the webhook's and the CI reconcile's started_at); a record a listener or Dispatch of an earlier
-// release wrote holds none, and a settle then compares the time the record last observed the run,
-// its completion for a completed run, which is never before its start. The record keeps the
-// newest completed run of ci-ok's that began before the instant beside a later run of the name
-// (cistore.Check.BeforeCIOKEnd); taking it re-arms the record, and a listener or Dispatch of an
-// earlier release drops it at its next write, after which a settle reads the check as having no
-// run (checkStatesCIAt).
+// contracts.CIOKEvidenceEnd as no run, the case absent, since a check names the job or the test
+// target that proves it, and ci-ok, which judges every job of its run, names neither; of a head's
+// runs of ci-ok's, the newest that started before then decides, whatever later run of the name the
+// head holds. The route compares GitHub's started_at, and a settle the run's start as the
+// listener's record holds it (cistore.Check.StartedAt, from the webhook's and the CI reconcile's
+// started_at); a record a listener or Dispatch of an earlier release wrote holds none, and a settle
+// then compares the time the record last observed the run, its completion for a completed run,
+// which is never before its start. The record keeps the newest completed run of ci-ok's that began
+// before the instant beside a later run of the name (cistore.Check.BeforeCIOKEnd); taking it
+// re-arms the record, and a listener or Dispatch of an earlier release drops it at its next write,
+// after which a settle reads the check as having no run (checkStatesCIAt).
 
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
 // issue's check states owed, and the trigger check_states_owed_notify_later (migration
