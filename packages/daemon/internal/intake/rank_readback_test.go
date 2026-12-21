@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -86,12 +87,12 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		t.Parallel()
 		r := newRankReadBack(t, "ACME")
 		subject, envelope := capturedProjectEnvelope(t)
-		now := readBackNow
-		r.run.spec.Now = func() time.Time { return now }
+		clock := clocktest.New(readBackNow)
+		r.run.spec.Clock = clock
 		r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, time.Second
 		first := r.deliver(r.message(subject, envelope, 10, readBackStored))
 		requireAsked(t, first, 0, 0, 1)
-		now = now.Add(time.Second)
+		clock.Advance(time.Second)
 		last := r.deliver(first.deliveredAgain(2))
 		requireAsked(t, last, 0, 1, 0)
 		r.requireNothingHandled(t)
