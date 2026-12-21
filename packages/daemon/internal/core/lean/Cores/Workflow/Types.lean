@@ -235,9 +235,9 @@ structure Task where
   clears it. The engine keeps it as its mark `retro-held-moved-back` of the run (`workflow/retro_hold.go:100-124`). -/
   retroHeldMovedBack : Bool := false
   /-- The task's work is on main without its own pull request: its last passed head is an ancestor of the head of the
-  issue's base branch, from the ancestry read the engine makes (LEGION, 2026-12-17 23:45Z and 2026-12-18 00:51Z, R7:
-  "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
-  merge"). The one fact `onMain` reads beside the task's own pull request. -/
+  issue's base branch, from the ancestry read the engine makes, so a task whose work is already on main does not
+  return: it merged by itself, or a person merged it outside Legion's
+  merge. The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
   /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
   (`readComparedKnown`). The engine writes beside a read's answer the key `read:<task>`, the digest of the inputs that
@@ -252,8 +252,8 @@ structure Task where
   /-- Whether `readCompared` names the inputs the read of the task's own head compared (see `readCompared`). -/
   readComparedKnown : Bool := false
   /-- The repository and number of the task's own pull request (the record's row of it, `PullRequestRowOfTask`): the
-  pull request a merge of this task takes, and whose close holds are told (LEGION's decision of 2026-12-18 01:51Z: the
-  move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
+  pull request a merge of this task takes, and whose close holds are told. The
+  move into a merge decides from, and names, the moving task's own pull request, never the event's. -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
@@ -491,7 +491,7 @@ def EventRetry : EventKind := "retry"
 def EventWorkerLost : EventKind := "worker_lost"
 
 /-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
-more (the engine's `startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z),
+more (the engine's `startAgainAt`, a relaunch on another role profile),
 `entry` and `role`, that run's entry and role; `entry` 0 and `role` "" for a start of an entry no run of the place
 holds. -/
 structure StartPlace where
@@ -692,7 +692,7 @@ def EffectAwaitAgent : EffectKind := "await_agent"
 /-- A move back out of the retro or the merge carries the open defects of the task's generation (D7), which the start
 of the place it reaches names: the carrier records them before it carries that start. -/
 def EffectCarryDefects : EffectKind := "carry_defects"
-/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
+/-- A reviewer's completion whose review round answers
 nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
 the architect told at its deadline. -/
 def EffectRound : EffectKind := "round"
@@ -815,8 +815,8 @@ structure Effect where
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
-/-- Go no longer has `ObligationNotice`: the workflow core lost it with NoStop (`cc1283c4`), and `core/daemon` with
-LEGION's no-stop daemon side (`7f107042`). The copy keeps the word only for `C5.lean:510` (`MootOK.not_notice`). -/
+/-- Go no longer has `ObligationNotice`: the workflow core lost it with NoStop, and `core/daemon` with the no-stop
+daemon side. The copy keeps the word only for `C5.lean:510` (`MootOK.not_notice`). -/
 def ObligationNotice : String := "notice"
 
 end Workflow

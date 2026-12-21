@@ -20,9 +20,9 @@ def RoleNamed (s : State) (task : String) (place : Int64) (role : String) : Prop
   TasksNamed s → ∀ T ∈ s.tasks, T.id = task → (stepAt T place).2 = true → (stepAt T place).1.role = role
 
 /-- The input rule that a task, a role and an entry above 0 name one run of the issue: entries are per role and
-never repeat on an issue across generations. LEGION mints a role's entry one above the highest of its runs and of
+never repeat on an issue across generations. The engine mints a role's entry one above the highest of its runs and of
 `Entries` (`step.go:475`); the runner loads `Entries` as each worker role's highest entry over its runs of every
-generation (`corerun/workflowcore/doc.go:46-47` on `infra-3570/co-b` `234f0bda`); and
+generation (`corerun/workflowcore/doc.go:46-47`); and
 `TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft` (`entries_test.go:20`) checks it. A run's end therefore
 withdraws, by its task, role and entry, the obligation of that run alone (`Workflow.RunEnded`). -/
 def RunEntryNamesRun (s : State) : Prop :=
@@ -31,8 +31,7 @@ def RunEntryNamesRun (s : State) : Prop :=
 
 /-- A task's identity, line and own pull request (`pullState`, `pullMergedIntoIssueBase`, which no step writes) come
 from the input, unless it is the empty task a lookup that finds nothing answers (`List.getD _ _ default`): empty line,
-empty id. The own pull request is what the move into a merge reads (`takesMergeAtMove s t`, LEGION's decision of
-2026-12-18 01:51Z). -/
+empty id. The own pull request is what the move into a merge reads (`takesMergeAtMove s t`). -/
 def Linked (s : State) (t : Task) : Prop :=
   t.line = [] ∧ t.id = "" ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧
     original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase
@@ -144,7 +143,7 @@ def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (
     ∃ input ∈ s.tasks, input.id = task ∧ revocable input = true ∧ place = lastImplementation input
 
 /-- A pull request event can enter the task it names at the place after its own (a held completion's move), or, where
-the pull request is merged or closed, at its own place again (LEGION 2026-12-18 16:29Z and 17:48Z: a pull request
+the pull request is merged or closed, at its own place again (a pull request
 closed without merging, or merged at another head than the held completion's commit, ends the hold as a refusal and
 enters the place again). It reads no row, so it is exact only together with the pull request statement
 `PullRequestEventRule` (`PullRequestRules.lean`), which fixes the whole answer, and the added entry is pinned by
@@ -176,7 +175,7 @@ def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop 
 
 /-- A failed attestation can return an input to its last implementation, and so can a `Settle` a passed task whose own
 head's read lacks an input, or that it cannot read, no run of it at its place standing in the current generation
-(`returnLacking`, LEGION's decisions of 2026-12-16 22:36Z and 2026-12-17 06:33Z): any task of the input there, where
+(`returnLacking`): any task of the input there, where
 the plan attests. It reads no failed attestation and no read, so it is exact only together with the report
 statement `ValidReportAdvancesRule` (`Proofs.lean`), which states which inputs a taken report returns, and at a
 `Settle` the settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes the whole answer. -/
