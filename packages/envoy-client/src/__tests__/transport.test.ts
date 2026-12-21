@@ -388,6 +388,42 @@ describe("EnvoyClient", () => {
     });
   });
 
+  test("sends a short GitHub topic in its registered form for subscribe and unsubscribe", async () => {
+    const short = "github.acme.widgets.pr.7.>";
+    const wildcard = "notifications.github.acme.widgets.pr.7.>";
+    const base = "notifications.github.acme.widgets.pr.7";
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: [base, wildcard],
+        delivery: CONSUMER,
+      }),
+      new Response("ok"),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const interest = await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: [short],
+      port: 0,
+      title: "",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+    await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
+
+    expect(interest.topics).toEqual([base, wildcard]);
+    expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
+    expect(await recorded.requests[1]?.json()).toEqual({
+      session_id: "ses_sender",
+      topics: [base, wildcard],
+    });
+  });
+
   test("expands a wildcard to its base whatever the stream subjects this build compiles capture", async () => {
     // `notifications.x.y` is under no stream subject this build compiles: only a newer build's
     // `notifications.x.>` captures it, which the listener reads off the deployed stream and this

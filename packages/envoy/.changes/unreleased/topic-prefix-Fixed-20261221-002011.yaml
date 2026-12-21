@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The listener registers documented short subscription topics under `notifications.` and accepts
-  either spelling when unsubscribing. A wildcard first token is still refused.
-time: 2026-12-21T00:20:11Z
-custom:
-    Issue: topic-prefix

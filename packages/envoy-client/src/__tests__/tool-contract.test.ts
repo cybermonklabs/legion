@@ -4,6 +4,7 @@ import {
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
   type SchemaApi,
   SESSION_LIVE_WINDOW_MS,
+  SHORT_TOPIC_NAMESPACES,
   SLACK_POST_TEXT_MAX,
   zodSchemaApi,
 } from "@legion/contracts";
@@ -111,8 +112,11 @@ describe("envoyToolSpecs", () => {
   test("names every Envoy topic subject, and none of the retired ones", () => {
     const subscribe = envoyToolSpecs.find((spec) => spec.name === "envoy_subscribe");
 
+    expect(subscribe?.description).toContain(
+      `literal namespace (${SHORT_TOPIC_NAMESPACES.join(", ")})`
+    );
     expect(subscribe?.description).toContain("agent.<session_id>");
-    expect(subscribe?.description).toContain("role.<role>");
+    expect(subscribe?.description).toContain("notifications.role.<role> (publish-to");
     expect(subscribe?.description).toContain("github.<owner>.<repo>.pr.<n>.>");
     for (const subject of ["pr.<n>.comment", "pr.<n>.review", "pr.<n>.mention", "pr.<n>.checks"]) {
       expect(subscribe?.description).toContain(subject);

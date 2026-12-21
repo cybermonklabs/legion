@@ -5,6 +5,7 @@ import {
   type ExpectsReply,
   type SchemaApi,
   type SchemaNode,
+  SHORT_TOPIC_NAMESPACES,
   SLACK_POST_TEXT_MAX,
   type ToolArgumentsShape,
   zodSchemaApi,
@@ -90,8 +91,8 @@ export const NOT_SENT_GUIDE =
   "be sent again later.";
 
 const TOPIC_GUIDE =
-  "Topic guide: subscriptions may omit notifications. before a literal github, dispatch, agent, role, team, slack, legion, ghostwispr, whatsapp or envoy namespace; the registered topic includes it. A wildcard first token is not accepted. " +
-  "agent.<session_id> (subscribe: own inbox); role.<role> " +
+  `Topic guide: envoy_subscribe and envoy_unsubscribe add notifications. before a literal namespace (${SHORT_TOPIC_NAMESPACES.join(", ")}) when it is omitted; the listener registers the full name. A wildcard first token is not accepted. ` +
+  "agent.<session_id> (subscribe: own inbox); notifications.role.<role> " +
   "(publish-to; holders claim via envoy_role_set). > matches one or more trailing tokens and does not " +
   "match the base subject. Envoy registers the concrete base when you subscribe to <subject>.>, so " +
   "the recommended default remains github.<owner>.<repo>.pr.<n>.>. <owner> and <repo> are one token " +

@@ -5,8 +5,10 @@ description: Use when you message or reply to another agent session, find a sess
 
 # Envoy
 
+Envoy carries events and messages between agent sessions.
 Each Envoy tool's description holds the topic guide, the session states and what each answer means; this skill holds what they leave out.
 Envoy shows a session as the sender of its own messages, so a session starts its message with the content, without introducing itself or its role.
+A subagent's message is different (*From a subagent*).
 
 Delivery is at-least-once and can come out of order across topics: drop a repeated `id`, and of two deliveries that conflict, act on the one with the later `at`.
 
@@ -56,7 +58,7 @@ Read a session's `state` and `last_seen` from `envoy_sessions`, `envoy_role_get`
 
 ## Subscribe to a topic
 
-Subscribe or unsubscribe with the guide's short topics (which start with a literal namespace); `envoy_subscribe` reports them with `notifications.`.
+`envoy_subscribe` and `envoy_unsubscribe` add `notifications.` to the guide's short topics (which start with a literal namespace) before sending them; the subscribe answer names the full topic.
 A Dispatch issue is `dispatch.issue.<KEY>.>`, and a Dispatch document `dispatch.document.<PROJECT>.<SLUG>.>`.
 
 - Write the owner, the repository, a branch or tag name and a workflow file as one token each, every dot as `_` (a slash in a branch name stays): `acme/site.io` is `github.acme.site_io`, and `ci.yml` is `workflow.ci_yml`.

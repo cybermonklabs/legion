@@ -62,28 +62,6 @@ test("subscribes nothing for a followed topic, and closes the connection at shut
   }
 })
 
-test("short and canonical forms follow and unfollow the same subjects", async () => {
-  let stopBroker: (() => Promise<void>) | undefined
-  let followed: ChannelTopics | undefined
-  try {
-    const broker = new FakeNatsServer()
-    stopBroker = () => broker.stop()
-    const connection = await connect({ servers: broker.url })
-    followed = createChannelTopics(() => connection)
-
-    followed.follow("github.acme.widgets.pr.7.>")
-    expect(followed.topics()).toEqual([
-      "notifications.github.acme.widgets.pr.7",
-      "notifications.github.acme.widgets.pr.7.>",
-    ])
-    followed.unfollow(["github.acme.widgets.pr.7.>"])
-    expect(followed.topics()).toEqual([])
-  } finally {
-    await followed?.close()
-    await stopBroker?.()
-  }
-})
-
 test("unfollow drops a topic from topics() at once", async () => {
   let stopBroker: (() => Promise<void>) | undefined
   let followed: ChannelTopics | undefined

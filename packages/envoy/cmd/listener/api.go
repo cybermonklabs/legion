@@ -4240,8 +4240,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 			return
 		}
-		// Check the canonical topic at the edge before the registration can be stored.
-		normalizeSubscriptionTopics(body.Topics)
 		// A registration naming a serving port is refused before anything is stored: this
 		// listener opens no connection to a session, so a stored registration carrying one
 		// would leave its session waiting for deliveries that never come. The refusal names the
@@ -4592,18 +4590,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 	}
 }
 
-// normalizeSubscriptionTopics gives documented short names the same spelling as stored
-// notifications. Keep wildcard-first topics unchanged: prefixing them can widen a reduced filter.
-func normalizeSubscriptionTopics(topics []string) {
-	for i, topic := range topics {
-		first, _, _ := strings.Cut(topic, ".")
-		switch first {
-		case "github", "dispatch", "agent", "role", "team", "slack", "legion", "ghostwispr", "whatsapp", "envoy":
-			topics[i] = bus.NotificationTopicPrefix + topic
-		}
-	}
-}
-
 // knownRecordWriteTimeout bounds the one write of a session's known-session record a registration
 // makes before it answers (answerRegistration). The bound is the write's own, armed as the write
 // starts, so the store work before it cannot spend it: that work shares sendRequestBudget, which on
@@ -4821,7 +4807,6 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 			return
 		}
-		normalizeSubscriptionTopics(body.Topics)
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
 		// The removal runs within sendRequestBudget on the listener's clock, as subscribe's
 		// write does. Store work that did not answer is the bus-unavailable 503. The

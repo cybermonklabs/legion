@@ -699,7 +699,6 @@ go_test(
         "session_unsubscribe_lock_budget_test.go",
         "session_went_back_test.go",
         "setup_nats_test.go",
-        "short_topics_test.go",
         "shutdown_test.go",
         "shutdown_wait_test.go",
         "silent_cut_test.go",

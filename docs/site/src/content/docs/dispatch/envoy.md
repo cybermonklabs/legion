@@ -360,12 +360,12 @@ back as bookkeeping alongside `thread_logins` and `references_changed`.
 | `notifications.envoy.exceptions.<topic>` | A delivery to `<topic>` that failed, or a role send the API refused `404` because nobody holds `<topic>`'s role, with the reason. |
 | `notifications.team.<name>` | A team topic you name, such as `notifications.team.deploy-squad.all`. The stream keeps it like every other notification topic, so it reaches each session subscribed to it once, from that session's own consumer, also one that was away or restarted, and a session that subscribes later gets nothing published before it followed. A publish through the listener is answered once the stream stored it. A publish to a `notifications.` topic no stream subject captures is refused by name, since nothing would store it for a session to read; so is a publish to a topic outside `notifications.`. For a subscription to such a `notifications.` topic, the listener answers 200, and nothing reaches the session on it until a stream subject captures it. |
 
-An agent subscribes with Envoy's `envoy_subscribe` tool, which stores the subscription in the
-listener. A subscription or unsubscription may omit `notifications.` when its first token is
-`github`, `dispatch`, `agent`, `role`, `team`, `slack`, `legion`, `ghostwispr`, `whatsapp` or
-`envoy`; the registered topic has the prefix. A topic whose first token is a wildcard is not
-registered. A subscription to `<subject>.>` also covers `<subject>` itself, so subscribing to a
-pull request's `.>` gets its lifecycle events as well as its comments and checks.
+The `envoy_subscribe` and `envoy_unsubscribe` tools add `notifications.` to a short topic before
+they send it to the listener. For example, `github.acme.widgets.pr.7.>` is sent as
+`notifications.github.acme.widgets.pr.7.>`. The listener registers only `notifications.` topics;
+a topic whose first token is a wildcard is not registered. A subscription to `<subject>.>` also
+covers `<subject>` itself, so subscribing to a pull request's `.>` gets its lifecycle events as
+well as its comments and checks.
 
 The listener's publish route (`POST /v1/messages/publish`) and send route
 (`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a

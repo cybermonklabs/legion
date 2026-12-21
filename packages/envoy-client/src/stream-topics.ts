@@ -3,6 +3,7 @@ import {
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   ROLE_TOPIC_PREFIX,
+  SHORT_TOPIC_NAMESPACES,
   uncapturedTopicWarning,
 } from "@legion/contracts";
 import type { Interest } from "./transport";
@@ -29,13 +30,13 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
   "team",
 ] as const;
 
-const SHORT_TOPIC_KINDS = new Set([...STORED_TOPIC_KINDS, "role", "envoy"]);
+const SHORT_TOPIC_NAMESPACE_SET = new Set<string>(SHORT_TOPIC_NAMESPACES);
 
 /** Use the listener's spelling before local follow filtering and warning matching. */
 export function normalizeSubscriptionTopic(topic: string): string {
   const dot = topic.indexOf(".");
   const first = dot === -1 ? topic : topic.slice(0, dot);
-  return SHORT_TOPIC_KINDS.has(first) ? `notifications.${topic}` : topic;
+  return SHORT_TOPIC_NAMESPACE_SET.has(first) ? `notifications.${topic}` : topic;
 }
 
 /**

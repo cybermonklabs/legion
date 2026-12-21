@@ -16659,8 +16659,8 @@ describe("envoy OMP extension", () => {
         // opens on it, with no dial of its own.
         const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
         if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
-        await subscribeTool.execute("", { topics: ["team.dialled"] });
-        expect(natsState.controls.get("team.dialled")?.active()).toBe(true);
+        await subscribeTool.execute("", { topics: ["notifications.team.dialled"] });
+        expect(natsState.controls.get("notifications.team.dialled")?.active()).toBe(true);
         expect(natsState.connectedNames).toEqual(["omp-ses_dial_a", "omp-ses_dial_b"]);
         expect(natsState.closedNames).toEqual(["omp-ses_dial_a"]);
       } finally {
@@ -26067,18 +26067,20 @@ describe("envoy OMP extension", () => {
       throw new Error("subscription tools were not registered");
 
     const context = sessionContext("ses_unsub");
-    await subscribeTool.execute("", { topics: ["team.standup"] });
-    expect(await followedTopics(fixture.tools, context)).toContain("team.standup");
+    await subscribeTool.execute("", { topics: ["notifications.team.standup"] });
+    expect(await followedTopics(fixture.tools, context)).toContain("notifications.team.standup");
 
-    const result = await unsubscribeTool.execute("", { topics: ["team.standup"] });
-    expect(result.details.removed).toEqual(["team.standup"]);
+    const result = await unsubscribeTool.execute("", { topics: ["notifications.team.standup"] });
+    expect(result.details.removed).toEqual(["notifications.team.standup"]);
     jest.advanceTimersByTime(60);
     await settle();
 
     // Nothing follows it again, and the session's consumer carries it no more: the registration
     // the tool made names it nowhere.
-    expect(await followedTopics(fixture.tools, context)).not.toContain("team.standup");
-    expect(natsState.controls.has("team.standup")).toBe(false);
+    expect(await followedTopics(fixture.tools, context)).not.toContain(
+      "notifications.team.standup"
+    );
+    expect(natsState.controls.has("notifications.team.standup")).toBe(false);
   });
 
   test("a subscription.removed notice drops the local follow so dead-connection recovery does not resurrect it", async () => {
