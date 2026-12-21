@@ -1,0 +1,35 @@
+name: Install ShellCheck
+description: >-
+  Installs ShellCheck, which .github/scripts/shellcheck-changed.sh runs from PATH and holds to the
+  version the quality report pins, and puts it on PATH for the job's later steps.
+
+  The `shellcheck` row of .github/ci-tools.yaml, or its `shellcheck-aarch64` row on an arm64
+  runner, names the version, the one sha256 of the whole release tarball that both sources are
+  checked against, and the second source this install reads when GitHub's release assets do not
+  serve the bytes: the copy of that tarball in ghcr.io/cybermonklabs/legion/ci. The Bazel target
+  //.github/scripts:shellcheck_changed declares the same rows (bazel/tools/defs.bzl's shellcheck
+  tool), so the job and the target run one ShellCheck release.
+runs:
+  using: composite
+  steps:
+    - name: Install ShellCheck
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        machine=$(uname -m)
+        case "$machine" in
+          x86_64) row=shellcheck ;;
+          aarch64 | arm64) row=shellcheck-aarch64 ;;
+          *)
+            echo "::error::install-shellcheck: .github/ci-tools.yaml holds no shellcheck row for a $machine runner" >&2
+            exit 1
+            ;;
+        esac
+        tarball="$RUNNER_TEMP/$(basename "$(ci_tools_field "$row" primary)")"
+        ci_tools_fetch "$row" "$tarball"
+        mkdir -p "$RUNNER_TEMP/shellcheck"
+        # The release tarball holds the binary at shellcheck-v<version>/shellcheck.
+        tar -xJf "$tarball" -C "$RUNNER_TEMP/shellcheck" --strip-components=1 "shellcheck-v$(ci_tools_field "$row" version)/shellcheck"
+        echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"

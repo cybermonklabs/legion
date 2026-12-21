@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 )
 
-// BrowserLanes are the lanes a Dispatch browser shard runs.
-var BrowserLanes = [...]string{"full", "pull-request"}
-
 // PostgreSQLServerBinaries is the directory of the CI image's PostgreSQL server, which every
 // stack of a browser leg starts.
 const PostgreSQLServerBinaries = "/usr/lib/postgresql/18/bin"
@@ -24,8 +21,6 @@ var browserTools = [...]string{
 // Browser is what a Dispatch browser shard's targets run that the shard job supplies outside the
 // repository.
 type Browser struct {
-	// Lane is the shard's lane, one of BrowserLanes.
-	Lane string
 	// Path is the list of directories searched for each tool, as PATH.
 	Path string
 	// Image is the shard job's container image, and ContainerOptions its container options.
@@ -44,13 +39,6 @@ type Browser struct {
 // extraSettings, so they enter LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS. A missing or
 // empty input is an error.
 func BrowserService(b Browser) (images, settings map[string]any, err error) {
-	known := false
-	for _, lane := range BrowserLanes {
-		known = known || b.Lane == lane
-	}
-	if !known {
-		return nil, nil, fmt.Errorf("unknown browser lane %q: want full or pull-request", b.Lane)
-	}
 	r := newRunner(Host{Path: b.Path})
 	requiredTree := func(path, name string) (any, error) {
 		files, err := r.tree(path)
