@@ -473,7 +473,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 		w.Header().Del("Preference-Applied")
 		if wantsWriteRecipients(r) {
 			if recipients == nil {
-				recipients = &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}
+				recipients = &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
 			}
 			value := json.RawMessage(body)
 			if status == http.StatusNoContent {
