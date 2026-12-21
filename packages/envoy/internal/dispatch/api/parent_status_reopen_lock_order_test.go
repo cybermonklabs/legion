@@ -2,53 +2,18 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// parent_status_deadlock_forced_test.go forces the one interleaving where two writes that take the
-// owner lock of an issue X could each hold one lock and wait for the other's, by holding X's owner
-// lock in a transaction of the test's own until both writes queue behind it. Each write must then
-// answer a success or a refusal, never a 5xx: a deadlock that Postgres breaks answers 500.
-//
-// A create under X takes no owner lock of X or of any issue above it: it orders itself against a
-// close of one of them on the deployment dependency lock, the first lock both take
-// (TestACreateUnderAnIssueTakesNoOwnerLockOfIt). A reopen below X does take X's owner lock, in the
-// PATCH's one sorted owner-lock call, after its dependency and rank locks, as every write keeps
-// them; this file holds that it still meets a rank move of X and a mark of a thread on X read
-// without a deadlock.
-
-// queuedOn waits until the backend pid waits on a lock that hold owns, and fails t if the write
-// answers before it does.
-func queuedOn(t *testing.T, ctx context.Context, hold pgx.Tx, pid uint32, name string, answered <-chan *httptest.ResponseRecorder) {
-	t.Helper()
-	testwait.Eventually(t, fmt.Sprintf("%s to wait on the test's hold of X", name), func() bool {
-		select {
-		case response := <-answered:
-			t.Fatalf("%s answered %d before it waited on the hold: %.300s", name, response.Code, response.Body.String())
-		default:
-		}
-		queued, err := storetest.QueuedBehind(ctx, hold, pid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return queued
-	})
-}
-
-// TestAReopenBelowAnIssueAndAWriteThatLocksThatIssueEndWithoutADeadlock: a reopen of C, a closed
-// child of X, takes the owner lock of every issue above C, X included, in its one sorted lock
-// call. Against a rank move of X, which takes the project's rank lock and then X's owner lock, and
-// against a mark of a thread on X read, which takes X's owner lock and then the project's, the
-// reopen queues on X first, so it is granted X first once the test's hold ends; both writes answer
-// a success or a refusal, never a 5xx.
+// Queue the reopen on X first so PostgreSQL grants it X's lock before the peer's.
+// This exposes a lock order that lets a rank move or a thread read hold another lock
+// the reopen needs while waiting for X.
 func TestAReopenBelowAnIssueAndAWriteThatLocksThatIssueEndWithoutADeadlock(t *testing.T) {
 	t.Parallel()
 	for _, peer := range []string{"rank move of X", "thread on X marked read"} {
@@ -89,7 +54,10 @@ func TestAReopenBelowAnIssueAndAWriteThatLocksThatIssueEndWithoutADeadlock(t *te
 				handler, pid := oneConnectionHandler(t, rig.deps)
 				answered := make(chan *httptest.ResponseRecorder, 1)
 				go func() { answered <- write(handler) }()
-				queuedOn(t, ctx, hold, pid, name, answered)
+				t.Logf("waiting for %s (backend %d) to queue behind X's owner lock", name, pid)
+				if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
+					t.Fatalf("%s answered %d before it waited on the hold: %.300s", name, response.Code, response.Body.String())
+				}
 				return answered
 			}
 			reopenAnswer := start("the reopen", reopen)

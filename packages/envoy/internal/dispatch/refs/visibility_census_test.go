@@ -169,7 +169,7 @@ var readsWithoutAViewer = map[string]string{
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
 	"IssueAncestors": "every caller is a rule of a write - a reparent's cycle refusal, an issue event's ancestors, the near-copy " +
 		"gate's exclusion, a block pointer's ancestor rule, the scope a result's check resolves in and the owner locks that a " +
-		"write the parent status rule (R24) judges takes above the issue (lockPatchOwnersAndChain): a reopen's on every issue " +
+		"write the parent status rule (R24) judges takes above the issue (lockPatchOwnersAndParent): a reopen's on every issue " +
 		"above it, so the rule can move each closed issue of a listed project there to in_progress in the same write - and a " +
 		"rule that skipped an issue it may not see would let " +
 		"a cycle through that issue, route an event short of its root or leave a closed issue above the reopened one; a reopen " +
