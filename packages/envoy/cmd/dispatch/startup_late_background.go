@@ -73,7 +73,8 @@ func (state *startupState) startLateBackgroundLoops() {
 	// fills the asks with no count, at most half a connection's time, woken at each commit that
 	// marked one.
 	runner.startJob(jobKeptCounts, func() {
-		(&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
+		_ = refs.KeptCounts{Pool: database.Pool}
+		<-wakes.keptCounts
 	})
 	// The event store's ClickHouse migrations, where the deployment configures ClickHouse: in the
 	// background and on a key of their own (store.WithClickHouseMigrationKey), so a ClickHouse
