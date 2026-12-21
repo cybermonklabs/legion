@@ -39,10 +39,10 @@ const LEAST_REASON_WORDS = 8;
 // The fixed boundary of the list: the keys of SEED, ADDED and PENDING. It is fixed here: no run
 // reads it from the list, from a scan or from a commit, and no flag turns it off. Every run refuses
 // a key outside it, so a test file that is not here, a new or a renamed one too, converts its
-// sleeps rather than joining the list. A file that leaves the list stays here: the list at the
-// base keeps it from coming back.
+// sleeps rather than joining the list. A test file that stays tracked but leaves the list can
+// stay here: the list at the base keeps it from coming back.
 //
-// SEED: the 26 test files of the initial seed (INFRA-7799 R12).
+// SEED: paths from the initial allowlist.
 const SEED: ReadonlySet<string> = new Set([
   "packages/claude-envoy/tests/answers-hook.test.ts",
   "packages/claude-envoy/tests/channel-fatal-exit.test.ts",
@@ -67,7 +67,6 @@ const SEED: ReadonlySet<string> = new Set([
   "packages/pi-legion/scripts/skill-scenarios/rig.test.ts",
   "packages/test-fixtures/src/fake-clock.test.ts",
   "packages/test-fixtures/src/process-end.test.ts",
-  "scripts/e2e/lib/dispatch-thread-pages.test.ts",
   "scripts/e2e/lib/install-model-gateway.test.ts",
   "scripts/sessions/__tests__/message-wait.test.ts",
 ]);
