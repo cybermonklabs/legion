@@ -80,6 +80,10 @@ go_test(
 # once, where a part that held it would build it again in its ordinary run. Its data are the
 # Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree) and the smoke
 # image it builds on.
+# It stays external (requires-network, no-sandbox): it builds on the smoke image, whose build reads
+# the network and stays external for the reason //packages/envoy:smoke_image's comment gives, its
+# wrapper stage downloads modules and installs Git, and its readers, the envoy-infra live tests,
+# are external themselves (they run Pulumi and the host go).
 # keep
 step_test(
     name = "heldport_image",

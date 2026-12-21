@@ -25,7 +25,10 @@ go_test(
     # Every test file of the package is //go:build smoke, so the target is the smoke build of
     # them (go_test's tagged): without the tag it holds no test.
     tagged = "smoke",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache, and
+    # the image the leg's prepare builds from the release's Dockerfile, which TestEnvoyInfraInImage
+    # holds to the -ldflags that build stamps: it stays external with that image's target
+    # (//packages/envoy:smoke_image's comment says why).
     tags = [
         "no-sandbox",
         "requires-network",

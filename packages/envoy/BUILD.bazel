@@ -1387,6 +1387,15 @@ harness_test(
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
 # Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
 # the root .dockerignore, and each COPY source, a directory by its tree.
+# It stays external (requires-network, no-sandbox), and so do its readers: the build reads the
+# network (the web stage's bun install from the npm registry, the build stage's module downloads
+# and Git, the runtime stage's apt-get), and what its readers check is this Dockerfile's build,
+# the one the release publishes: the smoke test's TestEnvoyInfraInImage reads the -ldflags this
+# Dockerfile stamps into each binary, so no image Bazel builds from its own binaries can stand in
+# for it. A reader that built this Dockerfile itself, offline in its own requires-docker test as
+# //packages/envoy:merge_window_image does, would build the whole image once per reader on most
+# commits (its inputs changed in 265 of main's last 400 commits), where the image leg builds it
+# once: the lever for these targets is the build's time, not the test cache.
 # keep
 step_test(
     name = "smoke_image",
@@ -1444,7 +1453,7 @@ step_test(
 # (.github/scripts/ci-leg.sh prepare), and the check builds no image of its own. A run of the image
 # target beside it builds the same inputs under the same tag, so either image it reads is this
 # commit's. Its data hold the image target, so a change to an input of the image reaches this check
-# too.
+# too. It stays external with the image target (that target's comment says why).
 # keep
 step_test(
     name = "smoke_image_notices",
