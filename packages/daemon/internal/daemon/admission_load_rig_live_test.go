@@ -1420,7 +1420,7 @@ func (r *loadRig) stop() {
 	r.proc = nil
 	r.mu.Unlock()
 	if cmd != nil {
-		stopLegion(cmd, exited)
+		stopLegion(r.t, cmd, exited)
 	}
 }
 

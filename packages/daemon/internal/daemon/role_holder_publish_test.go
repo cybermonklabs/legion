@@ -1042,7 +1042,7 @@ func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-ran
+		testwait.Receive(t, "the outbox run to return after the cancel", ran)
 	})
 
 	write := func(what string, state supervise.ClaimState) {

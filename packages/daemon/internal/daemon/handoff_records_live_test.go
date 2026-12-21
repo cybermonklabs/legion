@@ -851,7 +851,8 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		s.t.Fatal(err)
 	}
-	command := exec.Command(name, args...)
+	bound := testwait.Context(s.t)
+	command := exec.CommandContext(bound, name, args...)
 	command.Dir = s.dir
 	command.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -871,6 +872,9 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
+	if bound.Err() != nil {
+		s.t.Fatalf("run %s %s: gave up waiting for it to exit when its bound (testwait.Context) ended: %v", name, strings.Join(args, " "), err)
+	}
 	code := 0
 	if err != nil {
 		exit, ok := err.(*exec.ExitError)

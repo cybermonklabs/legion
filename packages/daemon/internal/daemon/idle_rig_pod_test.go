@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -128,6 +129,7 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 		}
 	}
 	jj := fixturegit.Isolated(t, t.TempDir())
+	jj.Ctx = testwait.Context(t)
 	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
@@ -244,7 +246,9 @@ func (p *idleRigPods) privateDir() (string, error) {
 }
 
 // podGone stops every launcher of the pod and waits for them, as the kubelet's stop of the
-// container does: the pod is gone, so nothing of it may still answer the daemon.
+// container does: the pod is gone, so nothing of it may still answer the daemon. The fake
+// Kubernetes server's goroutine calls it as the pod's deletion; stopAll, on the test's goroutine,
+// bounds it.
 func (p *idleRigPods) podGone(pod string) {
 	p.mu.Lock()
 	processes, live := p.running[pod]
@@ -275,7 +279,7 @@ func (p *idleRigPods) stopAll() {
 	}
 	p.mu.Unlock()
 	for _, pod := range pods {
-		p.podGone(pod)
+		testwait.Returns(p.t, "the launchers of pod "+pod+" to stop", func() { p.podGone(pod) })
 	}
 }
 
@@ -332,9 +336,10 @@ func idleRigSessionFile(issue, role string) string {
 // records every message it is given. The script names the rig that process serves, rigURL, in
 // idleRigURLVariable itself, so the rig's own test process never sets it: each rig writes its own
 // stand-in (toolsDir), and the rigs run beside each other, which a t.Setenv refuses. Where the
-// test binary has a deadline, the script also names in idleRigDeadlineVariable the moment the
-// process's requests to the daemon's API end, replySpare before that deadline, since the
+// test binary has a deadline, the script also names in idleRigDeadlineVariable the latest moment
+// the process's requests to the daemon's API end, replySpare before that deadline, since the
 // process runs with -test.timeout=0 and reads none of its own; under -timeout 0 it names none.
+// Each request also ends at the end of its own span where that comes first (postDaemon).
 //
 // A binary built with -race sleeps atexit_sleep_ms, a second by default, before it exits, and the
 // launcher answers a stop only once its child has exited (internal/launcher's manager.wait), so

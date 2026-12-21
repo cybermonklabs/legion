@@ -1797,7 +1797,7 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	for last := c.aloneTurns.open(); starts && last != nil; last = c.aloneTurns.open() {
 		c.mu.Unlock()
-		<-last
+		testwait.Receive(c.r.t, "the architect's turns alone to end", last)
 		c.mu.Lock()
 	}
 	if starts {

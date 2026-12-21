@@ -516,11 +516,11 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 		})
 	}()
 	stop()
-	if err := <-launched; !errors.Is(err, context.Canceled) {
+	if err := testwait.Receive(t, "the cut-short launch", launched); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the cut-short launch returned %v, want its context's cancellation", err)
 	}
 	var refused *supervise.RefusedError
-	if err := <-registered; !errors.As(err, &refused) {
+	if err := testwait.Receive(t, "the registration in flight", registered); !errors.As(err, &refused) {
 		t.Fatalf("the registration in flight = %v, want it refused", err)
 	}
 
@@ -765,14 +765,14 @@ func TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue(t *testing.T) {
 	}
 	// Its own task's send runs on a goroutine of its own, so the adoption it makes is counted
 	// only once that send is over.
-	writing.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
 	adoptions := rig.adoptions()
 
 	if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
 		Phase: phase.Testing, Generation: 1}); err != nil {
 		t.Fatalf("deliver the tester's task: %v", err)
 	}
-	waiting.Wait()
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 
 	if prompts := testerConn.Prompts(); len(prompts) != 0 {
 		t.Fatalf("the tester was prompted %+v while the implementer's turn was open; want its task held", prompts)
@@ -834,13 +834,13 @@ func TestAPhaseTaskInAnotherCopyGoesWhenTheTurnCopyBecomesKnown(t *testing.T) {
 				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
 				t.Fatal(err)
 			}
-			waiting.Wait()
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 			if got := len(testerConn.Prompts()); got != 0 || rig.adoptions() != 1 {
 				t.Fatalf("before task b's answer, got %d tester prompts and %d adoptions; want 0 and 1", got, rig.adoptions())
 			}
 
 			close(gated.release)
-			writing.Wait()
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
 			if view := writing.View(); view.State != supervise.StateWorking || view.SendInFlight || view.AgentCopy != writingCopy {
 				t.Fatalf("task b after the answer: state %s, sending %t, copy %q; want working in %q with no send in flight",
 					view.State, view.SendInFlight, view.AgentCopy, writingCopy)
@@ -848,7 +848,7 @@ func TestAPhaseTaskInAnotherCopyGoesWhenTheTurnCopyBecomesKnown(t *testing.T) {
 			decided := make(chan struct{})
 			rig.sup.drained(tester, decided)
 			testwait.Receive(t, "the tester to handle any wake from task b's answer", decided)
-			waiting.Wait()
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 			if got := len(testerConn.Prompts()); got != tc.wantPrompts || rig.adoptions() != 1+tc.wantPrompts {
 				t.Fatalf("after task b's answer and before its turn ends, got %d tester prompts and %d adoptions; want %d and %d",
 					got, rig.adoptions(), tc.wantPrompts, 1+tc.wantPrompts)
@@ -886,7 +886,7 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 		Phase: phase.Testing, Generation: 1}); err != nil {
 		t.Fatalf("deliver the tester's task: %v", err)
 	}
-	waiting.Wait()
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 
 	if prompts := testerConn.Prompts(); len(prompts) != 0 {
 		t.Fatalf("the tester was prompted %+v while the implementer's send was in flight; want its task held", prompts)
@@ -898,7 +898,7 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 	// The implementer's agent takes the prompt and the turn it asked for starts: the tester's task
 	// is still held, now by the turn itself.
 	close(gated.release)
-	writing.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
 	if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
 		t.Fatalf("the implementer's turn start: %v", err)
 	}
@@ -951,7 +951,7 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 			startTurn := func() {
 				t.Helper()
 				close(gated.release)
-				writing.Wait()
+				testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
 				if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
 					t.Fatalf("the implementer's turn start: %v", err)
 				}
@@ -965,7 +965,7 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
 				t.Fatalf("deliver the tester's task: %v", err)
 			}
-			waiting.Wait()
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 
 			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
 				t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
@@ -996,7 +996,7 @@ func TestAPlannerPhaseTaskAdoptsWhileTheArchitectIsInATurn(t *testing.T) {
 			t.Fatalf("handle %T for the architect: %v", ev, err)
 		}
 	}
-	overseeing.Wait()
+	testwait.Returns(t, "the architect's machine's decisions in flight to end", overseeing.Wait)
 	if view := overseeing.View(); view.State != supervise.StateWorking || view.SendInFlight {
 		t.Fatalf("the architect is %s with send in flight = %v, want it working with no send in flight", view.State, view.SendInFlight)
 	}
@@ -1006,7 +1006,7 @@ func TestAPlannerPhaseTaskAdoptsWhileTheArchitectIsInATurn(t *testing.T) {
 		Phase: phase.Planning, Generation: 1}); err != nil {
 		t.Fatalf("deliver the planner's task: %v", err)
 	}
-	planning.Wait()
+	testwait.Returns(t, "the planner's machine's decisions in flight to end", planning.Wait)
 
 	if prompts := plannerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "write the plan" {
 		t.Fatalf("the planner was prompted %+v while the architect's turn was open, want its task once", prompts)
@@ -1041,7 +1041,7 @@ func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
 		Phase: phase.Planning, Generation: 1}); err != nil {
 		t.Fatalf("deliver the planner's task: %v", err)
 	}
-	planning.Wait()
+	testwait.Returns(t, "the planner's machine's decisions in flight to end", planning.Wait)
 
 	if prompts := plannerConn.Prompts(); len(prompts) != 0 {
 		t.Fatalf("the planner was prompted %+v while the architect's send was in flight; want its task held", prompts)
@@ -1051,7 +1051,7 @@ func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
 	}
 
 	close(gated.release)
-	overseeing.Wait()
+	testwait.Returns(t, "the architect's machine's decisions in flight to end", overseeing.Wait)
 	if err := overseeing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: architect}); err != nil {
 		t.Fatalf("the architect's turn start: %v", err)
 	}
@@ -1068,7 +1068,7 @@ func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("observe the planner once the architect's send ended: %v", err)
 	}
-	planning.Wait()
+	testwait.Returns(t, "the planner's machine's decisions in flight to end", planning.Wait)
 
 	if prompts := plannerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "write the plan" {
 		t.Fatalf("the planner was prompted %+v once the architect's send ended, want its own task once", prompts)

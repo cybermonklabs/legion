@@ -160,7 +160,7 @@ func (r *fleetRig) answer(issue string) {
 		if !ok {
 			r.t.Fatalf("%s's %s is not supervised", issue, role)
 		}
-		m.Wait()
+		testwait.Returns(r.t, "the machine of "+issue+"'s "+string(role)+" to end its decisions in flight", m.Wait)
 		r.signal(issue, role, "head-"+string(role))
 	}
 }

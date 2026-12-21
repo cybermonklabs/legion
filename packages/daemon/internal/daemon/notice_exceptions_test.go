@@ -987,7 +987,7 @@ func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the readied release loop to end", stopped)
 	}()
 	for deadline := time.Now().Add(5 * time.Second); !due(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {

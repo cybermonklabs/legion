@@ -264,7 +264,7 @@ func (r *adoptionRig) run() {
 // settle waits for every send any machine started to have had its outcome handled.
 func (r *adoptionRig) settle() {
 	for _, m := range r.sup.supervised() {
-		m.Wait()
+		testwait.Returns(r.t, "the machine's decisions in flight to end", m.Wait)
 	}
 }
 
@@ -290,7 +290,7 @@ func (r *adoptionRig) handle(issue string, role claim.Role, ev supervise.Event) 
 	if err := m.Handle(r.ctx, ev); err != nil {
 		r.t.Fatalf("%s's %s handled %T: %v", issue, role, ev, err)
 	}
-	m.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", m.Wait)
 }
 
 // boot is the agent of issue's role coming up on the launch its claim stands at: the shim's hello,

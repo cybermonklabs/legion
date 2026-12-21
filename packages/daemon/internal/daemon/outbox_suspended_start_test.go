@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -88,7 +89,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the outbox while the issue holds no slot: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if got := machine.Claim(); got.State != tc.state || got.Pending == nil || got.Pending.ID != "outbox:17" {
 				t.Fatalf("the claim while the issue holds no slot = %+v, want it still %s holding the task it kept: bringing it back sends that task as soon as its agent is ready",
 					got, tc.state)
@@ -106,7 +107,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the start row: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			got := machine.Claim()
 			if got.State == tc.state {
 				t.Fatalf("the claim after the start row = %+v, want it brought back: the row that carries the task is the one that does it", got)

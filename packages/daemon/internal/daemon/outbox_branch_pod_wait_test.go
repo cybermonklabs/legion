@@ -125,7 +125,7 @@ func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bo
 		pending := machine.Claim().Pending
 		return pending != nil && pending.Branch == branch
 	})
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	launch := machine.Claim().Generation
 	handleAll(t, machine,
