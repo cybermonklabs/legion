@@ -95,8 +95,6 @@ Dispatch has no pre-deploy migration census; [Migration guardrails](../../intern
 
 ### [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails)
 
-### [Retired indexes](../../internal/dispatch/store/README.md#retired-indexes)
-
 ### [The node and tuple store census](../../../../docs/site/src/content/docs/dispatch/server/store-census.md)
 
 ### [Backfilling the node and tuple store](../../../../docs/site/src/content/docs/dispatch/server/backfills.md#backfilling-the-node-and-tuple-store)
