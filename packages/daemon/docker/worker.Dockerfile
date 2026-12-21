@@ -166,12 +166,18 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # lines of git's standard error from its first error-looking line on, which it dropped: the lines
 # the pre-push hook prints last (packages/daemon/docker/githooks/pre-push and its step,
 # prepush-check) are such lines.
+# A colocated `jj workspace add`, and `jj git colocation enable` in a child workspace, leave the
+# worktree's path style to git's own `worktree.useRelativePaths`, which defaults to absolute paths:
+# under `worktree.useRelativePaths=true` a git 2.48 or later sets `extensions.relativeWorktrees` in
+# the repository's shared config, and a git 2.47 or older, such as the runtime base's, then cannot
+# open that repository or any of its worktrees.
 # A later pin must retain these fixes, or one jj command on a large pack fills an issue pod again,
 # a role's merge silently reverts work, a fresh workspace's import
 # takes about an hour, a large tree's checkout takes two to five times as long again, a checkout
-# or merge in a partial clone stops again on an object the clone lacks, or a push hides the lines
-# the hook printed last.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261209-063922
+# or merge in a partial clone stops again on an object the clone lacks, a push hides the lines
+# the hook printed last, or one `jj workspace add` leaves a shared clone this image's git cannot
+# read.
+ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261221-085801
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -188,7 +194,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
 # Oh My Pi's was read at its 18.18.6-sami.20261219-064046 pin, jj's at its
-# 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
+# 0.46.0-sami.20261221-085801 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
 # gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
@@ -197,10 +203,10 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`). The jj archive verifies against the fork's sami-build.yml workflow
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
-# c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
+# 47b1479f30b024a5d0e04f83d211bdd25ebe0515 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
 ARG OMP_SHA256=15d1d8be6aafdcd2af81809f1675f0697c0bdfa033fb76cfb7ce0cbb9029d665
-ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
+ARG JJ_SHA256=50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
 # ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
@@ -254,7 +260,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v55
+ARG LEAK_CHECK_TAG=leak-check-v57
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -1308,13 +1314,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # runs is the one at which the worker image's tar before patch 0004-openat2-eagain-retry.patch
 # showed the race: in the stage's Alpine image on a GitHub-hosted runner, it printed "Resource
 # temporarily unavailable" 55 times in 2000 runs with 2 renamers, in about 9 seconds.
-# A file a RUN binds is in the cache key of that RUN and the layers after it in its stage, not
-# of any layer before it. A change to openat2-enosys.c, tar-check.sh or tar-stress.sh leaves the
-# build's key unchanged. Because this stage never binds tar-options.sh, a change to that script
-# leaves every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
-# worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
-# CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
-# gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
+# BuildKit keys the compile and upstream suite by the pinned builder, source pins, command,
+# patch script and patches. Main's CI cache exports just tar. The tar-checked stage below
+# still runs the kernel, ENOSYS and rename controls when the CI builder imports that cache.
 # ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
 # built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700 AS tar
@@ -1440,6 +1442,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=
     echo "tar: /out/tar.sha256: $(cat /out/tar.sha256)"; \
     cp "$src/COPYING" "/out/licenses/tar-${TAR_VERSION}-COPYING"; test -s "/out/licenses/tar-${TAR_VERSION}-COPYING"; \
     rm -rf "$work"
+
+FROM tar AS tar-checked
 RUN --mount=type=bind,source=packages/daemon/docker/tar/openat2-enosys.c,target=/tmp/tar/openat2-enosys.c \
     gcc -static -O2 -Wall -Wextra -Werror -o /out/openat2-enosys /tmp/tar/openat2-enosys.c
 RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
@@ -1886,7 +1890,7 @@ COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
 COPY --from=plugin /out/pi-legion/dist/THIRD_PARTY_NOTICES /in/pi-legion-notices
 COPY --from=plugin /out/claude-envoy/dist/THIRD_PARTY_NOTICES /in/claude-envoy-notices
-COPY --from=tar /out/licenses/ /in/tar-licenses/
+COPY --from=tar-checked /out/licenses/ /in/tar-licenses/
 COPY --from=toolchain /opt/node/LICENSE /in/node-LICENSE
 COPY --from=toolchain /out/licenses/aws-cli-THIRD_PARTY_LICENSES /in/aws-cli-THIRD_PARTY_LICENSES
 COPY --from=toolchain /out/licenses/google-cloud-sdk-LICENSE /in/google-cloud-sdk-LICENSE
@@ -2035,7 +2039,7 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
 FROM runtime-base AS tar-control
 RUN install -d -m 0755 -o 1000 -g 1000 /out
 USER 1000:1000
-RUN --mount=type=bind,from=tar,source=/out/openat2-enosys,target=/tmp/tar/openat2-enosys \
+RUN --mount=type=bind,from=tar-checked,source=/out/openat2-enosys,target=/tmp/tar/openat2-enosys \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     set -eu; \
     scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/openat2-enosys; \
@@ -2119,11 +2123,12 @@ COPY --from=gopls /out/gopls /usr/local/bin/gopls
 # later install or upgrade of Debian's tar package writes its binary there and never over this
 # one; --no-rename leaves trixie's binary in place for the COPY to overwrite, so no copy of Debian's
 # tar stays in the image. /bin is a link to /usr/bin in trixie, so the one diversion holds /bin/tar
-# too. The COPY takes the binary and nothing else of the tar stage, root's and mode 0755 like every
-# other program on the image's PATH: openat2-enosys and the tar checks reach this stage only through
-# the tar gate's bind mounts below.
+# too. The COPY takes the binary and nothing else of the tar stage, root's and mode 0755, as a
+# system binary is: the tar stage builds as uid 1000, and a COPY --from keeps the owner a file has
+# in its stage, so without --chown the binary would be uid 1000's. openat2-enosys and the tar
+# checks reach this stage only through the tar gate's bind mounts below.
 RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
-COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
+COPY --from=tar-checked --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
 # This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
 # here yet. The final step checks the image's own PATH. The diversion keeps a later install of
 # Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
@@ -2132,11 +2137,10 @@ COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
 # It reruns when a layer above it or either check changes. A build that changes a later layer
 # (the module cache, the toolchain step, the plugins) leaves it cached and does not rebuild the
 # tar stage. BuildKit reads the bind mounts by content, so a rerun of the tar stages that gives
-# the same files leaves it cached too. A rerun needs the tar stage's /out, which
-# worker-image.yaml's cache (mode=min, the final image's layers alone) does not hold.
-# In CI that means building the whole tar stage again, its test suite included.
+# the same files leaves it cached too. A rerun needs the tar-checked stage's /out, which
+# worker-image.yaml's final-image cache and the CI cache of the tar compile do not hold.
 USER 1000:1000
-RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
+RUN --mount=type=bind,from=tar-checked,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-options.sh,target=/tmp/tar/tar-options.sh \

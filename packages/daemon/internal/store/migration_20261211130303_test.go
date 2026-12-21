@@ -360,6 +360,8 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	applyVersion(t, st, claimPodReplacementHoldVersion)
 	applyVersion(t, st, deliveryShimRecordVersion)
 	applyVersion(t, st, claimStartObligationVersion)
+	applyVersion(t, st, claimWakePlaceVersion)
+	applyVersion(t, st, claimAnsweredModelVersion)
 	applyVersion(t, st, backgroundSinceVersion)
 	applyVersion(t, st, deliveryMarkedInVersion)
 	applyVersion(t, st, claimCopyLeaseVersion)

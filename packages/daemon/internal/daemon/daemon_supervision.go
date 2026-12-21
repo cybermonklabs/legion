@@ -313,11 +313,7 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 // supervisor holds for its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
-	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
-	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
-	// whatever the project's size.
-	claims, err := st.EveryClaimOfProject(boot, p.project)
+	claims, err := st.ClaimsForSupervisionAtBoot(boot, p.project)
 	if err != nil {
 		return nil, err
 	}
@@ -383,6 +379,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		IssueInTurn:               sup.claimInTurn,
 		TakeAdoption:              sup.takeAdoption,
 		ReleaseAdoption:           sup.releaseAdoption,
+		AdoptionCopyKnown:         sup.wakeIssue,
 		RoleCommits:               roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:                p.reviewHead,
 		FirstMessageKeepEnds:      p.firstMessageKeepEnds,
@@ -527,6 +524,7 @@ const (
 	holdRecordedSessionsCall     = "hold recorded sessions"
 	askLivePauseStopsCall        = "ask live pause stops"
 	expeditePauseStopsCall       = "expedite pause stops"
+	readControllerClaimCall      = "read controller claim"
 	readControllerRecordCall     = "read controller record"
 	mintControllerCall           = "mint controller"
 	readSessionConflictsCall     = "read session conflicts"
@@ -658,6 +656,8 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	if err != nil {
 		return err
 	}
+	// Retired lease holders need a machine, but are not live work for the rest of boot.
+	s.claims = slices.DeleteFunc(s.claims, func(c supervise.Claim) bool { return c.State == supervise.StateRetired })
 	if paused {
 		if err := s.pauses.askBootStops(starting, open, s.plan.claimCall); err != nil {
 			return fmt.Errorf("ask the stops of pause %d: %w", open.ID, err)

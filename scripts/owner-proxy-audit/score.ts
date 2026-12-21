@@ -101,7 +101,7 @@ function betaQuantile(p: number, a: number, b: number): number {
  * rate under which what was seen is not yet improbable at `confidence`, read as one minus the
  * upper bound on the failure rate, BetaInv(confidence; failures + 1, trials - failures).
  */
-export function clopperPearsonLower(successes: number, trials: number, confidence: number): number {
+function clopperPearsonLower(successes: number, trials: number, confidence: number): number {
   if (!Number.isInteger(trials) || trials <= 0) {
     throw new RangeError(`trials must be a whole number above zero, not ${trials}`);
   }

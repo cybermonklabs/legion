@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -683,6 +684,7 @@ func newIssueRig(t *testing.T) *issueRig {
 			return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
 		},
 		IssueInTurn: sup.claimInTurn, TakeAdoption: sup.takeAdoption, ReleaseAdoption: sup.releaseAdoption,
+		AdoptionCopyKnown: sup.wakeIssue,
 	}
 	t.Cleanup(sup.stop)
 	return &issueRig{t: t, ctx: ctx, sup: sup, rt: rt, conns: conns, project: project}
@@ -703,7 +705,7 @@ func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (cl
 	if err != nil {
 		r.t.Fatalf("the token of %s: %v", role, err)
 	}
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
 		Issue: issue, Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create %s: %v", token, err)
@@ -740,6 +742,97 @@ func (r *issueRig) handled(token claim.Token) {
 // agent's placement is unknown (supervise.ClaimView.HeldIn).
 func leaseHolds(v supervise.ClaimView, branch string) bool {
 	return v.HeldIn(branch) != supervise.NotInCopy
+}
+
+func TestARetiredClaimKeepsItsCopyLeaseUntilTheProbeReleasesIt(t *testing.T) {
+	t.Parallel()
+	r := newIssueRig(t)
+	clock := &heldClock{}
+	r.sup.deps.Clock = clock
+	const issue = "LEGION-209"
+	token := mustClaimToken(t, issue, claim.RoleImplementer)
+	owner, unpin, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project,
+		Tree: "LEGION-208", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unpin()
+	r.conns.Register(token, fake.NewConn())
+	if err := owner.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatal(err)
+	}
+	r.sayReady(token, owner)
+	if err := owner.Handle(r.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:1", Task: "build",
+		Phase: phase.Implementing, Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	owner.Wait()
+	c := owner.Claim()
+	if !leaseHolds(owner.View(), claim.IssueBranch(issue)) || c.Pending == nil || c.Pending.DeliveredAt.IsZero() {
+		t.Fatal("control: the worker did not acknowledge the leased task")
+	}
+	r.rt.FailReleaseOf(token, errors.New("release did not reach the runtime"))
+	if err := owner.Handle(r.ctx, supervise.RequestExit{Claim: token, Session: c.Session, Generation: c.Generation, Reason: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	owner.Wait()
+	unpin()
+	held, found := r.sup.supervisedMachine(token)
+	if !found || held != owner || owner.View().State != supervise.StateRetired {
+		t.Fatal("the retired claim was evicted before the runtime confirmed its leased process had stopped")
+	}
+
+	conn := fake.NewConn()
+	tester, testing := r.ready(claim.RoleTester, conn)
+	if err := testing.Handle(r.ctx, supervise.RequestDeliver{Claim: tester, ID: "outbox:2", Task: "test",
+		Phase: phase.Testing, Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	testing.Wait()
+	if len(conn.Prompts()) != 0 {
+		t.Fatal("the tester was prompted while the retired claim held the copy")
+	}
+	r.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Gone})
+	if fired := clock.fireKind(supervise.TimerLeaseProbe); fired != 1 {
+		t.Fatalf("control: fired %d lease probes, want 1", fired)
+	}
+	testwait.Eventually(t, "the retired claim to be evicted and the waiting tester to receive its prompt", func() bool {
+		_, found := r.sup.supervisedMachine(token)
+		return !found && len(conn.Prompts()) == 1
+	})
+	row, found, err := r.sup.deps.Store.ReadClaim(r.ctx, token)
+	if err != nil || !found || row.CopyLease.Held() {
+		t.Fatalf("retired claim after eviction: found=%t lease=%+v error=%v; want the lease durably cleared", found, row.CopyLease, err)
+	}
+}
+
+func TestALeaseReleaseWakesTheIssueAfterTheRetiredMemberWasEvicted(t *testing.T) {
+	t.Parallel()
+	r := newIssueRig(t)
+	const issue = "LEGION-209"
+	owner := mustClaimToken(t, issue, claim.RoleImplementer)
+	deps := r.sup.machineDeps(issue)
+	var wait atomic.Bool
+	wait.Store(true)
+	r.sup.deps.WaitHolds = func(context.Context, supervise.Claim, supervise.Delivery) (bool, error) {
+		return wait.Load(), nil
+	}
+	conn := fake.NewConn()
+	token, machine := r.ready(claim.RoleTester, conn)
+	if err := machine.Handle(r.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:1", Task: "test",
+		Phase: phase.Testing, Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	machine.Wait()
+	if _, found := r.sup.supervisedMember(owner); found || len(conn.Prompts()) != 0 || machine.Claim().Pending == nil {
+		t.Fatal("control: want the releasing member absent and the tester's task waiting")
+	}
+	wait.Store(false)
+	deps.HoldReleased(owner)
+	r.drain(token, machine)
+	if n := len(conn.Prompts()); n != 1 {
+		t.Fatalf("a lease release whose member is absent sent %d prompts to the waiting sibling, want 1", n)
+	}
 }
 
 // gatedPrompt holds every prompt at the door until the test lets it through, so a test can ask
@@ -820,6 +913,65 @@ func TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue(t *testing.T) {
 	}
 }
 
+// While a turn starts before the prompt answer, the daemon does not yet know which copy the
+// agent works in. The answer narrows the hold to the copy named by the phase task. The other
+// copy can be adopted without waiting for that turn to end; the same copy still cannot.
+func TestAPhaseTaskInAnotherCopyGoesWhenTheTurnCopyBecomesKnown(t *testing.T) {
+	t.Parallel()
+	const writingCopy = "legion/LEGION-209.b"
+	for _, tc := range []struct {
+		name, branch string
+		wantPrompts  int
+	}{
+		{name: "different copy", branch: "legion/LEGION-209.c", wantPrompts: 1},
+		{name: "same copy", branch: writingCopy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIssueRig(t)
+			gated := newGatedPrompt()
+			implementer, writing := rig.ready(claim.RoleImplementer, gated)
+			testerConn := fake.NewConn()
+			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+
+			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "work task b", ID: "outbox:1",
+				Phase: phase.Implementing, Generation: 1, Branch: writingCopy}); err != nil {
+				t.Fatal(err)
+			}
+			delivery := testwait.Receive(t, "task b's send to reach its prompt", gated.entered)
+			if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer, DeliveryID: delivery}); err != nil {
+				t.Fatal(err)
+			}
+			if view := writing.View(); view.State != supervise.StateWorking || !view.SendInFlight || view.AgentCopy != "" {
+				t.Fatalf("task b before the answer: state %s, sending %t, copy %q; want working, sending, unknown copy",
+					view.State, view.SendInFlight, view.AgentCopy)
+			}
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
+				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
+				t.Fatal(err)
+			}
+			waiting.Wait()
+			if got := len(testerConn.Prompts()); got != 0 || rig.adoptions() != 1 {
+				t.Fatalf("before task b's answer, got %d tester prompts and %d adoptions; want 0 and 1", got, rig.adoptions())
+			}
+
+			close(gated.release)
+			writing.Wait()
+			if view := writing.View(); view.State != supervise.StateWorking || view.SendInFlight || view.AgentCopy != writingCopy {
+				t.Fatalf("task b after the answer: state %s, sending %t, copy %q; want working in %q with no send in flight",
+					view.State, view.SendInFlight, view.AgentCopy, writingCopy)
+			}
+			decided := make(chan struct{})
+			rig.sup.drained(tester, decided)
+			testwait.Receive(t, "the tester to handle any wake from task b's answer", decided)
+			waiting.Wait()
+			if got := len(testerConn.Prompts()); got != tc.wantPrompts || rig.adoptions() != 1+tc.wantPrompts {
+				t.Fatalf("after task b's answer and before its turn ends, got %d tester prompts and %d adoptions; want %d and %d",
+					got, rig.adoptions(), tc.wantPrompts, 1+tc.wantPrompts)
+			}
+		})
+	}
+}
+
 // A claim whose prompt is in flight counts as being in a turn for the same working copy: its
 // adoption of the shared workspace has already run, and the turn that prompt asks for has not
 // started only because the agent has not answered yet. Counting StateWorking alone read such a
@@ -888,21 +1040,16 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 // daemon's answer to which claim of an issue holds a copy (claimInTurn) names only a claim whose
 // lease covers the working copy a phase task adopts (supervise.ClaimView.HeldIn). The tester's
 // task of task b adopts task b's copy and goes while the implementer works task a in the issue's own
-// copy, in a turn or with that task's prompt on its way; a task of the issue's own copy waits for
-// that turn's end, as every task of an issue of one task does. The daemon walk this guards is the
-// tasks rig's, where the second task's first prompt must not wait for the first task's turn.
+// copy, in a turn or with that task's prompt on its way.
 func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		branch  string
 		sending bool
-		held    bool
 	}{
 		{name: "task b's copy, beside task a's turn", branch: "legion/LEGION-209.b"},
 		{name: "task b's copy, beside task a's send", branch: "legion/LEGION-209.b", sending: true},
-		{name: "the issue's own copy, under task a's turn", held: true},
-		{name: "the issue's own copy, under task a's send", sending: true, held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -936,32 +1083,16 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 			}
 			waiting.Wait()
 
-			if !tc.held {
-				if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
-					t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
-				}
-				made := rig.rt.CallsOf("AdoptWorkingCopy")
-				if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
-					t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
-				}
-				if tc.sending {
-					startTurn()
-				}
-				return
+			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
+				t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
 			}
-			if prompts := testerConn.Prompts(); len(prompts) != 0 {
-				t.Fatalf("the tester was prompted %+v while task a worked its working copy, want its task held", prompts)
-			}
-			if got := rig.adoptions(); got != adoptions {
-				t.Fatalf("adoptions = %d while task a worked the tester's working copy, want the %d made before", got, adoptions)
+			made := rig.rt.CallsOf("AdoptWorkingCopy")
+			if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
+				t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
 			}
 			if tc.sending {
 				startTurn()
 			}
-			rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
-			testwait.Eventually(t, "the tester's task to be sent once task a's turn ended", func() bool {
-				return len(testerConn.Prompts()) == 1
-			})
 		})
 	}
 }
@@ -1409,7 +1540,7 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 	created := map[claim.Token]*supervise.Machine{}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		token := mustClaimToken(t, "LEGION-208", role)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatalf("create %s: %v", token, err)
@@ -1441,7 +1572,7 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	create := func(i int) *supervise.Machine {
 		issue := fmt.Sprintf("LEGION-%d", 300+i)
 		token := mustClaimToken(t, issue, claim.RoleImplementer)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Errorf("create %s: %v", token, err)

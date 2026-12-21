@@ -198,7 +198,7 @@ func seedArchitectAcceptance(t *testing.T, pool *store.Pool, records record.Stor
 // (sayReady), since two keyed agents of one role may not record one session.
 func (r *issueRig) readyAs(token claim.Token, role claim.Role, conn runtime.Conn) *supervise.Machine {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
 		Issue: keyedIssue, Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create %s: %v", token, err)
