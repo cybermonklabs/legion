@@ -209,6 +209,9 @@ func (q *QuotaObserver) storeWindow(source QuotaSource, bucket Bucket, remaining
 	defer q.mu.Unlock()
 	w := q.windows[source]
 	if w == nil {
+		if bucket.Used == 0 {
+			return
+		}
 		w = &quotaWindows{}
 		q.windows[source] = w
 	}
@@ -227,6 +230,10 @@ func (q *QuotaObserver) storeWindow(source QuotaSource, bucket Bucket, remaining
 		if free < 0 && (slot.Reset.IsZero() || !at.Before(slot.Reset.Add(quotaGrace))) {
 			free = i
 		}
+	}
+	// GitHub's idle replies report a moving reset without spend. They open no window.
+	if bucket.Used == 0 {
+		return
 	}
 	if free < 0 {
 		// A scrape cannot recover the dropped peak, even if a later answer fits a slot.

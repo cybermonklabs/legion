@@ -347,8 +347,9 @@
 // local to this process. Pair them with the reset value and the scrape target, never with a slot
 // from another process. Each reset stays for five minutes after it ends. window_overflow is 1
 // by installation, resource and source when a reset did not fit; the observed peak is then only
-// a lower bound. A 304 or GET /rate_limit does not update a slot. An unrecognized installation,
-// unknown resource, or incomplete set of rate headers supplies no budget measurement.
+// a lower bound. A 304 or GET /rate_limit does not update a slot. A GitHub idle reply (used zero)
+// cannot open a slot. An unrecognized installation, unknown resource, or incomplete set of rate
+// headers supplies no budget measurement.
 //
 // last_refusal_timestamp_seconds records only actual upstream refusals, by installation,
 // resource, source and class (primary or secondary), independent of the window slots. The

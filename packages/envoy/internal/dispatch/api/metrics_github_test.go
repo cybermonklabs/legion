@@ -217,6 +217,52 @@ func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	requireQuotaLine(t, scrapeGitHubQuota(t, registry), "github_api_rate_limit_used"+first+" 78")
 }
 
+func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
+	t.Parallel()
+	start := time.Now().Truncate(time.Second)
+	now := start
+	registry, counter := metrics.New(), githubrate.NewCounterWithClock(func() time.Time { return now })
+	RegisterGitHubCalls(registry, counter)
+	counter.Register("fixture-token", "101")
+	var header http.Header
+	transport := counter.Transport(quotaRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/repos/fixture/private", nil)
+	request.Header.Set("Authorization", "Bearer fixture-token")
+	send := func(used int, reset time.Time) {
+		t.Helper()
+		header = quotaFixtureHeaders("core", used, 100, reset)
+		if _, err := transport.RoundTrip(request); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	firstReset := start.Add(time.Hour)
+	send(10, firstReset)
+	for elapsed := 4 * time.Minute; elapsed < time.Hour; elapsed += 4 * time.Minute {
+		now = start.Add(elapsed)
+		send(0, now.Add(time.Hour-time.Second))
+	}
+	secondReset := now.Add(time.Hour)
+	send(75, secondReset)
+
+	text := scrapeGitHubQuota(t, registry)
+	first := `{installation="101",resource="core",source="response",window_slot="0"}`
+	second := `{installation="101",resource="core",source="response",window_slot="1"}`
+	requireQuotaLine(t, text, fmt.Sprintf("github_api_rate_limit_reset_timestamp_seconds%s %d", first, firstReset.Unix()))
+	requireQuotaLine(t, text, fmt.Sprintf("github_api_rate_limit_reset_timestamp_seconds%s %d", second, secondReset.Unix()))
+	requireQuotaLine(t, text, "github_api_rate_limit_used"+second+" 75")
+	requireQuotaLine(t, text, "github_api_rate_limit_remaining"+second+" 25")
+	requireQuotaLine(t, text, "github_api_rate_limit_limit"+second+" 100")
+	if got := strings.Count(text, "\ngithub_api_rate_limit_used{"); got != 2 {
+		t.Errorf("idle replies consumed window slots: got %d budget windows, want two", got)
+	}
+	if strings.Contains(text, "\ngithub_api_rate_limit_window_overflow{") {
+		t.Error("idle replies caused quota observation overflow")
+	}
+}
+
 func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
