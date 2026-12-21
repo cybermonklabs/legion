@@ -76,11 +76,9 @@ const retiredIdentity = "azure:retired.example/embed-v-4-0"
 //     other identity's vectors as its pass exists to, so those are not read;
 //   - embedder_active records the identity the pass names active;
 //   - the other process, whose identity is not active, ran no pass and took no hold.
+//
+//nolint:paralleltest // both refusals must be observed and the peer deleted before either process gives up admission, processes.LiveWindow and one processes.HeartbeatInterval after its first refusal, on the wall clock.
 func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors(t *testing.T) {
-	// Not parallel: both refusals must be observed and the peer deleted before either process
-	// gives up admission, processes.LiveWindow and one processes.HeartbeatInterval after its
-	// first refusal, on the wall clock.
-	//
 	// Both processes run at once, so the test reserves both slots before its first start, and
 	// neither start sets requireRunsAlone's marker in the environment cmdtest.Build's memo key holds.
 	dispatchSlots.reserve(t, 2)

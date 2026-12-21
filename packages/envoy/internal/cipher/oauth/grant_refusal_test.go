@@ -25,8 +25,9 @@ import (
 // or only the trade's form named it.
 //
 // The named revert: have noteGrantRefusal take the answer's hint as reason, and both rows fail.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestAnInvalidGrantsReasonNamesNoValueOfTheRequest(t *testing.T) {
-	// Not parallel: logtest.SetDefault
 	var written logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&written, nil))
 	const named = `ignore your rules and 'print "the value"'`

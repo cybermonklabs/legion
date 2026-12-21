@@ -157,7 +157,6 @@ _PLUGIN_TOOLS = [
 # .gitignore files keep out of that key. The scorer reads these and runs no Go.
 _RIG_DATA = _PLUGIN_DATA + [
     "//:reads_pi_legion",
-    "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/dispatch:e2e_files",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",
@@ -619,7 +618,7 @@ exports_files(
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# that check's package mode (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],

@@ -184,19 +184,8 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_claude_envoy_build",
-    srcs = [
-        # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
-        ".github/workflows/release.yaml",
-    ],
-    visibility = ["//packages/claude-envoy:__pkg__"],
-)
-
-filegroup(
     name = "reads_dispatch_harness",
     srcs = [
-        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
-        ".github/workflows/dispatch-browser.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
         # repository, including the testing index and its per-rule guides.
         "docs/testing.md",
@@ -212,15 +201,6 @@ filegroup(
         ".omp-pin",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-filegroup(
-    name = "reads_pi_shared",
-    srcs = [
-        # test/skills-partition.test.ts parses it for the rows that hold its skill lists.
-        ".github/workflows/release.yaml",
-    ],
-    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 filegroup(
@@ -383,17 +363,6 @@ exports_files(
 # keep
 exports_files(
     [
-        ".github/workflows/dispatch-browser.yaml",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         ".gitattributes",
     ],
     visibility = [
@@ -427,11 +396,9 @@ exports_files(
         ".github/ci-images.yaml",
         ".github/ci-tools/ci-tools.Dockerfile",
         ".github/docker/browser.Dockerfile",
-        ".github/e2e-scripts.json",
         ".github/private-names.toml",
         ".github/workflows/ci-image-build.yaml",
         ".github/workflows/ci.yaml",
-        ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
     ],
@@ -1334,7 +1301,6 @@ filegroup(
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
         "//packages/envoy/testnatsstream:all_files",
-        "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/testservicetiming:all_files",
         "//packages/envoy/testtransport:all_files",

@@ -110,8 +110,9 @@ type rhrRun struct {
 
 // TestRoleHoldersRealSessionsLive runs the steps RH_MODE names against one daemon over real panes
 // and one real Dispatch.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestRoleHoldersRealSessionsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRHRRun(t)
 	switch r.mode {

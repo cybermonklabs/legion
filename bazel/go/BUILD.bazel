@@ -28,8 +28,8 @@ exports_files(
     ],
 )
 
-# The macros go-build-tags.test.sh reads, which holds the go_vet_darwin and go_code_rules_vet
-# steps to the build tags go_build_tags.py prints.
+# The macros check-image-trigger-paths.test.sh's fixtures link, the file the check reads its
+# context trees from beside bazel/tree-aggregates.sh.
 exports_files(
     ["defs.bzl"],
     visibility = ["//.github/scripts:__pkg__"],

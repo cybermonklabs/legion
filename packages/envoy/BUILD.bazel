@@ -29,17 +29,6 @@ exports_files(
 # keep
 exports_files(
     [
-        ".changes/unreleased/pr4183-Added-20261116-091606.yaml",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/spec-check:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         ".gitignore",
     ],
     visibility = [
@@ -60,7 +49,7 @@ exports_files(
 )
 
 # Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# that check's package mode (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [
@@ -609,7 +598,6 @@ filegroup(
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
         "//packages/envoy/testnatsstream:all_files",
-        "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/testservicetiming:all_files",
         "//packages/envoy/testtransport:all_files",
@@ -1160,7 +1148,6 @@ filegroup(
         "//packages/envoy/testnatscallout:context_files",
         "//packages/envoy/testnatsinprocess:context_files",
         "//packages/envoy/testnatsstream:context_files",
-        "//packages/envoy/testparallel:context_files",
         "//packages/envoy/testpool:context_files",
         "//packages/envoy/testservicetiming:context_files",
         "//packages/envoy/testtransport:context_files",
@@ -1175,14 +1162,13 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
-# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
+# for //:go_work and bus_test of //packages/envoy/internal/bus, whose give-up census reads the
+# module path from it.
 # keep
 exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
@@ -2555,7 +2541,6 @@ go_srcs(
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsinprocess",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "//packages/envoy/testservicetiming",
         "//packages/envoy/testtransport",
@@ -3084,7 +3069,6 @@ filegroup(
         "//packages/envoy/testnatscallout:go_files",
         "//packages/envoy/testnatsinprocess:go_files",
         "//packages/envoy/testnatsstream:go_files",
-        "//packages/envoy/testparallel:go_files",
         "//packages/envoy/testpool:go_files",
         "//packages/envoy/testservicetiming:go_files",
         "//packages/envoy/testtransport:go_files",

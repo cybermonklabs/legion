@@ -455,10 +455,10 @@ check "names private-names.yaml, over a same-repository pull request" \
   "$(contains "$out" "workflows/private-names\.yaml over the head and text of a same-repository pull request (not a fork's)")"
 check "names docs-pages.yaml's site_names job, over the built site" \
   "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
-check "names the release workflows' names jobs, over each release's changelog entries" \
-  "$(contains "$out" "names jobs of release\.yaml and release-envoy-listener\.yaml over each release's changelog entries")"
-check "names pi_envoy_names and pi_legion_names, over the whole packed pi-envoy and pi-legion packages" \
-  "$(contains "$out" "release\.yaml's pi_envoy_names and pi_legion_names jobs over the whole packed pi-envoy and pi-legion packages")"
+check "names the release workflows' names jobs, over their packages' changelog entries" \
+  "$(contains "$out" "names jobs of release\.yaml and release-envoy-listener\.yaml over their packages' changelog entries")"
+check "names pi_legion_names, over the whole packed pi-legion package" \
+  "$(contains "$out" "release\.yaml's pi_legion_names job over the whole packed pi-legion package")"
 check "names claude_envoy_names, over the Claude Code plugin's dist/ and legion/ and the whole Codex plugin" \
   "$(contains "$out" "release\.yaml's claude_envoy_names job over the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
 check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"
@@ -1274,8 +1274,8 @@ group_checkout="$work/group-checkout"
 group_git clone -q --depth=1 --no-tags --single-branch \
   --branch "gh-readonly-queue/main/pr-7-$group_ahead" "file://$group_origin" "$group_checkout"
 # The history step's own pkill and pgrep, after a fetch that does not complete, would kill every
-# git process of the machine the harness runs on (fetch-main-history.test.sh), so stand-ins that
-# find no process come first on its PATH.
+# git process of the machine the harness runs on, so stand-ins that find no process come first on
+# its PATH.
 mkdir -p "$work/history-stubs"
 for tool in pkill pgrep; do
   printf '#!/usr/bin/env bash\nexit 1\n' > "$work/history-stubs/$tool"

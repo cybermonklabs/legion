@@ -36,8 +36,9 @@ import (
 // catch no error (gateWaitsEndOnlyByTheLock), and it must end without one once the writer commits.
 // Each writer's mode is read as the process recorded it (lastOwnerLockMode) and as its own
 // statement answered it (modeTx).
+//
+//nolint:paralleltest // it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *testing.T) {
-	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	for _, arrival := range earlierBuildArrivals {
 		t.Run(arrival.name, func(t *testing.T) {
 			s, owners := openFleetStore(t)
@@ -308,8 +309,9 @@ func awaitFleetReadPause(t *testing.T, s *Store, pid uint32, done <-chan struct{
 // the first read's result again would leave the writer in the advisory mode beside the arrival.
 // The writer's mode is read as the process recorded it (lastOwnerLockMode) and as its own
 // statement answered it (modeTx).
+//
+//nolint:paralleltest // it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 func TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead(t *testing.T) {
-	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	cases := []struct {
 		name    string
 		arrival *earlierBuildArrival
@@ -440,8 +442,9 @@ func awaitUnblockedAnswer(t *testing.T, s *Store, pid uint32, answered <-chan er
 // the first of them queues behind the arrival until the transaction it waits for ends, and that
 // read sees it. Each writer's mode is read as the process recorded it (lastOwnerLockMode) and as
 // its own statement answered it (modeTx).
+//
+//nolint:paralleltest // it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 func TestAWriterStartedWhileAnArrivalWaitsForTheGateTakesTheOwnersRowsAtOnce(t *testing.T) {
-	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	for _, arrival := range earlierBuildArrivals {
 		t.Run(arrival.name, func(t *testing.T) {
 			s, owners := openFleetStore(t)

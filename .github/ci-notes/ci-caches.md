@@ -119,9 +119,9 @@ key starts with it: the last fill's.
 A test leg of ci.yaml restores go-daemon, go-envoy-test and go-envoy-race (go-envoy-race on test-arm64 alone), go-envoy-infra and go-envoy-darwin-vet only where `ci-leg.sh restores` writes `host-go=true`: the part holds a label and the leg's ordinary run executes more than its fast tests, which is every route but `pull_request`.
 A pull request's ordinary run passes `--test_timeout_filters=short,moderate --test_tag_filters=-external` (`ci-leg.sh`'s `fast_only`), and every test that runs the job's host go over the job's module cache is external: it runs in the checkout (`no-sandbox`, as api_census_test and the forced-order targets do) or fetches modules (`requires-network`), and the test macros add `external` to a `requires-network` test and to a `no-sandbox` or `local` one that is not `cacheable` (`bazel/sh/defs.bzl`).
 So no test on a pull request reads the module cache.
-Three sandboxed tests that a pull request can run (moderate, not external, all under `.github/scripts`) run the host go over the job's build cache: go_build_tags_test, go_name_lists_test and part of check_go_work_sum_test.
+Two sandboxed tests that a pull request can run (moderate, not external, all under `.github/scripts`) run the host go over the job's build cache: go_name_lists_test and part of check_go_work_sum_test.
 On a pull request they find it empty and compile the standard-library objects they need, which costs time only, and only when a change reaches one of them (the remote cache serves their results otherwise).
-Each test run twice on 4 CPUs of a dev box on 2026-12-20, first over an empty build cache and then over the one the first run left (go1.27.3), took this much more CPU cold: go_build_tags_test 26 s (88 s against 62 s, 980 cache files), go_name_lists_test 5 s (333 s against 329 s, 9 files, within the box's noise), check_go_work_sum_test none (61 s both, 3 files).
+Each test run twice on 4 CPUs of a dev box on 2026-12-20, first over an empty build cache and then over the one the first run left (go1.27.3), took this much more CPU cold: go_name_lists_test 5 s (333 s against 329 s, 9 files, within the box's noise), check_go_work_sum_test none (61 s both, 3 files).
 That is an upper bound for a leg: the warm run reused all the test had compiled, which a restored entry need not hold.
 
 test-x86_64's buildx builder (`docker/setup-buildx-action`) starts on the same rule, on `restores`' `buildx`: each image it builds is a test whose timeout is long or eternal (worker_image, smoke_image, heldport_image, merge_window_image, intake_receiver_image_amd64), which the same filters leave out, or prepare's build for a reader of the listener image, which targets.py's `pull_request` route leaves out of every part.
@@ -194,39 +194,19 @@ The fill's x86_64 leg also builds the test binary of every package (`go test -c 
 and the race build of five packages, whose objects are cache entries of their own: internal/daemon,
 internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire. They were the
 builds of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets
-now, whose objects Bazel's own caches hold. The race build's host-go readers are the daemon
-module's forced-order targets (`forced_order_daemon_test` and `forced_order_intake_test`, in
-ci.yaml's test-x86_64 legs): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/`
-(the intake's target `./internal/intake/`) in the daemon module, in a copy of go.work with absolute
-`use` paths and nats-server replaced by a hooked
+now, whose objects Bazel's own caches hold. The race build's host-go reader is the daemon
+module's forced-order target (`forced_order_intake_test`, in ci.yaml's test-x86_64 legs):
+forced-order.sh runs `go test -tags odatrace -race ./internal/intake/` in the daemon module, in a
+copy of go.work with absolute `use` paths and nats-server replaced by a hooked
 copy in a new temporary directory. Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
-fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
-odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
-standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
-variant and test main included, 37 neither belong to nats-server nor import it: they and the race
-standard library, with their vet facts, are what the reader takes from this fill, and all of them
-are in the five packages' race build (`go list -race -deps -test` of both). That
-race build compiles 1,474 packages outside the standard library, so most of it is read by no host
-go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
-writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
-service, and the build cache this entry holds is what a compile leaves.
-
-Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
-odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
-list names, less nats-server's and its importers, was run in a 2-CPU pod from an empty cache as a
-trial, and is not what the fill runs: it took 40 s and left 147 MiB of build cache. `go build`
-writes no vet facts, which a `go test` leaves for the packages it compiles and their dependencies.
-The reader's run on that cache (`go test -list` of ./internal/testnats/, as forced-order.sh builds
-it) found 267 build actions cached and ran 20 (nats-server's 16 packages, and the four above
-them: the envoy module's internal/testnats, testnatsinprocess, the daemon's internal/testnats and
-its test main), then ran 277 vet actions, 258 of them on packages the trial had compiled, 9.1 s
-of command CPU. Not measured: the same run on a cache the fill left, whose vet facts this text
-reads from go's build and from one run (after a `go test -c` in the checkout that compiled these
-dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
-cached), and the download the smaller entry would save on a runner. A change to what an entry
-holds waits for a measurement on a runner, so the fill stays the five packages' race build.
+fill built. The packages that neither belong to nats-server nor import one, with the race standard
+library and their vet facts, are what the reader can take from this fill. The test binaries are
+compiled and never run (`go test -c -o /dev/null` links each one and writes nothing): running them
+would want tmux, jj, Oh My Pi, uv, container images and a Postgres service, and the build cache
+this entry holds is what a compile leaves. A narrower fill waits for a measurement on a runner, so
+the fill stays the five packages' race build.
 
 ## What the go-envoy fill builds, and why it runs no vet
 
@@ -368,8 +348,7 @@ in a 2-CPU pod from an empty cache as a trial: it took 166 s and left 736 MiB of
 `go build` writes no vet facts, which a `go test` leaves for the packages it compiles and their
 dependencies. The linked-server run of forced-order.sh on that cache (`go test -list` of hooktest
 and cmd/listener, as the script builds them) found 898 build actions cached and ran 22, then ran
-916 vet actions, 896 of them on packages the trial had compiled, 39.1 s of command CPU; the daemon
-module's run (see #what-the-go-daemon-fill-builds-on-each-leg) ran 258 such vet actions, 9.1 s.
+916 vet actions, 896 of them on packages the trial had compiled, 39.1 s of command CPU.
 
 Measured at 61f720e0f08 on a linux/amd64 devbox with `GOMAXPROCS=8`, not a runner, each fill from an empty build cache.
 The broader list took 332 s and left 2,986 MB of build cache in 3,697 output files; the readers' list took 279 s and left 2,188 MB in 3,437.

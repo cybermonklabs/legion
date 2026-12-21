@@ -27,9 +27,9 @@ import (
 // with the run that shipped each of them, read by the pass itself outside any transaction
 // (listUnrecordedShipped), and the issue's owner lock, which the append would otherwise be the
 // first to take and which is advisory (store.LockOwner).
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowDeployedEventRecorded(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process
-	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := xidwindowtest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -64,9 +64,9 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 // issue.pull_request_attribution_changed to both issues and unparks the pull request's owed link
 // read (unparkLinkedRead). The write of the head row's issue to the pull request's delivery row
 // (followHeadIssue) is the last statement before the COMMIT, which ends the window.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowAttributionMoveRecorded(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process
-	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := xidwindowtest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)

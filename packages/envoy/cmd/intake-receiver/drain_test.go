@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+//nolint:paralleltest // it asserts a real process's thirteen-second drain deadline.
 func TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent(t *testing.T) {
-	// Not parallel: it asserts a real process's thirteen-second drain deadline.
 	server, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	intaketest.MakeStores(t, conn)
@@ -34,8 +34,8 @@ func TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent(t *testing.T) {
 	require.Contains(t, process.Output.String(), "receiver stop failed")
 }
 
+//nolint:paralleltest // it holds the real publish acknowledgement across a stop signal.
 func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {
-	// Not parallel: it holds the real publish acknowledgement across a stop signal.
 	server, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	intaketest.MakeStores(t, conn)

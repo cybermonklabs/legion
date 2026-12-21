@@ -45,8 +45,9 @@ const disconnectLineHold = 2 * time.Second
 // written there would hold the reconnect's callback behind it until the write ended.
 // DisconnectedErrCB hands its line to the connection's writer (callbackLines) and returns, so the
 // reconnect is reported while the line is still held.
+//
+//nolint:paralleltest // the read must fail within 500 ms of the reconnect it times.
 func TestALostRequestFailsAtTheDropWhileTheDisconnectLineIsHeld(t *testing.T) {
-	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	const (
 		bucket = "envoy_read_lost_under_held_disconnect_line"
 		key    = "ses_read_lost_under_held_disconnect_line"
