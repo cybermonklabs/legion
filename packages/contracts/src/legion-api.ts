@@ -3998,7 +3998,8 @@ export const LegionTaskStopRequest = z.strictObject({
 
 /** `api.DefectReportRequest`, report_defect (the defect-calls entry): a defect of the change of
  * `issue`, found once its task's last step passed, `defect` being what is wrong with its evidence,
- * `head` the 40-character lower-case head of the pull request when the role saw it, and `check`
+ * `head` the whole commit id of the pull request's head when the role saw it (COMMIT_ID_PATTERN,
+ * either length from the sha256-defect-heads entry on), and `check`
  * the block id of the issue's check the defect is about, where it is about one. The implementer
  * in retro, the merger in merging and in verifying until its completion lands, and the owning
  * architect from retro on send it, before the merge as after it; it moves no phase and completes

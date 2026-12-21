@@ -570,9 +570,10 @@ posted none, the commit where the group's last merge left the branch), and for e
 the commit of the layer below. This covers a merge whose answer the bot lost, and a merge GitHub's
 auto-merge made as soon as the bot's success posted. GitHub refuses the bot's call for a pull
 request that is merged already, and the bot then applies the same rule. The journal confirms the
-unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it. Any
-other merge of a member, at another head, on another parent or of only some layers of a unit,
-stops the landing.
+unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it.
+If only the lowest layers merged at their tested heads on that commit chain, they count as the
+bot's merges and keep their checks. The landing stops and the unmerged layers go back for another
+test. A merge at another head or on another parent does not count as the bot's.
 
 ### Stops and the `merge-bot` failure
 
@@ -586,10 +587,18 @@ another base, or a member no longer ready), that member leaves with a `not_ready
 on its issue. Each failure names why the pull request did not merge, and says that it waits to be
 tested again in a later group, before which no success stands on its head.
 
-A failed post, and a merge whose outcome is unknown (a rate limit, a 5xx status or no answer),
-stop only that step: `merge-bot` goes back to failure on the unit's heads, and the next step reads
-the pull requests and counts a merge GitHub applied as the bot's own. Each landing step first sets
-`merge-bot` back to failure on every head of its journal whose success no running stack merge
+A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
+successes on heads that did not merge. The next step reads the pull requests again and checks any
+merge it finds against the tested head and the recorded parent.
+
+If the bot cannot read a stack merge result because it has no recorded request, it reads the
+layers and their commits. If the whole unit merged at its tested heads on the recorded commit
+chain, the bot records it as found done and goes on from that commit. Otherwise it stops the
+group and posts failure on each tested head where it posted success and did not merge. A call
+that never reached GitHub also clears those checks if the unit did not merge. The bot does not
+track the request after discard.
+
+Each landing step sets `merge-bot` back to failure on every head whose success no running stack merge
 holds and whose pull request did not merge. Each staging step in drain and land mode also sets
 `merge-bot` back to failure on each head that did not merge of every journal row of another
 staging that is neither confirmed nor `failure_posted`: a process that stopped between a post and
@@ -724,8 +733,13 @@ retains the collected evidence, including an unsuccessful check.
   that `ci.yaml` on `main`, bound to its git blob hash, keeps the `merge_group` trigger that the
   rollback needs.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
-- `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
-  `required-set` does.
+- `writer` checks that every commit that landed on `main` on a UTC day (by its pull request's
+  `merged_at`, not its committer date) is the squash commit of a layer of a journal row the bot
+  counts as its merge, merged by `legion-implementer[bot]` at the tested head on the commit main
+  held at the row's write, with the bot's `merge-bot` success standing there; that no `merge-bot`
+  run GitHub lets through stands at the day's end on a head the bot was not merging; and checks the
+  bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
+  day, which GitHub's `main` must hold.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 

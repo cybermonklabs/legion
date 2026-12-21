@@ -31,6 +31,7 @@ type LandWrites interface {
 	// MergeStack asks GitHub to squash-merge the GitHub stack whose top layer is top at head
 	// (PUT /pulls/{top}/merge-async, merge_method squash, sha head, no merge_action), each layer
 	// one squash commit in stack order, and answers the request's id. Its 202 merges nothing yet.
+	// A call that never reached GitHub answers a *MergeNotSent.
 	MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error)
 	// StackMerge reads the request MergeStack answered.
 	StackMerge(ctx context.Context, repo string, top int, request string) (StackMerge, error)
@@ -41,6 +42,11 @@ type LandWrites interface {
 type MergeRefusal struct{ Reason string }
 
 func (e *MergeRefusal) Error() string { return e.Reason }
+
+// MergeNotSent is a stack merge call the transport can prove never reached GitHub.
+type MergeNotSent struct{ Reason string }
+
+func (e *MergeNotSent) Error() string { return "the merge call did not reach GitHub: " + e.Reason }
 
 // StackMerge is a stack merge request's state as GitHub answers it: pending, merged with Commit
 // the top layer's squash commit, or failed with GitHub's Message.
@@ -123,9 +129,8 @@ const (
 // holds "".
 var RefusalKinds = []string{RefusedByGitHub, RefusedStackMergeFailed, RefusedMergedOutside}
 
-// MergeLayer is one layer of a journalled unit: pull request Number at Head, the head its staging
-// tested, Commit, the squash commit its merge made on the default branch, "" while it has not
-// merged, and LandedAt, when it merged, zero where it did not or no release recorded it.
+// MergeLayer is the pull request at its tested head, with its squash commit and landing time
+// where it merged.
 type MergeLayer struct {
 	Number   int       `json:"number"`
 	Head     string    `json:"head"`
@@ -155,8 +160,7 @@ type MergeAction struct {
 	Layers                            []MergeLayer
 }
 
-// settled is whether the row needs nothing more: its merge is confirmed, merge-bot went back to
-// failure on each of its heads that did not merge, or it is no unit's.
+// settled is whether the row records confirmation, a failure post, or drain.
 func (a MergeAction) settled() bool {
 	return !a.ConfirmedAt.IsZero() || a.Action == MergeFailurePosted || a.Action == MergeDrained
 }
