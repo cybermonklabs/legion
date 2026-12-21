@@ -85,7 +85,7 @@ import { asUser } from "./users";
  *
  * On a framed card, the issue and right-aligned kind lead; the named controls stay together,
  * then the byline shows who asked and when. Copy is in More, not beside the byline. A document
- * block keeps its own editor header and its footer's byline or record.
+ * block keeps its own editor header and places the live byline before the question.
  *
  * The margin rows sweep every age from its actual width at 1280 px, and also resize the actual
  * column down to 280 px and back up. The frame and byline must fit at every step.
@@ -156,6 +156,15 @@ function frameHead(host: Locator): Locator {
 
 function byline(host: Locator): Locator {
   return host.locator(BYLINE).first();
+}
+
+async function blockByline(block: Locator): Promise<Locator> {
+  const line = block.locator(
+    `:scope > [data-dispatch-ask-header] > [data-ask-block-byline] > ${BYLINE}`
+  );
+  await expect(line).toHaveCount(1);
+  await expect(line.locator("time")).toHaveAttribute("datetime", /.+/);
+  return line;
 }
 
 function headFields(settled = false): Drawn {
@@ -318,9 +327,15 @@ async function holdsQuestion(host: Locator, what: string, person = false): Promi
   await expect(host.locator("[data-ask-bullet]")).toHaveCount(0);
 }
 
-async function readsFrame(host: Locator, what: string, person = false, settled = false) {
+async function readsFrame(
+  host: Locator,
+  what: string,
+  person = false,
+  settled = false,
+  line = byline(host)
+) {
   const head = await readAtHostWidth(frameHead(host), headFields(settled));
-  const provenance = await readAtHostWidth(byline(host), bylineFields(person));
+  const provenance = await readAtHostWidth(line, bylineFields(person));
   expect.soft(head.failures, `${what}: head`).toEqual([]);
   expect.soft(provenance.failures, `${what}: byline`).toEqual([]);
   expect
@@ -817,8 +832,8 @@ test("the margin card's header while its copy control says Copied keeps its line
   }
 });
 
-/** A decision block's own header where a card under it draws the provenance: the urgency and
- *  `Decision`, on one line at every width. */
+/** A read-only decision block's header above its resolution record: the urgency and
+ * `Decision`, on one line at every width. */
 const CARDED_BLOCK: Drawn = {
   fields: { decision: "strong", urgency: "[data-dispatch-ask-pill]" },
   lines: [[0, 1, 1]],
@@ -915,7 +930,7 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
         },
         {
           drawn: { ...bylineFields(false, true), sized: BLOCK_FRAME },
-          header: byline(block),
+          header: await blockByline(block),
           what: `the block's byline, ${state}`,
         }
       );
@@ -1006,20 +1021,32 @@ async function holdsMenuCopy(
   what: string,
   {
     fails = false,
+    nativeBlock = false,
     person = false,
     settled = false,
     widths = [NARROWEST, WIDEST],
   }: {
     fails?: boolean;
+    nativeBlock?: boolean;
     person?: boolean;
     settled?: boolean;
     widths?: readonly number[];
   } = {}
 ) {
-  const beforeByline = await readsFrame(host, what, person, settled);
+  const line = nativeBlock ? await blockByline(host) : byline(host);
+  const beforeByline = await readsFrame(host, what, person, settled, line);
   if (widths.length !== 0) {
-    const sweeps = settled ? settledSweeps(host, what) : frameSweeps(host, what, { person });
-    for (const { header, drawn, what } of sweeps) await holdsAt(header, drawn, widths, what);
+    if (nativeBlock) {
+      await holdsAt(frameHead(host), { ...headFields(settled), sized: BLOCK_FRAME }, widths, what);
+      await holds(
+        line,
+        { ...bylineFields(person, true), sized: BLOCK_FRAME },
+        `${what}: the decision block's byline`
+      );
+    } else {
+      const sweeps = settled ? settledSweeps(host, what) : frameSweeps(host, what, { person });
+      for (const { header, drawn, what } of sweeps) await holdsAt(header, drawn, widths, what);
+    }
   }
   const head = frameHead(host);
   await head.locator(HEAD_MORE).click();
@@ -1068,7 +1095,7 @@ async function holdsMenuCopy(
     await expect(copy.locator("[data-copy-mark]")).toBeVisible();
   }
   const after = await frameBoxes(head, widths, fields);
-  const afterByline = await readAtHostWidth(byline(host), bylineFields(person));
+  const afterByline = await readAtHostWidth(line, bylineFields(person));
   expect.soft(afterByline.failures, `${what}: byline during copy feedback`).toEqual([]);
   expect
     .soft(afterByline.lines, `${what}: copy feedback adds no byline line`)
@@ -1199,7 +1226,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
       "data-ask-copy",
       `dispatch://${open.key}/ask/${openBlock.id}`
     );
-    await holdsMenuCopy(block, "a decision block's card", { fails: true });
+    await holdsMenuCopy(block, "a decision block's card", { fails: true, nativeBlock: true });
 
     await page.goto(`/issues/${closed.key}`);
     const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
@@ -1357,7 +1384,7 @@ test("a press of the copy control changes no line of the header and moves no par
     await page.goto(`/issues/${open.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
     await expectHosted(block);
-    await holdsMenuCopy(block, "a decision block's card");
+    await holdsMenuCopy(block, "a decision block's card", { nativeBlock: true });
 
     await page.goto(`/issues/${closed.key}`);
     const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');

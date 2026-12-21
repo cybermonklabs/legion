@@ -1018,23 +1018,32 @@ test("the reading pane keeps its approval view and the block draws the body with
   await paneCopy.click();
   await expect(paneCopy.locator("[data-copy-mark]")).toBeVisible();
 
-  // The editor supplies the question; the shared head and byline stand above it,
-  // and the answer and its controls stay in the footer.
+  // The standalone block's header owns its shared head and byline. The editor draws the
+  // question, and the footer holds the answer body.
   await page.goto(data.blockPath);
   const documentBlock = block(documentEditor(page));
   const documentBody = ask(documentBlock, data.records.block).locator(BODY);
   await expect(documentBlock.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
-  const documentHead = documentBlock.locator(HEAD);
-  const documentByline = documentBlock.locator(BYLINE);
+  const documentHeader = documentBlock.locator(":scope > [data-dispatch-ask-header]");
+  const documentHead = documentHeader.locator(HEAD);
+  const documentByline = documentHeader.locator(`:scope > [data-ask-block-byline] > ${BYLINE}`);
   await expect(documentHead.locator("[data-ask-head-urgency]")).toHaveText("High");
   await expect(documentBody).toBeVisible();
   await expect(documentBody).not.toContainText(ASK_TODAY.blockQuestion);
   await expect(documentBody.getByText(KIND)).toHaveCount(0);
+  await expect(documentHead).toHaveCount(1);
+  await expect(documentBlock.locator(HEAD)).toHaveCount(1);
+  await expect(documentByline).toHaveCount(1);
+  await expect(documentBody.locator(BYLINE)).toHaveCount(0);
   await expect(documentByline.getByText(data.plannerName, { exact: true })).toBeVisible();
   await expect(documentByline.locator("time")).toHaveAttribute("datetime", /.+/);
   await documentHead.locator("[data-ask-more]").click();
   const blockCopy = documentHead.getByRole("menuitem", { name: copyName, exact: true });
-  await expect(documentBlock.getByRole("menuitem", { name: copyName, exact: true })).toHaveCount(1);
+  await expect(
+    documentBlock
+      .getByRole("menuitem", { name: copyName, exact: true })
+      .or(button(documentBlock, copyName))
+  ).toHaveCount(1);
   await blockCopy.click();
   await expect(blockCopy.locator("[data-copy-mark]")).toBeVisible();
 

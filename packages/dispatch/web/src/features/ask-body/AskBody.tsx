@@ -320,20 +320,14 @@ function AskByline({
           </span>
         </span>
       )}
-      <span
-        className="flex min-w-0 flex-wrap items-start gap-x-2"
-        data-byline-line=""
-      >
-        {/* Reserve the age before wrapping the name. In a narrow card, move the whole age below it. */}
+      <span className="flex min-w-0 flex-wrap items-start gap-x-2" data-byline-line="">
+        {/* On narrow cards the two-line provenance uses the full row, with status below it. */}
         <span
-          className={`inline-grid min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1 ${author.id === "" ? "grid-cols-1" : "grid-cols-[minmax(min-content,1fr)_auto] @max-[20rem]/ask-body:grid-cols-1"}`}
+          className={`inline-grid min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1 ${author.id === "" ? "grid-cols-1" : "grid-cols-[minmax(min-content,1fr)_auto] @max-[20rem]/ask-body:basis-full @max-[20rem]/ask-body:grid-cols-1"}`}
           data-byline-provenance=""
         >
           {author.id === "" ? null : (
-            <span
-              className="min-w-min font-medium [overflow-wrap:normal]"
-              data-byline-name=""
-            >
+            <span className="min-w-min font-medium [overflow-wrap:normal]" data-byline-name="">
               {named}
             </span>
           )}
@@ -362,7 +356,7 @@ function AskByline({
             </span>
           </span>
         </span>
-        {/* Always reserve the widest state, on the provenance line if it fits or just below it. */}
+        {/* Reserve the same space for every badge state. */}
         <span className="relative grid w-max shrink-0" data-byline-badge-room="">
           <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
           <span className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}>

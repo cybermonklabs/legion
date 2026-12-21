@@ -91,7 +91,9 @@ interface HeaderParts {
 function headerParts(surface: Surface, readingPaneBoundary: boolean): HeaderParts {
   const block = surface === "decision block";
   const blockHeader = ":scope > [data-dispatch-ask-header]";
-  const provenance = block ? `${blockHeader} [data-ask-byline]` : "[data-ask-byline]";
+  const provenance = block
+    ? `${blockHeader} > [data-ask-block-byline] > [data-ask-byline]`
+    : "[data-ask-byline]";
   const head = block ? `${blockHeader} [data-ask-card-head]` : "[data-ask-card-head]";
   return {
     copyInMenu: true,
@@ -569,7 +571,9 @@ function expectBadgeInTopRow(
     const middle = time === undefined ? Number.NaN : time.y + time.height / 2;
     expect
       .soft(
-        badge !== undefined && middle >= badge.y - SLACK && middle <= badge.y + badge.height + SLACK,
+        badge !== undefined &&
+          middle >= badge.y - SLACK &&
+          middle <= badge.y + badge.height + SLACK,
         `${what}: the relative time's vertical middle lies inside the badge's height (${boxes})`
       )
       .toBe(true);
