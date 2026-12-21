@@ -212,7 +212,7 @@ What the two processes share, and what each keeps to itself:
   The nine bm25 indexes of `search_items` are built with `compaction = 'manual'`, so a write that spills an index's memtable compacts nothing inside the search items lock, and this loop compacts them: every 5 s it reads which index owes a pass, and runs one step on each until none does.
   Each step is a transaction of its own on the shared pool that first tries the transaction advisory key `store.SearchIndexCompactionKey`, so one process compacts at a time; a process that finds the key held ends its pass and polls again after its wait.
   A process killed in mid-step leaves its published pass in place and the key free once its backend's transaction ends, and the next poll of any process carries on.
-  Each step and each pass that stepped logs a line with the index, the step's time and the level 0 count ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)).
+  Each step logs a line with the index, its level 0 count before and after its pass and the step's time, and each pass that stepped a line of its own, so a compactor that falls behind shows as a rising level 0 ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)).
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
   Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock.

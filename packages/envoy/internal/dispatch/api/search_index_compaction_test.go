@@ -100,9 +100,12 @@ func recordAttrs(record slog.Record) map[string]slog.Value {
 }
 
 // One pass compacts until no index owes a pass, and brings level 0 of search_items_bm25 down from
-// the nine segments the test spilled. Each step logs its line with the index, how long it took,
-// whether a pass ran and the index's level 0 and levels after it; the pass logs its own line at
-// INFO with its steps, the largest level 0 when it began and when it ended, and why it ended.
+// the nine segments the test spilled. Each step logs its line with the index, its level 0 just
+// before and just after its pass, how long it took, whether a pass ran and its levels after it, so
+// a compactor that falls behind shows as a level 0 rising from one line to the next: the first step
+// of search_items_bm25 reads the nine segments before it and fewer after it. The pass logs its own
+// line at INFO with its steps, the largest level 0 when it began and when it ended, and why it
+// ended.
 func TestTheSearchIndexCompactorBringsLevelZeroDownAndLogsEachStepAndItsPass(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the pass's lines.
 	database := storetest.Open(t)
@@ -116,20 +119,27 @@ func TestTheSearchIndexCompactorBringsLevelZeroDownAndLogsEachStepAndItsPass(t *
 	}
 	requireNothingOwed(t, database, "after the pass")
 	steps := compactionRecords(records, searchIndexCompactionStepLine)
-	stepped := false
+	var first map[string]slog.Value
 	for _, step := range steps {
 		attrs := recordAttrs(step)
-		for _, key := range []string{"index", "took", "ran", "l0", "levels"} {
+		for _, key := range []string{"index", "l0_before", "l0_after", "took", "ran", "levels"} {
 			if _, ok := attrs[key]; !ok {
 				t.Fatalf("a step's line %v holds no %s", attrs, key)
 			}
 		}
-		if attrs["index"].String() == "search_items_bm25" && attrs["ran"].Bool() {
-			stepped = true
+		if _, err := time.ParseDuration(attrs["took"].String()); err != nil {
+			t.Fatalf("a step's line reads took %q, which is no duration: %v", attrs["took"], err)
+		}
+		if attrs["l0_after"].Int64() > attrs["l0_before"].Int64() {
+			t.Fatalf("a step's line %v reads more level-0 segments after its pass than before it, with nothing writing", attrs)
+		}
+		if first == nil && attrs["index"].String() == "search_items_bm25" {
+			first = attrs
 		}
 	}
-	if !stepped {
-		t.Fatalf("the pass logged no step of search_items_bm25 that ran a pass among %d step lines", len(steps))
+	if first == nil || !first["ran"].Bool() || first["l0_before"].Int64() != int64(before.L0()) || first["l0_after"].Int64() >= int64(before.L0()) {
+		t.Fatalf("the first step line of search_items_bm25 reads %v among %d step lines; want a pass that ran, l0_before %d and l0_after below it",
+			first, len(steps), before.L0())
 	}
 	passes := compactionRecords(records, searchIndexCompactionPassLine)
 	if len(passes) != 1 || passes[0].Level != slog.LevelInfo {

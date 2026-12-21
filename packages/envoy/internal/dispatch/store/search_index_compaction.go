@@ -116,12 +116,16 @@ func (s *Store) SearchIndexLevels(ctx context.Context) ([]SearchIndexLevels, err
 
 // SearchIndexCompaction is what one step of CompactSearchIndex did: whether pg_textsearch ran a
 // pass (bm25_compact_step's answer), how long the step's statement took, and the index's level
-// counts once it had.
+// counts just before the pass and once it had.
 type SearchIndexCompaction struct {
-	Ran    bool
-	Took   time.Duration
-	Levels []int32
+	Ran          bool
+	Took         time.Duration
+	LevelsBefore []int32
+	Levels       []int32
 }
+
+// L0Before is the index's level 0 count just before the step.
+func (c SearchIndexCompaction) L0Before() int32 { return levelZero(c.LevelsBefore) }
 
 // L0 is the index's level 0 count after the step.
 func (c SearchIndexCompaction) L0() int32 { return levelZero(c.Levels) }
@@ -168,6 +172,9 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (SearchInd
 	}
 	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, searchIndexCompactionLockTimeout); err != nil {
 		return step, fmt.Errorf("bound the compaction step's lock waits: %w", err)
+	}
+	if err := tx.QueryRow(ctx, `select bm25_level_counts($1::text::regclass)`, index).Scan(&step.LevelsBefore); err != nil {
+		return step, fmt.Errorf("read the level counts of %s: %w", index, err)
 	}
 	started := time.Now()
 	if err := tx.QueryRow(ctx, compactSearchIndexQuery, index).Scan(&step.Ran, &step.Levels); err != nil {

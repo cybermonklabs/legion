@@ -11,8 +11,11 @@ body: |-
   (`api.RunSearchIndexCompaction`) that polls every 5 s and runs `bm25_compact_step` on each index
   that owes a pass, each step in its own transaction under the advisory key
   `store.SearchIndexCompactionKey`, so one process compacts at a time; it takes no lease and adds no
-  connection. Each step logs the index, its time and the level 0 count. After a rollback to an
-  earlier release, run the migration's `.down.sql`, which puts the indexes back on `inline`.
+  connection. Each step logs the index, its level 0 count before and after its pass, and its time.
+  With nothing compacting, `search_items_bm25` gained about 100 level-0 segments a minute on the
+  copy, searches slowed only above about 160 (93 / 375 ms at p50 / p95 against 50 / 306 ms), and
+  the compactor drained 1,660 in 1 min 28 s. After a rollback to an earlier release, run the
+  migration's `.down.sql`, which puts the indexes back on `inline`.
 time: 2026-12-21T04:58:49Z
 custom:
   Issue: INFRA-8556

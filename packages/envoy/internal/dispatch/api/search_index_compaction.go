@@ -82,11 +82,13 @@ const searchIndexCompactionStepLine = "dispatch: compacted a search index"
 // reads them again, until none owes one, a step finds another process's key held or its lock wait
 // times out, a read or a step fails, ctx ends, or searchIndexCompactionPassLimit has passed.
 //
-// Each step writes searchIndexCompactionStepLine with the index, how long its statement took,
-// whether a pass ran, and the index's level 0 count and level counts after it. The pass writes
-// searchIndexCompactionPassLine with its steps, their total and longest time, how long it took, the
-// largest level 0 of any index when it began and when it ended, and why it ended: so the log shows
-// how long passes take and whether level 0 stays bounded.
+// Each step writes searchIndexCompactionStepLine with the index, its level 0 count just before and
+// just after its pass, how long its statement took, whether a pass ran, and its level counts after
+// it. The pass writes searchIndexCompactionPassLine with its steps, their total and longest time,
+// how long it took, the largest level 0 of any index when it began and when it ended, and why it
+// ended. Nothing compacts these indexes while the compactor does not, so a compactor that falls
+// behind shows in the log as a level 0 that rises from one step's line to the next, and one that
+// fails logs each failure at ERROR, both before any search slows.
 func compactSearchIndexes(ctx context.Context, c clock.Clock, compactor searchIndexCompactor) {
 	started := c.Now()
 	var steps, ran int
@@ -152,8 +154,8 @@ pass:
 			}
 			stepped += step.Took
 			longest = max(longest, step.Took)
-			slog.Info(searchIndexCompactionStepLine, "index", index, "took", step.Took.Round(time.Millisecond).String(),
-				"ran", step.Ran, "l0", step.L0(), "levels", step.Levels)
+			slog.Info(searchIndexCompactionStepLine, "index", index, "l0_before", step.L0Before(), "l0_after", step.L0(),
+				"took", step.Took.Round(time.Millisecond).String(), "ran", step.Ran, "levels", step.Levels)
 		}
 	}
 	level := slog.LevelInfo
