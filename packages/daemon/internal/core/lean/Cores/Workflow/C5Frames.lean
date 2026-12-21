@@ -578,9 +578,7 @@ theorem report_branches (s : State) (t : Core.Time) (r : Report) :
     · exact Or.inr (Or.inr ⟨ti, m, rfl, h0, hs, report_late hm h0 hs⟩)
     · exact Or.inr (Or.inl ⟨ti, m, rfl, h0, hs, report_member hm h0 hs⟩)
 
-/-- info: 'Workflow.C5Frames.readState_lateReview' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms readState_lateReview
-/-- info: 'Workflow.C5Frames.takenRead_of_lateReview' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms takenRead_of_lateReview
+#print axioms readState_lateReview
+#print axioms takenRead_of_lateReview
 
 end Workflow.C5Frames

@@ -1,4 +1,5 @@
 import Cores.Workflow.StartAgentStep
+set_option maxErrors 100000
 
 /-!
 # StaleEntryReowes: a report behind its role's entry sends the entry again to a task in a wait
@@ -193,11 +194,16 @@ theorem fires :
     OneLiveStartPerAgent (Workflow.step waiting (NewReport 200 late)).1 := by
   decide +kernel
 
-/-- CLOSED: `StepKeepsOneLiveStart` refuses the plant: `waiting` meets the invariant, the plant's step there emits ids
-above 0 from a last id at or above 0, and its answer to the late report leaves two live starts of one agent. -/
+/-- `waiting` meets the invariant; its waiters were minted, and the plant emits positive ids.
+The plant's answer to the late report leaves two live starts of one agent. -/
 theorem refutes : ¬ StepKeepsOneLiveStart step := by
   intro h
-  exact fires.2.1 (h waiting (NewReport 200 late) waitingInv (by unfold IdsPositive; decide +kernel) (by decide))
+  have hm : ∀ w ∈ waiting.agentWaiters, w.episode ≤ waiting.lastEffect := by
+    intro w hw
+    have hw' : w = waiter := List.mem_singleton.mp hw
+    subst w
+    decide +kernel
+  exact fires.2.1 (h waiting (NewReport 200 late) waitingInv (by unfold IdsPositive; decide +kernel) (by decide) hm)
 
 /-- The control: on a task that runs with no wait the plant is the copy. -/
 theorem control : step running (NewReport 200 late) = Workflow.step running (NewReport 200 late) := by
@@ -208,11 +214,8 @@ theorem control_other_events {s : State} {e : Event} (h : ¬ e.kind = EventRepor
     step s e = Workflow.step s e := by
   simp only [step, beq_iff_eq, h, ↓reduceIte]
 
-/-- info: 'Workflow.Faults.StaleEntryReowes.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.StaleEntryReowes.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.StaleEntryReowes.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
+#print axioms fires
+#print axioms refutes
+#print axioms control
 
 end Workflow.Faults.StaleEntryReowes

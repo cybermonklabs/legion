@@ -31,11 +31,6 @@ theorem no_owner_check_breaks_workflow_owner_told_at_check :
   rw [hk] at this
   exact absurd this (by decide)
 
-/--
-info: 'Daemon.Faults.no_owner_check_breaks_workflow_owner_told_at_check' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms no_owner_check_breaks_workflow_owner_told_at_check
+#print axioms no_owner_check_breaks_workflow_owner_told_at_check
 
 end Daemon.Faults

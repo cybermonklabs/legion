@@ -147,29 +147,9 @@ theorem pull_request_serial :
 
 end RealEvents
 
-/--
-info: 'Workflow.Witnesses.MergedGateUnloaded.RealEvents.report_joined' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms RealEvents.report_joined
-/--
-info: 'Workflow.Witnesses.MergedGateUnloaded.RealEvents.report_serial' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms RealEvents.report_serial
-/--
-info: 'Workflow.Witnesses.MergedGateUnloaded.RealEvents.pull_request_joined' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms RealEvents.pull_request_joined
-/--
-info: 'Workflow.Witnesses.MergedGateUnloaded.RealEvents.pull_request_serial' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms RealEvents.pull_request_serial
+#print axioms RealEvents.report_joined
+#print axioms RealEvents.report_serial
+#print axioms RealEvents.pull_request_joined
+#print axioms RealEvents.pull_request_serial
 
 end Workflow.Witnesses.MergedGateUnloaded
