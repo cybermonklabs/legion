@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -14,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -21,6 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // storedEnvelope is the envelope the listener stores for published, encoded.
@@ -251,4 +256,162 @@ func TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent(t *testing.T) {
 	if published := listener.acceptedOn(notify.StateTopic(token)); len(published) != 0 {
 		t.Fatalf("the daemon published %+v on its state topic, want nothing: a daemon with no workflow publishes no boot event", published)
 	}
+}
+
+// resetBootRig is a stateRig over a store that a boot's reset after an earlier release's boot moves
+// (record.ResetGatesAfterEarlierRelease): LEGION-1's spec step, open on Dispatch's verdict for its
+// latest version, which a person approved one version before, so version mode reads it closed;
+// and an earlier release's daemon_boot row, which writes no marker.
+type resetBootRig struct {
+	*stateRig
+	st    *store.Store
+	issue record.Issue
+}
+
+// nextBootRun is the run of a boot after the one stateTestRun names.
+const nextBootRun = "9c2e4b7a-61d3-4f08-8a95-3e7b0c1d2f64"
+
+func newResetBootRig(t *testing.T) *resetBootRig {
+	t.Helper()
+	r := &resetBootRig{stateRig: newStateRig(t), issue: stateIssue()}
+	ctx := context.Background()
+	st, err := store.Open(ctx, r.pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	r.st = st
+	approvedAt := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if _, err := seedIssueAt(ctx, tx, records, r.issue, r.issue.Phase); err != nil {
+			return err
+		}
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: r.issue.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-legion-1-spec",
+			LatestVersion: 2, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 3, At: approvedAt},
+			Verdict: &record.GateVerdict{Version: 2, Current: true, Digest: "digest-2", Mark: record.EventMark{Seq: 4, At: approvedAt}}, ToldOpen: new(true)})
+	})
+	if _, err := r.pool.Exec(ctx, `insert into daemon_boot (project, started_at) values ('LEGION', now())`); err != nil {
+		t.Fatalf("record an earlier release's boot, which writes no marker: %v", err)
+	}
+	return r
+}
+
+// boot runs the boot's record of run over records (recordBoot), as openWorkflow does, and then
+// returns as a boot that fails right after its record does, stamping its row (stampRecordedBoot).
+// It answers recordBoot's error.
+func (r *resetBootRig) boot(run string, records record.Store) error {
+	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: records, project: "LEGION"}, dispatchProject: "LEGION",
+		gatedSteps: []record.DesignStep{record.DesignStepSpec}, log: quietLogger(),
+		engine: workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)}
+	err := w.recordBoot(context.Background(), r.st, run, api.Settings{})
+	w.stampRecordedBoot()
+	return err
+}
+
+// published drains the project's state lane and answers each message it published, as `run
+// [kinds of its events]`, beside the messages themselves.
+func (r *resetBootRig) published(t *testing.T) ([]string, []publishedState) {
+	t.Helper()
+	r.drain(t)
+	states := statesPublished(t, r.publisher, 0)
+	var got []string
+	for _, state := range states {
+		var kinds []string
+		for _, event := range state.events {
+			kinds = append(kinds, event.Kind)
+		}
+		got = append(got, fmt.Sprintf("%s %q", state.message.Run, kinds))
+	}
+	return got, states
+}
+
+// assertSpecClosedByTheReset fails the test unless event is LEGION-1's change of its spec step's
+// design-gate answer from open to closed, and nothing else.
+func (r *resetBootRig) assertSpecClosedByTheReset(t *testing.T, event stateEvent) {
+	t.Helper()
+	if len(event.Changes) != 1 {
+		t.Fatalf("the reset's change names %+v, want the spec step's design-gate answer alone", event.Changes)
+	}
+	moved := event.Changes[0]
+	if event.Issue != r.issue.Key || moved.Field != record.StateFieldDesignGate || moved.Step != string(record.DesignStepSpec) ||
+		string(moved.Old) != `"open"` || string(moved.New) != `"closed"` {
+		t.Errorf("the reset's change is %s's %s of %q from %s to %s, want %s's designGate of spec from \"open\" to \"closed\"",
+			event.Issue, moved.Field, moved.Step, moved.Old, moved.New, r.issue.Key)
+	}
+}
+
+// A boot after an earlier release's boot puts the project's design gates in version mode while the
+// state events are still off, and each step whose answer that moved goes out right after the run's
+// boot event, both queued in the boot's record (recordBoot), so they commit with the rows the
+// reset moved (resetBootRig). The first boot fails right after its record, as a boot whose
+// repository backfill fails or that is stopped there does, and the next boot finds its marker and
+// resets nothing: the move still reaches the lane, in the failed run's message right after its
+// boot event, and the next run's message is its boot event alone.
+func TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfterItsRecord(t *testing.T) {
+	t.Parallel()
+	r := newResetBootRig(t)
+	for _, run := range []string{stateTestRun, nextBootRun} {
+		if err := r.boot(run, r.records); err != nil {
+			t.Fatalf("record the boot of run %s: %v", run, err)
+		}
+	}
+	got, states := r.published(t)
+	want := []string{fmt.Sprintf("%s %q", stateTestRun, []string{"boot", "change"}), fmt.Sprintf("%s %q", nextBootRun, []string{"boot"})}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the two boots published the messages %q, want %q: the failed run's boot event and the reset's change, then the next run's boot event alone",
+			got, want)
+	}
+	r.assertSpecClosedByTheReset(t, states[0].events[1])
+}
+
+// errBootEventRefused is refusedBootEvent's refusal.
+var errBootEventRefused = errors.New("the boot event's row is refused")
+
+// refusedBootEvent is a record store that refuses the boot event's row (record.OutboxKindStateBoot),
+// as a database that refuses its insert does, and writes every other row through.
+type refusedBootEvent struct{ record.Store }
+
+func (s refusedBootEvent) Enqueue(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	if row.Kind == record.OutboxKindStateBoot {
+		return errBootEventRefused
+	}
+	return s.Store.Enqueue(ctx, tx, row)
+}
+
+// A boot whose boot event's queue is refused fails, and its whole record rolls back with it: the
+// reset's rewrite of the gate rows, the gate seeds it queued, the boot's daemon_boot row and its
+// marker, so no move is applied that the lane never hears of. The next boot then still finds the
+// earlier release's boot as the project's newest, resets, and publishes the move right after its
+// own boot event.
+func TestABootWhoseBootEventIsRefusedRollsBackItsResetAndItsMarker(t *testing.T) {
+	t.Parallel()
+	r := newResetBootRig(t)
+	ctx := context.Background()
+	stored := func() string {
+		t.Helper()
+		var gates string
+		var boots, markers, rows int
+		if err := r.pool.QueryRow(ctx, `select
+			(select coalesce(jsonb_agg(to_jsonb(g) order by g.step), '[]')::text from design_gates g where g.issue = $1),
+			(select count(*) from daemon_boot), (select count(*) from design_gate_verdict_boots), (select count(*) from outbox)`,
+			r.issue.Key).Scan(&gates, &boots, &markers, &rows); err != nil {
+			t.Fatalf("read the store: %v", err)
+		}
+		return fmt.Sprintf("gates %s, %d daemon_boot rows, %d markers, %d outbox rows", gates, boots, markers, rows)
+	}
+	before := stored()
+	if err := r.boot(stateTestRun, refusedBootEvent{r.records}); !errors.Is(err, errBootEventRefused) {
+		t.Fatalf("the boot whose boot event is refused answered %v, want its refusal", err)
+	}
+	if after := stored(); after != before {
+		t.Fatalf("the refused boot left the store at\n%s\nwant it as before the boot:\n%s", after, before)
+	}
+	if err := r.boot(nextBootRun, r.records); err != nil {
+		t.Fatalf("record the boot of run %s: %v", nextBootRun, err)
+	}
+	got, states := r.published(t)
+	if want := []string{fmt.Sprintf("%s %q", nextBootRun, []string{"boot", "change"})}; !slices.Equal(got, want) {
+		t.Fatalf("the boots published the messages %q, want %q: the next run's boot event and the reset it ran again", got, want)
+	}
+	r.assertSpecClosedByTheReset(t, states[0].events[1])
 }
