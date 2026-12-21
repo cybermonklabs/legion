@@ -146,10 +146,8 @@ func (g givenVersion) writesAnew(task string) bool {
 // holds it outside that tree, whatever its own generation holds, and its linger is the giver's
 // tree's; once the release took it, it waits as any plan given at generation 0 does.
 //
-// Before the first step of the generation the version is given at, a version in force there that
-// only earlier owners gave is one that step passes over (record.GivenByEarlierOwners, read through
-// the engine's store as the first step reads it, passOverEarlierOwners), so the give is judged as
-// the generation's first plan, and planGiven deletes that version before it writes (passedOver).
+// Before the first step, a former owner's plan is set aside when it can be passed over
+// without omitting work. A retained plan is compared as the current plan, not as a fresh start.
 // The version in force as the judgement then reads it is the one the generation runs or the first
 // step will run, and a give of that very version is answered taken (taken), whoever gave it
 // before: it is no later version, and nothing of it is written but its giver (addGiver). An issue
@@ -243,7 +241,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
 				return givenVersion{}, intake.PlanNotTaken(issue.Key, group), nil
 			}
-			given.source = record.PlanSourceDefault
+			given.source = given.stored.Version.Source
 		}
 	}
 	if refusal != nil {
@@ -358,13 +356,13 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if given.recorded && !beforeItsWork(*judged) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(judged.Key)}), nil
 		}
-		return e.firstPlanRefusal(ctx, tx, fact, *judged)
+		return e.firstPlanRefusal(ctx, tx, &fact, judged, &work)
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
 		// Another giver moves a pending version's given_at forward. That can select it over a
 		// later run's plan, unlike an unchanged replay by one of the version's existing givers.
 		if !given.recorded && judged != nil && !slices.Contains(given.stored.Version.Givers(), fact.GivenBy) {
-			return e.firstPlanRefusal(ctx, tx, fact, *judged)
+			return e.firstPlanRefusal(ctx, tx, &fact, judged, &work)
 		}
 		return nil, nil
 	}
@@ -375,7 +373,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
 	if !given.recorded && judged != nil {
-		if refusal, err := e.firstPlanRefusal(ctx, tx, fact, *judged); err != nil || refusal != nil {
+		if refusal, err := e.firstPlanRefusal(ctx, tx, &fact, judged, &work); err != nil || refusal != nil {
 			return refusal, err
 		}
 	}
@@ -780,15 +778,10 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 
 // waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded, still
 // waits there for the issue's next first step. An issue the route read unrecorded waits while it
-// stands before that step (beforeItsWork), and its generation holds no plan the step keeps — none,
-// or only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
-// (passOverEarlierOwners) — so the step takes the newest plan its owner gave, or passes it over
-// too for an issue whose group takes none (planFirstStep). Once a plan of the generation is the
-// one its run walks, the default steps the step wrote or a plan of its owner's, the run went on
-// without the one given at generation 0. A child parked at done waits for the run its next todo
-// starts where that todo runs it again at a first step (record.ReentersAtFirstStep): that run is
-// a new generation, whose first step takes the newest plan its owner gave, whatever the parked
-// generation holds.
+// stands before that step (beforeItsWork), and its generation has no plan or only a plan from
+// earlier owners. Acceptance of a waiting version is separate from whether it can replace a
+// plan that holds work. A child parked at done waits there for a re-entry at its first step
+// (record.ReentersAtFirstStep), which opens a new generation.
 // versionRefusal reads the group only after this judgement, so a plan given at generation 0 for an
 // issue whose group takes none is answered PLAN_STALE_GENERATION once its run went on, and
 // PLAN_NOT_TAKEN while it still waits.

@@ -16,7 +16,7 @@ type firstPlanChoice struct {
 	current *record.StoredPlan
 	plan    *record.StoredPlan
 	group   record.Assignment
-	earlier []record.PlanVersion
+	passed  []record.PlanVersion
 	kept    []plan.Refusal
 }
 
@@ -28,7 +28,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	if choice.group, err = e.groupOf(ctx, tx, issue.Key); err != nil {
 		return firstPlanChoice{}, err
 	}
-	if choice.earlier, err = record.PlansOfEarlierOwners(ctx, e.store, tx, *issue); err != nil {
+	if choice.passed, err = record.PlansOfEarlierOwners(ctx, e.store, tx, *issue); err != nil {
 		return firstPlanChoice{}, err
 	}
 	if !pending {
@@ -37,10 +37,16 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 		}
 		choice.plan = choice.current
 	}
-	if choice.plan != nil && slices.ContainsFunc(choice.earlier, func(v record.PlanVersion) bool { return v.Generation == choice.plan.Version.Generation }) {
+	if choice.plan != nil && slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation == choice.plan.Version.Generation }) {
 		choice.plan = nil
 	}
-	if takesNoPlan(choice.group) {
+	defaultGroup := takesNoPlan(choice.group)
+	if defaultGroup {
+		owners, err := record.PlansOfOwners(ctx, e.store, tx, *issue)
+		if err != nil {
+			return firstPlanChoice{}, err
+		}
+		choice.passed = append(choice.passed, owners...)
 		if choice.plan != nil && choice.plan.Version.Source == record.PlanSourceOwner {
 			choice.plan = nil
 		}
@@ -49,7 +55,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			return firstPlanChoice{}, err
 		}
 	}
-	if record.OnNextChange(*issue) || !slices.ContainsFunc(choice.earlier, func(v record.PlanVersion) bool { return v.Generation != 0 }) {
+	if record.OnNextChange(*issue) || !slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation != 0 }) {
 		return choice, nil
 	}
 	if work.generation == 0 {
@@ -64,8 +70,8 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	// A pending generation-zero version owns no work. Among actual earlier plans, retain
 	// any rows that still have work, and prefer the newest run whose work would be omitted.
 	var retained *record.StoredPlan
-	pass := choice.earlier[:0]
-	for _, version := range choice.earlier {
+	pass := choice.passed[:0]
+	for _, version := range choice.passed {
 		stored := choice.current
 		if version.Generation == 0 {
 			pass = append(pass, version)
@@ -87,7 +93,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 				continue
 			}
 			hasWork = true
-			if _, keeps := choice.plan.TaskOf(task.Task); !keeps && (choice.plan != nil || task.Task != plan.DefaultTask) {
+			if _, keeps := choice.plan.TaskOf(task.Task); defaultGroup || !keeps && (choice.plan != nil || task.Task != plan.DefaultTask) {
 				omitted = append(omitted, reason)
 			}
 		}
@@ -98,7 +104,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			retained, choice.kept = stored, omitted
 		}
 	}
-	choice.earlier = pass
+	choice.passed = pass
 	if retained != nil {
 		choice.plan = retained
 		// A plan already selected in this generation can itself hold work. Keep both plans'
@@ -106,6 +112,9 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 		if choice.current != nil && work.hasCurrentWork(choice.current.Tasks) {
 			choice.plan = choice.current
 		}
+		choice.passed = slices.DeleteFunc(choice.passed, func(version record.PlanVersion) bool {
+			return version.Generation == choice.plan.Version.Generation
+		})
 	}
 	return choice, nil
 }
@@ -128,12 +137,11 @@ func (w issueWork) hasCurrentWork(tasks []record.PlanTask) bool {
 
 // firstPlanRefusal checks the first plan against inherited work, even where the owner of the
 // plan that left it can no longer give the plan that this run walks.
-func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, issue record.Issue) (*intake.Refusal, error) {
-	if record.OnNextChange(issue) {
+func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, issue *record.Issue, work *issueWork) (*intake.Refusal, error) {
+	if record.OnNextChange(*issue) {
 		return nil, nil
 	}
-	var work issueWork
-	choice, err := e.selectFirstPlan(ctx, tx, &issue, fact.Generation == 0, &work)
+	choice, err := e.selectFirstPlan(ctx, tx, issue, fact.Generation == 0, work)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +150,7 @@ func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact intake.Pl
 		tasks = choice.plan.Tasks
 	}
 	if work.generation == 0 && (fact.Generation == 0 || fact.Generation > 1) {
-		work, err = e.issueWorkOf(ctx, tx, &issue, fact.Generation)
+		*work, err = e.issueWorkOf(ctx, tx, issue, fact.Generation)
 		if err != nil {
 			return nil, err
 		}
@@ -157,7 +165,7 @@ func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact intake.Pl
 	}
 	var refused []plan.Refusal
 	for _, task := range tasks {
-		reason, err := e.omittedTaskRefusal(ctx, tx, &issue, &fact, task, &work)
+		reason, err := e.omittedTaskRefusal(ctx, tx, issue, fact, task, work)
 		if err != nil {
 			return nil, err
 		}

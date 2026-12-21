@@ -1080,7 +1080,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The member's own architect gave version 1 in the parked tree, and its planner ran it there.
+	// The member's own architect gave version 1 in the parked tree. The record stands at its planner step.
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: member, Generation: 2, Version: 1, ArtifactID: memberDoc, Source: record.PlanSourceOwner,
 			GivenBy: own, GivenAt: time.Now().Add(-2 * time.Hour)}
