@@ -1766,6 +1766,40 @@ theorem handler_history_off_main :
       "m1" := by
   decide +kernel
 
+/-! ## A request rejoins only where its failed input went back; a report-decided return sends back what it named
+
+Go's core `TestARequestJoinsTheAttesterAgainOnlyWhereItsFailedInputWentBack` (`core/workflow/request_returned_test.go`,
+infra-6532/t-g1-wom-p2-mig 78aa5bad) on the copy's core settle reading (`rowRejects`), and Go's
+`work_on_main_implicit_return_test.go` (d1541f1a) on the copy's engine. -/
+
+/-- `m`'s reviewer's explicit pass at `m1`, a person's request for changes of `m1` beside it, in `failBesideRequest`,
+where `a`'s work is on main, `m`'s is not, and `m`'s fail evidence of `a` of this entry and join attempt stands. -/
+def passBesideRequest : Row := { failBesideRequest.rows.getD 0 default with verdict := VerdictPass }
+
+/-- `failBesideRequest` after `a` went back for its failure and passed again: its `pass` counts the one return. -/
+def returnedBesideRequest : State :=
+  { failBesideRequest with tasks := [{ inputAOnBase with pass := 1 }, failBesideRequest.tasks.getD 1 default] }
+
+/-- **The case of a request beside a round that returned nothing** (78aa5bad; LEGION 2026-12-21): `a` never went back
+for the failure its evidence holds (passed, never returned, at the head the read named), so the evidence is GitHub's
+own and nothing is to be read again: the core's settle reads no rejection from the request, and the explicit pass
+stands. The control: `a` went back for that failure and passed again (its `pass` counts the return), and the request
+rejects as before, joining `m` again for a fresh read of `a`'s head. Before 78aa5bad fail evidence alone made the
+request a rejection. -/
+theorem settle_request_returned :
+    rowRejects failBesideRequest (failBesideRequest.tasks.getD 1 default) passBesideRequest = false ∧
+    rowRejects returnedBesideRequest (failBesideRequest.tasks.getD 1 default) passBesideRequest = true := by
+  decide +kernel
+
+/-- **The case of a report-decided return of what the report named** (d1541f1a): `m`'s own work on main, its report
+naming `a`, off main, failed with no fail evidence of `a` kept (its round held a read): the return sends `a` back, by
+the set the settlement resolved. Before d1541f1a the return read the evidence alone, found no failed input and erred,
+so the fact rolled back and `a` stayed passed. The control is `handler_named_fail_on_main` (the same report beside the
+evidence). -/
+theorem handler_resolved_return :
+    ((reviewHandler { namedFail with evidence := [] } 200 comment).1.tasks.getD 0 default).state = TaskRunning := by
+  decide +kernel
+
 /-- **The engine reads a report GitHub does not decide as the core's `reportFails` does.** Where GitHub does not decide
 the step (`githubDecides` false), a reviewer's report passes (`engineReportPasses`, Go 845d8e1e's `joinedStep.passed`)
 exactly where the core's `reportFails` finds no failure in it, whatever request for changes its row holds. -/

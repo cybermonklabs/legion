@@ -8515,6 +8515,16 @@
       "test": "TestLean_ReviewHandler_handler_history_off_main"
     },
     {
+      "name": "Workflow.ReviewHandler.settle_request_returned",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_settle_request_returned"
+    },
+    {
+      "name": "Workflow.ReviewHandler.handler_resolved_return",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_handler_resolved_return"
+    },
+    {
       "name": "Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request",
       "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
       "test": "TestLean_Witnesses_WorkOnMainVerdict_case_pass_beside_own_request"
