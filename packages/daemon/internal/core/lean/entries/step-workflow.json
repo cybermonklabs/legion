@@ -7,6 +7,7 @@
   "lean": {
     "modules": [
       "Cores.Workflow",
+      "Cores.Workflow.DesignOpening",
       "Cores.Acceptance.Settle.Common",
       "Cores.Acceptance.Settle.DoneMidLoop",
       "Cores.Acceptance.Settle.DoneUnattested",
@@ -151,6 +152,41 @@
     }
   },
   "theorems": [
+    {
+      "name": "Workflow.design_opening_transition",
+      "module": "Cores.Workflow.DesignOpening",
+      "test": "TestDesignOpeningAgreesWithLean"
+    },
+    {
+      "name": "Workflow.design_opening_stays_open",
+      "module": "Cores.Workflow.DesignOpening",
+      "test": "TestDesignOpeningAgreesWithLean"
+    },
+    {
+      "name": "Workflow.design_opening_requires_start",
+      "module": "Cores.Workflow.DesignOpening",
+      "test": "TestDesignOpeningAgreesWithLean"
+    },
+    {
+      "name": "Workflow.design_opening_requires_approval",
+      "module": "Cores.Workflow.DesignOpening",
+      "test": "TestDesignOpeningAgreesWithLean"
+    },
+    {
+      "name": "Workflow.design_opening_standing",
+      "module": "Cores.Workflow.DesignOpening",
+      "test": "TestDesignOpeningAgreesWithLean"
+    },
+    {
+      "name": "Workflow.design_opening_first_ready",
+      "module": "Cores.Workflow.DesignOpening",
+      "test": "TestDesignOpeningAgreesWithLean"
+    },
+    {
+      "name": "Workflow.design_opening_either_order",
+      "module": "Cores.Workflow.DesignOpening",
+      "test": "TestDesignOpeningAgreesWithLean"
+    },
     {
       "name": "Workflow.step_good",
       "module": "Cores.Workflow.C5",
@@ -8313,6 +8349,30 @@
     }
   ],
   "faults": [
+    {
+      "id": "design-opening-draft-closes",
+      "kind": "lean",
+      "module": "Cores.Workflow.DesignOpening",
+      "refutes": "Workflow.design_opening_stays_open",
+      "witness": "Workflow.DesignOpeningFaults.draft_closes_refutes",
+      "test": "TestDesignOpeningAgreesWithLean"
+    },
+    {
+      "id": "design-opening-ignores-approval",
+      "kind": "lean",
+      "module": "Cores.Workflow.DesignOpening",
+      "refutes": "Workflow.design_opening_requires_approval",
+      "witness": "Workflow.DesignOpeningFaults.ignores_approval_refutes",
+      "test": "TestDesignOpeningAgreesWithLean"
+    },
+    {
+      "id": "design-opening-ignores-start",
+      "kind": "lean",
+      "module": "Cores.Workflow.DesignOpening",
+      "refutes": "Workflow.design_opening_requires_start",
+      "witness": "Workflow.DesignOpeningFaults.ignores_start_refutes",
+      "test": "TestDesignOpeningAgreesWithLean"
+    },
     {
       "id": "go-unrelated-task-moot",
       "kind": "go",

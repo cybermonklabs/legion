@@ -714,6 +714,7 @@ MODULES = {
         "Cores.Codec",
         "Cores.Workflow.Types",
     ],
+    "Cores.Workflow.DesignOpening": [],
     "Cores.Workflow.DoneKept": [
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.Step",
@@ -1164,6 +1165,7 @@ MODULES = {
     ],
     "Cores.Workflow.Link": [
         "Cores.Workflow.Codec",
+        "Cores.Workflow.DesignOpening",
         "Cores.Workflow.Fact",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Step",
@@ -1808,6 +1810,7 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
             "Cores.Acceptance.Workflow.Transport",
             "Cores.Workflow",
+            "Cores.Workflow.DesignOpening",
             "Cores.Workflow.DoneKept",
             "Cores.Workflow.DoneKeptStep",
             "Cores.Workflow.Fact",
@@ -1904,6 +1907,10 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
+    "design-opening": [
+        "Cores.Workflow.DesignOpening",
+        "Cores.Workflow.Link",
+    ],
     "tree": [
         "Cores.Tree",
     ],

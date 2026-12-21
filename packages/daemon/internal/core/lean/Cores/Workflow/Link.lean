@@ -2,6 +2,7 @@ import Cores.Workflow.Codec
 import Cores.Workflow.Step
 import Cores.Workflow.Fact
 import Cores.Workflow.Faults.Compare
+import Cores.Workflow.DesignOpening
 
 /-!
 # `Workflow.Link`: the exports Go's `internal/core/workflow/leancopy` links
@@ -52,6 +53,24 @@ def readAnswerBytes (_kind : UInt32) (b : ByteArray) : Option ByteArray := do
   guard bs.isEmpty
   let t ← s.tasks.find? (·.id == id)
   pure (encode (Progress.answeredTask s t inputs digest compared))
+
+/-- Takes the four Boolean arguments in Go's order and returns the two Boolean answers.
+Variant zero calls the copy; the other variants let the same comparison test exercise the faults. -/
+@[export cores_workflow_design_opening]
+def designOpeningBytes (kind : UInt32) (b : ByteArray) : Option ByteArray := do
+  let (prior, bs) ← Wire.get (α := Bool) b.data.toList
+  let (started, bs) ← Wire.get (α := Bool) bs
+  let (required, bs) ← Wire.get (α := Bool) bs
+  let (approved, bs) ← Wire.get (α := Bool) bs
+  guard bs.isEmpty
+  let opening ← match kind with
+    | 0 => some designOpening
+    | 1 => some DesignOpeningFaults.draftCloses
+    | 2 => some DesignOpeningFaults.ignoresApproval
+    | 3 => some DesignOpeningFaults.ignoresStart
+    | _ => none
+  let (opened, first) := opening prior started required approved
+  pure ⟨(Wire.put opened (Wire.put first [])).toArray⟩
 
 /-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
 @[export cores_workflow_roundtrip]

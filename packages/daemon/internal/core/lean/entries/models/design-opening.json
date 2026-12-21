@@ -1,0 +1,6 @@
+{
+  "id": "design-opening",
+  "lean": {
+    "modules": ["Cores.Workflow.DesignOpening", "Cores.Workflow.Link"]
+  }
+}
