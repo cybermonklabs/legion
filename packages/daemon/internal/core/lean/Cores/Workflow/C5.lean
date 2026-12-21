@@ -1515,6 +1515,12 @@ theorem Ok.tellInputHead {s : State} {e : Event} {A : List Applied} {st : Steppi
   ok_unfold [Workflow.tellInputHead]
   repeat' ok_step
 
+/-- The receipt of a return (`markedReturns`) writes the evidence alone. -/
+theorem Ok.markedReturns {s : State} {e : Event} {A : List Applied} {st : Stepping} {t : Task} {ids : List String}
+    (h : Ok s e A st) : Ok s e A (markedReturns st t ids) := by
+  ok_unfold [Workflow.markedReturns]
+  repeat' ok_step
+
 theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok s e A st) :
     Ok s e A (queueAttestationRead st s' t) := by
   ok_unfold [Workflow.queueAttestationRead]
@@ -2690,6 +2696,7 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
     intro hn; rw [hn] at hf; exact hf rfl
   rw [returnAttested_input_trace st ti c ha himp hins hf']
   rw [returnInputTrace_loop]
+  refine Ok.markedReturns ?_
   refine forIn_inv (Ok s e A) ?_ fun _ _ p hp =>
     Ok.returnInputStep hp fun hd => ⟨Or.inl ⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩
   unfold failedTells
