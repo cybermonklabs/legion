@@ -76,6 +76,9 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	if err := testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", boot.TestHooksEnabled, &boot.RoomQueryDeadline); err != nil {
 		return bootConfig{}, err
 	}
+	if err := testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", boot.TestHooksEnabled, &boot.EnvoyCallDeadline); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff)
