@@ -1,7 +1,6 @@
 package intake
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The daemon opens no consumer on a NATS server that can skip a message on a consumer filtering
@@ -25,7 +25,7 @@ import (
 func TestOpenConsumersRefusesAServerThatSkipsAFilter(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 
 	_, url := testnats.StartAnnouncing(t, "2.10.29")
 	conn, err := nats.Connect(url, nats.Name(t.Name()))

@@ -13,16 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
-// testServerURL is the URL BROKER_TEST_DATABASE_URL names, skipping t when the variable is unset.
+// testServerURL is the URL BROKER_TEST_DATABASE_URL names. Where the variable is unset it skips t,
+// and fails it on GitHub Actions, whose store_test starts its server (testskip.SkipOutsideCI).
 // A test makes its databases on that server (testDatabaseURL, emptySchemaStore, passwordRole) and
 // runs its own statements, roles' included, only in those, never in the database it names.
-func testServerURL(t *testing.T) string {
+func testServerURL(t testing.TB) string {
 	t.Helper()
 	url := os.Getenv("BROKER_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("BROKER_TEST_DATABASE_URL must be set to run Postgres store tests")
+		testskip.SkipOutsideCI(t, "BROKER_TEST_DATABASE_URL must be set to run Postgres store tests")
 	}
 	return url
 }

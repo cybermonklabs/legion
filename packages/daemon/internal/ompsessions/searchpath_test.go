@@ -431,9 +431,9 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 // LEGION_TEST_PG_DSN.
 func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 	t.Parallel()
-	// The database first: a host with no LEGION_TEST_PG_DSN skips here, as every test that needs
-	// a database does. Where there is one and no docker, the test skips outside CI and fails on
-	// GitHub Actions (dockerFor).
+	// The database first: a host with no LEGION_TEST_PG_DSN skips here, and GitHub Actions fails,
+	// as every test that needs a database does (testdb.ServerDSN). Where there is one and no
+	// docker, the test skips outside CI and fails on GitHub Actions (dockerFor).
 	direct := testdb.PlainDatabase(t, "legion_ompsessions_pin")
 	docker := dockerFor(t, noDocker)
 	ctx := context.Background()

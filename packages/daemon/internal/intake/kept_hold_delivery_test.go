@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -134,7 +135,7 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 			message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: 100, StoredAt: now, Payload: data, EventSource: "github", EventID: "held-opened"}
 			keepReviewRow(t, pool, message, "kept-review", now)
 			seedFailure(t, pool, message, 28, 28, now.Add(-3*time.Hour))
-			run := productionRun(t, pool, &logtest.Buffer{}, func() time.Time { return now })
+			run := productionRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 			h := &holdDeliveryHandler{fail: true}
 			first := newDelivery(t, consumer, subject, data, 100, now).deliveredAgain(29)
 			firstCtx, cancelFirst := context.WithCancel(context.Background())
@@ -248,7 +249,7 @@ func TestADeliveryThatEndsAsAWaitIsOneThatEnded(t *testing.T) {
 			const subject = "notifications.github.sjawhar.legion.pr.42"
 			data := envelopeWithID(t, capturedGitHubEnvelope(t, "pr-opened.json"), "waiting-opened")
 			message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: 100, StoredAt: now, Payload: data, EventSource: "github", EventID: "waiting-opened"}
-			run := productionRun(t, pool, &logtest.Buffer{}, func() time.Time { return now })
+			run := productionRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 			h := &holdDeliveryHandler{}
 			base := newDelivery(t, consumer, subject, data, 100, now)
 			delivered := uint64(30)
@@ -310,7 +311,7 @@ func TestAHeldFailureWriteAndADeleteOfItsReviewBothCommit(t *testing.T) {
 	if _, err := pool.Exec(ctx, `update intake_failures set held_review_id = $1 where consumer = $2 and stream_seq = 100`, reviewID, consumer); err != nil {
 		t.Fatalf("mark the failure held by the review: %v", err)
 	}
-	run := productionRun(t, pool, &logtest.Buffer{}, func() time.Time { return now })
+	run := productionRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 	delivery := newDelivery(t, consumer, subject, data, 100, now).deliveredAgain(30)
 	metadata, _ := delivery.Metadata()
 	decoded, err := decodeMessage(subject, "CAPTURE", run.repositories, run.links, data, run.spec.RankWatch)

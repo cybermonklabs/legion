@@ -1,6 +1,9 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# gazelle:build_tags moto
+# gazelle:build_tags onepasswordlive
+
 # The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive).
 # keep
 ALONE = [

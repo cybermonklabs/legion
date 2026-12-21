@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/logtest"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -34,7 +35,7 @@ var replayNow = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 func replaySpec(t *testing.T, logs *logtest.Buffer, feed *dispatchFeed) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
-	spec.Now = func() time.Time { return replayNow }
+	spec.Clock = clocktest.New(replayNow)
 	spec.ReadDispatchEvent = feed.read
 	return spec
 }

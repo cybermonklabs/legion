@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/logtest"
+
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 )
 
 // A message of the Dispatch consumer the intake gives up tells the daemon's issue reconcile the key
@@ -46,7 +48,7 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			var mu sync.Mutex
 			var told []string
-			run := boundRun(t, pool, &logtest.Buffer{}, func() time.Time { return now })
+			run := boundRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 			run.spec.DispatchGivenUp = func(issue string) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -69,7 +71,7 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 		var told atomic.Int64
 		refusing := &failingRecordPool{TxPool: pool}
 		refusing.refuseNextCommit.Store(true)
-		run := boundRun(t, refusing, &logtest.Buffer{}, func() time.Time { return now })
+		run := boundRun(t, refusing, &logtest.Buffer{}, clocktest.New(now))
 		run.spec.DispatchGivenUp = func(string) { told.Add(1) }
 		delivery := newDelivery(t, dispatchConsumerName("CAPTURE"), "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 9104, now.Add(-time.Minute))
 		consumeDelivery(context.Background(), delivery, run, fails)

@@ -2012,10 +2012,6 @@
       "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535"]
     },
-    "//packages/envoy/clitest:clitest_test": {
-      "uncached_seconds": 1.9,
-      "uncached_runs": ["50592398535"]
-    },
     "//packages/envoy/cmd/architecture-check:architecture-check_test": {
       "uncached_seconds": 1.1,
       "uncached_runs": ["50592398535"]
@@ -2254,6 +2250,10 @@
     },
     "//packages/envoy/githubrate:githubrate_test": {
       "uncached_seconds": 1,
+      "uncached_runs": ["50592398535"]
+    },
+    "//packages/envoy/githubtest:githubtest_test": {
+      "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535"]
     },
     "//packages/envoy/going/chips:chips_test": {
@@ -3476,10 +3476,6 @@
       "uncached_seconds": 0.3,
       "uncached_runs": ["50592398535"]
     },
-    "//packages/envoy/internal/githubtest:githubtest_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["50592398535"]
-    },
     "//packages/envoy/internal/googleidentity:googleidentity_test": {
       "uncached_seconds": 0.4,
       "uncached_runs": ["50592398535"]
@@ -3768,10 +3764,6 @@
       "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535"]
     },
-    "//packages/envoy/internal/logtest:logtest_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["50592398535"]
-    },
     "//packages/envoy/internal/mcpbridge:mcpbridge_test": {
       "uncached_seconds": 0.9,
       "uncached_runs": ["50592398535"]
@@ -3807,14 +3799,6 @@
     "//packages/envoy/internal/pglisten:pglisten_test": {
       "uncached_seconds": 46.1,
       "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations_test": {
-      "uncached_seconds": 2.6,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/envoy/internal/pgmigrate/gitfs:gitfs_test": {
-      "uncached_seconds": 1.1,
-      "uncached_runs": ["50592398535"]
     },
     "//packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest_test": {
       "uncached_seconds": 0.2,
@@ -3888,10 +3872,6 @@
       "uncached_seconds": 0.2,
       "uncached_runs": ["50592398535"]
     },
-    "//packages/envoy/internal/testnats/cmd/calloutd:calloutd_test": {
-      "uncached_seconds": 5.4,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
     "//packages/envoy/internal/testnats/cmd/clickhouserig:clickhouserig_test": {
       "uncached_seconds": 0.4,
       "uncached_runs": ["50592398535"]
@@ -3943,10 +3923,6 @@
     "//packages/envoy/internal/tests3:tests3_test": {
       "uncached_seconds": 1.1,
       "uncached_runs": ["50592398535"]
-    },
-    "//packages/envoy/internal/testtmp:testtmp_test": {
-      "uncached_seconds": 8.3,
-      "uncached_runs": ["50592398535", "50601219288"]
     },
     "//packages/envoy/internal/textcheck:textcheck_go_list_test": {
       "uncached_seconds": 25.6,

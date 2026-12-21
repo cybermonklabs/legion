@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/logtest"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -54,7 +55,7 @@ func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	run := productionRun(t, pool, &logtest.Buffer{}, func() time.Time { return now })
+	run := productionRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 	consumer := handoffConsumerName(captureToken)
 	data := handoffJSON(t, captureToken, "ses_tester")
 	first := newDelivery(t, consumer, listenerwire.LegionHandoffSubject(captureToken, "ses_tester"), data, 41, now)
@@ -99,7 +100,7 @@ func TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	run := productionRun(t, pool, &logtest.Buffer{}, func() time.Time { return now })
+	run := productionRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 	consumer := handoffConsumerName(captureToken)
 	for i, row := range []struct {
 		name, session string
@@ -136,7 +137,7 @@ func TestAHandoffReachesTheLoopWhateverItsExpectsReply(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	run := productionRun(t, pool, &logtest.Buffer{}, func() time.Time { return now })
+	run := productionRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 	for i, tc := range []struct {
 		expects listenerwire.ExpectsReply
 		wire    string
@@ -190,8 +191,8 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	ctx := context.Background()
 	logs := &logtest.Buffer{}
 	first := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	now := first
-	run := productionRun(t, pool, logs, func() time.Time { return now })
+	clock := clocktest.New(first)
+	run := productionRun(t, pool, logs, clock)
 	consumer := handoffConsumerName(captureToken)
 	subject := listenerwire.LegionHandoffSubject(captureToken, "ses_tester")
 	data := handoffJSON(t, captureToken, "ses_tester")
@@ -209,7 +210,7 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 		if left {
 			if delivered != uint64(run.spec.GiveUpDeliveries) || acks != 0 || terms != 1 || len(naks) != 0 {
 				t.Fatalf("delivery %d, %s after the first, left the consumer asking %d acks, %d terms and naks %v, want delivery 21 terminated",
-					delivered, now.Sub(first), acks, terms, naks)
+					delivered, clock.Now().Sub(first), acks, terms, naks)
 			}
 			break
 		}
@@ -218,17 +219,17 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 			t.Fatalf("delivery %d asked %d acks, %d terms and naks %v, want one nak of %s", delivered, acks, terms, naks, want)
 		}
 		if delivered >= uint64(run.spec.GiveUpDeliveries) {
-			t.Fatalf("delivery %d, %s after the first, was not given up", delivered, now.Sub(first))
+			t.Fatalf("delivery %d, %s after the first, was not given up", delivered, clock.Now().Sub(first))
 		}
-		now = now.Add(want)
+		clock.Advance(want)
 	}
 	if calls != run.spec.GiveUpDeliveries {
 		t.Fatalf("the loop was handed the hand-off %d times, want once at each of its %d deliveries", calls, run.spec.GiveUpDeliveries)
 	}
 	given, found := intakeRecordOf(t, pool, consumer, seq)
-	if !found || given.GiveUpReason != record.GiveUpBound || given.Deliveries != run.spec.GiveUpDeliveries || !given.GivenUpAt.Equal(now) ||
+	if !found || given.GiveUpReason != record.GiveUpBound || given.Deliveries != run.spec.GiveUpDeliveries || !given.GivenUpAt.Equal(clock.Now()) ||
 		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" || given.NoticeID == 0 {
-		t.Fatalf("the record = %+v (found %t), want the hand-off given up at the bound at %s, its first failure at %s, counted in a notice", given, found, now, first)
+		t.Fatalf("the record = %+v (found %t), want the hand-off given up at the bound at %s, its first failure at %s, counted in a notice", given, found, clock.Now(), first)
 	}
 	if age := given.GivenUpAt.Sub(given.FirstFailedAt); age < run.spec.GiveUpAfter {
 		t.Fatalf("given up %s after its first failure, want %s or more", age, run.spec.GiveUpAfter)
@@ -302,7 +303,7 @@ func TestAReplayedHandoffTheLoopDropsClosesAsNoFact(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	run := boundRun(t, pool, &logtest.Buffer{}, func() time.Time { return now })
+	run := boundRun(t, pool, &logtest.Buffer{}, clocktest.New(now))
 	consumer := handoffConsumerName(captureToken)
 	subject := listenerwire.LegionHandoffSubject(captureToken, "ses_tester")
 	data := handoffJSON(t, captureToken, "ses_tester")

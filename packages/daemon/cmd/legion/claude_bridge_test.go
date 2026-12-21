@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -69,7 +70,6 @@ func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stdout.Close()
 	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout)
 	state, left := p.hangUp()
 	// Claude Code's status is the bridge's: the stand-in ended by the bridge's SIGTERM.
@@ -126,8 +126,6 @@ func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
 		"uuid=${prompt#*\\\"uuid\\\":\\\"}\nuuid=${uuid%%\\\"*}\n"+
 		`printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$uuid"`+"\n"+
 		"cat "+shellprefix.Literal(turn)+"\n", stdout)
-	// The bridge holds its own copy: the shim's end reads to its end once the bridge exits.
-	_ = stdout.Close()
 	p.send(shimwire.Prompt{ID: "p1", DeliveryID: "d-p1", Message: "go"})
 	// A shim that reads, slowly: 4 KiB every 25 ms, so the 256 KiB frame takes it over 1.5 s.
 	var read bytes.Buffer
@@ -176,7 +174,6 @@ func goneShim(t *testing.T) *os.File {
 		t.Fatal(err)
 	}
 	_ = shim.Close()
-	t.Cleanup(func() { _ = stdout.Close() })
 	return stdout
 }
 
@@ -190,7 +187,6 @@ func TestClaudeBridgeLogsNoURLCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stdout.Close()
 	// A port nothing listens on, so the report's post fails at its dial.
 	const daemon = "127.0.0.1:1"
 	daemonURL := "http://legion-reader@" + daemon + "/daemon?token=planted-query-token-3"
@@ -236,9 +232,29 @@ type claudeBridgeProcess struct {
 }
 
 // startClaudeBridge starts the bridge on the stand-in script with stdout as its stdout and env
-// added to its environment, and returns once its inbox is open and Claude Code is ready.
+// added to its environment, and returns once its inbox is open and Claude Code is ready. It takes
+// stdout from its caller and closes this process's copy as it returns, once the bridge holds its
+// own, so a reader of the other end reads to its end when the bridge exits. A setup failure closes
+// it too: t.Fatal ends the goroutine with runtime.Goexit, which runs deferred calls.
 func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...string) *claudeBridgeProcess {
 	t.Helper()
+	defer stdout.Close()
+	var budget time.Duration
+	if _, finite := t.Deadline(); finite {
+		budget = testwait.Remaining(t)
+	}
+	return startClaudeBridgeWithBudget(t, script, stdout, budget, env...)
+}
+
+// startClaudeBridgeWithBudget starts a child with budget left after programbound's margin is
+// subtracted. Zero keeps the inherited bounds. The caller owns stdout's cleanup.
+func startClaudeBridgeWithBudget(t *testing.T, script string, stdout *os.File, budget time.Duration, env ...string) *claudeBridgeProcess {
+	t.Helper()
+	// Capture the deadline before setup spends any of the supplied budget.
+	var deadline time.Time
+	if budget != 0 {
+		deadline = time.Now().Add(budget + programbound.Margin)
+	}
 	dir := t.TempDir()
 	// The bridge runs under a TMPDIR of the test's own, with room for its inbox's socket.
 	p := &claudeBridgeProcess{t: t, tmp: testtmp.Dir(t, claudebridge.InboxLongestPath),
@@ -268,6 +284,9 @@ esac
 	p.cmd = exec.Command(legionCopy(t), "claude-bridge", "--", claude, "--resume", "s")
 	p.cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+p.tmp, "CLAUDE_CONFIG_DIR="+t.TempDir(),
 		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready)
+	if !deadline.IsZero() {
+		p.cmd.Env = append(p.cmd.Env, testDeadlineEnv+"="+deadline.Format(time.RFC3339Nano))
+	}
 	p.cmd.Env = append(p.cmd.Env, env...)
 	p.cmd.Stdout, p.cmd.Stderr = stdout, stderr
 	// Its own process group, so the cleanup kills Claude Code with it whatever the bridge did.
@@ -275,6 +294,7 @@ esac
 	if p.stdin, err = p.cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = p.stdin.Close() })
 	if err := p.cmd.Start(); err != nil {
 		t.Fatalf("start claude-bridge: %v", err)
 	}
@@ -285,7 +305,6 @@ esac
 	t.Cleanup(func() {
 		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 		<-p.exited
-		_ = p.stdin.Close()
 	})
 	p.await("its inbox open and Claude Code ready", func() bool {
 		entries, err := os.ReadDir(p.tmp)

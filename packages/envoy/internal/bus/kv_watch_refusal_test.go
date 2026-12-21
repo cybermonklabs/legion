@@ -43,7 +43,7 @@ type watchAnswer struct {
 // watch, and hand what the real watch returned to built as well as to their caller. A row keeps
 // the watch's own consumer create back while the connection earns another request's refusal, and
 // reads what the construction returned even when the call under test stopped waiting for it.
-// release may be called more than once; startHeldWatchWith also calls it as the test ends, so a
+// release may be called more than once; startHeldWatch also calls it as the test ends, so a
 // row that fails while the create is held leaves no watch waiting.
 type heldWatch struct {
 	jetstream.KeyValue
@@ -69,27 +69,16 @@ func (h *heldWatch) WatchFiltered(ctx context.Context, keys []string, opts ...je
 	return h.hold(func() (jetstream.KeyWatcher, error) { return h.KeyValue.WatchFiltered(ctx, keys, opts...) })
 }
 
-// startHeldWatch is startHeldWatchWith on a client that hands what each read of its record that a
-// refusal's signal woke found (WithSignalledRecordRead) to the channel it returns after the
-// client, the held handle and the channel the watch answers on. The watch is the one send that
-// waits on the record while a row runs, so each read handed over is the watch's.
-func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyValue) (*KeyWatcher, error)) (*Client, *heldWatch, <-chan watchAnswer, <-chan error) {
-	t.Helper()
-	// Room for more reads than a row can see, one per refusal the connection earns while the
-	// watch waits on the record, where a row earns at most one: the hook never holds the watch.
-	reads := make(chan error, 4)
-	client, held, answered := startHeldWatchWith(t, deny, watch, WithSignalledRecordRead(func(found error) { reads <- found }))
-	return client, held, answered, reads
-}
-
-// startHeldWatchWith starts a server whose user may publish to anything but deny, opens
-// watchRefusalBucket through a client of that user built with options, and starts watch on a
-// handle of the bucket whose watches are held (heldWatch). It returns once the watch is held, with
-// the client, whose record the watch reads, the held handle, and the channel the watch answers on.
+// startHeldWatch starts a server whose user may publish to anything but deny, opens
+// watchRefusalBucket through a client of that user, and starts watch on a handle of the bucket whose
+// watches are held (heldWatch). It returns once the watch is held, with the client, whose record the
+// watch reads, the held handle, the channel the watch answers on, and the channel that receives what
+// each read of the record that a refusal's signal woke found (WithSignalledRecordRead). The watch is
+// the one send that waits on the record while a row runs, so each read handed over is the watch's.
 // The client reads the seed from an environment of its own (testnats.SeedOnly), not from the
 // process's, so rows that each start their own server run in parallel, and its JetStream requests,
-// the bucket's create among them, wait to the test's give-up (answered) unless options set a wait
-// of their own. The bucket's ensure and the watch both run under testwait.Context(t), whose
+// the bucket's create among them, wait to the test's give-up (answered). The bucket's ensure and the
+// watch both run under testwait.Context(t), whose
 // deadline is the test's give-up, and not under t.Context(), which has none: the watch sends its
 // consumer create through the legacy JetStream context of the jetstream handle wrapKeyValue opens
 // (jetstream.New(conn)), and nats.go gives a request whose context has no deadline that context's
@@ -100,11 +89,14 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 // wait for the hold reads the answer channel too: a watch that answered never reaches the hold, and
 // the wait fails at once with its answer, where a wait for the hold alone would run on to the test
 // binary's deadline.
-func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, KeyValue) (*KeyWatcher, error), options ...ConnectOption) (*Client, *heldWatch, <-chan watchAnswer) {
+func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyValue) (*KeyWatcher, error)) (*Client, *heldWatch, <-chan watchAnswer, <-chan error) {
 	t.Helper()
+	// Room for more reads than a row can see, one per refusal the connection earns while the
+	// watch waits on the record, where a row earns at most one: the hook never holds the watch.
+	reads := make(chan error, 4)
 	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny)
-	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed))}, options...)...)...)
+	client, err := Connect([]string{uri}, answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithSignalledRecordRead(func(found error) { reads <- found }))...)
 	if err != nil {
 		t.Fatalf("connect the client: %v", err)
 	}
@@ -130,7 +122,7 @@ func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, K
 	case <-testwait.Context(t).Done():
 		t.Fatal("the watch had not reached its held construction by the test's deadline")
 	}
-	return client, held, watched
+	return client, held, watched, reads
 }
 
 // refuse has client's connection publish to subject, which its grant refuses, and flushes the
