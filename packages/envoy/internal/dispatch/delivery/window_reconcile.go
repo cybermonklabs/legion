@@ -995,6 +995,17 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 	if points, priced := githubrate.GraphQLCost(body); priced {
 		cost.points += points
 	}
+	if cost.queryShare > 0 && times.GitHub > 0 {
+		// GraphQLTimed has released the slot. Pace only the HTTP time, not the time queued for it.
+		wait := githubapp.GraphQLWait(times.GitHub, cost.queryShare)
+		if paceErr := r.clock.Sleep(ctx, wait); paceErr != nil {
+			paceErr = fmt.Errorf("pacing after POST /graphql: %w", paceErr)
+			if err != nil {
+				return started, errors.Join(fmt.Errorf("POST /graphql: %w", err), paceErr)
+			}
+			return started, paceErr
+		}
+	}
 	if err != nil {
 		return started, fmt.Errorf("POST /graphql: %w", err)
 	}

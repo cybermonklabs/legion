@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -75,8 +76,7 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, error) {
 	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
 	defer cancel()
-	var cost windowPassCost
-	cost.queryShare = windowReadinessEventShare
+	cost := windowPassCost{lane: githubapp.GraphQLTargeted, queryShare: windowReadinessEventShare}
 	var errs []error
 	more := false
 	for _, full := range r.readiness {

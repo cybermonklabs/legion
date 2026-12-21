@@ -180,9 +180,9 @@ const windowGapKeep = 7 * 24 * time.Hour
 // ago, from a shared record, so a repository started near a deadline still gets a full first turn
 // after a lease handoff. An attempt is recorded before its read starts and is not a complete read.
 // Where the order cannot be read, the repositories are read in configuration order. The reads
-// remain sequential and share one GraphQL pace. A failure does not stop another unless the
-// deadline ends; a repository the deadline left unstarted is a failure of the pass, logged as not
-// started. Each repository logs its result and failed stage; every call is counted under the
+// remain sequential. Complete reads use the bulk GraphQL slot; repairs use the targeted slot.
+// A failure does not stop another repository unless the deadline ends. Each repository logs
+// its result and failed stage, including one left unstarted. Every call is counted under the
 // window caller.
 //
 // With complete, each repository is read whole (readRepository). Otherwise the pass first reads
@@ -236,6 +236,10 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 				continue
 			}
 		}
+		cost.lane = githubapp.GraphQLTargeted
+		if whole {
+			cost.lane = githubapp.GraphQLBulk
+		}
 		readWhole, err := r.readRepository(ctx, full, whole, through, &cost)
 		if readWhole {
 			colds++
@@ -256,6 +260,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 			errs = append(errs, fmt.Errorf("forget old gaps: %w", err))
 		}
 	}
+	cost.lane = githubapp.GraphQLTargeted
 	if ctx.Err() == nil {
 		if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
 			errs = append(errs, err)

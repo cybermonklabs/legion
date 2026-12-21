@@ -284,13 +284,15 @@ One repository's failed read, a rate limit's included, does not stop the next on
 The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends it.
 
 Across Dispatch processes, each GitHub App installation has one GraphQL slot for bulk reads and a separate slot for targeted reads.
-The full merge-window pass uses the bulk slot, and refreshes, queue-move intake and snippets use the targeted slot.
+The ordinary complete pass and the readiness sweep use the bulk slot.
+Targeted repairs, refreshes, queue-move intake, and snippets use the targeted slot.
 A targeted read can use its slot while a census page is in flight on the same installation.
 Each process queues calls for the same installation and slot before taking a database connection, so one installation cannot fill the lane's connection pool with waiters.
 Each lane uses up to four connections per process.
 At that limit, another installation can wait for a connection.
 A call that cannot take its slot within 20 seconds, or within the caller's earlier deadline, returns a slot-wait error without sending a query.
-The merge window does not sleep after a query.
+The ordinary reconcile does not sleep after a query.
+Readiness sweeps and targeted readiness repairs pace the HTTP request duration after releasing the slot.
 The pass and refresh log slot acquisition time as `wait` and the HTTP request time as `github_time`.
 On an explicit secondary refusal from GitHub, Dispatch records the installation's backoff and pauses installation GraphQL across the App for GitHub's indicated wait as a precaution.
 A process's first [CI-reconcile rollup queries](/legion/dispatch/server/ci-reconcile/) also keep their own share, [`cireconcile.RollupGraphQLTimePerMinute`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go).

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -65,9 +66,8 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 			errs = append(errs, err)
 			continue
 		}
-		var cost windowPassCost
+		cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
 		start := r.clock.Now()
-		cost.queryShare = windowReadinessSweepShare
 		readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), full), windowReadinessSweepTimeout)
 		err = r.sweepGitHubReadinessRepository(readCtx, repo, &cost)
 		cancel()

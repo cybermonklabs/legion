@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,6 +36,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	r.WithEveryPullRequest([]string{repo})
 	clock := censusPacingClock{clocktest.New(windowTestStart)}
 	r.clock = clock
+	r.github = fake.app.newHoldingClient(githubapp.WithLimits(ratelimit.New(r.pool)), githubapp.WithRateLimitClock(clock))
 	fake.pulls = make([]map[string]any, 0, pulls)
 	fake.readinessPages = map[string]map[string]any{}
 	bases := make([]string, 0, pulls)
@@ -153,6 +156,9 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		max(windowReadinessSweepInterval, elapsed)+elapsed >= 15*time.Minute {
 		t.Errorf("readiness census took %v (attempt bound %v; two healthy sweeps must fit 15 minutes): %v",
 			elapsed, windowReadinessSweepTimeout, err)
+	}
+	if elapsed < 5*time.Minute {
+		t.Errorf("the fixture took %v: its measured request durations did not drive the sweep pace", elapsed)
 	}
 	ruleMu.Lock()
 	totalReads, unnecessary := 0, 0
