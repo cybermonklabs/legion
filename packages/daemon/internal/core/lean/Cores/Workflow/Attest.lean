@@ -518,7 +518,7 @@ def rowRejects (s : State) (t : Task) (row : Row) : Bool :=
   let stepEntry := (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
   verdictOf s t inputs row.role row.verdict == VerdictFail ||
     row.decision.state == DecisionChangesRequested &&
-      (githubDecides s t inputs || returnedFailure s t t.«at» stepEntry.entry)
+      (githubDecides s t inputs || (failedInputs s t t.«at» stepEntry.entry).length > 0)
 
 /-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
 `t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval
