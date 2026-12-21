@@ -122,9 +122,7 @@ const WRITE_REFUSAL_RETRY =
 const PRIORITY_SCHEDULING =
   "Numeric levels do not order delivery rank. " +
   "The admission line, the merge window and the next issue follow board rank. " +
-  "The following P0 effects remain until a later change retires them: " +
-  "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
-  "and a holder's resolved level determines which cap counts it. ";
+  "No level starts a run outside the admission ceiling or the measured-signal limits. ";
 
 const WRITE_RECIPIENTS_RULE =
   "The result lists receiving people, sessions and addressed roles from the write-time routing snapshot. " +

@@ -764,7 +764,7 @@ Legion marks pods that qualify for the model gateway's high priority class with 
 
 - Each project's controller pod (`controller: daemon`) always carries `legion.dev/gateway-class: high`, under gVisor and in a microVM alike.
 
-- Each issue pod carries `legion.dev/gateway-class: high` while this daemon's record of its issue resolves to P0, own or inherited (`record.Issue.StartsNow`, `internal/record/priority.go`): Dispatch's resolved priority where Dispatch sent one, else the issue's own priority.
+- Each issue pod carries `legion.dev/gateway-class: high` while this daemon's record of its issue resolves to P0, own or inherited (`record.Issue.AdmissionPriority`, `internal/record/priority.go`): Dispatch's resolved priority where Dispatch sent one, else the issue's own priority.
   A present `resolved_priority: null` is no priority and is not high.
   When the issue no longer resolves to P0, the daemon removes the label so the pod carries no label of that key.
   An issue with no record of this daemon's project — such as an operator's spawn or a key another project records — carries no label of that key.
