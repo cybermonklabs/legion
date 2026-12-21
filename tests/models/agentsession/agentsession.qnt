@@ -14,10 +14,10 @@ module bounds {
   pure val MAX_CRASHES = 2
 }
 
-// The module the scripted runs and TestSimulation's replay read: the protocol, and the session's
-// ordered log and tool starts as A1's model writes them, which no guard reads. Each action keeps
-// A1's name, so a trace names A1's actions, and does what protocol's action of that name does
-// while it appends what A1's action appends. Agrees says that the summary is the log's fold.
+// The module the scripted runs and TestSimulation's replay read: the protocol, with the session's
+// ordered log and its tool starts kept as history no guard reads. Each action runs protocol's
+// action of its name and appends what that action commits, so a trace names the log's actions and
+// holds the log, and Agrees can check that the summary is the log's fold.
 module agentsession {
   import bounds.*
   import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
@@ -59,7 +59,7 @@ module agentsession {
   var log: List[Entry]
   var startList: List[Start]
 
-  // A1's reads of the log, each named with an o.
+  // Reads of the log, each named with an o.
 
   pure def firstIdx(l: List[Entry], p: Entry => bool): int =
     l.foldl({ i: 0, found: -1 }, (a, e) => { i: a.i + 1, found: if (a.found < 0 and p(e)) a.i else a.found }).found
@@ -165,7 +165,7 @@ module agentsession {
           CALLS.filter(x => latest.exists(c => P::doneBefore.get(c).contains(x))))
   }
 
-  // A1's properties and witnesses, over the log and the starts.
+  // The properties and witnesses over the log and the starts.
 
   val oNoLostInput = DELIVERIES.forall(u => oInputCount(u) <= 1 and (P::acked.contains(u) implies oInputCount(u) == 1))
 
@@ -189,7 +189,8 @@ module agentsession {
   val oNotStartedOnlyWithoutStart =
     log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "not_started") implies startList.select(s => s.call == e.call).length() == 0))
 
-  // A1's dupSeen is whether some delivery was committed again; only u1 is sent twice.
+  // dupSeen read as one flag, some delivery committed again, beside u1's acknowledgement: u1 is the
+  // one delivery sent twice.
   val oDuplicateAcknowledged = P::dupSeen != Set() and P::acked.contains("u1")
 
   val oAttachedAfterReconcile = CALLS.exists(c => P::reconciledAt.get(c) > oStartedEpoch(c) and anyIn(log, e => e.kind == "tool_result" and e.author == "executor" and e.call == c))
@@ -224,8 +225,8 @@ module agentsession {
   val attachedWhileStarting = P::attachedWhileStarting
   val notStartedReported = P::notStartedReported
 
-  // Every summary variable is its fold over the log, every read a guard of A1 made equals the
-  // summary's read, and every property and witness equals A1's.
+  // Every summary variable is its fold over the log, every read a guard makes equals the read over
+  // the log it stands for, and every property and witness equals its definition over the log.
   val Agrees = all {
     P::inputs == DELIVERIES.mapBy(u => oInputCount(u)),
     P::unseen == oUnseenInput,
@@ -271,8 +272,8 @@ module agentsession {
     notStartedReported == oNotStartedReported,
   }
 
-  // A1's actions. Each runs protocol's action of its name and appends what A1's appends, with
-  // A1's reads of the log.
+  // The actions. Each runs protocol's action of its name and appends what it commits, read from
+  // the log.
 
   action keepHistory = all { log' = log, startList' = startList }
 
@@ -405,7 +406,7 @@ module agentsession {
 
   // protocol's stepWeighted, branch for branch and weight for weight, over these actions. A trace
   // records the first action a step enters after its last any, so a branch with no any of its
-  // own keeps A1's form: fault's run crash is unnamed, or traces would record runCrash.
+  // own stays unnamed: fault's run crash, or traces would record runCrash.
 
   action gatewayStep = any {
     nondet u = DELIVERIES.oneOf()
@@ -468,7 +469,7 @@ module agentsession {
     P::drvMissing.get(d) == Set(),
   }
 
-  // Scripted runs. Each checks what A1's run checks, over the log, and ends with Agrees.
+  // Scripted runs. Each checks its path over the log, and ends with Agrees.
 
   run duplicateDeliveryTest =
     init
@@ -942,8 +943,7 @@ module agentsessionInd {
   val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
 
   pure val EPOCHS = 0.to(MAX_EPOCH)
-  // A turn starts only on an unseen input, so there are at most as many turns as deliveries
-  // (Bounds); a reply plans at least one call, so as many call-planning replies as calls.
+  // Bounds keeps turns within the deliveries and call-planning replies within the calls: 2 each.
   pure val TURNS = 0.to(2)
   pure val PHASES = Set("idle", "reconciling", "reconciled", "active")
   pure val RECORDS = Set("none", "starting", "running", "ok", "cancelled", "not_started")
@@ -999,8 +999,8 @@ module agentsessionInd {
     P::dupSeen.in(DELIVERIES.powerset()),
   }
 
-  // What keeps TypeOK's ranges closed under a step: turns and replies are counted against what
-  // they need.
+  // Each turn starts on an input no earlier turn saw, and each counted reply plans calls of its
+  // own, so turns and plans stay within TypeOK's ranges under every step.
   val Bounds = all {
     P::turns + (if (P::unseen) 1 else 0) <= DELIVERIES.filter(u => P::inputs.get(u) == 1).size(),
     P::plans <= CALLS.filter(c => P::planned(c)).size(),
