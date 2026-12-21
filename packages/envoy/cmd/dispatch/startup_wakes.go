@@ -115,6 +115,9 @@ func (startup *startupState) configureWakes() {
 		backlinkMarksWake = listenerHub.Wake(refs.BacklinkMarksChannel)
 		listenerHub.Handle(refs.BacklinkCountsChannel, func(string) { backlinks.CountCommitted() })
 	}
+	// The kept backlink counts' worker (refs.KeptCounts): the marking triggers notify at each
+	// writer's commit that wrote a mark or a pending row.
+	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,
@@ -138,5 +141,6 @@ func (startup *startupState) configureWakes() {
 		textVersionsEvents:   textVersionsEventsWake,
 		textVersionsReleased: textVersionsReleasedWake,
 		backlinkMarks:        backlinkMarksWake,
+		keptCounts:           keptCountsWake,
 	}
 }
