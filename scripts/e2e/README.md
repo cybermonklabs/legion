@@ -111,8 +111,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [tar-pin.sh](docs/tar-pin.md)
 
-## [carry-root-replay-&lt;batch&gt;.sh](docs/carry-root-replay.md)
-
 ## [prepush-strace-experiment.sh](docs/prepush-strace-experiment.md)
 
 ## [prepush-strace-control.sh](docs/prepush-strace-control.md)
@@ -386,10 +384,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/go-tests-passed.sh](docs/lib/go-tests-passed.md)
 
 ## [lib/print-log.sh](docs/lib/print-log.md)
-
-## [lib/carry-root-replay.py](docs/lib/carry-root-replay.md)
-
-## [lib/carry-root-replay-judge.py](docs/lib/carry-root-replay-judge.md)
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
 
