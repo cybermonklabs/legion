@@ -48,8 +48,6 @@ type waitEvent struct {
 type taskWaits struct {
 	start, last, finish, merge int
 	attested, builtOn          int
-	lastImplementation         int
-	targets                    []int
 }
 
 type waitGraph struct {
@@ -76,24 +74,67 @@ func (g *waitGraph) done(task int) int {
 	return t.finish
 }
 
-func newWaitGraph(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep) waitGraph {
-	g := waitGraph{tasks: tasks, needs: needs, waits: make([]taskWaits, len(tasks)), mergeWaits: make([][]int, len(tasks))}
-	steps := make([][]WaitStep, len(tasks))
+// waitInputTask holds the selected step groups and their actual attestation targets. Its indices
+// refer to the plan's task and step order; the Lean wire normalizes the task lists by ID.
+type waitInputTask struct {
+	line               []WaitStep
+	lastImplementation int
+	targets            []int
+	merges             bool
+}
+
+func (t waitInputTask) groupEnd(from int) int {
+	to := from + 1
+	for to < len(t.line) && t.line[to].Together {
+		to++
+	}
+	return to
+}
+
+func (t waitInputTask) reportTargets(p int) []int {
+	if p >= t.lastImplementation && t.line[p].Attests() {
+		return t.targets
+	}
+	return nil
+}
+
+func resolveWaits(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep) []waitInputTask {
+	input := make([]waitInputTask, len(tasks))
 	needed := neededIDs(tasks)
 	for i, task := range tasks {
-		w := &g.waits[i]
-		steps[i] = stepsOf(task)
-		w.lastImplementation = -1
-		for p, step := range steps[i] {
+		in := &input[i]
+		in.line, in.lastImplementation = stepsOf(task), -1
+		for p, step := range in.line {
 			if step.Type == TypeImplementation {
-				w.lastImplementation = p
+				in.lastImplementation = p
 			}
 		}
+		in.merges = TaskMerges(task, needed[task.ID], in.lastImplementation >= 0)
+	}
+	seen := make([]int, len(tasks))
+	var queue []int
+	for i := range input {
+		in := &input[i]
+		if slices.ContainsFunc(in.line, WaitStep.Attests) {
+			if in.lastImplementation < 0 {
+				in.targets, queue = waitImplementationInputs(i, input, needs, seen, queue)
+			} else {
+				in.targets = []int{i}
+			}
+		}
+	}
+	return input
+}
+
+func newWaitGraph(tasks []Task, needs [][]int, input []waitInputTask) waitGraph {
+	g := waitGraph{tasks: tasks, needs: needs, waits: make([]taskWaits, len(tasks)), mergeWaits: make([][]int, len(tasks))}
+	for i, in := range input {
+		w := &g.waits[i]
 		w.start = g.add(i, waitStart, 0)
 		w.last = g.add(i, waitLast, 0)
 		w.finish = g.add(i, waitFinish, 0, w.last)
 		w.merge = -1
-		if TaskMerges(task, needed[task.ID], w.lastImplementation >= 0) {
+		if in.merges {
 			w.merge = g.add(i, waitMerge, 0, w.finish)
 		}
 		w.attested = g.add(i, waitAttested, 0)
@@ -101,23 +142,11 @@ func newWaitGraph(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep) wa
 		g.edges[w.finish] = append(g.edges[w.finish], w.attested, w.builtOn)
 	}
 	attestsAt := make([]int, len(tasks))
-	seen := make([]int, len(tasks))
-	var queue []int
-	for i, line := range steps {
+	for i, in := range input {
 		w := &g.waits[i]
-		if slices.ContainsFunc(line, WaitStep.Attests) {
-			if w.lastImplementation < 0 {
-				w.targets, queue = g.implementationInputs(i, seen, queue)
-			} else {
-				w.targets = []int{i}
-			}
-		}
 		previous := w.start
-		for from := 0; from < len(line); {
-			to := from + 1
-			for to < len(line) && line[to].Together {
-				to++
-			}
+		for from := 0; from < len(in.line); {
+			to := in.groupEnd(from)
 			group := -1
 			if to-from > 1 {
 				group = g.add(i, waitGroup, 0)
@@ -129,17 +158,15 @@ func newWaitGraph(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep) wa
 				} else {
 					group = report
 				}
-				if p >= w.lastImplementation && line[p].Attests() {
-					for _, target := range w.targets {
-						a := g.waits[target].attested
-						g.edges[a] = append(g.edges[a], report)
-					}
+				for _, target := range in.reportTargets(p) {
+					a := g.waits[target].attested
+					g.edges[a] = append(g.edges[a], report)
 				}
 			}
 			previous, from = group, to
 		}
 		g.edges[w.last] = append(g.edges[w.last], previous)
-		for _, target := range w.targets {
+		for _, target := range in.targets {
 			attestsAt[target] = i + 1
 			if target != i {
 				g.edges[w.finish] = append(g.edges[w.finish], g.done(target))
@@ -162,9 +189,9 @@ func newWaitGraph(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep) wa
 	return g
 }
 
-func (g *waitGraph) implementationInputs(task int, seen, queue []int) ([]int, []int) {
+func waitImplementationInputs(task int, input []waitInputTask, needs [][]int, seen, queue []int) ([]int, []int) {
 	stamp := task + 1
-	queue = append(queue[:0], g.needs[task]...)
+	queue = append(queue[:0], needs[task]...)
 	var inputs []int
 	for head := 0; head < len(queue); head++ {
 		i := queue[head]
@@ -172,10 +199,10 @@ func (g *waitGraph) implementationInputs(task int, seen, queue []int) ([]int, []
 			continue
 		}
 		seen[i] = stamp
-		if g.waits[i].lastImplementation >= 0 {
+		if input[i].lastImplementation >= 0 {
 			inputs = append(inputs, i)
 		} else {
-			queue = append(queue, g.needs[i]...)
+			queue = append(queue, needs[i]...)
 		}
 	}
 	return inputs, queue
@@ -185,7 +212,7 @@ func waitReasons(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep, fou
 	if len(tasks) < 2 {
 		return
 	}
-	g := newWaitGraph(tasks, needs, stepsOf)
+	g := newWaitGraph(tasks, needs, resolveWaits(tasks, needs, stepsOf))
 	component, count := components(g.edges)
 	first, members := make([]int, count), make([]int, count)
 	for at, event := range g.events {

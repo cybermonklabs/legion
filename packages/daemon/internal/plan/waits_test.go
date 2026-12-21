@@ -5,8 +5,13 @@ import (
 	"testing"
 )
 
-func TestAPlanWhoseWaitsFormACycleIsRefused(t *testing.T) {
-	t.Parallel()
+type waitCase struct {
+	name   string
+	blocks []Block
+	want   [][]string
+}
+
+func waitCases() []waitCase {
 	merging := func(id string, needs ...string) Block {
 		b := taskNeeding(id, needs...)
 		b.Attributes["merges"] = "true"
@@ -19,11 +24,7 @@ func TestAPlanWhoseWaitsFormACycleIsRefused(t *testing.T) {
 		return b
 	}
 	const waits = "the waits of the plan form a cycle"
-	for _, tc := range []struct {
-		name   string
-		blocks []Block
-		want   [][]string
-	}{
+	return []waitCase{
 		{
 			name:   "the attester needs a waiter on the merge",
 			blocks: []Block{merging("a"), taskNeeding("b", "a"), tester("t", "a", "b")},
@@ -71,7 +72,12 @@ func TestAPlanWhoseWaitsFormACycleIsRefused(t *testing.T) {
 			blocks: []Block{taskNeeding("a", "b"), taskNeeding("b", "a")},
 			want:   [][]string{{"task a needs itself", "a needs b", "b needs a"}},
 		},
-	} {
+	}
+}
+
+func TestAPlanWhoseWaitsFormACycleIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range waitCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Validate(planOf(t, 1, tc.blocks...), builtin)
 			if len(got) != len(tc.want) {
@@ -86,4 +92,67 @@ func TestAPlanWhoseWaitsFormACycleIsRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A plan with ordinary acyclic needs still cannot be selected if its execution waits have no
+// rank. The test first checks that each control's graph really does (or does not) admit a rank,
+// then calls the production selection gate. Deleting that gate takes both cyclic controls.
+func TestSelectionCannotTakeAnUnrankedWaitGraph(t *testing.T) {
+	t.Parallel()
+	for _, tc := range waitCases() {
+		p := planOf(t, 1, tc.blocks...)
+		needs := indexedNeeds(p.Tasks)
+		if len(cycles(p.Tasks, needs)) != 0 {
+			continue // Ordinary needs are checked before selected waits.
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			steps := fixtureWaitSteps(p)
+			graph := newWaitGraph(p.Tasks, needs, resolveWaits(p.Tasks, needs, steps))
+			want := len(tc.want) == 0
+			if ranked := graphCanRank(graph.edges); ranked != want {
+				t.Fatalf("graph can rank = %t; want %t", ranked, want)
+			}
+			refused := SelectedWaitRefusals(p.Tasks, steps)
+			if (len(refused) == 0) != want {
+				t.Fatalf("selection refusals = %+v; graph's acyclicity is %t", refused, want)
+			}
+		})
+	}
+}
+
+func fixtureWaitSteps(p Plan) func(Task) []WaitStep {
+	roles := RolesOf(p, builtin)
+	return func(task Task) []WaitStep {
+		steps := StepsOf(task, defaultSteps)
+		out := make([]WaitStep, len(steps))
+		for i, s := range steps {
+			out[i] = WaitStep{Step: s, Type: roles[s.Role].Type}
+		}
+		return out
+	}
+}
+
+// Count visits with prerequisites removed, independently of the admission code's SCC search.
+func graphCanRank(edges [][]int) bool {
+	indegree := make([]int, len(edges))
+	dependents := make([][]int, len(edges))
+	queue := make([]int, 0, len(edges))
+	for v, from := range edges {
+		indegree[v] = len(from)
+		if len(from) == 0 {
+			queue = append(queue, v)
+		}
+		for _, prereq := range from {
+			dependents[prereq] = append(dependents[prereq], v)
+		}
+	}
+	for at := 0; at < len(queue); at++ {
+		for _, v := range dependents[queue[at]] {
+			indegree[v]--
+			if indegree[v] == 0 {
+				queue = append(queue, v)
+			}
+		}
+	}
+	return len(queue) == len(edges)
 }
