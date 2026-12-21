@@ -308,7 +308,7 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 		return issue, nil
 	}
 	if named, ok := text.ParseRef(ref, b.server.deps.Origins); ok && named.Kind == "issue" {
-		ref = named.Issue
+		ref = named.IssueKey
 	}
 	keys, err := issueRefKeysOn(ctx, b.q, ref)
 	if err != nil {
