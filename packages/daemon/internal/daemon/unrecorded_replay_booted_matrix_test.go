@@ -249,10 +249,8 @@ func replayCheckRule(t *testing.T, r *replayRow, recorder, kind string, before b
 // replayRecordsEqual fails t naming each field where got, the record of the run whose fact
 // committed first, differs from want, the run whose recorder did.
 //
-// The merge state is left out: only the merge-state read writes it, the read an opened asks for
-// (Engine.mergeStateOwed), which runs after the recording commits, on its own goroutine, and which
-// Verification v41 says the check does not rest on. Whether it ran before a newer close, merge or
-// synchronize the recording applied in its own transaction is a matter of time, not of R6.
+// A merge-state read runs after the recording commits, so it can arrive before or after a newer
+// close, merge or synchronize commits. That timing is outside what this comparison checks.
 func replayRecordsEqual(t *testing.T, got, want replayRecord) {
 	t.Helper()
 	gotRow, wantRow := got.row, want.row

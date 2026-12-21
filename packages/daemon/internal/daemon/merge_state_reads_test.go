@@ -293,7 +293,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 		// distinct timestamp so mergeabilityEventID records it as a fact of its own.
 		ladder.Set(after(14))
 		mark := rig.reads.Load()
-		// The head's next CI settlement asks for a read of its own (workflow's askMergeState).
+		// The head's next CI settlement asks for another read.
 		later := settledChecksOnCode()
 		later.Generation, later.Snapshot = 2, "settled-later"
 		later.CheckRuns = []record.AttemptRun{{Name: "pr-checks-result", ID: 4}}
@@ -585,7 +585,7 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 	testwait.Eventually(t, "the ladder is reading GitHub", func() bool { return reads.Load() == 1 })
 
 	// The next check of the head concludes while that read is in flight, and asks for a read of
-	// its own (workflow's askMergeState).
+	// its own.
 	later := settledChecksOnCode()
 	later.Generation, later.Snapshot = 2, "settled-later"
 	later.CheckRuns = []record.AttemptRun{{Name: "pr-checks-result", ID: 4}}

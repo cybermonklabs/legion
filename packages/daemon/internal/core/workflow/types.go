@@ -104,6 +104,11 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+
+	PullRequestBefore     PullRequestSnapshot
+	PullRequestReadTarget PullRequestKey
+	TechnicalReads        []WorkPoint
+	TechnicalReadPull     PullRequest
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -227,6 +232,7 @@ type LineStep struct {
 	Owner      bool
 	Agent      string
 	ClaimAgent string
+	Together   bool // This step runs with the preceding step in the stored plan.
 }
 
 type Run struct {
@@ -672,12 +678,14 @@ type Refusal struct {
 	Words  string
 }
 
-// The obligation kind this core opens beside the start obligation of a busy agent's held start
-// (agent_wait.go). Outcomes and withdrawals come from the shared leaf.
-const ObligationStep = "step"
+// The obligation kinds this core opens beside a busy agent's held start.
+const (
+	ObligationStep          = "step"
+	ObligationTechnicalRead = "technical_read"
+)
 
 // ObligationRound is the table kind for an unanswered review round.
 const ObligationRound = "round"
 
 // OpenedKinds lists the kinds the workflow core can open. Each must have a production closer.
-var OpenedKinds = []string{ObligationStep, "start", ObligationRound}
+var OpenedKinds = []string{ObligationStep, "start", ObligationRound, ObligationTechnicalRead}

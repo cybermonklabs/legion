@@ -163,7 +163,8 @@
 //     for a linked pull request, Decision, the round's decision it holds of its own. Times are the
 //     runner's milliseconds since the Unix epoch.
 //   - Each LineStep's Type, the plan step's type ("" for the retro and the merge), and Owner,
-//     whether the owner works the step.
+//     whether the owner works the step. Together says the step runs with the preceding step in
+//     the stored plan. A serial review does not advance the lead of a joined group.
 //   - Each run's Reviewed: the head its ended run is proven to have reviewed (the run ended at that
 //     end commit, and its kept step record, of its own task, step, generation, role and claim, is of
 //     the type review with a session, that end commit, an end and a passed or failed result), else
@@ -171,9 +172,9 @@
 //   - A ReviewDecision (phases review_decision; a pull request's review_decision; none is the zero
 //     value): State "approved", "changes_requested" or "" none, the Head it was given at, its Body,
 //     Person (a person's approval), Refused (why a review that would have decided it was set
-//     aside), Deferred (the stuck notice a technical handoff defers: pull request, head, and the
-//     handoff record and version that deferred it), and ToldHead, ToldState and Told, the head and
-//     findings a stuck merge state was told for.
+//     aside), Deferred (the stuck notice a technical handoff defers: pull request, head, handoff
+//     record and version, and the wait's episode), and ToldHead, ToldState and Told, the head and
+//     findings a stuck merge state was told for. Stuck keeps the separate head-and-cause history.
 //   - Each row's ReviewedHead and Reviews, by Claim: the head each claim's review read at the place
 //     and the entry it read it on (phases reviewed_head and reviews).
 //
@@ -269,6 +270,12 @@
 //     other than the one the completion route applies for its own read
 //     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head; false
 //     for a merge and a close.
+//     Cause identifies the observation; for a CI settlement PullRequest.Head is the head CI
+//     settled, which may not be the stored head. PullRequestBefore in State is the observed
+//     pull request's head and state before the handler wrote under the fact lock (empty for
+//     no prior row). It does not take the place of the post-write owned row. An additional
+//     nonlinked pull request on the same task branch is a read subject when the loader names it
+//     in PullRequestReadTarget, without changing the task's selected PullRequest.
 //
 // # Effects
 //
@@ -286,8 +293,9 @@
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
 //   - notice: Notice tells To of Kind "pull-request-missing" or "review-stuck" why. A
-//     review-stuck notice's Summary names the fact that wrote it (the reviewer's completion) and its
-//     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
+//     review-stuck notice's Summary names the fact that caused it. Topic names the reviewer's role
+//     topic when available, except that an ordinary stuck merge-state observation sends the
+//     reviewer a separate role message. Technical-read expiry sends only the owner's notice. Of Kind
 //     "phase-finished", it tells that a move ended the step at Place of Task: the step's Role, the
 //     Phase the task left, and the step's Summary and Verdict (the engine's move notice). Where a
 //     move holds the start of the place it reaches, it tells To, with the Role and Phase each kind
@@ -319,21 +327,26 @@
 //     "<issue>/<task>/<place>/<role>/agent-wait", Episode the await_agent effect's id, WorkLimit
 //     core.StartBound; or Kind "round" for an unanswered review that does not wait on GitHub,
 //     Subject "<issue>/<task>/reviewer/round", Episode the open effect's own id, WorkLimit
-//     core.StartBound. Owner is the issue's Owner; Until is 0. Each new owe or held start is
+//     core.StartBound; or Kind "technical_read" for a deferred technical review, Subject
+//     "<issue>/<task>/<place>/technical-read", Episode the open effect's own id, WorkLimit
+//     core.TechnicalReadBound. Owner is the issue's Owner; Until is 0. Each new owe or held start is
 //     followed by its open, but an owe_entry of a task Owed still holds (rule 8c).
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first); or a
 //     held start's wait ended in "started" when its agent became free and its entry was raised; or
 //     an accepted reviewer report answered the prior review round. The round's "answered" close
-//     follows the report's other effects, including any open of the next round.
+//     follows the report's other effects, including any open of the next round. A matching
+//     decisive merge-state answer closes the technical read as answered.
 //   - moot: Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
 //     TaskWithdrawn, NoLongerWanted and RunEnd. A Moot of kind round, NoLongerWanted, ends the open
 //     round obligation (Task.Round) where the round comes to wait on GitHub's merge state or a
 //     decision at the head moves the task out of its round; the composed route gives it the table
 //     as every Moot (INFRA-6532 spec R7, revised 2026-12-19).
-//   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
-//     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
-//     technical review waits for.
+//     A Moot of kind technical_read ends an expired wait or one its handoff no longer needs.
+//   - bind_approval: Bind names the approved Head, Task, review Entry and PullRequest to bind
+//     before applying the effects of the move out of review.
+//   - read_merge_state: Read names the pull request (Repo, Number) the runner reads from GitHub
+//     once the step commits. The effect starts no network call in the transaction.
 //   - late_review: Late carries the report of a review whose request for changes returned its
 //     inputs before the reviewer completed, to the worker of each input it failed: that input's
 //     Claim, Role and Task, the Reviewed task, the Report the row now holds, and the review's head
@@ -398,7 +411,12 @@
 // delivery id. A WorkPoint of an agent-wait start rechecks only that start against the current
 // agent and FIFO snapshot: if it can start, Close (started) ends its wait and owe_task opens its
 // step wait; otherwise it emits nothing, so the composed step tells the owner of the still-open
-// wait. An unknown or already ended work point changes nothing.
+// wait. A technical_read work point ends its matching deferred read. It tells the owner once
+// if the round still has a stuck finding that no merge forward will answer. A decisive answer
+// to that pull request and head ends its wait even during a hold. Without an answer, a hold,
+// ongoing serial testing or a lingering tree can leave the wait open for another point of the
+// same episode. This kind has no owner check, alert or outage point. An unknown or already
+// ended point changes nothing.
 //
 // AgentAvailable reconciles retained starts: a removed, superseded or changed-claim task moots its
 // old start; a prior generation moots it by RunEnd. If the tree does not linger, eligible
@@ -426,7 +444,7 @@
 //
 // A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does
-// not, so the same report is judged again. T is the task of r's scope, the engine's completionScope:
+// not, so the same report is judged again. T is the task scopeTask selects for r:
 // on an issue with no plan rows its one task, whatever r names; else the task r.Task names; for an r
 // that names none, the task of r.Claim's run of the highest entry; where r.Claim is "", the first
 // running task whose step is r.Role's; else the first held task (held for its children too) whose
@@ -593,9 +611,9 @@
 //     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
 //     is open at its ConflictingHead, row now names a Record and its Commit is the PullRequest's
 //     Head, row's Decision has no State, and no merge forward is owed for that head: row's Decision
-//     takes Deferred (the PullRequest's Repo, Number and Head, and row's Record and Version), the
-//     round tells no review-stuck notice for it, and the step ends with read_merge_state of the
-//     pull request.
+//     takes Deferred (pull request, head, record and version), and the core asks for a merge-state
+//     read instead of telling the stuck notice. If the round retains the wait, the core opens it as
+//     technical_read for 30 minutes and records the episode. A report owes at most one merge-state read.
 //     Current at step, before the task moves, where entry, the run r reports on, is given, is of
 //     entry r.Entry and kept the type review at its start, row keeps the commit r read: for a role
 //     neither Legion's own (plan.IsLegionName) nor in PlanRoles, a nonempty r.Commit becomes row's
@@ -920,10 +938,24 @@
 // words_review.go, words_tree.go and merger.go from the values the rule read. Where the completion
 // route answers the same refusal before the fact, its words are the route's.
 //
+// # Reads of GitHub's merge state
+//
+// A head or base move owes a read for an open pull request of a live issue. An open after no row
+// or a closed row is a move even at the same head; a synchronize at the recorded head adds no
+// read. A settlement at another head owes a read without moving the recorded head. On a settled
+// recorded head the core can ask GitHub to decide a conflict again, where the base's rules or a
+// technical review need the head's checks and no merge forward already answers it.
+//
+// A branch push, review, review request or draft observation can ask for a fresh answer in the
+// review round, when a technical handoff needs it, an approval waits on GitHub or an approval
+// ends its own pull request's round. The fact applies before the core checks the round. A linked
+// pull request that does not merge in the round does not ask on its account. A read's own answer
+// cannot ask again. The base-push walk asks the same core question after its storage fence, and
+// startup recovery asks it as a settlement at the recorded head; neither applies an event.
+//
 // # What this step leaves to others
 //
-// The end of a deferred technical read (the merge-state read that decides it, or the entry sweep at
-// its deadline), the return of a parent out of its wait on its children, the release of a parent
+// The return of a parent out of its wait on its children, the release of a parent
 // held before its retro at the admission pass, what the engine's settle of a fact decides of the
 // tree's other issues (the end of their runs at a linger, their joins and the release of the held
 // parents above the issue), and the judge of a merged issue's close, which judge_close asks for,

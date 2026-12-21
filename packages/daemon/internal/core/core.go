@@ -22,7 +22,8 @@ const (
 	StartBound Bound = "start"
 	// DeliverBound: a task is owed to a worker whose session runs, or whose own turn ended with the
 	// task still owed.
-	DeliverBound Bound = "deliver"
+	DeliverBound       Bound = "deliver"
+	TechnicalReadBound Bound = "technical_read"
 )
 
 // Open creates the obligation (Kind, Subject, Episode), owed by Owner. Its work limit is the Bound
@@ -47,18 +48,15 @@ const (
 	Answered  Outcome = "answered"
 )
 
-// ValidOutcome says whether outcome is a work outcome of kind: the kinds the workflow core's
-// obligations take, `start`, `step` and `round` (the round obligation the composed route opens on
-// the core's round effect, closed `answered` at the reviewer's next report; LEGION 2026-12-19
-// 07:21:25Z). No core in this release opens a `deliver`, `wait` or `notice` obligation, so a Close
-// of any of them is refused like any unknown kind's; each comes back with the core that opens it.
+// ValidOutcome says whether outcome is a work outcome of kind. A deferred technical read closes
+// answered when the merge-state read decides it; expiry or invalidation withdraws it.
 func ValidOutcome(kind string, outcome Outcome) bool {
 	switch kind {
 	case "start":
 		return outcome == Started
 	case "step":
 		return outcome == Delivered || outcome == Advanced
-	case "round":
+	case "round", string(TechnicalReadBound):
 		return outcome == Answered
 	default:
 		return false

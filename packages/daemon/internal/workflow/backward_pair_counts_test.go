@@ -124,7 +124,7 @@ func marksConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head str
 // asksMergeAfterTechnicalReview drives the one merge request this daemon makes in reviewing, of a
 // head the record already holds in a confirmed conflict (marksConflicting). The reviewer completes
 // its technical review at head with no decision, which asks for a read of GitHub's merge state
-// before anyone is told (settleRound, askMergeState). The read finds head still CONFLICTING with a
+// before anyone is told. The read finds head still CONFLICTING with a
 // base that requires ci, which has no result at head, so the implementer is asked to merge main
 // forward and the issue stays in reviewing (classify.ConflictNeedsMerge, mergeForward). The
 // request stays open until its merge lands; a move into testing or reviewing withdraws it, and a

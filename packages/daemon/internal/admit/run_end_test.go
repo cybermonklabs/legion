@@ -24,10 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// appliedFactKinds is every fact type the workflow's and admission's entry functions act on, read
-// from their source: the cases of the engine's switch (workflow's Engine.apply) and the types
-// admission's applyFact asserts. A fact type added to either is in this list the moment it is
-// added, so the table below cannot miss it.
+// appliedFactKinds reads the cases of workflow's Engine.Apply switch and the types
+// admission's operation.applyFact asserts, so a new fact kind cannot miss a row below.
 func appliedFactKinds(t *testing.T) []string {
 	t.Helper()
 	kinds := map[string]bool{}
@@ -73,7 +71,7 @@ func appliedFactKinds(t *testing.T) []string {
 			t.Fatalf("%s has no (*%s).%s: the list of fact kinds is read from it", file, receiver, function)
 		}
 	}
-	collect("../workflow/engine.go", "Engine", "apply")
+	collect("../workflow/engine.go", "Engine", "Apply")
 	collect("admit.go", "operation", "applyFact")
 	var list []string
 	for kind := range kinds {
@@ -90,7 +88,7 @@ func appliedFactKinds(t *testing.T) []string {
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
-			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
+			ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
 			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBaseEdited PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone

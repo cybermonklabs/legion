@@ -188,9 +188,10 @@ func attestSequences() []sequence {
 	none := func(*State) {}
 
 	// reviewing is task c of attesting reviewing a's work alone, the reviewer's row holding its
-	// approval of head c2, where the pull request stands.
+	// approval of head c2, where its own pull request o/r#12 stands.
 	reviewing := with(attesting(), func(s *State) {
 		s.PullRequest.State, s.PullRequest.Head, s.PullRequest.MergeState = PullRequestOpen, "c2", MergeStateClean
+		s.PullRequest.Repo = "o/r"
 		s.Tasks = []Task{s.Tasks[0], {ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
 			State: TaskRunning, Needs: []string{"a"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
 			PullState: PullRequestOpen, PullHead: "c2"}}
@@ -468,7 +469,7 @@ func attestSequences() []sequence {
 		},
 		{
 			name:    "a reviewer's completion with no request for changes keeps a read, and an approval of another head than the read's moves nothing",
-			control: "a reviewer's read is kept as a pass",
+			control: "a reviewer's read is kept as a pass, or its own pull request misses a read despite approval of the current head",
 			start:   reviewing,
 			steps: []step{{NewReport(200, review), rounded(with(reviewing, func(s *State) {
 				s.Applied = []Applied{{Key: "c-review", Report: reviewBody}}
@@ -477,8 +478,8 @@ func attestSequences() []sequence {
 				s.MovedAt = 200
 				s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictRead, Report: "rec-c-review"}}
 				s.Tasks[1].JoinedHead = "c1"
-				s.LastEffect = 1
-			}), "c", 1), []Effect{roundAsked(1, "c")}}},
+				s.LastEffect = 2
+			}), "c", 1), []Effect{roundAsked(1, "c"), rRead(2, "o/r", 12)}}},
 		},
 		{
 			name: "the pass of a merging task's last step waits for attestation, asking the read of its head once, and ends the step's run",

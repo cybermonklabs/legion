@@ -93,6 +93,7 @@ func PutEntry(w *leancodec.Writer, e daemon.Entry) {
 	w.Bool(e.OwnerTold)
 	w.Bool(e.Alerted)
 	w.Int64(e.Outage)
+	w.Int64(int64(e.RetryPoint))
 }
 
 func GetEntry(r *leancodec.Reader) daemon.Entry {
@@ -100,6 +101,7 @@ func GetEntry(r *leancodec.Reader) daemon.Entry {
 		ID: GetID(r), Owner: r.String(), Created: core.Time(r.Int64()), WorkPoint: core.Time(r.Int64()),
 		AlertPoint: core.Time(r.Int64()), OutagePoint: core.Time(r.Int64()), Deadline: core.Time(r.Int64()),
 		WorkDue: r.Bool(), OwnerTold: r.Bool(), Alerted: r.Bool(), Outage: r.Int64(),
+		RetryPoint: core.Time(r.Int64()),
 	}
 }
 
@@ -110,6 +112,7 @@ func MarkEntry(p int64, e daemon.Entry) daemon.Entry {
 		OutagePoint: markTime(p+6, e.OutagePoint), Deadline: markTime(p+7, e.Deadline),
 		WorkDue: leancodec.MarkBool(p+8, e.WorkDue), OwnerTold: leancodec.MarkBool(p+9, e.OwnerTold),
 		Alerted: leancodec.MarkBool(p+10, e.Alerted), Outage: leancodec.MarkInt64(p+11, e.Outage),
+		RetryPoint: markTime(p+12, e.RetryPoint),
 	}
 }
 

@@ -76,15 +76,9 @@ const (
 	mergeStateFollowWaits = 20
 )
 
-// queueMergeState is what the workflow asks for when a fact of one pull request owes a read of
-// GitHub's merge state for it, pull (workflow's askMergeState, the engine's Config.ReadMergeState,
-// which names the pull request by its repository and number, queueMergeStateOf): a review round
-// the fact leaves waiting on GitHub's answer for the head, or ended by an approval the fact did not
-// move on, a recorded technical review on a confirmed conflicting head, or a head move on an active
-// issue. A push to a base asks for its reads all at once instead (queueBaseMergeStates). The
-// daemon's start asks for a ladder for each open pull request of an issue outside merging whose
-// start read found GitHub still computing the merge state (readIssuesAtStart, ladderAtStart). It
-// queues a ladder of reads for that pull request that starts with a climb (queueMergeStateRead,
+// queueMergeState carries a workflow core read or a startup read through the pull request's ladder,
+// in contrast to a push to its base, which uses queueBaseMergeStates.
+// The ladder starts with a climb (queueMergeStateRead,
 // with no pull request to follow). It only records the pull request and wakes the reader, so the
 // fact's own transaction waits for no GitHub call, and a second fact of the same pull request
 // queued before the reader takes it is one ladder rather than two, where a fact of another pull
@@ -94,9 +88,7 @@ func (w *workflowRuntime) queueMergeState(pull pullRead) {
 	w.queueMergeStateRead(pull, nil)
 }
 
-// queueMergeStateOf is the engine's Config.ReadMergeState: the read of GitHub's merge state a fact
-// owes one pull request, which the workflow names by its repository and number (workflow's
-// askMergeState), queued on that pull request's ladder (queueMergeState).
+// queueMergeStateOf is the engine's Config.ReadMergeState, keyed by repository and number.
 func (w *workflowRuntime) queueMergeStateOf(pr workflow.PullRequestKey) {
 	w.queueMergeState(pullReadOf(pr.Repo, pr.Number))
 }

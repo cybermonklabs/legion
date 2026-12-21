@@ -48,8 +48,7 @@ type recoveredFact struct {
 // answered null
 // (https://docs.github.com/en/rest/guides/using-the-rest-api-to-interact-with-your-git-database#checking-mergeability-of-pull-requests).
 // GitHub's merge state is not among them: GitHub recomputes it as
-// checks conclude and reviews are asked for, which owe a read only in an open review round
-// (workflow's mergeStateOwed), so it differs at a start with no delivery lost.
+// checks conclude and reviews are asked for, so it can differ at a start with no delivery lost.
 func recoveredFacts(pr record.PullRequest, pull githubPullRequest) []recoveredFact {
 	var facts []recoveredFact
 	state := pull.State
@@ -93,7 +92,7 @@ func mergeAnswerOwed(pr record.PullRequest) bool {
 // startReadOwed says whether pr, an open pull request the record holds, is owed a read of GitHub
 // that only the start read can make: its record holds no merge answer the readers stop at
 // (mergeAnswerOwed), or a fact of it would owe the workflow a read of GitHub's merge state as it
-// stands (workflow.Engine.MergeStateReadOwed). The reads such a record is owed - a ladder, a base's
+// stands (workflow.Engine.StartupPullRead). The reads such a record is owed - a ladder, a base's
 // batch, a read a fact of the round asked for - are held in memory (queueMergeState,
 // queueBaseMergeStates), so a restart ends them and the start read takes their place. A read of
 // any other record repeats what the events brought, unless one was lost (readIssuesAtStart).
@@ -109,7 +108,7 @@ func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr recor
 	if err != nil {
 		return false, fmt.Errorf("open the savepoint the start's debt of pull request %s#%d is read under: %w", pr.Repo, pr.Number, err)
 	}
-	owed, err := w.engine.MergeStateReadOwed(ctx, savepoint, pr)
+	owed, err := w.engine.StartupPullRead(ctx, savepoint, pr)
 	if err == nil {
 		return owed, savepoint.Commit(ctx)
 	}

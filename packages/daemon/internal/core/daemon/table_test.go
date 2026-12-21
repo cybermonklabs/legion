@@ -384,6 +384,7 @@ func TestEachBoundNamesItsWorkLimit(t *testing.T) {
 	}{
 		{core.StartBound, 40, true},
 		{core.DeliverBound, 50, true},
+		{core.TechnicalReadBound, 1_800_000, true},
 		{"notice", 0, false},
 		{"", 0, false},
 		{"a bound no core names", 0, false},

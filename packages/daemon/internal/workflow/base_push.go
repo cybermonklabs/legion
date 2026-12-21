@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -96,24 +97,21 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		if err := e.store.SetPullRequestBaseMoved(ctx, tx, own.Repo, own.Number, fact.After); err != nil {
 			return intake.Result{}, err
 		}
-		// A base that moved is what takes a head from clean to behind, which holds an approved
-		// issue in reviewing, or to conflicting, which needs a merge forward once the issue's
-		// review is over (dispatch://INFRA-4374 R0) and leaves a record in testing, reviewing or
-		// step reading a state GitHub no longer answers (R4). So every pull request this push
-		// moved is read for an active issue with an open pull request. An issue in merging is
-		// read once rather than by a ladder (classify.MergeStateReadOnce).
-		// Apply does not schedule a second read: the write
-		// above has just overwritten what tells a redelivery from a first delivery: a second walk
-		// after the handler would find every pull request on the base recorded at this push's
-		// commit and ask for all of their reads again, however many times the push was delivered.
+		// This walk has the old base before the overwrite. A second read of the row would not
+		// distinguish a redelivery from a first delivery.
 		if e.cfg.ReadBaseMergeStates == nil {
 			continue
 		}
-		read, issue, err := e.mergeStateOwed(ctx, tx, own, causeMove)
+		issue, err := e.store.Issue(ctx, tx, own.Issue)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if read {
+		if issue == nil {
+			continue
+		}
+		pr := coreworkflow.PullRequest{Repo: own.Repo, Number: int64(own.Number), State: string(own.State)}
+		s := coreworkflow.State{PullRequest: pr, OutOfWorkflow: !record.InWorkflow(*issue)}
+		if coreworkflow.ReadPullRequestMergeState(s, 0, coreworkflow.PullRequestEvent{Cause: coreworkflow.CauseBasePushed, PullRequest: pr}) {
 			owed = append(owed, BaseRead{PullRequestKey: keyOf(*own), Once: classify.MergeStateReadOnce(*issue)})
 		}
 	}

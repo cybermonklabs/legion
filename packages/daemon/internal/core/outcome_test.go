@@ -17,6 +17,7 @@ func TestValidOutcomeByKind(t *testing.T) {
 		{"deliver", nil},
 		{"step", []Outcome{Delivered, Advanced}},
 		{"round", []Outcome{"answered"}},
+		{"technical_read", []Outcome{Answered}},
 		{"wait", nil},
 		{"save", nil},
 		{"notice", nil},

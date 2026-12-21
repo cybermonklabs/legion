@@ -319,9 +319,12 @@ func takenBack(d ReviewDecision) ReviewDecision {
 	return ReviewDecision{ToldHead: d.ToldHead, ToldState: d.ToldState, Told: d.Told, Stuck: d.Stuck}
 }
 
-// withToldOf is d carrying the told marks of kept: the marks stay with the run.
+// A dismissal clears the decision's head, so use the head the notice was told for.
 func withToldOf(d, kept ReviewDecision) ReviewDecision {
-	d.ToldHead, d.ToldState, d.Told, d.Stuck = kept.ToldHead, kept.ToldState, kept.Told, kept.Stuck
+	d.Stuck = kept.Stuck
+	if d.Head == kept.ToldHead {
+		d.ToldHead, d.ToldState, d.Told = kept.ToldHead, kept.ToldState, kept.Told
+	}
 	return d
 }
 
@@ -365,7 +368,8 @@ func (st *stepping) startApproval(d ReviewDecision, rv Review) {
 }
 
 // Share a review only among round members at the same head. A linked draft keeps
-// its own decision but cannot share it. Notice marks stay with the run.
+// its own decision but cannot share it.
+// Only the current App run's own review also records the commit the reviewer read.
 func (st *stepping) decideEach(t Task, rv Review, d ReviewDecision, own bool, li int, linked bool, entry Run) {
 	inRound := own || linked && mergesInRound(st.s.Linked[li], false)
 	shares := func(other PullRequest, member bool) bool {
@@ -549,9 +553,6 @@ func (st *stepping) carryLegacyApproval(ti int, from string) {
 	st.rerunAgain(ti, why, []int64{place}, false)
 }
 
-// CauseDeferredReviewExpired is the expiry of a deferred merge-state read, not a new GitHub answer.
-const CauseDeferredReviewExpired = "deferred_review_expired"
-
 // The notice describes the fact; settlement still uses the cause as supplied.
 func summaryOf(by string) string {
 	switch by {
@@ -559,9 +560,9 @@ func summaryOf(by string) string {
 		return byMergeState
 	case CauseMergeStateUnread:
 		return byMergeStateUnread
-	case CauseDraft:
+	case CauseDraft, CauseLinkedDraft, CauseSynchronizedDraft:
 		return byDraft
-	case CausePush:
+	case CausePush, CauseOpened, CauseSynchronized, CauseLinkHead:
 		return byPush
 	}
 	return by
@@ -570,23 +571,16 @@ func summaryOf(by string) string {
 // RoundOnly reports whether the observation can affect a review round but cannot make
 // passes stale or advance the implementing gate.
 func RoundOnly(cause string) bool {
-	return cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft || cause == CausePush
+	return cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft || cause == CausePush ||
+		cause == CauseSynchronizedDraft || cause == CauseLinkedDraft
 }
 
-// Settle the round from the updated record. A decisive answer ends a deferred
-// technical read before deciding what notice to tell. The engine asks for the
-// read itself, so the core does not ask for it here too.
+// Settle the round from the updated record. A round waiting on GitHub does not
+// retain a round obligation.
 func (st *stepping) roundAfter(ti int, by string) {
 	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers {
 		place := rolePlace(t, Reviewer)
 		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
-		pr := st.s.PullRequest
-		if by == CauseMergeState && deferredFor(row, pr) &&
-			(pr.Mergeability == MergeabilityMergeable ||
-				conflictRound(pr) && pr.Mergeability == MergeabilityConflicting && pr.HeadChecks == HeadChecksConcluded) {
-			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
-		}
-		row = rowAt(st.s.Rows, t.ID, place, Reviewer)
 		word, writer := handoffOf(Reviewing)
 		if writer != row.Role {
 			word = ""
@@ -601,25 +595,20 @@ func (st *stepping) roundAfter(ti int, by string) {
 	st.endRound(ti)
 }
 
-// roundEvent applies a pull request observation. Reviews cannot change the record or emit
-// effects unless a round stands or is held from its place. Other head facts still reach the
-// implementing gate and can make passes stale at the merge even when no round stands.
+// Round-only observations do not settle a task outside a standing or held round.
+// A matching GitHub answer can still clear a technical wait left by an earlier report.
 func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	ti, found := taskIndex(s.Tasks, p.Task)
 	if !found {
 		return s, nil
 	}
 	t := s.Tasks[ti]
-	if p.Cause == CauseDeferredReviewExpired {
-		if !s.Lingers && roundStands(t) {
-			st := &stepping{s: s, at: at}
-			st.tellDeferredReviewExpired(t, rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer), at)
-			return st.s, st.effects
-		}
-		return s, nil
+	st := &stepping{s: s, at: at}
+	if p.Cause == CauseMergeState {
+		st.answerTechnicalRead(t.ID, p.PullRequest)
 	}
 	if (p.Cause == CauseReview || RoundOnly(p.Cause)) && !roundStands(t) && !roundHeld(t) {
-		return s, nil
+		return st.s, st.effects
 	}
 	if standing(t) == Implementing && p.Cause != CauseReview {
 		return pullRequestEvent(s, at, p)
@@ -628,7 +617,6 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	// An App review from the standing reviewer after completion answers the notice.
 	answered := p.Cause == CauseReview && p.Review.ByApp && !s.PullRequest.CommentReviews && p.Review.Claim == reviewerClaim(s, t) &&
 		p.Review.Claim != "" && row.Completed != 0 && p.Review.Submitted > row.Completed+answerSkew
-	st := &stepping{s: s, at: at}
 	by := p.Cause
 	if p.Cause == CauseReview {
 		st.reviewOn(ti, p.Review)
@@ -648,8 +636,21 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 }
 
 func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
-	if p.Cause == "" {
-		return pullRequestEvent(s, at, p)
+	var effects []Effect
+	switch {
+	case p.Cause == CauseChecks, p.Cause == CauseReviewRequests, p.Cause == CauseDraftObserved:
+		// Those facts can change GitHub's answer without changing the review round.
+	case p.Cause == "", p.Cause == CauseSynchronizedDraftObserved,
+		p.Cause == CauseSynchronized && !changedReadHead(s, p):
+		s, effects = pullRequestEvent(s, at, p)
+	default:
+		s, effects = roundEvent(s, at, p)
 	}
-	return roundEvent(s, at, p)
+	if !ReadPullRequestMergeState(s, at, p) {
+		return s, effects
+	}
+	st := stepping{s: s, effects: effects, at: at}
+	pr := p.PullRequest
+	st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
+	return st.s, st.effects
 }

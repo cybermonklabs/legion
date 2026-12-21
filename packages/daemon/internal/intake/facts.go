@@ -1611,9 +1611,9 @@ func (PullRequestMergeStateUnread) namedIssue() (string, bool) { return "", fals
 
 // PullRequestReviewRequests is GitHub's pull_request action `review_requested` or
 // `review_request_removed`: the review requests GitHub holds open on the pull request changed, at
-// head HeadSHA. It carries no count: the read it asks for counts them (workflow's askMergeState),
-// since a request opened or withdrawn is what moves a `blocked` head's round between waiting for
-// a review and ending (classify.MergeOutcomeOf), and GitHub sends no other event of it.
+// head HeadSHA. It carries no count: if the workflow core requests a merge-state read, that read
+// counts the requests. Opening or withdrawing a request can move a blocked head's round between
+// waiting and ending (classify.MergeOutcomeOf), and GitHub sends no other event for this change.
 type PullRequestReviewRequests struct {
 	Repo    string
 	Number  int
@@ -2045,8 +2045,7 @@ type HandoffComplete struct {
 	// Task is the task of the issue's plan the completion is of: the task of the run of the issue
 	// the claim runs (record.Store.RunOfClaim: its open run at the issue's generation, else its
 	// latest run there), else the task that merges (api's completingTask); "" for an issue with no
-	// plan rows, whose completion is of the issue itself. The workflow reads the completion on the
-	// scope of that task (workflow's completionScope).
+	// plan rows, whose completion is of the issue itself.
 	Task string
 	// Generation is the run whose task the worker took, which the daemon reads from the claim —
 	// the delivery whose turn is running, or the run the claim is left serving once that turn
