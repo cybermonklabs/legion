@@ -83,9 +83,11 @@ go_test(
 )
 
 # BOUNDARY lists every package of the envoy module with go list ./..., the declared go and module
-# proxy, in the tree of the files declared here (source_tree, testcheckout): the module's whole tree
-# and the root go.work, in the sandbox. It runs as a part of its own, so the rest of boot_test does
-# not run again on every change under packages/envoy.
+# proxy, in the tree of the files declared here (source_tree, testcheckout): the module's Go files
+# (go_tree: each package's non-test Go files and what its Go targets embed) and the root go.work, in
+# the sandbox. It reads each package's non-test imports alone, so a change to any other file of
+# packages/envoy does not run it. It runs as a part of its own, so the rest of boot_test does not
+# run again on every change to a Go file of packages/envoy.
 # keep
 go_test_part(
     name = "boot_boundary_test",
@@ -97,7 +99,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//:go_work",
-        "//packages/envoy:tree",
+        "//packages/envoy:go_tree",
     ],
     services = [],
     tags = [],
