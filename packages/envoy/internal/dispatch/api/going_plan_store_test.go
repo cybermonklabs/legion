@@ -805,6 +805,191 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 	}
 }
 
+func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		replay, revoke bool
+	}{
+		{"fresh retains access", false, false},
+		{"replay retains access", true, false},
+		{"fresh loses access", false, true},
+		{"replay loses access", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
+			defer cancel()
+			db := storetest.Open(t)
+			sessions := peoplestore.NewPgSessionStore(db.Pool)
+			people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
+			released, release := heldUntilReleased(t)
+			defer release()
+			membership := &e4HeldMembership{PeopleStore: people, entered: make(chan string, 1), released: released}
+			cookieIdentity := identity.CookieIdentity{
+				SigningKey: testSigningKey, Sessions: sessions,
+				Membership: &identity.Membership{People: membership, Sessions: sessions},
+			}
+			mux, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: db, identity: cookieIdentity})
+			const (
+				owner   = "alice@d.example"
+				member  = "bob@d.example"
+				project = "VAULT"
+				title   = "Private ferry schedule"
+			)
+			signIn := func(login, name string) (http.Handler, int64) {
+				t.Helper()
+				if err := people.SignIn(ctx, login, "fixture-refresh-token", name); err != nil {
+					t.Fatal(err)
+				}
+				generation, err := sessions.EnsureSession(ctx, login)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, testSigningKey, false))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					r.AddCookie(cookie)
+					mux.ServeHTTP(w, r.WithContext(ctx))
+				}), generation
+			}
+			asOwner, _ := signIn(owner, "Alice")
+			asMember, generation := signIn(member, "Bob")
+			issue := createTestIssue(t, asOwner, project, title)
+			if _, err := db.Pool.Exec(ctx, `update projects set owner=$1, visibility='private' where key=$2`, owner, project); err != nil {
+				t.Fatal(err)
+			}
+			seedMember(t, db, deps, member, "full", project)
+			e4IssueTitle(t, asMember, issue, "", title)
+
+			id := e4StartRun(t, asMember, db, "")
+			client, req := e4Lease(t, served, id)
+			req.Proposal = &agentwire.PlanProposal{Summary: "Rename the private issue", Changes: []agentwire.PlanChange{
+				e4Rename(t, issue, "Proposed ferry schedule"),
+			}}
+			if _, err := db.Pool.Exec(ctx, `update going_runs set lease_ends_at=clock_timestamp()+interval '5 minutes' where id=$1`, id); err != nil {
+				t.Fatal(err)
+			}
+			requireObservation := func(reply agentwire.CallAnswer, err error) {
+				t.Helper()
+				var answer agentwire.PlanAnswer
+				var now struct{ Title string }
+				if err != nil || reply.Status != http.StatusOK || reply.Cut ||
+					json.Unmarshal(reply.Body, &answer) != nil || answer.Plan != 1 || len(answer.Rows) != 1 ||
+					answer.Rows[0].Item != issue || json.Unmarshal(answer.Rows[0].Now, &now) != nil || now.Title != title {
+					t.Fatalf("socket did not return the private issue's saved original title: %d %s, %v", reply.Status, reply.Body, err)
+				}
+			}
+			// Serialize whole records with JSON, not JSONB, to preserve the exact
+			// saved change and observation text in the row columns.
+			snapshot := func() string {
+				t.Helper()
+				var saved string
+				err := db.Pool.QueryRow(ctx, `select json_build_array(
+					(select json_agg(p order by p.plan) from going_plans p where p.run_id=$1),
+					(select json_agg(r order by r.plan, r.row) from going_plan_rows r where r.run_id=$1),
+					(select json_agg(e order by e.sequence) from going_run_events e where e.run_id=$1 and e.name='plan')
+				)::text`, id).Scan(&saved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return saved
+			}
+			var original agentwire.CallAnswer
+			if tc.replay {
+				var err error
+				original, err = client.Call(ctx, req)
+				requireObservation(original, err)
+				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
+			}
+			before := snapshot()
+			if tc.replay && !strings.Contains(before, title) {
+				t.Fatalf("saved replay fixture does not contain the private observation: %s", before)
+			}
+
+			// Pause the third check, after the append on the fresh path. No
+			// other request can consume this hold before its entry is observed.
+			membership.remaining.Store(3)
+			result := e4CallPlanAsynchronously(ctx, client, req)
+			select {
+			case person := <-membership.entered:
+				if person != member {
+					t.Fatalf("held the wrong person's membership read: %s", person)
+				}
+			case early := <-result:
+				t.Fatalf("call answered before its final membership check: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
+			case <-ctx.Done():
+				t.Fatal("call never reached its final membership check")
+			}
+			var appended bool
+			if err := db.Pool.QueryRow(ctx, `select exists (
+				select from pg_locks where locktype='relation' and granted and mode='RowExclusiveLock'
+					and database=(select oid from pg_database where datname=current_database())
+					and relation='going_run_events'::regclass
+			)`).Scan(&appended); err != nil || appended == tc.replay {
+				t.Fatalf("plan event append while held = %t, replay=%t, err=%v", appended, tc.replay, err)
+			}
+			if held := snapshot(); held != before {
+				t.Fatalf("plan transaction became visible before final confirmation: before=%s held=%s", before, held)
+			}
+			if tc.revoke {
+				tag, err := db.Pool.Exec(ctx, `delete from project_access
+					where project_key=$1 and principal_kind='person' and principal=$2`, project, member)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("remove only the run author's named project access: %s, %v", tag, err)
+				}
+				hidden := dispatchRequest(t, asMember, http.MethodGet, "/api/v2/issues/"+issue, nil, "")
+				if hidden.Code != http.StatusNotFound || strings.Contains(hidden.Body.String(), title) {
+					t.Fatalf("the signed-in member still reads the private issue while held: %d %s", hidden.Code, hidden.Body)
+				}
+			} else {
+				e4IssueTitle(t, asMember, issue, "", title)
+			}
+			e4IssueTitle(t, asOwner, issue, "", title)
+			current, found, err := sessions.CurrentSessionGeneration(ctx, member)
+			if err != nil || !found || current != generation {
+				t.Fatalf("the member's sign-in did not stay live: before=%d after=%d found=%t err=%v", generation, current, found, err)
+			}
+			var live bool
+			if err := db.Pool.QueryRow(ctx, `select r.state='working' and r.lease_token=$2::uuid
+					and r.lease_ends_at>clock_timestamp() and g.kind='sign_in' and g.expires_at>clock_timestamp()
+				from going_runs r join going_run_grants g on g.run_id=r.id where r.id=$1`, id, req.LeaseToken).Scan(&live); err != nil || !live {
+				t.Fatalf("the lease and sign-in grant did not stay live: %t, %v", live, err)
+			}
+
+			release()
+			var got e4PlanCallResult
+			select {
+			case got = <-result:
+			case <-ctx.Done():
+				t.Fatal("call did not answer after final membership resumed")
+			}
+			if tc.revoke {
+				e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeCallRefused, "")
+				if got.err != nil && strings.Contains(got.err.Error(), title) {
+					t.Errorf("the refusal disclosed the private observation: %v", got.err)
+				}
+			} else {
+				requireObservation(got.answer, got.err)
+				if tc.replay && string(got.answer.Body) != string(original.Body) {
+					t.Errorf("replay changed the socket response: first=%s replay=%s", original.Body, got.answer.Body)
+				}
+			}
+			if tc.revoke || tc.replay {
+				if after := snapshot(); after != before {
+					t.Errorf("call changed persisted plans, rows, or plan events: before=%s after=%s", before, after)
+				}
+			}
+			if tc.revoke && !tc.replay {
+				e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+			} else {
+				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
+			}
+			e4IssueTitle(t, asOwner, issue, "", title)
+		})
+	}
+}
+
 func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing.T) {
 	for _, expire := range []bool{false, true} {
 		name := "live control"
