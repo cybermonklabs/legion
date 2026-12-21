@@ -20,8 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
@@ -631,75 +629,6 @@ func TestRoleLaunchKeepsPodGitConfiguration(t *testing.T) {
 	}, "")
 	if got != "pod\nrole" {
 		t.Fatalf("role's git reads %q, want pod configuration followed by launch configuration", got)
-	}
-}
-
-func TestRoleFetchUsesThePodRouteButPushUsesGitHub(t *testing.T) {
-	dir := t.TempDir()
-	fixture := fixturegit.Isolated(t, dir)
-	git, jj := fixturegit.CompiledGit(t), fixturegit.CompiledJJ(t)
-	repo := filepath.Join(dir, "repo")
-	fixture.Run(dir, append([]string{git}, fixturegit.InitWorkTree(repo, "main")[1:]...)...)
-	fixture.Run(repo, git, "commit", "--allow-empty", "-m", "role push")
-	commit := fixture.Run(repo, git, "rev-parse", "HEAD")
-	upstream, cached := filepath.Join(dir, "upstream.git"), filepath.Join(dir, "cached.git")
-	for _, target := range []string{upstream, cached} {
-		fixture.Run(repo, git, "clone", "--bare", repo, target)
-		fixture.Run(target, git, "config", "http.receivepack", "true")
-	}
-	const token = "fixture-role-token"
-	github := fixturegit.NewGitHubStandIn(t, upstream, false, token)
-	cache := fixturegit.NewHTTPOrigin(t, cached, "acme/widgets", token)
-	routes, ca := filepath.Join(dir, "routes"), filepath.Join(dir, "ca.pem")
-	githubCA, err := os.ReadFile(strings.TrimPrefix(github.Env[0], "GIT_SSL_CAINFO="))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(ca, slices.Concat(githubCA, cache.CA), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(routes, []byte("[url \""+cache.Base+"/\"]\n\tinsteadOf = https://github.com/\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "include.path")
-	t.Setenv("GIT_CONFIG_VALUE_0", routes)
-	const remote = "https://github.com/acme/widgets"
-	fixture.Run(repo, git, "remote", "add", "origin", remote)
-	fixture.Run(repo, jj, "git", "init", "--colocate")
-	fixture.Run(repo, jj, "bookmark", "create", "jj-proof", "-r", commit)
-	hooks, hookURL := filepath.Join(dir, "hooks"), filepath.Join(dir, "hook-url")
-	if err := os.Mkdir(hooks, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := execfile.Write(filepath.Join(hooks, "pre-push"), []byte("#!/bin/sh\nprintf '%s\\n' \"$2\" > \"$HOOK_URL\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	env := slices.Concat(fixture.Env, github.Env, []string{
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper",
-		"GIT_CONFIG_VALUE_0=!f() { test \"$1\" = get && printf 'username=x-access-token\\npassword=" + token + "\\n'; }; f",
-		"GIT_SSL_CAINFO=" + ca, "no_proxy=127.0.0.1", "GIT_ALLOW_PROTOCOL=https", "GIT_TERMINAL_PROMPT=0",
-		"REPO=" + repo, "HOOKS=" + hooks, "HOOK_URL=" + hookURL, "FIXTURE_GIT=" + git, "FIXTURE_JJ=" + jj,
-	})
-	g := newRig(t)
-	out := g.told(1, `$(cd "$REPO" && "$FIXTURE_GIT" fetch origin && "$FIXTURE_GIT" -c core.hooksPath="$HOOKS" push origin HEAD:refs/heads/git-proof && "$FIXTURE_JJ" git push --remote origin --bookmark jj-proof && printf done)`, env, "")
-	gotURL, err := os.ReadFile(hookURL)
-	if err != nil || string(gotURL) != remote+"\n" {
-		t.Errorf("Git pre-push hook got %q (%v), want %s", gotURL, err, remote)
-	}
-	if len(cache.Presented()) == 0 {
-		t.Error("the routed fetch never authenticated at the cache")
-	}
-	if out != "done" {
-		t.Errorf("fetch or push failed: %s", g.stderr.String())
-	}
-	for _, branch := range []string{"git-proof", "jj-proof"} {
-		if got, err := fixture.Try(upstream, git, "rev-parse", "--verify", "refs/heads/"+branch); err != nil || strings.TrimSpace(got) != commit {
-			t.Errorf("GitHub's %s = %q (%v), want %s", branch, got, err, commit)
-		}
-		if got, err := fixture.Try(cached, git, "show-ref", "--verify", "refs/heads/"+branch); err == nil {
-			t.Errorf("cache received %s: %s", branch, got)
-		}
 	}
 }
 

@@ -4,6 +4,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -290,9 +291,10 @@ type execRunner struct {
 	tools map[string]string
 	// environ is the environment each child's is built from (Run), or nil for this process's own
 	// (os.Environ, read at each command).
-	environ []string
+	environ      []string
+	podGitConfig bool
 	// enter, when set, is given each child's process attributes once its process group is set
-	// (procgroup.ConfigureOn), so the child starts in the namespaces it names (NewRunnerEntering).
+	// (procgroup.ConfigureOn), so the child starts in the namespaces it names.
 	enter func(*syscall.SysProcAttr)
 	// graceNow is the clock each command's stop reads its grace from (procgroup.ConfigureOn), or
 	// nil for the wall clock. Only a test sets it, to hold the grace.
@@ -307,18 +309,21 @@ func NewRunner(start procgroup.Starter, timeout time.Duration, tools map[string]
 	return execRunner{start: start, timeout: timeout, tools: tools}
 }
 
-// NewRunnerIn is NewRunner whose children's environments are built from environ instead of this
-// process's: the environment `legion workspace-init` was handed, which a test of the command run
-// inside its test process hands it without changing that process's own.
+// NewRunnerIn lets a host caller choose the child's environment without handing provisioning
+// any of its ambient Git configuration.
 func NewRunnerIn(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
 	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ)}
 }
 
-// NewRunnerEntering is NewRunner whose every child starts in the namespaces enter writes into its
-// process attributes. Role launch uses it to prepare the review commits as the role's
-// unprivileged user, without permission to change role-init's mounts.
-func NewRunnerEntering(start procgroup.Starter, timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
-	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter}
+// NewPodRunner keeps numbered Git pairs supplied by the operator to a Kubernetes container.
+func NewPodRunner(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ), podGitConfig: true}
+}
+
+// NewPodRunnerEntering prepares review commits as the role's unprivileged user without
+// permission to change the launcher mounts.
+func NewPodRunnerEntering(start procgroup.Starter, timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter, podGitConfig: true}
 }
 
 func (r execRunner) Timeout() time.Duration {
@@ -379,6 +384,9 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 		environ = os.Environ()
 	}
 	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
+	if !r.podGitConfig {
+		base = slices.DeleteFunc(base, isGitConfigPair)
+	}
 	env, err := mergeGitConfigEnvironment(base, command.Env)
 	if err != nil {
 		return Result{}, err
@@ -759,8 +767,10 @@ func without(environment []string, key string) []string {
 	return slices.DeleteFunc(environment, func(entry string) bool { return environmentKey(entry) == key })
 }
 
-// RoleGitEnvironment keeps named GitHub pushes recognizable to the pre-push checks,
-// even when an operator-provided include rewrites fetch URLs.
+const PodGitIncludesEnv = "LEGION_POD_GIT_INCLUDES"
+
+// RoleGitEnvironment records which includes came from the container, where the launcher can
+// still distinguish them from Git settings a role adds.
 func RoleGitEnvironment(container, launch []string) ([]string, error) {
 	count, err := gitConfigCount(container)
 	if err != nil {
@@ -770,12 +780,60 @@ func RoleGitEnvironment(container, launch []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if slices.ContainsFunc(pairs, func(pair [2]string) bool { return strings.EqualFold(pair[0], "include.path") }) {
-		container = appendGitConfig(container, count, [][2]string{
-			{"url.https://github.com/.pushInsteadOf", "https://github.com/"},
-		})
+	env, err := mergeGitConfigEnvironment(container, launch)
+	if err != nil {
+		return nil, err
 	}
-	return mergeGitConfigEnvironment(container, launch)
+	env = without(env, PodGitIncludesEnv)
+	var includes []string
+	for _, pair := range pairs {
+		if strings.EqualFold(pair[0], "include.path") {
+			includes = append(includes, pair[1])
+		}
+	}
+	if len(includes) != 0 {
+		marker, err := json.Marshal(includes)
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, PodGitIncludesEnv+"="+string(marker))
+	}
+	return env, nil
+}
+
+// GitPushEnvironment keeps pushes out of the operator's fetch route. Removing the original
+// include, rather than adding a competing rewrite, preserves explicit push URLs and user
+// rewrites even when the operator switches the route on or off during the role's lifetime.
+// It takes ownership of env.
+func GitPushEnvironment(env []string) ([]string, error) {
+	var marker string
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, PodGitIncludesEnv+"="); ok {
+			marker = value
+		}
+	}
+	if marker == "" {
+		return env, nil
+	}
+	var includes []string
+	if err := json.Unmarshal([]byte(marker), &includes); err != nil {
+		return nil, errors.New("invalid pod Git include list")
+	}
+	count, err := gitConfigCount(env)
+	if err != nil {
+		return nil, err
+	}
+	pairs, err := readGitConfigPairs(env, count)
+	if err != nil {
+		return nil, err
+	}
+	pairs = slices.DeleteFunc(pairs, func(pair [2]string) bool {
+		return strings.EqualFold(pair[0], "include.path") && slices.Contains(includes, pair[1])
+	})
+	base := slices.DeleteFunc(env, func(entry string) bool {
+		return isGitConfigPair(entry) || strings.HasPrefix(entry, PodGitIncludesEnv+"=")
+	})
+	return appendGitConfig(base, 0, pairs), nil
 }
 
 func mergeGitConfigEnvironment(base, command []string) ([]string, error) {

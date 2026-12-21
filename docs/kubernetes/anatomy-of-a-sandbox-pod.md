@@ -478,8 +478,9 @@ The issue clone names it as its `credential.helper`: `workspace-init provision` 
 The launcher keeps the container's numbered Git configuration (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`) and appends the nine settings Legion supplies to every role.
 These select the GitHub helper with the repository path, pin `core.fsmonitor` and `core.hooksPath`, and bound pack memory.
 The operator can supply an `include.path` pair for Git routing without changing the repository's stored origin.
-When the container has an include, a push to Legion's named GitHub origin still goes directly to GitHub so the pre-push checks can identify the destination.
-Git does not apply this rule to an explicit `remote.<name>.pushurl`.
+The same includes reach the task-branch fetch when a role's shim creates its working copy.
+For pushes, the worker's Git wrapper omits the container's includes so the pre-push checks see the original destination.
+This preserves both a repository's own push rewrites and an explicit `remote.<name>.pushurl`.
 `legion gh` still ignores that include: it uses the GitHub remote to select an owner and starts its own Git with restricted configuration.
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`, `internal/workspace/config.go`).
 Ordinary Git and jj commands in the pod read those maintenance settings from the clone, rather than from reviewer-only overrides.

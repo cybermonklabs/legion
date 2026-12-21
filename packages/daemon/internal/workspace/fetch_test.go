@@ -509,7 +509,7 @@ func TestGitHubTransfersKeepThePodRoute(t *testing.T) {
 					env := merge(merge(os.Environ(), testIdentity), upstream.Env)
 					env = merge(env, []string{"no_proxy=127.0.0.1", "GIT_SSL_CAINFO=" + ca, "GIT_CONFIG_COUNT=1",
 						"GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + routes})
-					run := NewRunnerIn(procgroup.NoReaper, env, testTimeout, testTools(t))
+					run := NewPodRunner(procgroup.NoReaper, env, testTimeout, testTools(t))
 					token := staticToken(testInstallationToken)
 					clock, log := newTestClock(), func(line string) { t.Log(line) }
 					var gitDir string

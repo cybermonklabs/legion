@@ -635,7 +635,7 @@ printf 'username=x-access-token\npassword=%s\n' "$FIXTURE_GIT_TOKEN"
 		"FIXTURE_GIT_TOKEN=" + testInstallationToken, "no_proxy=127.0.0.1",
 		"https_proxy=http://127.0.0.1:1",
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + writeGitRoute(t, cache)})
-	run := NewRunnerIn(procgroup.NoReaper, env, CommandTimeout, map[string]string{"git": f.git})
+	run := NewPodRunner(procgroup.NoReaper, env, CommandTimeout, map[string]string{"git": f.git})
 	if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, head, ""); err != nil {
 		t.Fatal(err)
 	}
