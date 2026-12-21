@@ -202,11 +202,13 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 		name, sha, field, context string
 		app                       int64
 		mask                      bool
+		alreadyObserved           bool
 	}{
-		{"head", "head-7", "head_checks", "pr-title", 15368, true},
-		{"test_merge", "test-merge", "merge_checks", "pr-title", 15368, true},
-		{"other_app", "head-7", "head_checks", "pr-title", 12345, false},
-		{"optional", "head-7", "head_checks", "not-required", 15368, false},
+		{"head", "head-7", "head_checks", "pr-title", 15368, true, false},
+		{"test_merge", "test-merge", "merge_checks", "pr-title", 15368, true, false},
+		{"other_app", "head-7", "head_checks", "pr-title", 12345, false, false},
+		{"optional", "head-7", "head_checks", "not-required", 15368, false, false},
+		{"already_observed", "head-7", "head_checks", "pr-title", 15368, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -214,6 +216,9 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			p := readinessTestPull("MERGEABLE", "base")
 			p["readinessHead"] = readinessCheckRollup("head-7", "pr-title", "COMPLETED", "SUCCESS", 100)
 			p["potentialMergeCommit"].(map[string]any)["readinessMerge"] = readinessCheckRollup("test-merge", "pr-title", "COMPLETED", "SUCCESS", 101)
+			if tc.alreadyObserved {
+				p["readinessHead"] = readinessCheckRollup("head-7", "pr-title", "QUEUED", "", 123)
+			}
 			fake.pulls = []map[string]any{p}
 			fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
 			primeReadiness(t, r)
@@ -261,6 +266,13 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			if err := r.pool.QueryRow(ctx, `select github_readiness_invalidated_at from pull_request_window_facts
 				where repo='acme/widgets' and number=7`).Scan(&invalidated); err != nil || (invalidated != nil) != tc.mask {
 				t.Fatalf("invalidation = %v, %v; want one=%t", invalidated, err, tc.mask)
+			}
+			if tc.alreadyObserved {
+				p["readinessHead"] = readinessCheckRollup("head-7", "pr-title", "COMPLETED", "SUCCESS", 100)
+				if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
+					t.Fatalf("a late delivery of the observed run did not prevent a stale read from restoring success: %v", err)
+				}
+				return
 			}
 			if !tc.mask {
 				return
