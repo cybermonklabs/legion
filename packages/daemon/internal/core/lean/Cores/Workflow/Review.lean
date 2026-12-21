@@ -197,6 +197,14 @@ def completionDecided (row : Row) (d : ReviewDecision) : Bool :=
 def completionApproves (row : Row) (head : String) : Bool :=
   row.decision.state == DecisionApproved && row.decision.head == head && completionDecided row row.decision
 
+/-- A recorded failure on main does not start rework unless this run already revoked an input. -/
+def waitingReviewRejected (evidence : List Attestation) (phase : Phase) (t : Task) (row : Row) : Bool :=
+  let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
+  if rejected && phase == Reviewing && onMain t && completionDecided row row.decision then
+    evidence.any fun a => a.attester == t.id && a.position == t.«at» && a.entry == row.decision.entry &&
+      a.attempt == t.joinAttempt && a.verdict == VerdictFail
+  else rejected
+
 
 /-- Only the task's own pull request can carry its approved completion across a head change. -/
 def reviewAttestationStands (pr : PullRequest) (t : Task) (row : Row) : Bool :=

@@ -706,6 +706,11 @@
       "test": "TestLean_ReviewCompletion_bindingNeedsCurrentCompletion"
     },
     {
+      "name": "Workflow.Witnesses.Round.on_main_rejoin_needs_revocation",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewCompletion_onMainRejoinNeedsRevocation"
+    },
+    {
       "name": "Workflow.Witnesses.DraftLinked.no_linked_moves",
       "module": "Cores.Workflow.Witnesses.DraftLinked",
       "test": "TestLean_Witnesses_DraftLinked_no_linked_moves"
@@ -11257,6 +11262,15 @@
       "refutes": "Workflow.Witnesses.Round.settled_binding_requires_completion",
       "witness": "Workflow.Witnesses.Round.stored_vote_binding_plant_refuted",
       "valid_test": "TestOnMainReviewSettlementBindingAgreesWithLean"
+    },
+    {
+      "id": "review-on-main-failure-rejoins",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.on_main_rejoin_needs_revocation",
+      "witness": "Workflow.Witnesses.Round.all_failures_rejoin_refuted",
+      "test": "TestLean_ReviewCompletion_allFailuresRejoinRefuted",
+      "valid_test": "TestOnMainReviewFailureRejoinAgreesWithLean"
     },
     {
       "id": "go-started-waiter-kept",

@@ -5428,6 +5428,75 @@ func TestForwardMergeWithoutReviewNeverRerunsAFinalPlaceAgreesWithLean(t *testin
 	}
 }
 
+func TestOnMainReviewFailureRejoinAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+
+	report := lateReviewReport()
+	report.Verdict, report.FailedTasks = workflow.VerdictFail, []string{"a"}
+	for _, merged := range []bool{true, false} {
+		t.Run(fmt.Sprintf("new rejected review (on main: %t)", merged), func(t *testing.T) {
+			start := rejoinRoundBefore(false)
+			start.Rows, start.Evidence = nil, nil
+			start.Runs[0].Entry = 1
+			start.Tasks[0].Pass = 0
+			start.Tasks[0].ReadComparedKnown = true
+			start.Tasks[1].Wait = ""
+			start.Tasks[1].Line = append(start.Tasks[1].Line, workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger})
+			if merged {
+				start.PullRequest.State, start.Tasks[1].PullState = workflow.PullRequestMerged, workflow.PullRequestMerged
+			}
+			events := []workflow.Event{workflow.NewReport(300, report)}
+			states, effects := goAnswers(start, events)
+			next := states[0]
+			input, reviewer := next.Tasks[0], next.Tasks[1]
+			row, _ := genRowOf(next.Rows, workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer})
+			if reviewer.Wait != workflow.WaitAttestation || reviewer.JoinAttempt != 1 || reviewer.Pass != 0 ||
+				row.Verdict != workflow.VerdictFail || row.Decision.State != workflow.DecisionChangesRequested ||
+				row.Commit != "c1" || row.Completed == 0 {
+				t.Fatalf("failed report did not stand at the attestation gate: task=%+v row=%+v", reviewer, row)
+			}
+			if merged {
+				if input.State != workflow.TaskPassed || input.Pass != 0 || len(next.Evidence) != 0 ||
+					slices.ContainsFunc(effects[0], func(e workflow.Effect) bool { return e.Kind == workflow.EffectJoin }) {
+					t.Fatalf("failure on main caused rework: input=%+v evidence=%+v effects=%+v", input, next.Evidence, effects[0])
+				}
+			} else if input.State != workflow.TaskRunning || input.Pass != 1 {
+				t.Fatalf("failure off main did not send the input back: %+v", input)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
+		})
+	}
+	t.Run("attester rejoins an input revoked before it merged", func(t *testing.T) {
+		start := rejoinRoundBefore(false)
+		start.PullRequest.State, start.Tasks[1].PullState = workflow.PullRequestMerged, workflow.PullRequestMerged
+		start.Rows[0].Verdict = workflow.VerdictFail
+		start.Rows[0].Decision.Entry, start.Rows[0].Decision.Person = 1, false
+		events := []workflow.Event{workflow.NewSettle(300)}
+		states, effects := goAnswers(start, events)
+		reviewer := states[0].Tasks[1]
+		if reviewer.Wait != workflow.WaitJoin || reviewer.JoinAttempt != 2 ||
+			!slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectJoin && e.Join.Task == "c" && e.Join.Attempt == 2
+			}) {
+			t.Fatalf("the revoked input was not rejoined: task=%+v effects=%+v", reviewer, effects[0])
+		}
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d != nil {
+			t.Fatal(d)
+		}
+	})
+}
+
 func TestOnMainReviewSettlementBindingAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

@@ -846,12 +846,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     let row := rowAt st.s.rows t.id t.«at» step.role
     if row.completed == 0 then
       continue
-    let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
-    -- (`workflow/attestation.go:719` at 6ad3bb3e; LEGION 2026-12-19 02:28:59Z, its 20:16Z rule for this branch): the
-    -- rejoin runs its attesting step again and sends none of its merged work back, since it implements nothing. Moved
-    -- on instead, such a task passes at its rejected row's head ("" where it never passed), which no finish takes.
-    -- The time left by a rejoin is not a report on the new join.
+    let rejected := waitingReviewRejected settled.evidence step.phase t row
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue

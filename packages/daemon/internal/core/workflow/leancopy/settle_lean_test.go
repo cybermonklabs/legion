@@ -464,7 +464,9 @@ var reviewCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnes
 	"Workflow.Witnesses.Round.forward_restores_completed_approval",
 	"Workflow.Witnesses.Round.recovery_requires_completion",
 	"Workflow.Witnesses.Round.forward_skips_final_reviewer",
-	"Workflow.Witnesses.Round.settled_binding_requires_completion")
+	"Workflow.Witnesses.Round.settled_binding_requires_completion",
+	"Workflow.Witnesses.Round.on_main_rejoin_needs_revocation",
+	"Workflow.Witnesses.Round.all_failures_rejoin_refuted")
 
 func TestLean_ReviewCompletion_gitHubInert(t *testing.T) {
 	reviewCompletion.Check(t, "Workflow.Witnesses.Round.github_review_inert")
@@ -484,6 +486,14 @@ func TestLean_ReviewCompletion_skipsFinalReviewer(t *testing.T) {
 
 func TestLean_ReviewCompletion_bindingNeedsCurrentCompletion(t *testing.T) {
 	reviewCompletion.Check(t, "Workflow.Witnesses.Round.settled_binding_requires_completion")
+}
+
+func TestLean_ReviewCompletion_onMainRejoinNeedsRevocation(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.on_main_rejoin_needs_revocation")
+}
+
+func TestLean_ReviewCompletion_allFailuresRejoinRefuted(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.all_failures_rejoin_refuted")
 }
 
 var attestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.AttestRules",

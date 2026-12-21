@@ -375,6 +375,31 @@ theorem keeps_unbacked_approval_refuted : ¬ UnbackedApprovalCleared keepsUnback
   unfold UnbackedApprovalCleared
   decide +kernel
 
+def reviewFailureOnMainTask : Task :=
+  { task "a" line 2 with pullState := PullRequestMerged, joinAttempt := 3 }
+
+def failedReviewOnMainRow : Row :=
+  { priorReview VerdictFail with decision.state := DecisionChangesRequested }
+
+def revokedBeforeMerge : Attestation :=
+  { task := "input", attester := "a", position := 2, entry := 1, attempt := 3, verdict := VerdictFail }
+
+def OnMainRejoinNeedsRevocation (rejects : List Attestation → Phase → Task → Row → Bool) : Prop :=
+  rejects [] Reviewing reviewFailureOnMainTask failedReviewOnMainRow = false ∧
+    rejects [revokedBeforeMerge] Reviewing reviewFailureOnMainTask failedReviewOnMainRow = true ∧
+    rejects [{ revokedBeforeMerge with entry := 2 }] Reviewing reviewFailureOnMainTask failedReviewOnMainRow = false
+
+theorem on_main_rejoin_needs_revocation : OnMainRejoinNeedsRevocation waitingReviewRejected := by
+  unfold OnMainRejoinNeedsRevocation
+  decide +kernel
+
+def allFailuresRejoin (_ : List Attestation) (_ : Phase) (_ : Task) (row : Row) : Bool :=
+  row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
+
+theorem all_failures_rejoin_refuted : ¬ OnMainRejoinNeedsRevocation allFailuresRejoin := by
+  unfold OnMainRejoinNeedsRevocation
+  decide +kernel
+
 #print axioms github_review_inert
 #print axioms github_approval_refuted
 #print axioms github_dismissal_refuted
