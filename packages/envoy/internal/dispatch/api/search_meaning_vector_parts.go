@@ -50,6 +50,12 @@ type meaningVectorArmKind struct {
 	filters    func(window searchWindow) string
 	projection string
 	none       *meaningVectorNoProjectRead
+	// exactWhenUnwalkable makes the reach (meaningVectorReachOf) read a project exactly where the
+	// arm would otherwise skip it: above store.MeaningVectorExactWindows copies of the kind, with no
+	// graph a search may walk, or one this process may not walk. The arm then never leaves a
+	// project out, at the cost of an exact read of every copy of the kind there. #9339's document
+	// and comment arms leave it false and skip such a project, marked degraded.
+	exactWhenUnwalkable bool
 }
 
 // meaningVectorNoProjectRead describes an exact read of windows that have no project partition.
@@ -308,8 +314,10 @@ func meaningVectorReadsNoProject(parameters searchParameters) bool {
 
 // meaningVectorReachOf reads, on q, how the vector arms of parameters' kinds reach the projects it
 // reads (store.ReadMeaningVectorReach), walking a project only where walkable says this process may
-// (meaningVectorWalkable), with exact as the size bound of an exact read. A search at a cut, a set
-// that ranks neither documents nor comments, and a search of no readable project reach nothing.
+// (meaningVectorWalkable), with exact as the size bound of an exact read. A project an arm can
+// neither read exactly nor walk is skipped, or read exactly by an arm that asks for that
+// (meaningVectorArmKind.exactWhenUnwalkable). A search at a cut, a set that ranks no registered
+// arm's kind, and a search of no readable project reach nothing.
 func meaningVectorReachOf(ctx context.Context, q store.Queryer, parameters searchParameters, exact int64, walkable func(project string) bool) (meaningVectorReach, error) {
 	var reach meaningVectorReach
 	if parameters.versions != nil || !parameters.kinds.hasVectorArm() {
@@ -344,13 +352,20 @@ func meaningVectorReachOf(ctx context.Context, q store.Queryer, parameters searc
 			case store.MeaningVectorExact:
 				add(&reach.exact, arm.search, project)
 			case store.MeaningVectorWalked:
-				if walkable(project) {
+				switch {
+				case walkable(project):
 					add(&reach.walked, arm.search, project)
-				} else {
+				case arm.exactWhenUnwalkable:
+					add(&reach.exact, arm.search, project)
+				default:
 					add(&reach.skipped, arm.search, project)
 				}
 			default:
-				add(&reach.skipped, arm.search, project)
+				if arm.exactWhenUnwalkable {
+					add(&reach.exact, arm.search, project)
+				} else {
+					add(&reach.skipped, arm.search, project)
+				}
 			}
 		}
 	}

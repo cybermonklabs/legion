@@ -851,3 +851,67 @@ func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
 		t.Errorf("the exact read after the fill found %v, want only %s: it reads meaning_vectors", got, later)
 	}
 }
+
+// TestAnArmThatAsksReadsAnUnwalkableProjectExactly holds the per-arm choice of the reach
+// (meaningVectorArmKind.exactWhenUnwalkable): an arm registered with it reads exactly a project
+// above the exact bound whose graph may not be walked, where an arm without it skips that project
+// and leaves the search degraded. Both arms read the same project's copies: first with no prewarm
+// record, then with one the process may not walk.
+func TestAnArmThatAsksReadsAnUnwalkableProjectExactly(t *testing.T) {
+	// Not parallel: it replaces the package variable meaningVectorArmKinds, which the reach reads.
+	db := vectorPartsDatabase(t)
+	ctx := t.Context()
+	// Two issue copies in VLKB, against an exact bound of one.
+	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
+		select 'VLKB', 'issue', v.id, v.id, 'test',
+		       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::halfvec(1536)
+		  from (values ('b1'), ('b2')) v(id)`); err != nil {
+		t.Fatal(err)
+	}
+	skips := &meaningVectorArmKind{name: "probe_skip", kind: "issue", search: searchIssueKind}
+	reads := &meaningVectorArmKind{name: "probe_exact", kind: "issue", search: searchAskKind, exactWhenUnwalkable: true}
+	saved := meaningVectorArmKinds
+	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	parameters := searchParameters{viewer: model.Viewer{Sees: []string{"VLKB"}}}
+	reachOf := func(arms []*meaningVectorArmKind, walkable bool) meaningVectorReach {
+		t.Helper()
+		meaningVectorArmKinds = arms
+		reach, err := meaningVectorReachOf(ctx, db.Pool, parameters, 1, func(string) bool { return walkable })
+		if err != nil {
+			t.Fatalf("read the reach: %v", err)
+		}
+		return reach
+	}
+	tx := vectorPartsTx(t, db)
+	check := func(when string, walkable bool) {
+		t.Helper()
+		both := reachOf([]*meaningVectorArmKind{skips, reads}, walkable)
+		if !reflect.DeepEqual(both.exact, map[int][]string{searchAskKind: {"VLKB"}}) || !reflect.DeepEqual(both.skipped, map[int][]string{searchIssueKind: {"VLKB"}}) || both.walked != nil {
+			t.Errorf("%s, the reach is %#v, want VLKB read exactly by the arm that asks and skipped by the other", when, both)
+		}
+		if !both.partial(ctx, tx) {
+			t.Errorf("%s, the reach that skips VLKB for one arm is not partial", when)
+		}
+		alone := reachOf([]*meaningVectorArmKind{reads}, walkable)
+		if !reflect.DeepEqual(alone.exact, map[int][]string{searchAskKind: {"VLKB"}}) || alone.skipped != nil || alone.partial(ctx, tx) {
+			t.Errorf("%s, the arm that asks, alone, reaches %#v, want VLKB read exactly and a whole answer", when, alone)
+		}
+	}
+	check("with no prewarm record", true)
+	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors_residency_epochs (epoch, server_started)
+		values (gen_random_uuid(), pg_postmaster_start_time())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors_residency
+		(partition_oid, partition_filenode, graph_oid, graph_filenode, epoch, read_at)
+		select c.oid, pg_relation_filenode(c.oid), x.oid, pg_relation_filenode(x.oid), e.epoch, now()
+		  from pg_class c join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
+		  cross join public.meaning_vectors_residency_epochs e
+		 where c.oid = 'public.meaning_vectors_p_vlkb'::regclass`); err != nil {
+		t.Fatal(err)
+	}
+	if walked := reachOf([]*meaningVectorArmKind{skips, reads}, true).walked; !reflect.DeepEqual(walked, map[int][]string{searchIssueKind: {"VLKB"}, searchAskKind: {"VLKB"}}) {
+		t.Fatalf("control: with VLKB's graph recorded and walkable, both arms walk it: got %#v", walked)
+	}
+	check("with a recorded graph this process may not walk", false)
+}
