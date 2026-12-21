@@ -280,22 +280,24 @@ func executionTime(raw []byte) (time.Duration, error) {
 	return time.Duration(*plans[0].Execution * float64(time.Millisecond)), nil
 }
 
-// sqlLiteral writes argument as the literal an EXECUTE takes in its place, with the type the
-// statement is prepared with for it: a string as text, a []string as text[], a bool as boolean, a
-// []int16 as smallint[], an int64 as bigint, and a time.Time as timestamptz, in UTC, or a
-// *time.Time as one, null where it is nil. A time is written to the microsecond Postgres keeps,
-// with the digits below it dropped as pgx drops them when it binds a time, rather than with
-// nanoseconds Postgres would round, so the literal is the value the plan for its values is bound
-// to. Those are the types the measured reads bind: the listing binds a string, a []string, a bool,
-// a []int16 and a *time.Time (api's projectListingArguments, as listIssues binds them), the answers
-// read binds a time.Time (sessionanswers' List), and the Legion facts' read of the observations
-// written since binds an id and a limit (metrics' readObservationsSince). Any other type is an
-// error rather than a literal of a guessed type.
+// sqlLiteral writes a value without changing its nullability, array order, or timestamp
+// precision. Postgres stores timestamps at microsecond precision, and pgx truncates rather
+// than rounds them when binding.
 func sqlLiteral(argument any) (string, string, error) {
 	switch value := argument.(type) {
+	case nil:
+		return "unknown", "null", nil
 	case string:
 		return "text", store.QuoteLiteral(value), nil
+	case *string:
+		if value == nil {
+			return "text", "null", nil
+		}
+		return sqlLiteral(*value)
 	case []string:
+		if value == nil {
+			return "text[]", "null", nil
+		}
 		quoted := make([]string, 0, len(value))
 		for _, element := range value {
 			quoted = append(quoted, store.QuoteLiteral(element))
@@ -303,9 +305,19 @@ func sqlLiteral(argument any) (string, string, error) {
 		return "text[]", "array[" + strings.Join(quoted, ", ") + "]::text[]", nil
 	case bool:
 		return "boolean", strconv.FormatBool(value), nil
+	case int:
+		return "bigint", strconv.Itoa(value), nil
+	case *int:
+		if value == nil {
+			return "bigint", "null", nil
+		}
+		return sqlLiteral(*value)
 	case int64:
 		return "bigint", strconv.FormatInt(value, 10) + "::bigint", nil
 	case []int16:
+		if value == nil {
+			return "smallint[]", "null", nil
+		}
 		numbers := make([]string, 0, len(value))
 		for _, number := range value {
 			numbers = append(numbers, strconv.Itoa(int(number)))

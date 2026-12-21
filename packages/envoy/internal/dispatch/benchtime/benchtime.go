@@ -141,10 +141,8 @@ const (
 	runs      = 12
 	discarded = 1
 
-	// withinSpread is PairWithin's absolute term (withinBound): the spread of one loader
-	// statement against itself at the list sizes its pairs bind, the largest below 25 ms read at
-	// --scale 1 with jit off, the block loader at 256 ids reading 3.871 against 3.366 ms. The
-	// tenth withinBound adds besides covers the larger statements, whose spread grows with them.
+	// The absolute term covers run-to-run spread below 25 ms; the tenth of the before
+	// reading covers the larger statements, whose spread grows with them.
 	withinSpread = 505 * time.Microsecond
 )
 
@@ -265,7 +263,7 @@ func (r *Runner) PairSeries(t *testing.T, name string, before Statement, after [
 }
 
 // PairWithin measures two series as PairSeries measures its after side, and fails when the after
-// median is above the before median times 1.10 plus 0.505 ms (withinBound) rather than when it is
+// median is above WithinBound of the before median rather than when it is
 // not below it. It is the pair of a statement whose change keys its reads rather than making it
 // faster, where a slower after text is a regression and a faster one is not required.
 func (r *Runner) PairWithin(t *testing.T, name string, before, after []Statement) {
@@ -295,19 +293,17 @@ func requireBelow(t *testing.T, name string, before, after time.Duration) {
 	}
 }
 
-// requireWithin is the rule of PairWithin: the after median at most withinBound of the before
-// median.
+// requireWithin is the rule of PairWithin: the after median at most WithinBound of the before median.
 func requireWithin(t *testing.T, name string, before, after time.Duration) {
 	t.Helper()
-	if bound := withinBound(before); after > bound {
+	if bound := WithinBound(before); after > bound {
 		t.Errorf("%s: the after text's median is %v, above %v, the before text's %v times 1.10 plus %v; %s",
 			name, after, bound, before, withinSpread, plansLogged(name))
 	}
 }
 
-// withinBound is the most PairWithin lets an after median read against before, the before
-// median: before times 1.10, plus withinSpread.
-func withinBound(before time.Duration) time.Duration {
+// WithinBound is the most PairWithin lets an after median read against before.
+func WithinBound(before time.Duration) time.Duration {
 	return before + before/10 + withinSpread
 }
 
@@ -386,13 +382,21 @@ func (r *Runner) AfterOnce(t *testing.T, name string, after Statement) {
 func (r *Runner) oneSide(t *testing.T, name, side string, series []Statement) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
-		requireStatements(t, name, side, series)
-		readings := make([]reading, 0, runs)
-		for range runs {
-			readings = append(readings, r.explain(t, side, series))
-		}
-		logSide(t, name, side, median(readings[discarded:]), runs)
+		r.SideMedian(t, name, side, series)
 	})
+}
+
+// SideMedian reads one side's plans for its values, without comparing it with another side.
+func (r *Runner) SideMedian(t *testing.T, name, side string, series []Statement) time.Duration {
+	t.Helper()
+	requireStatements(t, name, side, series)
+	var readings [runs]reading
+	for i := range readings {
+		readings[i] = r.explain(t, name+": "+side, series)
+	}
+	taken := median(readings[discarded:])
+	logSide(t, name, side, taken, runs)
+	return taken.took
 }
 
 // requireStatements fails the measurement name when its side is a series of no statement: a
@@ -450,15 +454,7 @@ func (r *Runner) explain(t *testing.T, side string, series []Statement) reading 
 				t.Fatalf("%s before a measurement of %s: %v", setting, measured, err)
 			}
 		}
-		rows, err := tx.Query(ctx, "explain (analyze, buffers) "+statement.SQL, statement.Args...)
-		if err != nil {
-			t.Fatalf("explain %s: %v", measured, err)
-		}
-		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the plan of %s: %v", measured, err)
-		}
-		plans = append(plans, strings.Join(lines, "\n"))
+		plans = append(plans, explainText(t, tx, measured, statement))
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll back a measurement of %s: %v", side, err)
@@ -468,6 +464,19 @@ func (r *Runner) explain(t *testing.T, side string, series []Statement) reading 
 		t.Fatalf("%s: %v", side, err)
 	}
 	return taken
+}
+
+func explainText(t *testing.T, tx pgx.Tx, name string, statement Statement) string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), "explain (analyze, buffers) "+statement.SQL, statement.Args...)
+	if err != nil {
+		t.Fatalf("explain %s: %v", name, err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the plan of %s: %v", name, err)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // runReading is the reading of one run from the plans of its statements, in the order it sent

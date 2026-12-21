@@ -60,8 +60,8 @@ func TestASeriesRunIsTheSumOfItsStatements(t *testing.T) {
 // spread of the block loader at 256 ids against itself, 3.871 ms against 3.366 ms, so a before
 // median of 3.366 ms bounds the after median at 4.2076 ms.
 func TestPairWithinBoundsTheAfterMedianByATenthAndTheSpread(t *testing.T) {
-	if got, want := withinBound(3366*time.Microsecond), 4207600*time.Nanosecond; got != want {
-		t.Fatalf("withinBound(3.366ms) = %v, want %v", got, want)
+	if got, want := WithinBound(3366*time.Microsecond), 4207600*time.Nanosecond; got != want {
+		t.Fatalf("WithinBound(3.366ms) = %v, want %v", got, want)
 	}
 }
 
@@ -220,8 +220,7 @@ func TestAFigureTheRowMissesFailsOnlyItsTimedTwin(t *testing.T) {
 // The generic plan's EXECUTE takes each argument as a literal of the type the statement is
 // prepared with, so the generic plan is read for the values the plan for its values binds: a quote
 // in a string is doubled, an array keeps its order and may be empty, a time keeps its
-// microseconds, in UTC, a time that is nil is null of the type a time takes, and an int64 is a
-// bigint. A value of any other type, an int among them, is refused rather than written as a guess.
+// microseconds, and a nil argument stays null rather than becoming an empty array or zero.
 func TestTheGenericPlanBindsTheArgumentsAsLiterals(t *testing.T) {
 	at := time.Date(2026, 12, 29, 1, 2, 3, 456789000, time.FixedZone("", 3600))
 	for _, want := range []struct {
@@ -230,6 +229,13 @@ func TestTheGenericPlanBindsTheArgumentsAsLiterals(t *testing.T) {
 	}{
 		{"it's", "text", `'it''s'`},
 		{[]string{"SEED1-1", "o'clock"}, "text[]", `array['SEED1-1', 'o''clock']::text[]`},
+		{[]string(nil), "text[]", `null`},
+		{[]int16(nil), "smallint[]", `null`},
+		{int(42), "bigint", `42`},
+		{new(42), "bigint", `42`},
+		{(*int)(nil), "bigint", `null`},
+		{(*string)(nil), "text", `null`},
+		{nil, "unknown", `null`},
 		{[]string{}, "text[]", `array[]::text[]`},
 		{at, "timestamptz", `'2026-12-29T00:02:03.456789Z'::timestamptz`},
 		{&at, "timestamptz", `'2026-12-29T00:02:03.456789Z'::timestamptz`},
@@ -246,8 +252,8 @@ func TestTheGenericPlanBindsTheArgumentsAsLiterals(t *testing.T) {
 			t.Errorf("sqlLiteral(%#v) = %q, %q, %v, want %q, %q", want.argument, parameter, value, err, want.parameter, want.value)
 		}
 	}
-	if _, _, err := sqlLiteral(42); err == nil {
-		t.Error("sqlLiteral(42) answers a literal, want a refusal of an int")
+	if _, _, err := sqlLiteral(struct{}{}); err == nil {
+		t.Error("sqlLiteral(struct{}{}) answers a literal, want a refusal of an unsupported type")
 	}
 }
 

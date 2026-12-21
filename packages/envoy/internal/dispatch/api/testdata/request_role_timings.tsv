@@ -1,0 +1,9 @@
+issue-list	GET	/api/v2/issues?limit=20
+issue-list-project	GET	/api/v2/issues?project={project}&limit=20
+issue-list-advances	GET	/api/v2/issues?advances=any&limit=20
+issue-read	GET	/api/v2/issues/{issue}
+priorities-whole	GET	/api/v1/priorities
+priorities-offset-100	GET	/api/v1/issues?advances=priority-001&limit=20&offset=100
+priorities-after-100	GET	/api/v1/issues?advances=priority-001&limit=20&after={priority_after_100}
+inbox	GET	/api/v2/me/threads?state=inbox
+inbox-unread-count	GET	/api/v2/me/threads?state=unread&limit=1

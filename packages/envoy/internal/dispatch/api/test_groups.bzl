@@ -245,6 +245,8 @@ NO_DATABASE = [
     "TestRecoveryDependencyCopiesFollowStoredBlockedBy",
     "TestRegisterRefusesANilLifetime",
     "TestRegisterRefusesARouteThatIsNotClassed",
+    "TestRequestTimingDataRefusesMissingMeasurements",
+    "TestRequestTimingTraceKeepsHandlerStatements",
     "TestResponseShapes",
     "TestResultLinesMarkDroppedWordRuns",
     "TestRoleHolderLookupUsesTheServersClock",

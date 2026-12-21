@@ -2027,6 +2027,13 @@ At `--scale 1`, its admission page covers 2,240 issues, 940,800 observations, 26
 The initial `issue_facts` values are stand-ins, not facts computed by the consumer.
 Before timing an admission move, run an untimed settling pass and preserve its resulting rows as the starting state for each timed pass.
 
+`TestRequestRoleTimings` measures the SQL that the HTTP router sends on the request pool.
+Use a disposable restore: the test makes the last of the ten seed projects private and creates two full-member sign-ins, only one on that project's list.
+Set `DISPATCH_BENCH_DATABASE_URL` to that database and `DISPATCH_BENCH_CELLS` to the output TSV path.
+`DISPATCH_BENCH_ROWS` can supply a different `name<TAB>method<TAB>target` table; otherwise the test uses `internal/dispatch/api/testdata/request_role_timings.tsv`.
+Use the same rows and the same `DISPATCH_BENCH_STATS` (`lagging` or `good`) on both sides of a comparison.
+On the head, set `DISPATCH_BENCH_BASE_CELLS` to the corresponding base TSV to check both viewers against the base full member.
+
 ```sh
 cd packages/envoy
 go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]

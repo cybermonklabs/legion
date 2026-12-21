@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "benchtime.go",
         "buffers.go",
+        "prepared.go",
         "subjects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/benchtime",
@@ -14,6 +15,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/explaintest",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 

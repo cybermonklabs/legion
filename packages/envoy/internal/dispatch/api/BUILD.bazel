@@ -1750,6 +1750,8 @@ go_test(
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",
         "request_keys_v2_test.go",
+        "request_role_timing_data_test.go",
+        "request_role_timing_test.go",
         "resolved_credential_test.go",
         "response_compression_test.go",
         "response_shapes_test.go",
