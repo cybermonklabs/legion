@@ -32,11 +32,9 @@ import (
 // 0095-0097 install, so the Reply reads touch only the person's own rows, each state through its
 // own partial index: user_threads_unread (0095) under state=unread, user_threads_inbox
 // (20261105093502) under state=inbox and user_threads_dismissed (20261105093503) under
-// state=dismissed. An Agent row is one of the person's one-off messages to an agent session - a
-// BTW, a broadcast's copy, or a Send or Aside the session did not take as a turn of its live
-// conversation - holding a reply from that session; its dismissal is a row of
-// user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row to
-// carry one.
+// state=dismissed. An Agent row is a person's direct message to an agent session holding a reply
+// from that session, excluding commands taken as turns. Its dismissal is a row of
+// user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row.
 //
 // Marking a thread read changes its unread state, not its Inbox membership, and so does the
 // person's own reply in it. Dismissing it removes it from the Inbox, whether the person presses
@@ -1027,11 +1025,10 @@ func myReplyAnswerTargets(page []displaymodel.MyReplyRow, answered map[string]st
 }
 
 // scanMyReplyAnswers sets the reply of each row of rowOf from its ask's answer as
-// myReplyAnswersQuery reads it: kind answer, the answerer as its author, and the answer's options
-// and then its text, joined by " - ", as its first line, cut as the page cuts every other first
-// line (refs.FirstLine), so no reference is cut in half. A row whose ask holds no answer as its
-// node holds it keeps the reply the page's statement read for it, a reply with no author and no
-// line.
+// myReplyAnswersQuery reads it: kind answer, the answerer as its author, and the answer's one line
+// (model.AskAnswer.Line) as its first line, cut as the page cuts every other first line
+// (refs.FirstLine), so no reference is cut in half. A row whose ask holds no answer as its node
+// holds it keeps the reply the page's statement read for it, a reply with no author and no line.
 func scanMyReplyAnswers(rows pgx.Rows, rowOf map[string]*displaymodel.MyReplyRow, origins text.Origins) error {
 	for rows.Next() {
 		var id, state string
@@ -1049,14 +1046,7 @@ func scanMyReplyAnswers(rows pgx.Rows, rowOf map[string]*displaymodel.MyReplyRow
 		reply := &rowOf[id].Reply
 		reply.Kind = "answer"
 		reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
-		var line []string
-		if selected := strings.Join(ask.Answer.Selected, ", "); selected != "" {
-			line = append(line, selected)
-		}
-		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
-			line = append(line, *ask.Answer.Text)
-		}
-		reply.FirstLine, _ = refs.FirstLine(strings.Join(line, " - "), origins)
+		reply.FirstLine, _ = refs.FirstLine(ask.Answer.Line(), origins)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)
