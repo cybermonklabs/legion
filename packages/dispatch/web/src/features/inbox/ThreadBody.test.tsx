@@ -1117,6 +1117,14 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
     // Both orders came after the thread opened, and neither scrolled it: the column stands where
     // the reader left it.
     expect(column.scrollTop).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Show 2 earlier replies" }));
+    await waitFor(() =>
+      expect(turns()).toEqual(["comment-1", "comment-2", "comment-3", "comment-4", "comment-5"])
+    );
+    await user.click(screen.getByRole("button", { name: "Newest first" }));
+    expect(screen.getByRole("button", { name: "Show fewer replies" })).toBeTruthy();
+    expect(turns()).toEqual(["comment-1", "comment-5", "comment-4", "comment-3", "comment-2"]);
   } finally {
     cleanup();
     column.remove();

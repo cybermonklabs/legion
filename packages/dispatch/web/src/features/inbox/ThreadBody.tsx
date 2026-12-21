@@ -291,7 +291,7 @@ function ThreadTurns({
   );
   // The fold and what it holds are one block, drawn furthest from the newest message: under the
   // root in Oldest first, at the foot of the thread in Newest first (`thread-layout.ts`).
-  const fold = <ThreadEarlierReplies folded={folded} turnView={turnView} />;
+  const fold = <ThreadEarlierReplies folded={folded} key="earlier-replies" turnView={turnView} />;
   return (
     <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
       {root === undefined ? null : turnView(root)}
