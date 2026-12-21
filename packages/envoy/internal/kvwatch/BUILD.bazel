@@ -51,6 +51,7 @@ go_test(
         "scan_end_test.go",
         "scan_whole_test.go",
         "scheduled_read_test.go",
+        "settle_test.go",
         "subscription_end_test.go",
         "waitcomplete_test.go",
         "warmup_test.go",
