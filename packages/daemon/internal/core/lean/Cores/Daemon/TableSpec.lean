@@ -386,7 +386,7 @@ effect but those its rules give, each act once.
 6. A step answers each act at most once (`table.go:20-21`: "A point event at or after its point, of
    an entry, acts once"; `table.go:25`: "tells its owner, once").
 7. From the empty table, no two steps answer the same act of the same entry, except successive
-   `work_point` deliveries of a work-only entry.
+   `work_point` deliveries of a work-only entry. -/
 def EffectsEmitted (step : StepFn) : Prop :=
   (∀ l t e x, e.kind = "point" → e.point = pointWork → find? e.ref t.entries = some x →
     ¬ WorkOnlyKind e.ref.kind → x.retryPoint = 0 → x.workDue = false → x.workPoint ≤ e.at_ →

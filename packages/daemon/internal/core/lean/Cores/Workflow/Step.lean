@@ -1530,8 +1530,7 @@ theorem reconcile_technical_reads_keeps_pullRequest (st : Stepping) (before : St
   split
   · rfl
   · split
-    · dsimp only
-      split
+    · split
       · rfl
       · exact finish_technical_reconciliation_keeps_pullRequest _ _
     · exact finish_technical_reconciliation_keeps_pullRequest _ _
@@ -1566,8 +1565,7 @@ private theorem reconcile_technical_read_row_suffix (st : Stepping) (issue : Str
   split
   · exact ⟨[], by simp, by simp⟩
   · split
-    · dsimp only
-      split
+    · split
       · exact ⟨[], by simp, by simp⟩
       · exact finish_technical_read_suffix _ _
     · exact finish_technical_read_suffix _ _
@@ -2221,48 +2219,67 @@ def settleStart (s : State) (at_ : Core.Time) (starting : StartPlace) : State ×
   let st := endOverRuns { s, effects := [], «at» := at_ } (some starting)
   (st.s, st.effects)
 
-def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : State × List Effect := Id.run do
-  let mut st : Stepping := { s, effects := [], «at» }
-  let some row := technicalReadRow s ref |
-    if s.technicalReads.contains ref then
-      let next := mootTechnicalRead st ref
-      return (next.s, next.effects)
-    else return (s, [])
-  let (t, wanted) := technicalReadTask s row
-  let pr := s.technicalReadPull
-  let mut tells := false
-  if wanted && deferredFor row pr then
-    if t.state == TaskHeld || t.«at» != row.place then return (s, [])
-    tells := !owedMergeForward s pr Reviewing
-    if tells && s.lingers then return (s, [])
-  let row := withoutDeferred row
-  st := { st with s.rows := putRow st.s.rows row }
-  st := mootTechnicalRead st ref
-  if tells then
-    let r := reviewRound st.s t row «at»
-    let (marked, tell) :=
-      if r.outcome != .roundStuck then (st, false)
-      else if r.cause == .stuckMergeState then markStuckMergeState st row r
-      else markStuckRound st row r false
-    st := marked
-    if tell then
-      let notice : Notice := { (default : Notice) with
-        to := s.owner, kind := NoticeReviewStuck, task := t.id, place := row.place, role := Reviewer,
-        phase := Reviewing, summary := "the wait for a merge-state answer expired",
-        why := r.reason, topic := stuckReviewerTopic s t row.place }
-      st := (emit st { (default : Effect) with kind := EffectNotice, notice }).2
-  return (st.s, st.effects)
+private def tellExpiredTechnicalRead (st : Stepping) (t : Task) (row : Row) : Stepping :=
+  let r := reviewRound st.s t row st.«at»
+  if r.outcome != .roundStuck then st else
+  let marked := if r.cause == .stuckMergeState then markStuckMergeState st row r
+                else markStuckRound st row r false
+  if !marked.2 then marked.1 else
+  let notice : Notice := { (default : Notice) with
+    to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := row.place, role := Reviewer,
+    phase := Reviewing, summary := "the wait for a merge-state answer expired",
+    why := r.reason, topic := stuckReviewerTopic st.s t row.place }
+  (emit marked.1 { (default : Effect) with kind := EffectNotice, notice }).2
 
+def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : State × List Effect :=
+  let start : Stepping := { s, effects := [], «at» }
+  match technicalReadRow s ref with
+  | none =>
+    if s.technicalReads.contains ref then
+      let next := mootTechnicalRead start ref
+      (next.s, next.effects)
+    else (s, [])
+  | some pending =>
+    let (t, wanted) := technicalReadTask s pending
+    let pr := s.technicalReadPull
+    let matching := wanted && deferredFor pending pr
+    let tells := matching && !owedMergeForward s pr Reviewing
+    if (matching && (t.state == TaskHeld || t.«at» != pending.place)) || (tells && s.lingers) then
+      (s, [])
+    else
+      let row := withoutDeferred pending
+      let st := mootTechnicalRead { start with s.rows := putRow s.rows row } ref
+      let st := if tells then tellExpiredTechnicalRead st t row else st
+      (st.s, st.effects)
+
+private theorem tellExpiredTechnicalRead_keeps_pullRequest (st : Stepping) (t : Task) (row : Row) :
+    (tellExpiredTechnicalRead st t row).s.pullRequest = st.s.pullRequest := by
+  let r := reviewRound st.s t row st.«at»
+  have kept : (if r.cause == .stuckMergeState then markStuckMergeState st row r
+                else markStuckRound st row r false).1.s.pullRequest = st.s.pullRequest := by
+    split
+    · exact congrArg (fun x : Stepping => x.s.pullRequest) (markStuckMergeState_frame st row r)
+    · exact congrArg (fun x : Stepping => x.s.pullRequest) (markStuckRound_frame st row r false)
+  unfold tellExpiredTechnicalRead
+  try dsimp only
+  split
+  · rfl
+  · split <;> exact kept
 
 /-- Expiring the technical read preserves the implementing pull request, including its approval. -/
 theorem technical_read_point_keeps_pullRequest (s : State) («at» : Core.Time) (ref : WorkPoint) :
     (technicalReadPoint s «at» ref).1.pullRequest = s.pullRequest := by
-  simp only [technicalReadPoint, Id.run_pure]
-  dsimp
-  repeat' (first | rfl | split)
-  all_goals
-    simp only [emit, mootTechnicalRead, forgetTechnicalRead, markStuckRound, markStuckMergeState]
-    repeat' (first | rfl | split)
+  unfold technicalReadPoint
+  dsimp only
+  split
+  · split <;> rfl
+  · dsimp only
+    split
+    · rfl
+    · dsimp only
+      split
+      · exact tellExpiredTechnicalRead_keeps_pullRequest _ _ _
+      · rfl
 
 def stepEvent (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
