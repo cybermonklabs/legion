@@ -77,7 +77,9 @@ func matrixSpecOf(key string) map[string]string {
 const matrixWaitingSummary = "The matrix's first summary of what the human approves."
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name: "documents",
+	name:    "documents",
+	private: matrixDocumentsPrivate,
+	public:  matrixDocuments,
 	options: func(*testing.T) testServerOptions {
 		return testServerOptions{specRoots: matrixDocumentIssue(matrixDocumentsSpecRoot)}
 	},

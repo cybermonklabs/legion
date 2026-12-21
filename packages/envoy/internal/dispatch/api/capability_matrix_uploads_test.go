@@ -58,9 +58,11 @@ const (
 var matrixStaleToken = "sha256:" + strings.Repeat("0", 64)
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name:  "uploads",
-	fill:  fillCapabilityMatrixUploads,
-	cases: capabilityMatrixUploadsCases,
+	name:    "uploads",
+	private: matrixUploadsPrivate,
+	public:  matrixUploads,
+	fill:    fillCapabilityMatrixUploads,
+	cases:   capabilityMatrixUploadsCases,
 })
 
 func TestCapabilityMatrixUploads(t *testing.T) {
@@ -195,7 +197,7 @@ var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession)},
 	{tool: "dispatch_artifact", state: "private-issue",
 		targets: map[string]string{"issue": matrixUploadsPrivate + "-1"}, policy: map[string]any{"name": "matrix-notes.md", "content": ""},
-		want: matrixIssuesWant(wantTargetNotReadable(), matrixUploadsPrivateReaders)},
+		want: matrixIssuesWant(wantTargetNotReadable(), matrixUploadsPrivateReaders), unseen: &matrixUnseenTarget},
 	{tool: "dispatch_artifact", state: "project-document",
 		targets: map[string]string{"project": matrixUploads}, policy: map[string]any{"name": "matrix-project-notes.md", "content": ""},
 		want: matrixIssuesWant(wantAllowed(), nil)},
@@ -204,10 +206,13 @@ var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantTargetNotReadable(), matrixProjectScoped)},
 	{tool: "dispatch_artifact", state: "private-project",
 		targets: map[string]string{"project": matrixUploadsPrivate}, policy: map[string]any{"name": "matrix-project-notes.md", "content": ""},
-		want: matrixIssuesWant(wantTargetNotReadable(), matrixUploadsPrivateReaders)},
+		want: matrixIssuesWant(wantTargetNotReadable(), matrixUploadsPrivateReaders), unseen: &matrixUnseenTarget},
 	{tool: "dispatch_artifact", state: "agent-conversation",
 		policy: map[string]any{"name": "matrix-agent-notes.md", "content": ""},
-		want:   matrixAgentUploadWant},
+		want:   matrixAgentUploadWant,
+		// An agent's conversation is no project's, so no project's reads decide it: the
+		// conversation refuses the markdown document, as it refuses every class with a session.
+		restricted: new(wantDenied("ARTIFACT_INPUT"))},
 }
 
 var _ = capabilityMatrixStates{
