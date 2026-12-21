@@ -69,11 +69,11 @@ def ControllerNotStartable (run : StepFn) : Prop :=
 theorem controller_not_startable : ControllerNotStartable step := by
   have reported (h : Holder) : h.forController.state ≠ .startable := by
     cases h with
-    | mk st el => cases st <;> decide
+    | mk st el => cases st <;> cases el <;> decide
   refine ⟨fun l s e => reported (step l s e).1.controller, ?_, ?_⟩
   · intro l s e n hs
     have hh : (holderOf (step l s e).1 .controller).startable = true := step_effOk l s e _ hs
-    simpa [holderOf] using hh
+    simp [holderOf] at hh
   · intro l s h t
     exact reported h
 
