@@ -5825,7 +5825,9 @@ func TestIdentifierR4OutputsHolderRoleRoutesGiveWB1ItsPatterns(t *testing.T) {
 			"id": json.Number("3"), "type": "issue.updated", "issue_key": "K-1", "notify": true, "payload": map[string]any{"key": "K-1"},
 			"published_destinations": []any{wtobTestSubjectKey, wtobTestSubjectProject},
 		}}}}}, map[string][]map[string]any{"listener": {wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectProject)}})
-		c := wtobTestCase(route, w, b, identifierWToBFixture{RoleRoutes: fixtureRoutes})
+		c := wtobTestCase(route, w, b, identifierWToBFixture{RoleRoutes: fixtureRoutes, Predicted: map[string]identifierWToBPrediction{
+			"setup:route": wtobPredictEvents(wtobPredictedEventOf("issue.updated")).RoleKept(role),
+		}})
 		c.Answer = "setup:route"
 		return c
 	}
