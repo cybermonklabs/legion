@@ -361,12 +361,15 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
       st := if merged then goesOnFailed st' ti carried ended worked
         else returnWork st' ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
-    let (merged, st') := recordMergedDefects st t row r
+    let reviewed := if !githubDecides st.s t (attestedInputs st.s t t.«at») then reportReviewed row entry r else row
+    if !githubDecides st.s t (attestedInputs st.s t t.«at») then
+      st := { st with s.rows := putRow st.s.rows reviewed }
+    let (merged, st') := recordMergedDefects st t reviewed r
     st := if merged then goesOnFailed st' ti carried ended worked
-      else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked
+      else if onMain t && (namedFailed st'.s t reviewed).length > 0 then returnWork st' ti 0 carried "" ended worked
       else if !githubDecides st'.s t (attestedInputs st'.s t t.«at») then
-        moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
-      else settleRound st' ti row (reviewRound s t (Case.row s r) «at») «at» carried ended worked
+        moveOn (tellRequestOnMain st' t reviewed «at») ti carried ended worked
+      else settleRound st' ti reviewed (reviewRound s t (Case.row s r) «at») «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
