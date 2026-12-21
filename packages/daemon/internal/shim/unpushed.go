@@ -11,72 +11,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The project release's read: whether the workspace every role of the issue shares holds the
-// issue's work that no remote branch or tag holds, which the release asks before it deletes the
-// pod with its disk. Two facts cross the wire, a count and a flag; the read runs no git, sends no
-// commit and writes no file. What it does write is jj's own record of each working copy's
-// snapshot: the workspace's and that of each task's working copy beside it.
-
-// unpushedCandidates is every commit that can be unpushed work: each visible commit that no remote
-// branch and no tag holds, less the root commit and each commit with no change and no description.
-// A commit a remote bookmark or a tag reaches is pushed already; tags are subtracted beside remote
-// bookmarks for the reason workspace.WorkRevset subtracts them. A commit with no change and no
-// description carries nothing a deletion can lose: each working copy left so, and the parent a bare
-// `jj new` leaves (workspace.WorkRevset). Every such working copy is subtracted, not only this
-// workspace's own: a pod's shared clone has a workspace of its own, `default`, whose working copy
-// is an empty commit on the default branch that no remote holds (workspace's issuePodClone abandons
-// the clone's first snapshot), so a read that subtracted only `@` would count one commit in every
-// pod. A working copy with a change, whichever workspace's, stays in.
-const unpushedCandidates = `~::(remote_bookmarks() | tags()) ~ root() ~ (empty() & description(exact:""))`
-
-// unpushedRevset is the commits of the issue's unpushed work as read asks for them, the term
-// "Unpushed work": of unpushedCandidates, each commit under a working
-// copy or a local bookmark, which is the set of the pod update round's read
-// (workspace.WorkRevset); each commit with a change and no description; and, while the issue's pull
-// request has not merged (read.Merged), each commit whose description has a line
-// `Omp-Session: <id>` naming one of read.Sessions, the session names the issue's claims hold, or a
-// line `Dispatch: <read.Issue>`. Any other such commit is another's, and is not counted.
-//
-// No other visible head is counted, because a pod's clone keeps every head visible
-// (git.abandon-unreachable-commits = false, workspace's ensureFetchConfiguration): after any role's
-// `jj git fetch`, the commits of each branch origin deleted or rewrote stay visible with no
-// bookmark. A read of every head would name them as this issue's work, and the release would
-// ask the pod's roles about work that is not theirs.
-//
-// The trailers tell the issue's own side heads from those. A role's commits carry
-// `Omp-Session: <id>` (cmd/legion's gitTrailers, and jj's commit_trailers that
-// packages/pi-shared/src/jj-attribution.ts writes), and those jj makes in the workspace of an issue
-// on a repository the deployment names also carry `Dispatch: <KEY>`. They count only until the pull
-// request merges: the merge deletes the issue's branch, and the issue's own commits stay visible
-// with their trailers, merged work a read after the merge would count again.
-//
-// A commit with a change and no description counts wherever it is: jj pushes no commit with no
-// description unless the push says --allow-empty-description, so such a commit is the workspace's
-// own, such as the change a role's `jj new <base>` left as a side head.
-//
-// Limits: a described commit with no trailer that no working copy and no
-// bookmark reaches is not counted. These are counted although they are not the issue's unpushed
-// work: a commit someone pushed with no description, through --allow-empty-description or plain
-// git, that no remote branch holds now; a commit of the issue that a person's rewrite of
-// legion/<KEY> replaced before the merge; and, when the issue opens a second pull request after a
-// merge, the first pull request's commits. Each makes the release ask the pod's roles once more,
-// and none makes it lose work.
-//
-// It differs from the update round's set on purpose, and that set stays as it is: the round keeps
-// the pod over the work that set finds, or replaces it over a drift that breaks the pod and names
-// that work, so it counts only what a working copy or a bookmark reaches and lets a side head of
-// the issue's own go uncounted (workspace.WorkRevset says why). The release deletes the pod with
-// its disk, replaces it with nothing and asks the roles before the disk goes, so it also counts
-// each side head it can tell is the issue's own.
+// unpushedRevset adds issue-attributed commits that the ordinary workspace read may not count.
+// Once the issue's pull request merges, a trailer is no longer evidence of unpublished work.
+// Local tags, clone-made side heads and their ancestors still count through workspace.ReadReleaseWork.
 func unpushedRevset(read shimwire.ReadUnpushed) string {
-	issueWork := []string{`::(working_copies() | bookmarks())`, `(~empty() & description(exact:""))`}
-	if !read.Merged {
-		for _, session := range read.Sessions {
-			issueWork = append(issueWork, trailerRevset("Omp-Session", session))
-		}
-		issueWork = append(issueWork, trailerRevset("Dispatch", read.Issue))
+	if read.Merged {
+		return ""
 	}
-	return "(" + unpushedCandidates + ") & (" + strings.Join(issueWork, " | ") + ")"
+	issueWork := make([]string, 0, len(read.Sessions)+1)
+	for _, session := range read.Sessions {
+		issueWork = append(issueWork, trailerRevset("Omp-Session", session))
+	}
+	issueWork = append(issueWork, trailerRevset("Dispatch", read.Issue))
+	return strings.Join(issueWork, " | ")
 }
 
 // trailerRevset is the commits whose description has the line `<key>: <value>`. The value is
@@ -99,12 +46,8 @@ func jjStringLiteral(s string) string {
 	return `"` + jjStringEscapes.Replace(s) + `"`
 }
 
-const workingCopyChangedRevset = `@ & ~empty()`
-
-// Unpushed is the issue's unpushed work in a workspace as ReadUnpushed counts it, and nothing of
-// the work itself: Commits is how many commits of it no remote branch or tag holds
-// (unpushedRevset), and WorkingCopyChanged is whether the workspace's own working copy holds a
-// change.
+// Unpushed gives a count of local work and whether this working copy changed, without returning
+// any commit IDs or contents.
 type Unpushed struct {
 	Commits            int
 	WorkingCopyChanged bool
@@ -119,10 +62,9 @@ type Unpushed struct {
 // workspace read does (readWorkspaceWork): the count reads the working copy of every workspace of
 // the clone (working_copies()), and jj holds a task's working copy only as its last snapshot left
 // it, so a change a task's agent left there that jj has not recorded is unpushed work too. Its
-// next jj runs in dir without --ignore-working-copy, so jj snapshots dir's working copy before it
-// reads whether that working copy holds a change, and the count after it is
-// --ignore-working-copy, so both facts describe one state of the workspace. Each command is
-// started by start: the shim's guard (s.children.Starter) for the shim's own read, so the shim's
+// read snapshots the issue's working copy once, then classifies clone-made side heads and
+// issue attribution in the same jj read without running Git. Each command is started by start:
+// the shim's guard (s.children.Starter) for the shim's own read, so the shim's
 // reaper leaves their exits to them. It is exported for a test's stand-in agent, which answers the
 // daemon's read-unpushed on a workspace of its own as this shim does, outside any shim, with
 // procgroup.NoReaper; the shim's own read is readUnpushedWith, on the shim's clock.
@@ -147,15 +89,12 @@ func readUnpushedWith(ctx context.Context, clock Clock, start procgroup.Starter,
 	if err := workspace.SnapshotTaskWorkingCopies(runIn, jj, dir, request.Issue, nil); err != nil {
 		return Unpushed{}, err
 	}
-	changed, err := runIn(dir, jj, "log", "-R", dir, "-r", workingCopyChangedRevset, "--no-graph", "-T", "commit_id")
+	run := func(args ...string) (string, error) { return runIn(dir, args...) }
+	changed, count, err := workspace.ReadReleaseWork(run, jj, dir, unpushedRevset(request), request.MergedHeads)
 	if err != nil {
 		return Unpushed{}, err
 	}
-	commits, err := runIn(dir, jj, "log", "-R", dir, "--ignore-working-copy", "-r", unpushedRevset(request), "--no-graph", "-T", `commit_id ++ "\n"`)
-	if err != nil {
-		return Unpushed{}, err
-	}
-	return Unpushed{Commits: len(workspace.OutputLines(commits)), WorkingCopyChanged: changed != ""}, nil
+	return Unpushed{Commits: count, WorkingCopyChanged: changed}, nil
 }
 
 // readUnpushed answers `read-unpushed` on the workspace the shim's environment names in

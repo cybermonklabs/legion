@@ -57,16 +57,17 @@ The release does five things, in this order:
      `projectRelease` is no part of what Dispatch observes of the daemon, so the release's start, its pods' lines and its end at the next boot publish no event of their own.
 
 2. It reads each issue pod's workspace through the shim of one running role other than the reviewer, each pod on its own and all pods at the same time.
-   The read counts the issue's unpushed commits (`unpushedRevset`, `packages/daemon/internal/shim/unpushed.go`).
-   Of the commits that no remote branch and no tag holds, less the root and each commit with no change and no description, it counts each commit under a working copy or a local bookmark, the working copy's own commit among them when it holds a change or a description, and each commit with a change and no description.
-   Until the issue's pull request merges, it also counts each commit whose description has a line `Omp-Session: <session>` naming a session that a claim of the issue holds (`claim_sessions`), or `Dispatch: <KEY>` naming the issue.
-   The daemon sends the shim the issue's key, whether the record holds the pull request merged, and those session names; where the issue's claims hold more than 256 of them (`shimwire.MaxReadUnpushedSessions`), or the daemon cannot read them or whether the pull request merged, it makes no read and treats the pod as one whose shim refused the read.
-   Any other commit is another issue's: a clone keeps every head visible (`git.abandon-unreachable-commits = false`), so after a fetch it holds the commits of each branch the remote deleted or rewrote.
-   A described commit with no trailer that no working copy and no bookmark reaches is not counted.
-   A commit pushed with no description that no remote branch holds now, a commit of the issue that a rewrite of `legion/<KEY>` replaced, and, after a merge, the first pull request's commits once a second one opens, are counted, and each makes the release ask the pod's roles.
-   The pod update round and the idle release use a different workspace read, which includes local tags and side heads the clone made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Idle release](idle-release.md#idle-release)).
-   Both normally keep a pod when that read finds work; the project release asks the pod's roles to push and then deletes the pod.
-   It runs no git and sends no commit.
+   The shim counts ordinary workspace work: commits under working copies, local bookmarks, local tags or side heads that the clone made, excluding commits that origin's branches or tags hold and commits with no change or description.
+   A head left behind by an unrelated fetch is not ordinary work.
+   Until the issue's pull request merges, the shim also counts commits whose `Omp-Session: <session>` trailer names a session of the issue's claims, or whose `Dispatch: <KEY>` trailer names the issue.
+   After the merge, the trailer alone is not evidence of unpublished work, but ordinary local work still counts.
+   The daemon sends the issue key, merge status, session names, and the stored final heads of merged pull requests.
+   The shim leaves out those heads and their ancestors even if a squash merge and branch deletion left them visible locally.
+   A new commit on top of a merged head can still count.
+   If the daemon cannot read the stored information or it exceeds the frame's bounds, it treats the workspace as unread.
+   The shim counts each commit once, runs no Git commands, and sends no commit contents.
+   This covers the ordinary work the pod update round and idle release count ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Idle release](idle-release.md#idle-release)).
+   A workspace read that fails does not report a clean workspace.
    A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read, the one the idle release makes of a pod no claim owns ([Idle release](idle-release.md#idle-release)).
    A pod where only the reviewer runs is read through its launcher too, once, before its delete, as a pod where no role process runs, since a reviewer an earlier own-clone deployment started may still work in its private clone of the issue rather than the issue workspace.
    The launcher uses that ordinary workspace read rather than the release's issue-attributed shim read.

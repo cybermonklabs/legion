@@ -55,7 +55,7 @@ type idleRigWorkspaces struct {
 }
 
 type idleRigWorkspace struct {
-	cluster, dir string
+	cluster, dir, clone string
 }
 
 func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
@@ -137,7 +137,7 @@ func (w *idleRigWorkspaces) provision(ctx context.Context, cluster, disk, pod, k
 		return fmt.Errorf("provision %s's workspace on disk %s: %w", key, disk, err)
 	}
 	w.mu.Lock()
-	w.live[pod] = idleRigWorkspace{cluster: cluster, dir: ws.Dir}
+	w.live[pod] = idleRigWorkspace{cluster: cluster, dir: ws.Dir, clone: ws.Clone}
 	w.mu.Unlock()
 	return nil
 }
@@ -235,6 +235,21 @@ func (w *idleRigWorkspaces) jj(t *testing.T, pod string, args ...string) string 
 	t.Helper()
 	dir := w.dir(t, pod)
 	return fixturegit.Runner{TB: t, Env: w.env()}.Run(dir, append([]string{"jj", "-R", dir}, args...)...)
+}
+
+func (w *idleRigWorkspaces) leaveLocalTag(t *testing.T, pod, tag, base string) {
+	t.Helper()
+	live, ok := w.running(pod)
+	if !ok {
+		t.Fatalf("the pod %s runs no workspace", pod)
+	}
+	head := w.jj(t, pod, "log", "-r", "@-", "--no-graph", "-T", "commit_id")
+	fixturegit.Runner{TB: t, Env: w.env()}.Run(live.clone, "git", "tag", tag, head)
+	w.jj(t, pod, "git", "import")
+	w.jj(t, pod, "new", base)
+	if tagged := w.jj(t, pod, "log", "-r", "(tags() ~ ::(working_copies() | bookmarks() | remote_bookmarks() | remote_tags())) & commit_id("+head+")", "--no-graph", "-T", "commit_id"); tagged != head {
+		t.Fatalf("fixture commit %s is not held solely by its local tag: %q", head, tagged)
+	}
 }
 
 // work leaves work in the pod's workspace as its role would: each of commits a commit of its own

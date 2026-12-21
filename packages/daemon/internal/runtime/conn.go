@@ -238,9 +238,10 @@ type ConnState struct {
 // from another's: the issue, whether the record holds its pull request merged, and the session
 // names its claims hold that a commit's `Omp-Session` trailer can carry, sorted, each once.
 type UnpushedRead struct {
-	Issue    string
-	Merged   bool
-	Sessions []string
+	Issue       string
+	Merged      bool
+	Sessions    []string
+	MergedHeads []string
 }
 
 // UnpushedWork is the agent's side's read of the issue's unpushed work in the workspace every

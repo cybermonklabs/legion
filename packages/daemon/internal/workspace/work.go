@@ -279,10 +279,7 @@ func leftBehindRevset(mergedHead string) string {
 // writes into the clone can change the parents that read walks, as a ref the role writes under
 // refs/remotes/origin can change what the read knows of origin.
 func ReadWork(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	head, changed, listed, work, err := readWork(run, jj, dir, func(command func(args ...string) []string) (string, error) {
-		sideHeads, err := ownSideHeads(run, command, dir, mergedHeads)
-		return workRevsetWith(sideHeads), err
-	}, mergedHeads, global...)
+	head, changed, listed, work, err := readOrdinaryWork(run, jj, dir, "", mergedHeads, global...)
 	if err != nil || len(work) == 0 {
 		return head, changed, work, err
 	}
@@ -307,6 +304,30 @@ func ReadWork(run func(args ...string) (string, error), jj, dir string, mergedHe
 		return "", false, nil, err
 	}
 	return head, changed, work, nil
+}
+
+// ReadReleaseWork counts ordinary workspace work and the caller's additional issue-attributed
+// commits in one jj revset. It does not run Git: the ordinary reader's later Git pass only
+// subtracts commits, so omitting it for the destructive release cannot miss ordinary work.
+// Merged heads and their ancestors are subtracted from the union. Attribution must be a
+// revset constructed from a validated release request.
+func ReadReleaseWork(run func(args ...string) (string, error), jj, dir, attribution string, mergedHeads []string) (changed bool, count int, err error) {
+	_, changed, _, work, err := readOrdinaryWork(run, jj, dir, attribution, mergedHeads)
+	return changed, len(work), err
+}
+
+func readOrdinaryWork(run func(args ...string) (string, error), jj, dir, attribution string, mergedHeads []string, global ...string) (string, bool, string, []string, error) {
+	return readWork(run, jj, dir, func(command func(args ...string) []string) (string, error) {
+		sideHeads, err := ownSideHeads(run, command, dir, mergedHeads)
+		if err != nil {
+			return "", err
+		}
+		ordinary := workRevsetWith(sideHeads)
+		if attribution == "" {
+			return ordinary, nil
+		}
+		return "(" + ordinary + ") | ((" + attribution + `) ~ ::(` + originRevset + `) ~ root() ~ (empty() & description(exact:"")))`, nil
+	}, mergedHeads, global...)
 }
 
 // allWorkRevset is the jj half of ReadAllWork: every visible commit, less what origin's branches

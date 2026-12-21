@@ -106,9 +106,9 @@ func (r *projectReleaser) launcherRead(ctx context.Context, issue string) releas
 }
 
 // unpushedRead is what the read of issue's workspace carries to the shim (runtime.UnpushedRead):
-// the issue, whether the record holds its pull request merged, and each session name a stored
-// claim of the issue holds (claim_sessions), sorted and each once, which is how the shim tells a
-// side head of the issue's own by its `Omp-Session` trailer. Every stored claim of the issue is
+// the issue, whether its pull request merged, the stored heads of its merged pull requests,
+// and the session names of its claims. The shim excludes those heads and their ancestors
+// regardless of attribution. Session names are sorted and deduplicated. Every stored claim is
 // read (projectReleaseStore.IssueClaims), whatever its role or state: a deployment-defined role's
 // claim, two keyed agents of one role and a retired claim's session each made commits of the issue
 // too. A name of kind `session` or `file-id` is a session id; a `file-name` is a file's base name,
@@ -122,6 +122,10 @@ func (r *projectReleaser) unpushedRead(ctx context.Context, issue string) (runti
 	merged, err := r.store.PullRequestMerged(ctx, issue)
 	if err != nil {
 		return runtime.UnpushedRead{}, fmt.Errorf("read whether the pull request of %s merged, for the read of its workspace: %w", issue, err)
+	}
+	heads, err := r.store.MergedHeads(ctx, r.project, issue)
+	if err != nil {
+		return runtime.UnpushedRead{}, fmt.Errorf("read the merged heads of %s, for the read of its workspace: %w", issue, err)
 	}
 	claims, err := r.store.IssueClaims(ctx, r.project, issue)
 	if err != nil {
@@ -145,7 +149,7 @@ func (r *projectReleaser) unpushedRead(ctx context.Context, issue string) (runti
 		return runtime.UnpushedRead{}, fmt.Errorf("the claims of %s hold %d session names, more than the %d a read of its workspace carries, so the daemon did not read it",
 			issue, len(sessions), shimwire.MaxReadUnpushedSessions)
 	}
-	return runtime.UnpushedRead{Issue: issue, Merged: merged, Sessions: sessions}, nil
+	return runtime.UnpushedRead{Issue: issue, Merged: merged, Sessions: sessions, MergedHeads: heads}, nil
 }
 
 func (r *projectReleaser) noteRead(run *releaseRun, pod *releasePod, read releaseRead) {

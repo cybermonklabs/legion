@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,5 +83,45 @@ func TestProjectReleaseLauncherReadLeavesOutTheMergedHeadsTheRecordNames(t *test
 				}
 			}
 		})
+	}
+}
+
+func TestProjectReleaseRefusesTheShimReadWhenMergedHeadsAreUnreadable(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, issue, claim.RoleImplementer)
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+		State: supervise.StateReady, Locator: workingPane(token),
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := errors.New("merged-head lookup unavailable")
+	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), mergedHeadsErr: unreadable}
+	pods := &releasePods{unpushed: &runtime.UnpushedWork{}}
+	read := testReleaser(t.Context(), &projectRelease{}, records, sup, pods).read(t.Context(), issue)
+	if !read.read || !strings.Contains(read.refusal, unreadable.Error()) || len(pods.reads) != 0 {
+		t.Fatalf("release read = %+v, shim requests = %d; want store refusal before the shim is asked", read, len(pods.reads))
+	}
+}
+
+func TestProjectReleaseSendsTheStoredMergedHeadsToTheShim(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, issue, claim.RoleImplementer)
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+		State: supervise.StateReady, Locator: workingPane(token),
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	heads := []string{"0123456789abcdef0123456789abcdef01234567"}
+	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), mergedHeads: heads}
+	pods := &releasePods{unpushed: &runtime.UnpushedWork{}}
+	read := testReleaser(t.Context(), &projectRelease{}, records, sup, pods).read(t.Context(), issue)
+	if !read.read || read.refusal != "" || len(pods.reads) != 1 || !slices.Equal(pods.reads[0].MergedHeads, heads) {
+		t.Fatalf("release read = %+v, shim requests = %+v; want one request carrying %q", read, pods.reads, heads)
 	}
 }

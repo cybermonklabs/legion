@@ -1171,12 +1171,14 @@ const MaxReadUnpushedSessions = 256
 // counts a commit whose `Omp-Session` trailer names one of Sessions, or whose `Dispatch` trailer
 // names Issue, as the issue's own (internal/shim's unpushedRevset). A frame with no `merged` member
 // reads as a pull request that has not merged, which counts more commits, never fewer.
+// MergedHeads carries stored final heads to exclude with their ancestors, as WorkspaceWork does.
 type ReadUnpushed struct {
-	ID        string   `json:"id"`
-	Issue     string   `json:"issue"`
-	Merged    bool     `json:"merged"`
-	Sessions  []string `json:"sessions,omitempty"`
-	TimeoutMs int      `json:"timeoutMs"`
+	ID          string   `json:"id"`
+	Issue       string   `json:"issue"`
+	Merged      bool     `json:"merged"`
+	Sessions    []string `json:"sessions,omitempty"`
+	MergedHeads []string `json:"mergedHeads,omitempty"`
+	TimeoutMs   int      `json:"timeoutMs"`
 }
 
 // ReadUnpushedResult answers ReadUnpushed with two facts and nothing of the work itself: Commits
@@ -1546,7 +1548,7 @@ func (f ReadUnpushed) Validate() error {
 			return fmt.Errorf("%w: read-unpushed session %q is not a session id", ErrMalformedFrame, session)
 		}
 	}
-	return nil
+	return validateWorkspaceMergedHeads("read-unpushed", f.MergedHeads)
 }
 
 // Validate refuses a read result the daemon could not act on: one answering no request, a
@@ -1579,12 +1581,17 @@ func (f WorkspaceWork) Validate() error {
 		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	case len(f.MergedHeads) > MaxWorkspaceWorkMergedHeads:
-		return fmt.Errorf("%w: workspace-work carries %d merged heads, limit %d", ErrMalformedFrame, len(f.MergedHeads), MaxWorkspaceWorkMergedHeads)
 	}
-	for i, head := range f.MergedHeads {
+	return validateWorkspaceMergedHeads("workspace-work", f.MergedHeads)
+}
+
+func validateWorkspaceMergedHeads(kind string, heads []string) error {
+	if len(heads) > MaxWorkspaceWorkMergedHeads {
+		return fmt.Errorf("%w: %s carries %d merged heads, limit %d", ErrMalformedFrame, kind, len(heads), MaxWorkspaceWorkMergedHeads)
+	}
+	for i, head := range heads {
 		if !commitIDShape.MatchString(head) {
-			return fmt.Errorf("%w: workspace-work mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(head))
+			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
 		}
 	}
 	return nil

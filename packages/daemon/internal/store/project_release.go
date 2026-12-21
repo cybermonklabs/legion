@@ -189,9 +189,9 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 
 // ProjectPausedError is a project release refused because a pause holds the project: the project is
 // paused, or a pod whose roles a pause stopped is still held after the resume
-// (project_pause_pod_holds), or both. A release counts a pod's unpushed work in full only through a
-// running role; a pod in which no role runs it reads only through the pod's launcher, which counts
-// a narrower set, and deletes with no role asked to push. A pod a pause stopped is such a pod, with
+// (project_pause_pod_holds), or both. Without a running role, the release uses the launcher's
+// ordinary workspace read, which includes local tags and clone-made side heads but has no issue
+// attribution. It deletes without asking a role to push. A pod a pause stopped is such a pod, with
 // the work its roles did not push on its disk, until a role of it runs again. So the release is
 // refused before it records, stops or deletes anything.
 type ProjectPausedError struct {

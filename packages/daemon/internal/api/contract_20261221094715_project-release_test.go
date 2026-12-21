@@ -28,6 +28,10 @@ func init() {
 		answers: func(*testing.T) map[AnswerID]answerFixture {
 			return map[AnswerID]answerFixture{
 				AnswerRefusal: {bodies: []any{projectReleaseRefusalFixture()}},
+				AnswerAgentAction: {bodies: []any{
+					AgentActionResponse{State: "suspended", SuspendedBy: "project_release"},
+					AgentActionResponse{State: "working", SuspensionHeld: true, SuspensionHeldBy: "project_release"},
+				}},
 			}
 		},
 		exclusions: map[answerField]string{

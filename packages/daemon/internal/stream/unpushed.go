@@ -21,7 +21,8 @@ import (
 // one whose workspace could not be read, never as one with nothing unpushed.
 func (c *Conn) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, timeout time.Duration) (runtime.UnpushedWork, error) {
 	id := rand.Text()
-	frame := shimwire.ReadUnpushed{ID: id, Issue: read.Issue, Merged: read.Merged, Sessions: read.Sessions, TimeoutMs: int(timeout.Milliseconds())}
+	frame := shimwire.ReadUnpushed{ID: id, Issue: read.Issue, Merged: read.Merged, Sessions: read.Sessions,
+		MergedHeads: read.MergedHeads, TimeoutMs: int(timeout.Milliseconds())}
 	if err := frame.Validate(); err != nil {
 		return runtime.UnpushedWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}

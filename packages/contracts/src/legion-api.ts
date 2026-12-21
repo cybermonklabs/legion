@@ -3081,27 +3081,6 @@ const legionSuspendedBy = z.enum([
   "project_release",
 ]);
 
-/** Who a suspension is held for as the controller's agent actions answer it
- * (`LegionAgentActionResponse`): every source of `legionSuspendedBy` but `project_release`, the
- * six the agent-actions entry records (`suspendSources` of its file). No agent action's answer
- * names `project_release`, though the actions reach an agent the project release stopped: the
- * controller's `stop` retires it and its `suspend` takes it over (its suspension outranks the
- * release's), answering it `retired` or suspended by `controller`; while the release holds, the
- * daemon refuses the controller's `retry` and `resume_agent` (`PROJECT_RELEASED`); and after the
- * daemon's boot, until the boot's start of it runs, `resume_agent` resumes it, answering
- * `launching`. One race is left, in which an answer does name it: a `retry` or `resume_agent` the
- * daemon let past that refusal just before a release began can read its answer from the claim
- * (`answerAgentAction`) after the release's suspension landed, and this enum refuses that answer,
- * so the plugin's parse of it fails (`daemon-client.ts`). */
-const legionAgentSuspendedBy = z.enum([
-  "unknown",
-  "operator",
-  "controller",
-  "daemon",
-  "exit",
-  "released",
-]);
-
 /** `api.AgentActionResponse`, what four of the controller's actions on an agent (stop, retry,
  * suspend, resume_agent, compact and fresh session of one agent, named by its issue and role)
  * answer: stop, retry, suspend and resume
@@ -3118,9 +3097,10 @@ const legionAgentSuspendedBy = z.enum([
  * the agent-actions contract calls them; the state does not ("no session-facing response carries suspendedBy"
  * in legion-api.test.ts). The `legion` tool hands the answer to its agent whole, which is no
  * read, so the reader takes every field as optional (`LEGION_ANSWER_READS`), `state` among them,
- * though the daemon always writes it. The three enumerations are the entry's enumerated rows
- * (`enumeratedRows` of `contracts/20261125182642_agent-actions.json`), each whole at the
- * agent-actions contract. `phaseNotRestarted` (the claim-start entry, dispatch://INFRA-5649) is
+ * though the daemon always writes it. The project-release entry adds `project_release` to both
+ * suspension sources: an in-flight action can observe the release once it begins. The daemon
+ * omits that source for earlier readers, preserving state and the `suspensionHeld` flag.
+ * `phaseNotRestarted` (the claim-start entry) is
  * what the controller's `retry` did that the state cannot say: the retry of a failed or retired
  * phase worker whose phase's start waits for its issue's admission slot, which the issue does not
  * hold, so the claim stays `failed` or `retired` until the slot comes; the sentence names the
@@ -3128,9 +3108,9 @@ const legionAgentSuspendedBy = z.enum([
  * caller below that entry is served the answer without it. */
 export const LegionAgentActionResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES).optional(),
-  suspendedBy: legionAgentSuspendedBy.optional(),
+  suspendedBy: legionSuspendedBy.optional(),
   suspensionHeld: z.literal(true).optional(),
-  suspensionHeldBy: legionAgentSuspendedBy.optional(),
+  suspensionHeldBy: legionSuspendedBy.optional(),
   phaseNotRestarted: z.string().optional(),
 });
 

@@ -8,15 +8,15 @@ import (
 
 // 20261221094715 project-release: the project release.
 // The shim answers a new frame from the daemon, `read-unpushed` (shimwire.ReadUnpushed: `id`,
-// `issue`, `merged`, `sessions`, `timeoutMs`), with `read-unpushed-result`
+// `issue`, `merged`, `sessions`, `mergedHeads`, `timeoutMs`), with `read-unpushed-result`
 // (shimwire.ReadUnpushedResult: `id`, `ok`, `commits`, `workingCopyChanged`, `error`): how many
-// commits of the issue's work the issue's workspace holds that no remote branch or tag holds, and
-// whether the reading role's working copy holds a change, read in the workspace with no git run and
-// no commit sent. Of the commits no remote branch or tag holds, less the root and each with no
-// change and no description, the issue's work is each under a working copy or a local bookmark,
-// each with a change and no description, and, while `merged` (whether the record holds the issue's
-// pull request merged) is false, each whose description has a line `Omp-Session: <one of sessions>`
-// or `Dispatch: <issue>`; `sessions` is the `session` and `file-id` names the issue's claims hold
+// commits the workspace holds that origin's branches and tags do not reach, and whether the
+// reading role's working copy holds a change. The read uses Jujutsu alone and sends no commits.
+// It counts ordinary work under working copies, local bookmarks, local tags and clone-made
+// side heads, plus, before `merged`, commits attributed by `Omp-Session` or `Dispatch` trailers.
+// It excludes empty undescribed commits and the stored final heads of squashed pull requests
+// and their ancestors, counting each remaining commit once.
+// `sessions` is the `session` and `file-id` names the issue's claims hold
 // in claim_sessions that meet the trailer's rule (claim.SessionIDRule), at most
 // shimwire.MaxReadUnpushedSessions of them, and the daemon reads no workspace whose issue's claims
 // hold more. A shim older than this entry forwards the frame to Oh My Pi, which refuses it, and the
@@ -53,16 +53,12 @@ import (
 // `projectRelease` enumerates either field: `packages/contracts/src/legion-api.ts` reads an asked
 // claim's role as a role of that grammar, and a stopped claim's role as one or `controller`. A claim's
 // `suspendedBy` on the operator routes takes `project_release`, a claim the release stopped,
-// which the daemon's next boot starts again. No answer of the agent actions of
-// the agent-actions entry names it, so their domain stays that entry's, though the actions
-// reach such a claim: the controller's stop retires it and its suspension, which outranks the
-// release's, takes it over, answered `retired` or suspended by `controller`; while the release
-// holds, its retry and resume are refused (releaseRefused); and after the boot, until the boot's
-// start of the claim runs, its resume resumes it, answered `launching`. One race is left, in which
-// an answer does name it: a retry or resume that passed releaseRefused just before a release began
-// can read its answer (answerAgentAction's View()) after the release's suspension landed, which
-// the plugin's parse refuses (`daemon-client.ts`). A stopped claim's `ended` takes each suspension
-// source, `controller` among them. The release's ask to a claim rides that claim's own topic as
+// which the daemon's next boot starts again. An in-flight controller action can observe the
+// suspension once it is held or has landed. The agent-action answer therefore adds
+// `project_release` to both `suspendedBy` and `suspensionHeldBy`; for an older caller the renderer
+// omits only a source it cannot decode, preserving the claim state and whether suspension is
+// held. A stopped claim's `ended` takes each suspension source, `controller` among them.
+// The release's ask to a claim rides that claim's own topic as
 // an update round's ask does, under the round `release:<id>`, and `POST
 // /legion/v1/claims/ready-for-update` hands an answer naming the running release's round to the
 // release, which records it on its own record and none of the claim's round columns. While a
@@ -103,6 +99,10 @@ func init() {
 			{Answer: AnswerState, KeyPath: "projectRelease.result.sandboxes.*.outcome", Values: releaseOutcomes},
 			{Answer: AnswerState, KeyPath: "projectRelease.result.claims.*.ended", Values: releaseClaimEnds},
 		},
+		enumeratedValues: []enumeratedValues{
+			{answer: AnswerAgentAction, keyPath: "suspendedBy", values: projectReleaseSuspender},
+			{answer: AnswerAgentAction, keyPath: "suspensionHeldBy", values: projectReleaseSuspender},
+		},
 	})
 }
 
@@ -118,6 +118,8 @@ func init() {
 // not at this one; TestProjectReleaseWordsGolden holds the rosters themselves to the plugin's
 // enums.
 var (
+	projectReleaseSuspender = valuesFrom(projectReleaseContract, supervise.SuspendedByProjectRelease)
+
 	releaseEnders = valuesFrom(projectReleaseContract, store.ProjectReleaseEndedByBoot)
 
 	releaseOutcomes = valuesFrom(projectReleaseContract,

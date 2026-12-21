@@ -1,6 +1,17 @@
 {
   "answers": [
     {
+      "answer": "agent-action",
+      "addValues": {
+        "suspendedBy": [
+          "project_release"
+        ],
+        "suspensionHeldBy": [
+          "project_release"
+        ]
+      }
+    },
+    {
       "answer": "refusal",
       "addKeyPaths": [
         "heldPods",
@@ -98,6 +109,20 @@
   "routes": [],
   "answerRows": [],
   "enumeratedRows": [
+    {
+      "answer": "agent-action",
+      "keyPath": "suspendedBy",
+      "values": [
+        "project_release"
+      ]
+    },
+    {
+      "answer": "agent-action",
+      "keyPath": "suspensionHeldBy",
+      "values": [
+        "project_release"
+      ]
+    },
     {
       "answer": "state",
       "keyPath": "projectRelease.endedBy",

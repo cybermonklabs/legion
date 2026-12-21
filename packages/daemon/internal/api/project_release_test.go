@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -35,6 +36,82 @@ func projectReleaseHarness(t *testing.T) (*harness, *atomic.Bool) {
 	return h, released
 }
 
+type releaseDuringRetryLog struct {
+	slog.Handler
+	overlap func()
+}
+
+func (h releaseDuringRetryLog) Handle(ctx context.Context, entry slog.Record) error {
+	if entry.Message == "api: a retry restarted a phase, and its start was not run: it waits for the issue's admission slot" {
+		h.overlap()
+	}
+	return h.Handler.Handle(ctx, entry)
+}
+
+func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
+	at := entryNumber(projectReleaseContract)
+	for _, tc := range []struct {
+		name     string
+		contract int
+		held     bool
+		wantBy   string
+	}{
+		{"current/suspended", at, false, "project_release"},
+		{"current/held", at, true, "project_release"},
+		{"legacy/suspended", at - 1, false, ""},
+		{"legacy/held", at - 1, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, released := projectReleaseHarness(t)
+			token := readyImplementer(t, h)
+			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleImplementer),
+				http.StatusOK, AgentActionResponse{State: "retired"})
+			m, found := h.supervisor.Machine(token)
+			if !found {
+				t.Fatal("the retry fixture has no retired worker")
+			}
+			overlapped := false
+			log := releaseDuringRetryLog{Handler: slog.NewTextHandler(h.serverLog, nil), overlap: func() {
+				overlapped = true
+				// Model the queued start running just before the project release reaches this claim.
+				if err := m.Handle(h.ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.SuspendedByController}); err != nil {
+					t.Fatalf("apply queued retry: %v", err)
+				}
+				h.ready(token, "ses_implementer", m.View().Generation)
+				if tc.held {
+					if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+						t.Fatalf("start worker turn: %v", err)
+					}
+				}
+				released.Store(true)
+				err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByProjectRelease})
+				if tc.held && !errors.Is(err, supervise.ErrSuspendHeld) || !tc.held && err != nil {
+					t.Fatalf("release's suspension (held=%t): %v", tc.held, err)
+				}
+			}}
+			h.handler = NewServer("127.0.0.1", 8437, Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+				Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
+				Handlers: []intake.Handler{&phaseRestarter{}}, ProjectReleaseHolds: released.Load, Log: slog.New(log),
+			}).Handler
+			grant := controllerGrant(t, h)
+			answer := h.request(http.MethodPost, "/legion/v1/agents/retry",
+				ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, stating(tc.contract))
+			if answer.Code != http.StatusAccepted || !overlapped {
+				t.Fatalf("retry = %d (overlapped=%t): %s", answer.Code, overlapped, answer.Body)
+			}
+			var got AgentActionResponse
+			decodeInto(t, answer, &got)
+			want := AgentActionResponse{State: "suspended", SuspendedBy: tc.wantBy, PhaseNotRestarted: got.PhaseNotRestarted}
+			if tc.held {
+				want.State, want.SuspendedBy, want.SuspensionHeld, want.SuspensionHeldBy = "working", "", true, tc.wantBy
+			}
+			if got != want {
+				t.Fatalf("retry answer = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
 func wantReleaseRefusal(t *testing.T, recorder *httptest.ResponseRecorder, request string) {
 	t.Helper()
 	if recorder.Code != http.StatusConflict {

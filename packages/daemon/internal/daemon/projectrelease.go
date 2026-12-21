@@ -339,9 +339,8 @@ type releasePod struct {
 // reviewer was there to read it, and its refusal is then the shim's, or the daemon's where it could
 // not ask the shim. A read through the pod's launcher (launcherRead, launcher set) is made of a pod
 // no read through a role's shim reached, where no role process ran or only the reviewer did; it
-// counts the commits under a working copy or a local bookmark (workspace.WorkRevset), a narrower
-// set than the shim counts (internal/shim's unpushedRevset), and its refusal is why it was not
-// made, with read false.
+// counts ordinary workspace work without issue attribution. Its refusal explains why the read
+// could not be made (read is false).
 type releaseRead struct {
 	read     bool
 	launcher bool

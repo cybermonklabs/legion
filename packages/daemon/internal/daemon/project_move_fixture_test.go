@@ -183,6 +183,7 @@ func (m *projectMove) leaveWork(t *testing.T, move string) {
 	work.work(t, m.push.pod, []string{"push-one-" + move + ".txt", "push-two-" + move + ".txt"}, "push-change-"+move+".txt")
 	work.work(t, m.answer.pod, []string{"answer-" + move + ".txt"}, "")
 	work.work(t, m.silent.pod, []string{"silent-" + move + ".txt"}, "")
+	work.leaveLocalTag(t, m.silent.pod, "silent-"+move, "legion/"+m.silent.key+"@origin")
 }
 
 func (m *projectMove) operator(t *testing.T, act string, issue idleRigIssue, role claim.Role) {

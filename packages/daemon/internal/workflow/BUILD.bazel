@@ -83,6 +83,7 @@ go_library(
         "repository.go",
         "request.go",
         "resume.go",
+        "resume_release.go",
         "retro.go",
         "retro_hold.go",
         "return_carry.go",

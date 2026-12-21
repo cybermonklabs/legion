@@ -414,6 +414,14 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(claimStartContract) {
 			action.PhaseNotRestarted = ""
 		}
+		if strip < entryNumber(projectReleaseContract) {
+			if action.SuspendedBy == string(supervise.SuspendedByProjectRelease) {
+				action.SuspendedBy = ""
+			}
+			if action.SuspensionHeldBy == string(supervise.SuspendedByProjectRelease) {
+				action.SuspensionHeldBy = ""
+			}
+		}
 		return action, took
 	case answerUnparsed:
 		// The identity too, and for a reason of its own: no plugin parses these bodies, so no
@@ -2877,7 +2885,8 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
-		return isAction && action.PhaseNotRestarted != ""
+		return isAction && (action.PhaseNotRestarted != "" || action.SuspendedBy == string(supervise.SuspendedByProjectRelease) ||
+			action.SuspensionHeldBy == string(supervise.SuspendedByProjectRelease))
 	default:
 		return false
 	}

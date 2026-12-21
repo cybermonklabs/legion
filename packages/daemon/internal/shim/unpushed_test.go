@@ -37,10 +37,8 @@ import (
 // subtract each commit with no change and no description would count it.
 //
 // The cases after them are made as TestWorkspaceWorkReadsTheIssuePodLayout makes its own
-// (workFixture). They hold the rule for a head that no working copy and no bookmark reaches: it is
-// the issue's work when it has a change and no description, or, until the issue's pull request
-// merges, when its `Omp-Session` trailer names a session the read is given or its `Dispatch`
-// trailer names the issue; any other is another's.
+// (workFixture). They distinguish clone-made heads from heads left by a fetch, and cover both
+// issue trailers as additional evidence before the issue's pull request merges.
 func TestTheShimReadsUnpushedWork(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -133,14 +131,14 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 		{
 			name: "a described head with no bookmark and no working copy whose Omp-Session trailer names a session given for the issue reads as one commit",
 			head: func(f *workFixture) string {
-				return describedSideHead(f, "the issue's work\n\nOmp-Session: "+unpushedSession)
+				return fetchLeftHead(f, "the issue's work\n\nOmp-Session: "+unpushedSession)
 			},
 			want: 1,
 		},
 		{
 			name: "a described head with no bookmark and no working copy whose Dispatch trailer names the issue reads as one commit",
 			head: func(f *workFixture) string {
-				return describedSideHead(f, "the issue's work\n\nDispatch: "+workIssue)
+				return fetchLeftHead(f, "the issue's work\n\nDispatch: "+workIssue)
 			},
 			want: 1,
 		},
@@ -149,26 +147,77 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 			// the issue's key.
 			name: "a described head with no bookmark and no working copy whose Dispatch trailer names another issue reads as nothing unpushed",
 			head: func(f *workFixture) string {
-				return describedSideHead(f, "another issue's work\n\nDispatch: "+workIssue+"0")
+				return fetchLeftHead(f, "another issue's work\n\nDispatch: "+workIssue+"0")
 			},
 		},
 		{
 			name:   "the head whose Omp-Session trailer names a session given for the issue reads as nothing unpushed once the pull request merged",
 			merged: true,
 			head: func(f *workFixture) string {
-				return describedSideHead(f, "the issue's work\n\nOmp-Session: "+unpushedSession)
+				return fetchLeftHead(f, "the issue's work\n\nOmp-Session: "+unpushedSession)
 			},
 		},
 		{
 			name:   "the head whose Dispatch trailer names the issue reads as nothing unpushed once the pull request merged",
 			merged: true,
 			head: func(f *workFixture) string {
-				return describedSideHead(f, "the issue's work\n\nDispatch: "+workIssue)
+				return fetchLeftHead(f, "the issue's work\n\nDispatch: "+workIssue)
 			},
 		},
 		{
 			name: "a head with a change and no description, with no bookmark and no working copy, reads as one commit",
 			head: func(f *workFixture) string { return f.sideHead() },
+			want: 1,
+		},
+		{
+			name: "a commit held only by a local tag is work",
+			head: func(f *workFixture) string {
+				head := describedSideHead(f, "local tag only")
+				f.git(f.clone, "tag", "local-only", head)
+				f.jj(f.clone, "git", "import", "-R", f.clone)
+				if got := f.jjRead(`tags() & ` + head); got != head {
+					f.t.Fatalf("the local tag does not reach %s: %q", head, got)
+				}
+				return head
+			},
+			want: 1,
+		},
+		{
+			name: "a fetched origin tag makes its commit clean",
+			head: func(f *workFixture) string {
+				head := describedSideHead(f, "published tag")
+				f.git(f.clone, "push", "--quiet", "origin", head+":refs/tags/remote-only")
+				f.jj(f.clone, "git", "fetch", "-R", f.clone)
+				if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != head {
+					f.t.Fatalf("the origin tag does not reach %s: %q", head, got)
+				}
+				return head
+			},
+		},
+		{
+			name: "a deleted local tag leaves its imported side head as work",
+			head: func(f *workFixture) string {
+				tree := f.git(f.clone, "rev-parse", "main^{tree}")
+				head := f.git(f.clone, "commit-tree", tree, "-p", "main", "-m", "local imported work")
+				f.git(f.clone, "tag", "local-temporary", head)
+				f.jj(f.clone, "git", "import", "-R", f.clone)
+				f.git(f.clone, "tag", "-d", "local-temporary")
+				f.jj(f.clone, "git", "import", "-R", f.clone)
+				return head
+			},
+			want: 1,
+		},
+		{
+			name:   "a described clone-made head is work after the pull request merged",
+			merged: true,
+			head:   func(f *workFixture) string { return describedSideHead(f, "later local work") },
+			want:   1,
+		},
+		{
+			name: "a clone-made head with a matching trailer is counted once",
+			head: func(f *workFixture) string {
+				return describedSideHead(f, "local and attributed\n\nDispatch: "+workIssue)
+			},
 			want: 1,
 		},
 	} {
@@ -502,4 +551,61 @@ func gitRecord(t *testing.T, record string) string {
 		t.Fatalf("read the git record: %v", err)
 	}
 	return string(body)
+}
+
+func TestTheReleaseShimLeavesOutRecordedSquashMergedHeads(t *testing.T) {
+	f := newUnpushedWorkFixture(t)
+	f.write("squashed.txt")
+	f.jj(f.ws, "commit", "-R", f.ws, "-m", "the pull request's change\n\nDispatch: "+workIssue)
+	merged := f.commit("@-")
+	f.jj(f.ws, "bookmark", "set", "-R", f.ws, "legion/"+workIssue, "-r", "@-")
+	f.jj(f.ws, "git", "push", "-R", f.ws, "--bookmark", "legion/"+workIssue)
+	origin := "--git-dir=" + f.remote
+	squash := f.git(f.root, origin, "commit-tree", merged+"^{tree}", "-p", "main", "-m", "Squashed feature")
+	f.git(f.root, origin, "update-ref", "refs/heads/main", squash)
+	f.git(f.root, origin, "update-ref", "-d", "refs/heads/legion/"+workIssue)
+	f.jj(f.clone, "git", "fetch", "-R", f.clone)
+
+	p, git := unpushedShim(t, f.home, f.ws)
+	read := func(t *testing.T, named, pullRequestMerged bool, want int) {
+		t.Helper()
+		fields := ""
+		if named {
+			fields = `,"mergedHeads":["` + merged + `"]`
+		}
+		p.sendLine(t, `{"type":"read-unpushed","id":"squashed","issue":"`+workIssue+`","timeoutMs":120000,"merged":`+strconv.FormatBool(pullRequestMerged)+fields+`}`)
+		got, _ := shimAnswer[shimwire.ReadUnpushedResult](t, p, "squashed")
+		if err := got.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if !got.OK || got.Commits != want || got.WorkingCopyChanged {
+			t.Fatalf("read named=%t, merged=%t: %+v, want %d commits and a clean working copy", named, pullRequestMerged, got, want)
+		}
+	}
+	if got := f.commit("@-"); got != merged {
+		t.Fatalf("empty working copy is not based on the squash-merged head: %s", got)
+	}
+	t.Run("without registered heads the old commit is visible", func(t *testing.T) { read(t, false, true, 1) })
+	t.Run("recorded head under the empty working copy", func(t *testing.T) { read(t, true, true, 0) })
+	t.Run("recorded heads also exclude the attribution union", func(t *testing.T) { read(t, true, false, 0) })
+
+	empty := f.commit("@")
+	f.jj(f.ws, "new", "-R", f.ws, "main@origin")
+	if f.jjRead("visible() & commit_id("+empty+")") != "" {
+		f.jj(f.ws, "abandon", "-R", f.ws, "commit_id("+empty+")")
+	}
+	f.requireVisibleHead(merged, "original squash-merged side head")
+	t.Run("without registered heads the old side head counts", func(t *testing.T) { read(t, false, true, 1) })
+	t.Run("recorded clone-made side head", func(t *testing.T) { read(t, true, true, 0) })
+
+	f.jj(f.ws, "new", "-R", f.ws, merged)
+	f.write("new-after-merge.txt")
+	f.jj(f.ws, "describe", "-R", f.ws, "-m", "new unpublished work")
+	newHead := f.commit("@")
+	f.jj(f.ws, "new", "-R", f.ws, "main@origin")
+	f.requireVisibleHead(newHead, "new side head above the squash-merged head")
+	t.Run("new work above an excluded head still counts", func(t *testing.T) { read(t, true, true, 1) })
+	if calls := gitRecord(t, git); calls != "" {
+		t.Fatalf("the release read ran git:\n%s", calls)
+	}
 }

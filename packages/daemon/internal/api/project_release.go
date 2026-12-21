@@ -156,8 +156,8 @@ var releaseDeletedOutcomes = []ReleaseOutcome{ReleaseDeletedClean, ReleaseDelete
 // could not be written by the bound, so no role of it was asked — and a deleted_read_refused line
 // whose last read found no such role process says that as its reason. The line of a pod no role
 // process other than the reviewer's ran in at any read gives as its reason that its
-// launcher read the workspace, counting only the commits under a working copy or a local bookmark,
-// which is fewer than a role's shim counts, or that the launcher did not read it and why; several
+// launcher made its ordinary workspace read, including local tags and clone-made side heads but
+// not the shim's issue attribution, or that the launcher did not read it and why; several
 // reasons are joined by "; ". OtherImage marks an issue pod whose pod runs an image other than the
 // daemon's own. Asked is, until the bound, each claim the release's ask was written to, and from
 // the bound only those of them the ask reached a session of before the bound or that answered; on

@@ -134,21 +134,15 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 				if stored[c.Token] == standing {
 					continue
 				}
-				if why, confirmed := r.storedSettled(ctx, c, byOperator); confirmed {
+				if why := r.storedStopRefusal(ctx, c.Token, byOperator); why == "" {
 					stored[c.Token] = standing
 				} else {
-					pending[c.Token] = why
+					pending[c.Token] = "it stands " + standing + ", and " + why
 				}
 			}
 			for _, token := range unsupervised {
-				row, found, err := r.store.ReadClaim(ctx, token)
-				switch {
-				case err != nil:
-					pending[token] = "its stored record could not be read: " + err.Error()
-				case !found:
-					pending[token] = "the store holds no record of it"
-				case !stopSettled(row, byOperator):
-					pending[token] = "the store holds it " + claimStanding(row)
+				if why := r.storedStopRefusal(ctx, token, byOperator); why != "" {
+					pending[token] = why
 				}
 			}
 		}
@@ -175,19 +169,18 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 	}
 }
 
-func (r *projectReleaser) storedSettled(ctx context.Context, c supervise.Claim, byOperator bool) (string, bool) {
-	row, found, err := r.store.ReadClaim(ctx, c.Token)
-	if err == nil && found && stopSettled(row, byOperator) {
-		return "", true
-	}
-	stands := "it stands " + claimStanding(c)
+func (r *projectReleaser) storedStopRefusal(ctx context.Context, token claim.Token, byOperator bool) string {
+	row, found, err := r.store.ReadClaim(ctx, token)
 	switch {
 	case err != nil:
-		return stands + ", and its stored record could not be read: " + err.Error(), false
+		return "its stored record could not be read: " + err.Error()
 	case !found:
-		return stands + ", and the store holds no record of it", false
+		return "the store holds no record of it"
+	case !stopSettled(row, byOperator):
+		return "the store holds it " + claimStanding(row)
+	default:
+		return ""
 	}
-	return stands + ", and the store holds it " + claimStanding(row), false
 }
 
 func claimStanding(c supervise.Claim) string {

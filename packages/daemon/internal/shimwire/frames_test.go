@@ -166,8 +166,8 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			// A merged pull request says so in its member, and claims that hold no session name
 			// send no `sessions` member.
 			"read-unpushed of a merged pull request whose claims hold no session name",
-			`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":true,"timeoutMs":300000}`,
-			ReadUnpushed{ID: "read-1", Issue: "ACME-945", Merged: true, TimeoutMs: 300_000},
+			`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":true,"mergedHeads":["0123456789abcdef0123456789abcdef01234567"],"timeoutMs":300000}`,
+			ReadUnpushed{ID: "read-1", Issue: "ACME-945", Merged: true, MergedHeads: []string{"0123456789abcdef0123456789abcdef01234567"}, TimeoutMs: 300_000},
 		},
 		{
 			"read-unpushed-result",
@@ -986,7 +986,11 @@ func TestAReadOfUnpushedWorkRefusesItsMalformedForms(t *testing.T) {
 	for i := range full {
 		full[i] = fmt.Sprintf("%0128d", i)
 	}
-	atBound := ReadUnpushed{ID: "read-1", Issue: "ACME-945", Sessions: full, TimeoutMs: 1}
+	heads := make([]string, MaxWorkspaceWorkMergedHeads)
+	for i := range heads {
+		heads[i] = fmt.Sprintf("%040x", i+1)
+	}
+	atBound := ReadUnpushed{ID: "read-1", Issue: "ACME-945", Sessions: full, MergedHeads: heads, TimeoutMs: 1}
 	if err := atBound.Validate(); err != nil {
 		t.Fatalf("a read-unpushed naming %d sessions of 128 bytes: Validate = %v", len(full), err)
 	}
@@ -1001,6 +1005,8 @@ func TestAReadOfUnpushedWorkRefusesItsMalformedForms(t *testing.T) {
 		"a session longer than 128":   {ID: "read-1", Issue: "ACME-945", Sessions: []string{strings.Repeat("s", 129)}, TimeoutMs: 1},
 		"a session holding a quote":   {ID: "read-1", Issue: "ACME-945", Sessions: []string{`ses") | all() | ("`}, TimeoutMs: 1},
 		"a session holding a newline": {ID: "read-1", Issue: "ACME-945", Sessions: []string{"ses_a\nDispatch: ACME-945"}, TimeoutMs: 1},
+		"an invalid merged head":      {ID: "read-1", Issue: "ACME-945", MergedHeads: []string{`abc) | all()`}, TimeoutMs: 1},
+		"too many merged heads":       {ID: "read-1", Issue: "ACME-945", MergedHeads: append(heads, strings.Repeat("a", 40)), TimeoutMs: 1},
 	} {
 		if err := request.Validate(); !errors.Is(err, ErrMalformedFrame) {
 			t.Errorf("a read-unpushed with %s: Validate = %v, want ErrMalformedFrame", name, err)
