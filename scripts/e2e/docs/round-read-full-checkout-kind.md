@@ -23,10 +23,11 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 5. `restart-small-budget`: the driver stops the daemon and boots it again with the small setting, on the same held API and worker-stream sockets.
    The implementer keeps its pod, its process generation and its held turn; no adoption, refused adoption or stale pod address is logged; the snapshot is timed again.
 
-6. `the-plan-names-a-slot-the-pod-lacks`: the driver applies plan version 2, which names `implementer-2`, and the daemon opens a round over the pod whose reasons hold that slot alone.
+6. `the-plan-names-a-slot-the-pod-lacks`: the driver applies plan version 2, which names `implementer-2`, and the daemon opens a round over the pod whose reasons are one reason alone: the slot `implementer-2` that the pod was built without.
 
 7. `the-round-reads-the-full-checkout`: the run waits up to the round's bound and 35 minutes for the round's outcome for the pod.
-   It passes when the implementer's read found no work, the daemon replaced the pod within 30 minutes and a sweep of the bound, and a pod built with `implementer-2` replaced it.
+   Until the outcome is logged, every read of the stand-in finds the implementer's turn held, but where the replacement is already deleting the pod.
+   It passes when the implementer's read found no work, the daemon replaced the pod within 30 minutes and a sweep of the bound, and a pod whose launchers serve `implementer-2` replaced it.
    It fails when the round kept the pod on a failed read: then the failure names whether the read timed out after the small setting in its snapshot of the checkout, and prints the read's error.
 
 8. The script checks that the daemon registered at least one role's session at the broker.
