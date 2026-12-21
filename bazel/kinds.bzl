@@ -10,10 +10,6 @@ KINDS = {
     "package_json": struct(names = ["package.json"]),
     "mise": struct(names = [".mise.toml", "mise.toml", ".mise.local.toml", "mise.local.toml", ".tool-versions"]),
     "go_source": struct(name_suffixes = [".go"]),
-    "build_file": struct(names = ["BUILD", "BUILD.bazel"]),
-    "github": struct(directories = [".github"]),
-    "workflows": struct(directories = [".github/workflows"]),
-    "mise_config": struct(directories = [".config/mise", ".mise"]),
 
     # Envoy's text guards, temporary-directory check, caller census and module walks,
     # the Dispatch operating-limits check, the daemon API census and the workspace checksum check.
@@ -22,4 +18,9 @@ KINDS = {
     "go_test_source": struct(name_suffixes = ["_test.go"]),
     "operating_limits": struct(names = ["operating_limits.go"]),
     "typescript_source": struct(name_suffixes = [".ts", ".tsx"]),
+
+    "build_file": struct(names = ["BUILD", "BUILD.bazel"]),
+    "github": struct(directories = [".github"]),
+    "workflows": struct(directories = [".github/workflows"]),
+    "mise_config": struct(directories = [".config/mise", ".mise"]),
 }
