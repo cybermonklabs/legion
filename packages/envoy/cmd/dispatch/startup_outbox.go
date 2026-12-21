@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,10 +50,7 @@ func (startup *startupState) startOutbox() {
 		deps.Listen = database.Pool.Listener
 		deps.KeptLanes = natsClient
 		if registry := startup.appCtx.APIDeps().Envoy; registry != nil {
-			deps.WakeSessionGone = func(ctx context.Context, sessionID string) (bool, error) {
-				session, err := registry.Session(ctx, sessionID)
-				return session.State == dispatchenvoy.StateGone, err
-			}
+			deps.WakeSessionGone = registry.SessionGone
 		}
 		deps.PostIssueMessage = func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 			post := postSystemMessage.Load()

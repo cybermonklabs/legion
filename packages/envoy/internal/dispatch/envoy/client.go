@@ -1032,6 +1032,15 @@ func (c *Client) Session(ctx context.Context, sessionID string) (Session, error)
 	return c.readSession(ctx, sessionID, includeUnresponsive)
 }
 
+// SessionGone treats a missing registry record as no active session, not a read failure.
+func (c *Client) SessionGone(ctx context.Context, sessionID string) (bool, error) {
+	session, err := c.Session(ctx, sessionID)
+	if errors.Is(err, ErrNotFound) {
+		return true, nil
+	}
+	return session.State == StateGone, err
+}
+
 // SessionIncludingStopped is Session widened by one answer: a session the listener's registry
 // holds no entry for, or one past its gone horizon, whose known-session record it still holds
 // comes back as that record, with State StateStopped and the Title, Capabilities and LastSeen

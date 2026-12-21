@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `dispatch goal-measures` reports owner-item removals, late waits, unconfirmed drops, hand-offs, early local ends, and items open at goal end over a time window.
+time: 2026-12-21T22:06:15Z
+custom:
+  Issue: INFRA-9410

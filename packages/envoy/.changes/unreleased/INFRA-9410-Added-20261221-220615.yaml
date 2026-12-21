@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch wakes a goal holder when a wait ends or a check is due, without notifying issue followers. The goal measures endpoint reports changes to owner items, late checks, and goal ends.
+time: 2026-12-21T22:06:15Z
+custom:
+  Issue: INFRA-9410
