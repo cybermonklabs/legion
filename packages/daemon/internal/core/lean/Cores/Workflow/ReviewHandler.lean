@@ -695,7 +695,7 @@ def enginePassRead (ev : List Attestation) (t : Task) (entry : Int64) (id : Stri
   if (evidenceOf ev id t.id t.«at»).2 && (evidenceOf ev id t.id t.«at»).1.entry == entry &&
       (evidenceOf ev id t.id t.«at»).1.attempt == t.joinAttempt &&
       (evidenceOf ev id t.id t.«at»).1.verdict == VerdictRead then
-    putAttestation ev { (evidenceOf ev id t.id t.«at»).1 with verdict := VerdictPass, readHead := "" }
+    putAttestation ev { (evidenceOf ev id t.id t.«at»).1 with verdict := VerdictPass }
   else ev
 
 /-- `enginePassRead` of each input in turn. -/
