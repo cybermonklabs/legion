@@ -1532,10 +1532,9 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(secondConfig.run).not.toBe(config.run);
 });
 
-// Each default is the largest memory or disk use sampled from the runs that took it, 2026-12-14 to
-// 2026-12-20, plus a tenth, with its own memory under --race (daemon-go-job.sh's header); a caller
-// that needs more passes its own.
-test("dry-run requests the measured defaults, a larger memory under --race, and --cpu, --memory and --disk replace them", () => {
+// Each default is the largest memory or disk use of the runs that took it, 2026-12-14 to 2026-12-20,
+// plus a tenth (daemon-go-job.sh's header); a caller that needs more passes its own.
+test("dry-run requests the measured defaults, and --cpu, --memory and --disk replace them", () => {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
@@ -1592,19 +1591,15 @@ test("dry-run requests the measured defaults, a larger memory under --race, and 
     const amounts = { cpu, memory, "ephemeral-storage": disk };
     return { requests: amounts, limits: amounts, scratch };
   };
-  expect(render("defaults", [])).toEqual(shape("8", "14Gi", "20Gi", "18Gi"));
-  expect(render("race", ["--race"])).toEqual(shape("8", "31Gi", "20Gi", "18Gi"));
-  // --memory wins over the --race default whichever flag comes first.
+  expect(render("defaults", [])).toEqual(shape("8", "32Gi", "20Gi", "18Gi"));
+  expect(render("race", ["--race"])).toEqual(shape("8", "32Gi", "20Gi", "18Gi"));
   expect(render("memory-race", ["--memory", "24Gi", "--race"])).toEqual(
     shape("8", "24Gi", "20Gi", "18Gi")
   );
-  expect(render("race-memory", ["--race", "--memory", "24Gi"])).toEqual(
-    shape("8", "24Gi", "20Gi", "18Gi")
-  );
   // The smallest and largest disk the client takes; scratch keeps 2 GiB out of each.
-  expect(render("smallest-disk", ["--disk", "3Gi"])).toEqual(shape("8", "14Gi", "3Gi", "1Gi"));
+  expect(render("smallest-disk", ["--disk", "3Gi"])).toEqual(shape("8", "32Gi", "3Gi", "1Gi"));
   expect(render("largest-disk", ["--disk", "9999Gi"])).toEqual(
-    shape("8", "14Gi", "9999Gi", "9997Gi")
+    shape("8", "32Gi", "9999Gi", "9997Gi")
   );
   expect(render("larger", ["--cpu", "16", "--memory", "40Gi", "--disk", "50Gi"])).toEqual(
     shape("16", "40Gi", "50Gi", "48Gi")

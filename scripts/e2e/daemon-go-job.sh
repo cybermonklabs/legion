@@ -3,13 +3,13 @@
 # Needs git, jq, python3, gcc, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
-# Each default is the largest use sampled from the runs of this script that took it, 2026-12-14 to 2026-12-20,
-# plus a tenth, rounded up: memory 12.5 GiB without --race (14Gi) and 27.8 GiB under it (31Gi), and disk
-# 17.6 GiB (20Gi). The runs without --race had 2 to 8 CPUs; a larger --cpu runs more tests at once and needs a
-# larger --memory.
-# A run's CPU is its timing condition (cpu-qos: guaranteed), and the 95th-percentile run's one-minute peak,
-# 7.2 cores, nearly fills the 8.
-timeout=60m deadline=7200 cpu=8 memory='' memory_set=false disk=20Gi race=false nats=true dry=false
+# Each default is the largest use of the runs of this script that took it, 2026-12-14 to 2026-12-20, plus a tenth,
+# rounded up. Memory: the pod's high-water mark (container_memory_max_usage_bytes) reached 28.6 GiB without
+# --race (32Gi); a run of the same package at 14Gi was killed for memory, though no per-minute sample showed
+# more than 11.8 GiB. Runs under --race reached the 32 GiB limit itself. Disk: 17.6 GiB (20Gi). A run's CPU is
+# its timing condition (cpu-qos: guaranteed), and the 95th-percentile run's one-minute peak, 7.2 cores, nearly
+# fills the 8.
+timeout=60m deadline=7200 cpu=8 memory=32Gi disk=20Gi race=false nats=true dry=false
 wait_slack=${LEGION_DAEMON_GO_JOB_WAIT_SLACK:-3600}
 session=${OMP_SESSION_ID:-} title=''
 steps=() envs=()
@@ -23,17 +23,13 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || refuse "$1 needs a value"
       case "$1" in
         --ref) ref=$2 ;; --step) steps+=("$2") ;; --patch) patch=$2 ;; --image) image=$2 ;;
-        --timeout) timeout=$2 ;; --deadline) deadline=$2 ;; --cpu) cpu=$2 ;; --disk) disk=$2 ;;
-        --memory) memory=$2 memory_set=true ;;
+        --timeout) timeout=$2 ;; --deadline) deadline=$2 ;; --cpu) cpu=$2 ;; --memory) memory=$2 ;; --disk) disk=$2 ;;
         --env) envs+=("$2") ;; --session) session=$2 ;; --session-title) title=$2 ;; --out) out=$2 ;;
       esac
       shift 2 ;;
     *) refuse "unknown flag: $1" ;;
   esac
 done
-if [ "$memory_set" = false ]; then
-  if [ "$race" = true ]; then memory=31Gi; else memory=14Gi; fi
-fi
 here=$(cd "$(dirname "$0")" && pwd)
 image=${image:-$(awk '/^# default-image: / {print $3; exit}' "$here/daemon-go-job.yaml")}
 [ -n "$ref" ] && [ -n "$out" ] && [ "${#steps[@]}" -gt 0 ] || refuse '--ref, --out and at least one --step are required'
