@@ -2197,7 +2197,7 @@ func TestTheV2FilterCyclesKeepOriginalValuesAndIndependentPages(t *testing.T) {
 				}
 				offset, _ := strconv.Atoi(q.Get("offset"))
 				n := max(0, min(2, total-offset))
-				fmt.Fprintf(w, `{"items":[%s],"total":%d,"limit":2}`, strings.TrimSuffix(strings.Repeat("{},", n), ","), total)
+				_, _ = fmt.Fprintf(w, `{"items":[%s],"total":%d,"limit":2}`, strings.TrimSuffix(strings.Repeat("{},", n), ","), total)
 			}))
 			defer srv.Close()
 			a := newAPI(srv.URL, "token", 4)
@@ -2241,10 +2241,10 @@ func TestTheV2FilterCycleLateResponsesUpdateOnlyTheirOwnPager(t *testing.T) {
 		if r.URL.Query().Get("priority") == "0" {
 			close(started)
 			<-release
-			io.WriteString(w, `{"items":[{},{}],"total":5,"limit":2}`)
+			_, _ = io.WriteString(w, `{"items":[{},{}],"total":5,"limit":2}`)
 			return
 		}
-		io.WriteString(w, `{"items":[{}],"total":1,"limit":2}`)
+		_, _ = io.WriteString(w, `{"items":[{}],"total":1,"limit":2}`)
 	}))
 	defer srv.Close()
 	a := newAPI(srv.URL, "token", 4)
