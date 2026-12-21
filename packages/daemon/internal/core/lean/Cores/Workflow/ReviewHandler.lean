@@ -774,12 +774,13 @@ def engineByReport (st : Stepping) (ti : Nat) (row : Row) : Option Stepping :=
   let named := failedInputs st.s t t.«at» entry
   let passes := engineReportPasses row.verdict named
   let goesOn := engineJoinGoesOn st.s t [(t.«at», entry, true)]
-  if !passes && (engineJoinNamed st.s t t.«at» entry).isEmpty then some st
-  else if engineReportStale st.s t (!passes && goesOn) then
-    some { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitJoin, joinAttempt := t.joinAttempt + 1 } }
-  else if passes then engineMoveOn (enginePassAttestedByReport st t entry) ti row
-  else if goesOn then engineMoveOn st ti row
-  else engineReturnWork st ti row
+  if !implements t && !named.isEmpty && row.decision.state == DecisionChangesRequested then some (engineWait st ti)
+  else if !passes && (engineJoinNamed st.s t t.«at» entry).isEmpty then some st
+  else if engineReportStale st.s t (!passes && goesOn) then some (engineWait st ti)
+  else if passes then
+    engineMoveOn (enginePassAttestedByReport (engineRecordReport st t row).1 t entry) ti (engineRecordReport st t row).2
+  else if goesOn then engineMoveOn (engineRecordReport st t row).1 ti (engineRecordReport st t row).2
+  else engineReturnWork (engineRecordReport st t row).1 ti (engineRecordReport st t row).2
 
 /-- Go's `settleByReport` (`review.go:1894-1957` at 7c46b7a8): a request for changes the round holds is told the
 reviewer once and decides nothing (`engineTellRequestOnMain`); then the report decides (`engineByReport`). Its linger
@@ -898,7 +899,7 @@ def reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) : State × L
   if s.pullRequest.state != "" && reviewShares v s.pullRequest own then
     -- Where GitHub does not decide the step, the reviewer's own review is no report and moves no reviewed commit: the
     -- accepted report records it (`engineRecordReport`; Go `review` at 8d7b925c).
-    if v.byReviewer && v.entryStands then
+    if v.byReviewer && v.entryStands && engineGithubDecides s t then
       row := recordReview s row entry v.head
     row := { row with decision }
     st := { st with s.rows := putRow st.s.rows row }
