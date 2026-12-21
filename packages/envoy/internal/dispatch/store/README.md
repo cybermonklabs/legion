@@ -470,6 +470,28 @@ The index builder resolves `search_items_bm25_config()` into a schema-qualified 
 After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
 Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
 
+**The bm25 indexes compact outside the writers.**
+Each of the nine bm25 indexes is built with `compaction = 'manual'` (`searchIndexes`), and migration 20261221071117 sets it on the indexes a database built before it.
+With pg_textsearch's default, `inline`, the backend whose write spilled an index's memtable ran one compaction pass right after the spill, inside its own transaction, and every writer of `search_items` holds the search items lock until it commits (`lockSearchItemsQuery`).
+On a production-shaped copy, a refresh rewriting the issue rows 50 at a time for 22 minutes held that lock up to 43.3 s through an inline merge of `search_items_bm25`, and a worker write waited up to 42.8 s for its row; with the compactor instead, 2.6 s and 2.3 s.
+With `manual` a spill leaves its segment at level 0 and the writer compacts nothing.
+`api.RunSearchIndexCompaction` compacts instead, in every process: every 5 s it reads each index's level counts and whether it owes a pass (`store.SearchIndexLevels`, pg_textsearch's `bm25_level_counts` and `bm25_needs_compaction`), and while one owes a pass it runs one step on it (`store.CompactSearchIndex`, `bm25_compact_step`).
+Each step is a transaction of its own on the shared pool: it first tries the transaction advisory key `store.SearchIndexCompactionKey` ("SRCHCMPT") and steps nothing where another session holds it, so one process compacts at a time, and it never takes the search items lock.
+A pass holds `ROW EXCLUSIVE` on its index and the index's private maintenance lock while it builds, and the index's exclusive locks only for the moment it publishes, so no search or write waits on it but for that moment; its lock waits end at 5 s.
+Each step logs `dispatch: compacted a search index` with the index, its level 0 count just before and just after its pass (`l0_before`, `l0_after`) and its time, and each pass `dispatch: search index compaction pass` with the largest level 0 before and after it, at DEBUG for a poll that found nothing owed.
+pg_textsearch's `background` mode would also move the pass out of the writer, but it needs `pg_durable` preloaded and installed in the database, which Cloud SQL does not offer.
+
+**What a compactor that stops costs.**
+With `manual`, nothing compacts these indexes while the compactor does not, so level 0 grows by one segment each spill.
+A level 0 that nothing compacts never refuses a write: pg_textsearch 1.5.1 bounds it at 65,535 segments.
+It costs searches, and only past some hundreds of segments.
+On the production-shaped copy above, with nothing compacting, `search_items_bm25` gained about 100 level-0 segments a minute at that write rate.
+A search was no slower up to about 160 level-0 segments over the nine indexes (p50 / p95 57 / 326 ms at 80 to 159, against 50 / 306 ms below 15), and above that it read 93 / 375 ms, up to 1,660 segments.
+The compactor then drained the 1,660 in 1 min 28 s.
+A compactor that falls behind shows in the step lines as an `l0_before` that rises from one line to the next, and one that fails logs each failure at ERROR, long before searches slow.
+An index that a process of the release before this one builds during a roll, from its statement without the option, is built `inline`, and the builder of this release leaves a valid index as it is: its writers then compact inline as before, and the compactor compacts it too.
+After a rollback to a release without the compactor, run the migration's `.down.sql`, which puts the indexes back on `inline`; its header says why and how.
+
 ## Retired indexes
 
 An index that no statement of a release reads any longer is dropped by a later release, never by a migration.

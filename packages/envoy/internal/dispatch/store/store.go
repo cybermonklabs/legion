@@ -49,6 +49,11 @@ type Store struct {
 	// retirementHooks are the test hooks RetireIndexes runs (retirementHooks says when). Only a test
 	// sets them; the zero value, as Open leaves it, runs nothing.
 	retirementHooks retirementHooks
+	// afterCompactionStep runs in a step's transaction of CompactSearchIndex once its pass has
+	// returned and before it commits, so a test can read the locks the step holds and run another
+	// step beside it while it holds them. Its error fails the step. Only a test sets it; nil, as Open
+	// leaves it, runs nothing.
+	afterCompactionStep func(ctx context.Context, tx pgx.Tx) error
 	// locking is the store's lock discipline. A migration run uses its ForRun copy, sharing one
 	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
 	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent

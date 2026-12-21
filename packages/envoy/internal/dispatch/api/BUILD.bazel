@@ -769,6 +769,7 @@ go_library(
         "search_ask.go",
         "search_bm25.go",
         "search_coverage.go",
+        "search_index_compaction.go",
         "search_indexes.go",
         "search_items.go",
         "search_opened_hits.go",
