@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
     A worker's current completion of a task whose step waits for its join is refused
-    `409 HANDOFF_JOIN_WAITING` and changes nothing; its key stays unspent (daemon API contract entry
+    `409 HANDOFF_JOIN_WAITING` and changes nothing; its key stays unspent, and the daemon writes no
+    handoff record to Dispatch and reads no pull request for it (daemon API contract entry
     `20261220064903`). Such a step has no run until the join ends, so the completion is of a run from
     before the join: a run a rejoin ended, or the run of a task that was stopped, removed by one
     version of the plan and given again by the next. Before, at a step that attests nothing (a

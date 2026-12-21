@@ -573,6 +573,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	var proof *intake.AttestationRead
 	githubUnread := false
+	// A current completion of a task whose step waits for its join is one the workflow core refuses
+	// whatever GitHub shows and whatever it carries: its rule 9b refuses each that the rules before it
+	// pass, and no rule takes one (doc.go). The report is of a run from before the join, so the route
+	// neither reads the task's pull request for it nor writes its handoff record, which Dispatch
+	// would keep beside no completion; the core still judges it, so every refusal keeps its code and
+	// its order. A completion of a step the task left, which the core may take, is read and written
+	// as before.
+	joinWaits := of == stands && position.waitsForJoin()
 	if works {
 		var goesOn bool
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
@@ -582,7 +590,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
 		// implementer's completion of implementing that carries no report is one the core refuses
 		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
-		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
+		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" && !joinWaits {
 			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}
@@ -590,7 +598,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	// The record is written last of every read this route makes, so a completion any of them
 	// refuses writes nothing to Dispatch, and before the fact, which names the record written.
-	if recordBacked {
+	if recordBacked && !joinWaits {
 		written, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, eventID)
 		if refusal != nil {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
