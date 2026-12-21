@@ -107,6 +107,55 @@ func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testin
 	}
 }
 
+func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, oldContext string
+		oldApp           int
+	}{
+		{"changed_context", "ci-old", 15368},
+		{"changed_app", "ci-new", 12345},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			p := readinessTestPull("MERGEABLE", "base")
+			p["readinessHead"] = readinessCheckRollup("head-7", "ci-new", "COMPLETED", "SUCCESS", 100)
+			fake.pulls = []map[string]any{p}
+			oldRule := readinessBranchRule(tc.oldContext)
+			oldCheck := oldRule["parameters"].(map[string]any)["required_status_checks"].([]any)[0].(map[string]any)
+			oldCheck["integration_id"] = tc.oldApp
+			fake.readinessBranchRules = []any{oldRule}
+			primeReadiness(t, r)
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if _, err := in.route(ctx, nil, readinessPolicy(t, "ci-new")); err != nil {
+				t.Fatal(err)
+			}
+			// The ordinary rules cache remains old: no ordinary reconcile runs between
+			// the policy delivery, this check delivery and the next readiness sweep.
+			if _, err := in.route(ctx, nil, readinessQueuedRun(t, 123, "ci-new", 15368)); err != nil {
+				t.Fatal(err)
+			}
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
+			err := r.sweepGitHubReadiness(ctx)
+			got := readGitHubReadinessTest(t, r)
+			if !errors.Is(err, errReadinessIncomplete) || got["rules"] == nil || got["head_checks"] != nil {
+				t.Fatalf("the verified policy accepted the old success instead of the queued run: rules=%v checks=%v err=%v",
+					got["rules"], got["head_checks"], err)
+			}
+			p["readinessHead"] = readinessCheckRollup("head-7", "ci-new", "QUEUED", "", 123)
+			if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			checks, _ := readGitHubReadinessTest(t, r)["head_checks"].(map[string]any)
+			runs, _ := checks["contexts"].([]any)
+			if len(runs) != 1 || runs[0].(map[string]any)["run"] != float64(123) {
+				t.Fatalf("the read did not record the required queued run: %v", checks)
+			}
+		})
+	}
+}
+
 func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"dismissal", "policy"} {
@@ -342,7 +391,7 @@ func TestReadinessFenceSkipsCheckTrafficOnNonCandidates(t *testing.T) {
 	}
 }
 
-func TestReadinessFenceUsesRepositoryRulesWhileCandidateRulesAreUnread(t *testing.T) {
+func TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
@@ -370,8 +419,27 @@ func TestReadinessFenceUsesRepositoryRulesWhileCandidateRulesAreUnread(t *testin
 		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&invalidated, &statuses); err != nil {
 		t.Fatal(err)
 	}
-	if invalidated == nil || len(statuses) != 1 || statuses[0].Run != 33 {
-		t.Fatalf("unread candidate rules gave invalidation=%v, statuses=%+v; want only the required run from the pinned App", invalidated, statuses)
+	if invalidated != nil || len(statuses) != 3 {
+		t.Fatalf("unread candidate rules gave invalidation=%v, statuses=%+v; want every delivery kept without invalidation", invalidated, statuses)
+	}
+	fake.readinessQueryTime = func(_, query string) {
+		if strings.Contains(query, "p0:pullRequest") {
+			t.Error("checks under unread rules scheduled a repair")
+		}
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.readinessQueryTime = nil
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("the verified rules did not mask the check result pending run 33: %v", err)
+	}
+	if err := r.pool.QueryRow(ctx, `select github_readiness_fence->'statuses'
+		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&statuses); err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) != 1 || statuses[0].Run != 33 {
+		t.Fatalf("verified candidate rules retained %+v; want only the required run from the pinned App", statuses)
 	}
 }
 
