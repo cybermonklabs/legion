@@ -109,16 +109,27 @@ theorem m_reaches_its_own_gate :
     b.state = TaskDone ∧ reads x.s.tasks m.id a.id = true ∧ m.state = TaskRunning ∧
     m.wait = WaitAttestation ∧ SettleAttest.GateRead m ∧
     passedHeadCurrent x.s m = true ∧ gateInputCovered x.s m b 1 a.id = false ∧
-    (mergeAttested x 3).1 = false ∧ staleAttesterMoves x.s = [] := by
+    (mergeAttested x 3).1 = false ∧
+      staleAttesterMoves x.s = [.oweOnMain 1 1 "hb" [{ key := "a", head := "h1" }]] := by
   decide +kernel
 
-/-- A subsequent settle does not move M or give the stale attester another run. -/
+/-- The same stale check requests A's current head. The planted input check accepts only
+done tasks, so it omits that request even though A's last step has already passed. -/
+theorem done_only_omits_the_repair :
+    let a := mReadAnswered.tasks.getD 0 default
+    let b := mReadAnswered.tasks.getD 1 default
+    staleGateInput mReadAnswered b 1 a.id = some { key := "a", head := "h1" } ∧
+      staleGateInputWith (fun t => t.state == TaskDone) mReadAnswered b 1 a.id = none := by
+  decide +kernel
+
+/-- Without the auxiliary carrier, repeated ordinary settles still cannot move M or B. -/
 theorem settle_repeats_the_wait :
     let out := step mReadAnswered (NewSettle 650)
     (out.1.tasks.getD 3 default).wait = WaitAttestation ∧
       (out.1.tasks.getD 3 default).«at» = 1 ∧
       !out.2.any (fun f => (f.kind == EffectJoin && f.join.task == "b") ||
-        (f.kind == EffectOweTask && (f.owe.task == "m" || f.owe.task == "b"))) = true := by
+        (f.kind == EffectOweTask && (f.owe.task == "m" || f.owe.task == "b"))) = true ∧
+      step out.1 (NewSettle 651) = (out.1, []) := by
   decide +kernel
 
 /-- A person merging M's own pull is a different external fact. It can open the
@@ -134,7 +145,10 @@ theorem person_merges_m :
 
 theorem external_merge_opens_the_gate :
     let x : Stepping := { s := mOnMain, effects := [], «at» := 660 }
-    (mergeAttested x 3).1 = true := by
+    let out := step mOnMain (NewSettle 660)
+    (mergeAttested x 3).1 = true ∧
+      (out.1.tasks.getD 3 default).state = TaskVerifying ∧
+      out.2.any (fun f => f.kind == EffectTakeMerge && f.step.task == "m" && f.merge.number == 14) = true := by
   decide +kernel
 
 #print axioms m_reaches_its_own_gate

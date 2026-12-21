@@ -1121,15 +1121,19 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
-/-- A gate can request a new report only for a completed input with a known head. -/
-def staleGateInput (s : State) (attester : Task) (p : Int64) (id : String) : Option Input :=
+/-- Check whether an exact stale report may be requested again at the stored input head. -/
+def staleGateInputWith (passed : Task → Bool) (s : State) (attester : Task) (p : Int64) (id : String) : Option Input :=
   let (input, found) := taskOf s.tasks id
-  if found && input.state == TaskDone && !merges input && input.passedHead != "" &&
+  if found && passed input && !merges input && input.passedHead != "" &&
       s.tasks.any (fun merger =>
         gatedPassed merger && decide (merger.«at» < Int64.ofNat merger.line.length) && !onMain merger &&
           reads s.tasks merger.id id && !gateInputCovered s merger attester p id) then
     some { key := id, head := input.passedHead }
   else none
+
+/-- A passed input can need new evidence before it becomes done. -/
+def staleGateInput (s : State) (attester : Task) (p : Int64) (id : String) : Option Input :=
+  staleGateInputWith (fun t => t.state == TaskPassed || t.state == TaskDone) s attester p id
 
 /-- Current heads of the inputs whose evidence at this ordinal blocks at least one gate. -/
 def staleGateInputs (s : State) (attester : Task) (p : Int64) : List Input :=

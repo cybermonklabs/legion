@@ -775,6 +775,10 @@ theorem earlier_entry_does_not_describe_current_b :
     answers (bMovedAfterGive.entries.getD 0 default) (reportU 2 "hu" (bAt "hb") VerdictFail) = true := by
   decide +kernel
 
+#guard
+  let after := (completeAux bMovedAfterGive (reportU 2 "hu" (bAt "hb") VerdictFail)).2
+  (after.st.s.tasks.getD 1 default).pass == 0
+
 /-- The old head's result must not increment the input's return counter. -/
 theorem stale_failure_keeps_return_count :
     let before := bMovedAfterGive

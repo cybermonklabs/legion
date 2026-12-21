@@ -617,7 +617,7 @@ theorem gate_ready_input_finished {s : State} {t a u : Task} {i : Nat}
 the stored current head of that check's input. -/
 theorem staleGateInput_at_missing {s : State} {t a b : Task} {i : Nat}
     (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks) (hb : b ∈ s.tasks)
-    (hg : AtMergeGate t) (hoff : onMain t = false) (hDone : b.state = TaskDone)
+    (hg : AtMergeGate t) (hoff : onMain t = false) (hPassed : b.state = TaskPassed ∨ b.state = TaskDone)
     (hMerge : merges b = false) (hHead : b.passedHead ≠ "") (miss : GateMissingAt s t a i b.id) :
     staleGateInput s a (Int64.ofNat (i + 1)) b.id = some { key := b.id, head := b.passedHead } := by
   obtain ⟨hrun, hwait, hmerges, hstep, hlast, hpos⟩ := hg
@@ -628,32 +628,33 @@ theorem staleGateInput_at_missing {s : State} {t a b : Task} {i : Nat}
       decide (merger.«at» < Int64.ofNat merger.line.length) && !onMain merger &&
       reads s.tasks merger.id b.id && !gateInputCovered s merger a (Int64.ofNat (i + 1)) b.id) = true from
       ⟨t, ht, by simp [gatePassed, hpos, hoff, hread, hstale]⟩)
-  simp [staleGateInput, taskOf_mem hN hb, hDone, hMerge, hHead, hw, bne_iff_ne]
+  rcases hPassed with h | h <;>
+    simp [staleGateInput, staleGateInputWith, taskOf_mem hN hb, h, hMerge, hHead, hw, bne_iff_ne]
 
 theorem staleGateOrdinal_at_missing {s : State} {t a b : Task} {i : Nat}
     (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks) (hb : b ∈ s.tasks)
-    (hg : AtMergeGate t) (hoff : onMain t = false) (hDone : b.state = TaskDone)
+    (hg : AtMergeGate t) (hoff : onMain t = false) (hPassed : b.state = TaskPassed ∨ b.state = TaskDone)
     (hMerge : merges b = false) (hHead : b.passedHead ≠ "") (miss : GateMissingAt s t a i b.id) :
     staleGateOrdinal s a i = true := by
-  have read := staleGateInput_at_missing hN ht hb hg hoff hDone hMerge hHead miss
+  have read := staleGateInput_at_missing hN ht hb hg hoff hPassed hMerge hHead miss
   unfold staleGateOrdinal
   exact Bool.and_eq_true.mpr ⟨miss.2.1,
     List.any_eq_true.mpr ⟨b.id, miss.2.2.1, by rw [read]; rfl⟩⟩
 
 /-- The real settle repair moves a done off-main attester to a fresh join when a
-waiting gate finds stale evidence on a done input with a current head. -/
+waiting gate finds stale evidence on an input at its passed head. -/
 theorem staleGate_rejoins_off_main {st : Stepping} {t b : Task} {i j : Nat}
     (hN : (st.s.tasks.map (·.id)).Nodup) (ht : t ∈ st.s.tasks) (hb : b ∈ st.s.tasks)
     (hi : i < st.s.tasks.length)
     (ha : st.s.attests = true) (hl : st.s.lingers = false)
     (unfinal : st.s.tasks.any (·.state == TaskVerifying) = false)
-    (hg : AtMergeGate t) (hoff : onMain t = false) (hDone : b.state = TaskDone)
+    (hg : AtMergeGate t) (hoff : onMain t = false) (hPassed : b.state = TaskPassed ∨ b.state = TaskDone)
     (hMerge : merges b = false) (hHead : b.passedHead ≠ "")
     (eligible : finishedRejoinAllowed (st.s.tasks.getD i default) = true)
     (miss : GateMissingAt st.s t (st.s.tasks.getD i default) j b.id)
     (first : (stepAt (st.s.tasks.getD i default) (firstAttesting (st.s.tasks.getD i default))).2 = true) :
     (rejoinStaleFinishedAttesters st).s.tasks.getD i default = Rejoined (st.s.tasks.getD i default) := by
-  have exactStale := staleGateOrdinal_at_missing hN ht hb hg hoff hDone hMerge hHead miss
+  have exactStale := staleGateOrdinal_at_missing hN ht hb hg hoff hPassed hMerge hHead miss
   have selected := GateRepair.rejoin_selected hi (List.mem_range.mp miss.1) ha hl unfinal eligible exactStale
   exact GateRepair.selected_rejoins selected eligible first
 
