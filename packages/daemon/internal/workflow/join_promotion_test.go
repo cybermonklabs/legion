@@ -7,8 +7,14 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -146,5 +152,135 @@ func TestPromotedWorkerWaitsForItsTaskJoin(t *testing.T) {
 	if len(starts) != 1 || starts[0].Readmission == nil || *starts[0].Readmission != *readmission ||
 		!strings.Contains(starts[0].Task, work) {
 		t.Fatalf("after the join ended, starts = %+v, want one start with the existing work and the re-admission", starts)
+	}
+}
+
+type observedJoinPromotion struct {
+	workflowcore.EventsRunner
+	check func(context.Context, pgx.Tx, string, coreworkflow.Event, bool) error
+}
+
+func (r observedJoinPromotion) ApplyIn(ctx context.Context, tx pgx.Tx, issue, key string, event composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
+	if err := r.check(ctx, tx, issue, event.Workflow, true); err != nil {
+		return corerun.Result[composed.WorkflowEffect]{}, err
+	}
+	result, err := r.EventsRunner.ApplyIn(ctx, tx, issue, key, event)
+	if err == nil {
+		err = r.check(ctx, tx, issue, event.Workflow, false)
+	}
+	return result, err
+}
+
+func TestAJoinedPromotionKeepsItsSharedAgentWithTheLead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, reviewKey, reviewAgent string
+		shared                       bool
+	}{
+		{name: "shared agents", reviewKey: "k", reviewAgent: "tester", shared: true},
+		{name: "distinct agents", reviewKey: "r", reviewAgent: "reviewer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, engine, root := joinRootWith(t, func(pool *pgxpool.Pool, key string, generation uint64) {
+				seedDefaultReviewJoin(t, pool, key, generation, false)
+				execSQL(t, pool, `update plan_steps set agent_key = 'k' where issue = $1 and generation = $2 and task = 'default' and position = 3`,
+					key, generation)
+				execSQL(t, pool, `update plan_steps set agent_key = $3, agent = $4 where issue = $1 and generation = $2 and task = 'default' and position = 4`,
+					key, generation, tc.reviewKey, tc.reviewAgent)
+			})
+			implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+			const task = "default"
+			const lead, sibling = 3, 4
+			hasRun := func(s coreworkflow.State, place int64) bool {
+				return slices.ContainsFunc(s.OpenRuns, func(r coreworkflow.OpenRun) bool {
+					return r.Task == task && r.Place == place && r.Generation == s.Generation
+				})
+			}
+			hasOwe := func(s coreworkflow.State, place int64) bool {
+				return slices.ContainsFunc(s.Owed, func(o coreworkflow.Owed) bool { return o.Task == task && o.Place == place })
+			}
+			waits := func(s coreworkflow.State) bool {
+				return slices.ContainsFunc(s.AgentWaiters, func(w coreworkflow.AgentWaiter) bool {
+					return w.Task == task && w.Place == sibling && w.Generation == s.Generation && w.Episode > 0 && w.Agent == "tester"
+				})
+			}
+			initial := committedCoreState(t, pool, engine, root.Key)
+			if !hasRun(initial, lead) || hasRun(initial, sibling) == tc.shared || waits(initial) != tc.shared {
+				t.Fatalf("initial runs = %+v, waits = %+v, want a running tester and reviewer running only on a distinct agent",
+					initial.OpenRuns, initial.AgentWaiters)
+			}
+
+			var handoff, settleStart, settle, available bool
+			adapter := workflowcore.New(adapterStore(engine), engine)
+			runner := workflowcore.Runner(corePool(pool), adapter).WithClock(engine)
+			engine.coreEvents = workflowcore.NewEvents(observedJoinPromotion{EventsRunner: runner, check: func(ctx context.Context, tx pgx.Tx, issue string, event coreworkflow.Event, before bool) error {
+				if issue != root.Key {
+					return nil
+				}
+				switch event.Kind {
+				case coreworkflow.EventSettleStart, coreworkflow.EventAwaitAgent, coreworkflow.EventSettle, coreworkflow.EventAgentAvailable, coreworkflow.EventPullRequest:
+				default:
+					return nil
+				}
+				s, err := loadCoreState(ctx, tx, engine, issue)
+				if err != nil {
+					return err
+				}
+				leadBacked := hasRun(s, lead) || hasOwe(s, lead)
+				if before && event.Kind == coreworkflow.EventAwaitAgent {
+					occupant := coreworkflow.AgentOccupant{Task: task, Place: lead, Agent: "tester", ClaimAgent: "tester"}
+					if leadBacked || !slices.Contains(s.RunningAgents, occupant) || waits(s) != tc.shared {
+						t.Fatalf("handoff load missed the pending tester: occupants = %+v, runs = %+v, owes = %+v, waits = %+v",
+							s.RunningAgents, s.OpenRuns, s.Owed, s.AgentWaiters)
+					}
+					handoff = true
+				}
+				if !before && event.Kind == coreworkflow.EventSettleStart && !leadBacked {
+					settleStart = true
+				}
+				if before && handoff {
+					switch event.Kind {
+					case coreworkflow.EventSettle:
+						settle = true
+					case coreworkflow.EventAgentAvailable:
+						available = true
+					}
+					if (event.Kind == coreworkflow.EventSettle || event.Kind == coreworkflow.EventAgentAvailable) && !leadBacked {
+						t.Errorf("%s loaded the tester before its start was backed", event.Kind)
+					}
+				}
+				if tc.shared && (hasRun(s, sibling) || hasOwe(s, sibling)) {
+					t.Fatalf("the shared reviewer started in %s (before=%t) while the tester's group held the agent: runs = %+v, owes = %+v",
+						event.Kind, before, s.OpenRuns, s.Owed)
+				}
+				return nil
+			}}, adapter)
+			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				for _, worker := range OpenStepsOf(issue) {
+					if err := engine.startPromotedOn(ctx, tx, issue, worker.Role); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if !handoff || !settleStart || !settle || !available {
+				t.Fatalf("promotion missed a boundary: pre-start settle = %t, handoff = %t, settle = %t, agent available = %t",
+					settleStart, handoff, settle, available)
+			}
+			starts := joinStepStarts(t, pool, root.Key)
+			if !strings.HasPrefix(starts[lead], "2 open ") || tc.shared && starts[sibling] != "" ||
+				!tc.shared && !strings.HasPrefix(starts[sibling], "2 open ") {
+				t.Fatalf("after promotion step runs = %v, want the tester's second run and a second reviewer run only for distinct agents", starts)
+			}
+			if !tc.shared {
+				return
+			}
+			applyRefusingNothing(t, pool, engine, intake.PullRequestClosed{Repo: root.Repo, Number: 42, HeadSHA: headOne})
+			applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: root.Repo, Number: 42, HeadSHA: headOne, MergeSHA: "merge", Base: root.DefaultBranch})
+			if s := committedCoreState(t, pool, engine, root.Key); !hasRun(s, lead) || !waits(s) || hasRun(s, sibling) || hasOwe(s, sibling) {
+				t.Fatalf("the pull request facts left runs %+v, owes %+v, waits %+v, want the tester still running and the reviewer still waiting",
+					s.OpenRuns, s.Owed, s.AgentWaiters)
+			}
+		})
 	}
 }
