@@ -3031,20 +3031,14 @@ func (r *identifierSharedRig) protectedTokens() []identifierSideTokenPair {
 }
 
 // identifierRequestHoldsLoneCR reports whether req sends a lone CR where Dispatch reads one: in its
-// target once percent-decoded, raw in its body (a multipart part), or as a \r escape in a JSON
-// body. Only such a request's side tokens are a protected identifier's: an ordinary, LF or CRLF
-// form carries side tokens of its own, and an enforcement build logs that accepted value as it
-// logs any other (the access log's caller, an interrupt's turn_id).
+// target (identifierTargetHoldsLoneCR), in its body (identifierBodyHoldsLoneCR), or as a \r escape
+// in a body Dispatch reads as JSON. Only such a request's side tokens are a protected identifier's:
+// an ordinary, LF or CRLF form carries side tokens of its own, and an enforcement build logs that
+// accepted value as it logs any other (the access log's caller, an interrupt's turn_id).
 func identifierRequestHoldsLoneCR(req identifierBuiltRequest) bool {
-	target := req.Path
-	if decoded, ok := percentDecodeAll(target); ok {
-		target = decoded
-	}
-	if r4StringHoldsLoneCR(target) || r4StringHoldsLoneCR(req.Body) {
-		return true
-	}
 	contentType := req.Headers.Get("Content-Type")
-	return (contentType == "" || strings.Contains(contentType, "json")) && famReplayHoldsEscapedLoneCR(req.Body)
+	return identifierTargetHoldsLoneCR(req.Path) || identifierBodyHoldsLoneCR(contentType, req.Body) ||
+		(contentType == "" || strings.Contains(contentType, "json")) && famReplayHoldsEscapedLoneCR(req.Body)
 }
 
 // identifierLoneCRSend is one request the shared send path sent with a lone CR in an identifier and
