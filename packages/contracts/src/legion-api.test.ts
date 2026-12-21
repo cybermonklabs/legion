@@ -564,6 +564,16 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_RUN_SUPERSEDED"),
     instruction: z.string().min(1),
   }),
+  // Nor this one: the code of a completion that is not of its task's own current run at the place
+  // the task stands at and the words that refusal tells the worker to act on
+  // (`NotCurrentStepInstruction` in `internal/core/workflow/words.go`), written by
+  // `internal/api`'s TestNotCurrentStepInstructionGolden so that
+  // `packages/pi-shared/src/legion-phase-ops.test.ts` can hold the `legion` tool's description for
+  // that code to the daemon's own text, word for word.
+  "not-current-step.json": z.strictObject({
+    code: z.literal("HANDOFF_NOT_CURRENT_STEP"),
+    instruction: z.string().min(1),
+  }),
   // Nor this one: the rules for ending a child (`record.EndChildRule` in
   // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
   // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,
@@ -4403,6 +4413,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     } = view;
     return kept;
   };
+  expect(
+    Object.values(rest.issues as Record<string, Record<string, unknown>>).some(
+      (issue) => issue.claims !== undefined
+    )
+  ).toBeTrue();
   const narrowedIssues = Object.fromEntries(
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
@@ -4412,7 +4427,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`), a caller
       // below production-checks without its two lists, a caller below the pull-requests entry
       // without its `pullRequests` (the daemon's `withoutPullRequests`), and a caller below the
-      // phase-entry-role entry without its `phaseEntryRole` (the daemon's `withoutPhaseEntryRole`).
+      // phase-entry-role entry without its `phaseEntryRole`, and a caller below claim-identities
+      // without `claims`.
       const {
         podHold: _podHold,
         priority: _priority,
@@ -4428,6 +4444,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         tasks: _tasks,
         pullRequests: _pullRequests,
         phaseEntryRole: _phaseEntryRole,
+        claims: _claims,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };

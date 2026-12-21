@@ -218,6 +218,18 @@ func (r *personHandoverRig) outboxCount(key string, kind record.OutboxKind) int 
 	return count
 }
 
+// waitPendingBasisSeeds waits until no pending-basis seed of key remains in the outbox.
+func (r *personHandoverRig) waitPendingBasisSeeds(key, after string) {
+	r.t.Helper()
+	var seeds int
+	if !testwait.Holds(testwait.Remaining(r.t), testwait.Poll, func() bool {
+		seeds = r.outboxCount(key, record.OutboxKindPendingBasisSeed)
+		return seeds == 0
+	}) {
+		r.t.Fatalf("the outbox still holds %d pending-basis seeds of %s after %s", seeds, key, after)
+	}
+}
+
 // openOnBasisRow fails unless root's spec row stands open at root's own version rootVersion, on
 // root's own document, on version basisVersion of parent's primary document, the latest version of
 // it the person's approval stands for (record.GateBasis.Version, which names no version a person
@@ -235,11 +247,11 @@ func (r *personHandoverRig) openOnBasisRow(root, parent scratchIssue, rootVersio
 	}
 }
 
-// basisMessages is every message on key whose first line is basisOpenedLine.
+// basisMessages is every notice of the daemon on key whose first line is basisOpenedLine.
 func (r *personHandoverRig) basisMessages(key string) []string {
 	r.t.Helper()
 	var opened []string
-	for _, body := range r.messages(key) {
+	for _, body := range r.daemonPosts(key) {
 		if first, _, _ := strings.Cut(body, "\n"); first == basisOpenedLine {
 			opened = append(opened, body)
 		}
@@ -339,7 +351,7 @@ const reparentToldLine = "workflow: a re-parented root that ran is told it stays
 func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool, basisVersion int) {
 	t := r.t
 	t.Helper()
-	posted := len(r.messages(root.Key))
+	posted := len(r.daemonPosts(root.Key))
 	r.patch(root.Key, asPerson, map[string]any{"parent": parent.Key})
 	if !live {
 		r.quiet(root.Key)
@@ -347,7 +359,7 @@ func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool, basi
 	}
 	told := func(line map[string]any) bool { return line["issue"] == root.Key && line["parent"] == parent.Key }
 	testwait.Eventually(t, "the daemon to tell "+root.Key+" and the architect of "+parent.Key+" that "+root.Key+" stays its own tree", func() bool {
-		return len(r.messages(root.Key)) > posted && slices.ContainsFunc(loggedMessages(t, r.logs.String(), reparentToldLine), told)
+		return len(r.daemonPosts(root.Key)) > posted && slices.ContainsFunc(loggedMessages(t, r.logs.String(), reparentToldLine), told)
 	})
 	if told := r.record(root.Key).ToldParent; told != parent.Key {
 		t.Fatalf("%s's record names %q as the parent it was told under, want %s", root.Key, told, parent.Key)
@@ -826,7 +838,7 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	// 4. The negative control: P's latest version is one the person has not approved.
 	stale := r.editDocument(parent.PrimaryArtifactID, insertParagraph("A later paragraph nobody approved."))
 	r.quiet(root.Key, parent.Key)
-	messages := len(r.messages(root.Key))
+	notices := len(r.daemonPosts(root.Key))
 	status, refusal := r.gateCall(basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, stale, reason))
 	if status != http.StatusConflict || refusal.Code != "BASIS_NOT_APPROVED" ||
 		!strings.Contains(refusal.Error, fmt.Sprintf("an approval of version %d by user:smoke, older than its latest version %d", stale-1, stale)) {
@@ -836,8 +848,8 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	if step := stepOf(state, root.Key); step.Status != api.GatedStepUnregistered || state.Issues[root.Key].Phase != phase.Admitted {
 		t.Fatalf("after the refusal %s stands at %s with its spec step %+v, want admitted and unregistered\nstate %s", root.Key, state.Issues[root.Key].Phase, step, body)
 	}
-	if facts, now := r.gateFacts(root.Key), len(r.messages(root.Key)); facts != 0 || now != messages {
-		t.Fatalf("the refusal applied %d gate facts and left %d messages on %s (was %d), want none and no new message", facts, now, root.Key, messages)
+	if facts, now := r.gateFacts(root.Key), len(r.daemonPosts(root.Key)); facts != 0 || now != notices {
+		t.Fatalf("the refusal applied %d gate facts and left %d notices on %s (was %d), want none and no new notice", facts, now, root.Key, notices)
 	}
 	t.Logf("the negative control: %s's registration on %s's unapproved version %d was refused %s: %s", root.Key, parent.Key, stale, refusal.Code, refusal.Error)
 	approval := r.approve(parent.PrimaryArtifactID)
@@ -1066,9 +1078,9 @@ func onBasis(issue string, version int, served ...string) func(record.DesignGate
 // TestBasisGateRefusals and TestBasisGateOpenings (internal/api), where the view is judged at the
 // approved version and not at the live text.
 //
-// The drop seam (overrides.dropConsumedEvent) is used once: the person's approval of R's latest
-// version reaches the daemon as an event it drops, and the registration's own read carries that
-// approval, opening the step on it and recording no basis.
+// The drop seam (overrides.dropConsumedEvent) makes each registration's read the approval's only
+// carrier: the latest approval opens the step with no basis, and an older approval is kept by a
+// registration on a basis and by one with none. Each drop is counted after the event is consumed.
 func TestBasisGateRefusals(t *testing.T) {
 	t.Parallel()
 	drop := &consumerDrop{}
@@ -1238,15 +1250,45 @@ func TestBasisGateRefusals(t *testing.T) {
 	r.requestApproval(root.PrimaryArtifactID, "The beacon names its fallback now.")
 	cases.refused("a changes request on R's last version followed by a version with an open approval request", call(), http.StatusConflict,
 		"ROOT_CHANGES_REQUESTED", fmt.Sprintf("changes request on version %d by user:smoke", rv-1), "whatever its approval shows")
-	// The next registration must keep this approval, so let the daemon apply it before editing
-	// the document again. Otherwise registration can advance the gate past the pending event.
-	laterApproval := r.approve(root.PrimaryArtifactID)
-	r.applied(r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == laterApproval.Version }))
+	// Drain the earlier registrations' seeds before approving, then drop and count the live
+	// event. Only the next registration's read can carry the approval of this older version.
+	approvedWithTheEventDropped := func() scratchReview {
+		r.dispatchRowsDone(root.Key)
+		before := drop.count()
+		drop.arm(func(fact intake.Fact) bool {
+			artifact, ok := fact.(intake.DispatchArtifact)
+			return ok && artifact.ArtifactID == root.PrimaryArtifactID && artifact.Kind == intake.DispatchArtifactApproved
+		})
+		approved := r.approve(root.PrimaryArtifactID)
+		r.applied(r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approved.Version }))
+		if dropped := drop.count(); dropped != before+1 {
+			t.Fatalf("the consumer dropped %d facts, want %d: the person's approval of %s's version %d", dropped, before+1, root.Key, approved.Version)
+		}
+		return approved
+	}
+	approvedWithTheEventDropped()
 	rv = r.editDocument(root.PrimaryArtifactID, insertParagraph("The old lamp is tested weekly."))
 	cases.opens("a changes request on one version followed by the person's approval of the next, with R one past it", call(), func(gate record.DesignGate) bool {
 		kept := gate.ApprovedByPerson()
 		return onBasis(parent.Key, pv, pinned("p2"))(gate) && kept != nil && kept.Version == rv-1
 	})
+	// The same approval, kept by a registration that names no basis: its read is the only
+	// carrier here too, since a late event below the step's latest changes no gate state.
+	approved := approvedWithTheEventDropped()
+	rv = r.editDocument(root.PrimaryArtifactID, insertParagraph("The beacon's lens is cleaned each spring."))
+	ownCall := plainCall(grant(), root, rv)
+	if status, failure := r.gateCall(ownCall); status != http.StatusOK {
+		t.Fatalf("the registration of %s with no basis = %d %+v, want 200", root.Key, status, failure)
+	}
+	gate := r.gates(root.Key)[record.DesignStepSpec]
+	kept := gate.ApprovedByPerson()
+	if gate.Basis != nil || record.GateOpen(gate) || kept == nil || kept.Version != approved.Version {
+		t.Fatalf("after a registration with no basis at version %d, the spec step of %s = %+v keeping %+v, want it closed with no basis, keeping the person's approval of version %d",
+			rv, root.Key, gate, kept, approved.Version)
+	}
+	t.Logf("a registration with no basis keeps the person's approval of version %d, whose event the consumer dropped", approved.Version)
+	// Restore the basis for the later cases.
+	cases.opens("the step back on P's approval after the registration with no basis", call(), onBasis(parent.Key, pv, pinned("p2")))
 
 	// The chain: R under P under G, where only G is approved and marks requirements.
 	grandparent := r.create(asSession, "Maritime safety initiative", map[string]any{"labels": []string{"legion"}, "spec": requirementsMarkdown("Safety", "g1", "g2")})
@@ -1942,12 +1984,15 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 		return step.Status == api.GatedStepPendingOnBasis && step.Basis != nil && step.Basis.Issue == ancestor.Key && step.Basis.AskID == ask
 	})
 
+	r.waitPendingBasisSeeds(root.Key, "registration")
+
 	// The person approves OTHR-1. A later event of LEGION-1, applied, follows the approval's own
 	// events, which the daemon dropped; no tick has run, and the step still waits.
 	ticked := controllerTicks(t, r.pool)
 	approval := r.approve(ancestor.PrimaryArtifactID)
 	r.patch(root.Key, asSession, map[string]any{"title": "Ledger export rewrite, phase one"})
 	r.quiet(root.Key)
+	r.waitPendingBasisSeeds(root.Key, "the approval")
 	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepPendingOnBasis || controllerTicks(t, r.pool) != ticked {
 		t.Fatalf("after the person's approval of %s and before a tick, the spec step of %s = %+v (ticks %d, were %d), want it pending",
 			ancestor.Key, root.Key, step, controllerTicks(t, r.pool), ticked)

@@ -1,5 +1,20 @@
 import { describe, expect, test } from "bun:test";
+import type { SessionAnswer } from "@legion/contracts";
+import { renderSessionAnswers, sessionAnswersWindow } from "@legion/envoy-client/session-answers";
 import { userTextMessage } from "@legion/pi-shared/context-request";
+import {
+  type CarriedAnswers,
+  withSessionAnswers,
+} from "../../pi-envoy/src/session-answers-context";
+import {
+  answersSentEntry,
+  ask,
+  branchOf,
+  ITEM,
+  recordedFor,
+  requestOf,
+  skill,
+} from "../../pi-envoy/test/session-answers-requests";
 import {
   EVENT_PAGE,
   FIRST_READ_LOOKBACK_MS,
@@ -41,9 +56,9 @@ interface FakeEvent {
   readonly payload: Readonly<Record<string, unknown>>;
 }
 
-/** An issue of the project, with the session that filed it, its asks, its messages and its events.
- *  A read at a cut sees the issue as its newest event at the cut that carries its labels left it,
- *  and sees no issue that has no such event. */
+/** An issue of the project, with the session that filed it, its asks, its comments, its messages
+ *  and its events. A read at a cut sees the issue as its newest event at the cut that carries its
+ *  labels left it, and sees no issue that has no such event. */
 interface FakeIssue {
   readonly key: string;
   readonly title: string;
@@ -52,6 +67,17 @@ interface FakeIssue {
   closed_at: string | null;
   readonly created_by: string;
   readonly asks: FakeAsk[];
+  readonly comments: {
+    readonly created_at: string;
+    readonly body: string;
+    readonly suggestion?: { readonly replace_with: string; readonly accepted: boolean | null };
+    /** Where Dispatch's comment list places the comment: the comment whose thread it replies in,
+     *  its anchor in a document, the ask whose thread holds it, or the document it is on. */
+    readonly reply_to?: string;
+    readonly anchor?: { readonly quote: string };
+    readonly ask_id?: string;
+    readonly artifact_id?: string;
+  }[];
   readonly messages: { readonly created_at: string; readonly body: string }[];
   readonly events: FakeEvent[];
 }
@@ -65,6 +91,7 @@ function issue(key: string, title: string, createdBy: string, labels = [REQUEST_
     closed_at: null,
     created_by: createdBy,
     asks: [],
+    comments: [],
     messages: [],
     events: [],
   };
@@ -134,14 +161,14 @@ function fakeDispatch(issues: FakeIssue[]) {
                 Date.parse(each.closed_at) >= Date.parse(since))
         );
         return {
-          payload: rows.map(({ asks: _a, messages: _m, events, ...row }) => ({
+          payload: rows.map(({ asks: _a, comments: _c, messages: _m, events, ...row }) => ({
             ...row,
             last_seq: events.at(-1)?.seq ?? 0,
           })),
         };
       }
       const [, key, part] =
-        /^\/api\/v1\/issues\/([^/]+)\/(asks|messages|events)$/.exec(url.pathname) ?? [];
+        /^\/api\/v1\/issues\/([^/]+)\/(asks|comments|messages|events)$/.exec(url.pathname) ?? [];
       const found = issues.find((each) => each.key === key);
       if (found === undefined) throw new Error(`no route for GET ${path}`);
       if (part === "asks") {
@@ -154,6 +181,19 @@ function fakeDispatch(issues: FakeIssue[]) {
         const after = Number(url.searchParams.get("after") ?? "0");
         return {
           payload: found.events.filter((one) => one.seq > after).slice(0, limit),
+        };
+      }
+      if (part === "comments") {
+        return {
+          payload: found.comments.map((comment, index) => ({
+            id: `c-${index}`,
+            deleted_at: null,
+            reply_to: null,
+            anchor: null,
+            ask_id: null,
+            artifact_id: null,
+            ...comment,
+          })),
         };
       }
       return {
@@ -368,6 +408,82 @@ describe("a read of the open records", () => {
     expect(text).toContain("dispatch://ACME-3/ask/a-2");
     expect(text).not.toContain("ACME-2");
     expect(text).not.toContain("a-3");
+  });
+
+  test("a closed request issue takes the last comment or message before its close as its outcome", async () => {
+    const closedAt = iso(START - 10 * 60 * 1_000);
+    const commented = issue("ACME-1", "Raise ACME-7 to P1", "ses_old");
+    commented.status = "done";
+    commented.closed_at = closedAt;
+    commented.messages.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    commented.comments.push(
+      { created_at: iso(START - 11 * 60 * 1_000), body: "done: ACME-7 is P1." },
+      { created_at: iso(START - 5 * 60 * 1_000), body: "A comment after the close." }
+    );
+    const messaged = issue("ACME-4", "Drop the old flag", "ses_old");
+    messaged.status = "done";
+    messaged.closed_at = closedAt;
+    messaged.comments.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    messaged.messages.push({
+      created_at: iso(START - 11 * 60 * 1_000),
+      body: "done: the flag is gone.",
+    });
+    // The last post before this close is a suggestion with no text, which is no outcome.
+    const suggested = issue("ACME-9", "Rename the flag", "ses_old");
+    suggested.status = "done";
+    suggested.closed_at = closedAt;
+    suggested.messages.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    suggested.comments.push(
+      { created_at: iso(START - 12 * 60 * 1_000), body: "done: the flag is renamed." },
+      {
+        created_at: iso(START - 11 * 60 * 1_000),
+        body: "",
+        suggestion: { replace_with: "--cache-dir", accepted: null },
+      }
+    );
+    // The last post before this close is a reply in the thread of the daemon's comment: a reply
+    // counts, and its words are the outcome.
+    const replied = issue("ACME-11", "Retire the old runner", "ses_old");
+    replied.status = "done";
+    replied.closed_at = closedAt;
+    replied.comments.push(
+      { created_at: iso(START - 12 * 60 * 1_000), body: "done: the old runner is retired." },
+      {
+        created_at: iso(START - 11 * 60 * 1_000),
+        body: "done: and its last job moved to the new one.",
+        reply_to: "c-0",
+      }
+    );
+    // After the daemon's comment come an anchored comment, an ask-thread comment and a document
+    // comment, none of which is a close's reason: the daemon's comment stays the outcome.
+    const placed = issue("ACME-12", "Share the cache", "ses_old");
+    placed.status = "done";
+    placed.closed_at = closedAt;
+    placed.comments.push(
+      { created_at: iso(START - 15 * 60 * 1_000), body: "done: the cache is shared." },
+      {
+        created_at: iso(START - 14 * 60 * 1_000),
+        body: "This line reads oddly.",
+        anchor: { quote: "the cache" },
+      },
+      { created_at: iso(START - 13 * 60 * 1_000), body: "Approved.", ask_id: "ask-12" },
+      { created_at: iso(START - 12 * 60 * 1_000), body: "See the notes.", artifact_id: "doc-12" }
+    );
+    const dispatch = fakeDispatch([commented, messaged, suggested, replied, placed]);
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
+      now: () => START,
+    });
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    const outcomes = Object.fromEntries(
+      read.closed.map((record) => [record.kind === "ask" ? record.id : record.key, record.outcome])
+    );
+    expect(outcomes).toEqual({
+      "ACME-1": "done: ACME-7 is P1.",
+      "ACME-4": "done: the flag is gone.",
+      "ACME-9": "done: the flag is renamed.",
+      "ACME-11": "done: and its last job moved to the new one.",
+      "ACME-12": "done: the cache is shared.",
+    });
   });
 
   test("names an existing issue whose label came off since the last read as a closed record, with the comment written before it", async () => {
@@ -809,7 +925,7 @@ describe("the re-read in a model request", () => {
     expect(s.memory.due).toBe(false);
   });
 
-  test("a side turn, a cut conversion and a request while compacting carry nothing and read nothing", async () => {
+  test("a cut conversion and a request while compacting carry nothing, and so does a side turn after that request", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const s = session(dispatch, { now: START }, [
       messageEntry(user(1)),
@@ -850,4 +966,248 @@ describe("the re-read in a model request", () => {
       assistant(2),
     ]);
   });
+
+  // A side turn and the handoff go out over the conversation the main loop sent. A re-read that
+  // loop placed is part of it: a request without it changes bytes from it on, and the provider
+  // writes the whole conversation after it to its cache again (INFRA-9360).
+  test("a side turn and the handoff carry the re-read sent where it went, and read and record nothing", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const s = session(dispatch, { now: START }, [messageEntry(user(1))]);
+    const text = lastReread(await s.reread([user(1)]));
+    s.branch.push(messageEntry(assistant(2)));
+    const calls = dispatch.calls.length;
+    const records = s.branch.length;
+    const notice = {
+      role: "developer",
+      attribution: "agent",
+      content: [
+        { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+      ],
+    };
+    const question = {
+      role: "user",
+      attribution: "agent",
+      content: [{ type: "text", text: "a question" }],
+    };
+    expect(await s.reread([user(1), assistant(2), notice, question])).toEqual([
+      user(1),
+      userTextMessage(text),
+      assistant(2),
+      notice,
+      question,
+    ]);
+    const handoff = {
+      role: "user",
+      attribution: "agent",
+      content: [
+        {
+          type: "text",
+          text: "<critical>\nWrite a handoff document for another instance of yourself.\nThe handoff MUST be sufficient for seamless continuation without access to this conversation.\n</critical>",
+        },
+      ],
+    };
+    expect(await s.reread([user(1), assistant(2), handoff])).toEqual([
+      user(1),
+      userTextMessage(text),
+      assistant(2),
+      handoff,
+    ]);
+    // Oh My Pi's handoff runs while the session reads as compacting. A compaction that started
+    // after the main loop's last request changes nothing that request sent.
+    expect(await s.reread([user(1), assistant(2), handoff], { compacting: true })).toEqual([
+      user(1),
+      userTextMessage(text),
+      assistant(2),
+      handoff,
+    ]);
+    expect(dispatch.calls).toHaveLength(calls);
+    expect(s.branch).toHaveLength(records);
+  });
+
+  test("a resumed session replays two re-reads before its due main request without consuming the due read", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const first = `${REREAD_MARKER}: first saved read`;
+    const second = `${REREAD_MARKER}: second saved read`;
+    const s = session(dispatch, { now: START }, [
+      messageEntry(user(1)),
+      custom(REREAD_ENTRY, { after: "user@1", text: first, readAt: iso(START - 2 * HOUR) }),
+      messageEntry(assistant(2)),
+      messageEntry(user(3)),
+      custom(REREAD_ENTRY, { after: "user@3", text: second, readAt: iso(START - HOUR) }),
+      messageEntry(assistant(4)),
+    ]);
+    const conversation = [user(1), assistant(2), user(3), assistant(4)];
+    const expected = [
+      user(1),
+      userTextMessage(first),
+      assistant(2),
+      user(3),
+      userTextMessage(second),
+      assistant(4),
+    ];
+    const notice = {
+      role: "developer",
+      attribution: "agent",
+      content: [
+        { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+      ],
+    };
+    const question = {
+      role: "user",
+      attribution: "agent",
+      content: [{ type: "text", text: "a question" }],
+    };
+    const handoff = {
+      ...question,
+      content: [
+        {
+          type: "text",
+          text: "<critical>\nWrite a handoff document for another instance of yourself.",
+        },
+      ],
+    };
+    const records = s.branch.length;
+    for (const own of [[notice, question], [handoff]]) {
+      expect(await s.reread([...conversation, ...own])).toEqual([...expected, ...own]);
+      expect(dispatch.calls).toEqual([]);
+      expect(s.branch).toHaveLength(records);
+      expect(s.memory).toEqual({ text: undefined, due: true, readAt: undefined });
+    }
+    const main = await s.reread(conversation);
+    expect(main?.slice(0, expected.length)).toEqual(expected);
+    expect(lastReread(main)).toContain("ACME-1");
+    expect(dispatch.calls.length).toBeGreaterThan(0);
+    expect(s.since).toEqual([iso(START - HOUR)]);
+    expect(s.memory.due).toBe(false);
+    expect(s.branch).toHaveLength(records + 1);
+  });
+});
+
+// A controller session runs both plugins' `context` handlers on each request, in either order: the
+// envoy plugin's answers list and this re-read. A side turn and the handoff repeat what the main
+// loop's last request carried from both, in its order, and read and record nothing (INFRA-9360).
+describe("the re-read beside the envoy plugin's answers list", () => {
+  const TAKE_NOW = Date.parse("2026-10-27T12:00:00.000Z");
+  const comment: SessionAnswer = {
+    ...ITEM,
+    kind: "comment",
+    relation: "replied_in_a_comment_thread",
+    id: "comment-1",
+    at: "2026-10-27T10:30:00.000Z",
+    text: "Ship it.",
+  };
+  const answered = (): CarriedAnswers => {
+    const options = { now: TAKE_NOW };
+    const rendered = renderSessionAnswers([comment], options);
+    return {
+      text: rendered.text,
+      ...sessionAnswersWindow([comment], TAKE_NOW),
+      answered: true,
+      omittedAtCut: false,
+      snapshot: { items: [comment], options, shown: rendered.shown },
+    };
+  };
+  const reply = {
+    role: "assistant",
+    content: [{ type: "text", text: "Fixed." }],
+    stopReason: "stop",
+    timestamp: 4,
+  };
+  const notice = {
+    role: "developer",
+    attribution: "agent",
+    content: [
+      { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+    ],
+    timestamp: 10,
+  };
+  const question = {
+    role: "user",
+    attribution: "agent",
+    content: [{ type: "text", text: "<btw>\nQuestion:\nWhat is up?\n</btw>" }],
+    timestamp: 11,
+  };
+  const handoff = {
+    role: "user",
+    attribution: "agent",
+    content: [
+      {
+        type: "text",
+        text: "<critical>\nWrite a handoff document for another instance of yourself.\nThe handoff MUST be sufficient for seamless continuation without access to this conversation.\n</critical>",
+      },
+    ],
+    timestamp: 12,
+  };
+
+  test.each([
+    ["envoy", "legion"],
+    ["legion", "envoy"],
+  ])(
+    "a side turn and the handoff repeat both handlers' messages in the main order: %s then %s",
+    async (first, second) => {
+      const session = {};
+      const branch: unknown[] = [...branchOf(ask)()];
+      const memory: RereadMemory = { text: undefined, due: true, readAt: undefined };
+      let answersReads = 0;
+      let recordsReads = 0;
+      const apply = async (input: unknown[]) => {
+        let messages = input;
+        for (const name of [first, second]) {
+          const output =
+            name === "envoy"
+              ? await withSessionAnswers(
+                  messages,
+                  requestOf(
+                    async () => {
+                      answersReads += 1;
+                      return answered();
+                    },
+                    () => branch,
+                    session
+                  )
+                )
+              : await rereadRecords(
+                  {
+                    messages,
+                    branch: [
+                      ...branch,
+                      ...recordedFor(session).map((data, index) =>
+                        answersSentEntry(data, `answers-${index}`)
+                      ),
+                    ],
+                    compacting: false,
+                    project: PROJECT,
+                    now: () => TAKE_NOW,
+                    read: async (since: string) => {
+                      recordsReads += 1;
+                      return {
+                        kind: "read" as const,
+                        at: "2026-10-27T12:00:00.000Z",
+                        since,
+                        open: [],
+                        closed: [],
+                      };
+                    },
+                    record: (customType: string, data: unknown) =>
+                      branch.push({ type: "custom", customType, data }),
+                  },
+                  memory
+                );
+          messages = output ?? messages;
+        }
+        return messages;
+      };
+      const main = await apply([skill, ask]);
+      expect(main).toHaveLength(4);
+      expect(answersReads).toBe(1);
+      expect(recordsReads).toBe(1);
+      const records = recordedFor(session).length + branch.length;
+      for (const own of [[notice, question], [handoff]]) {
+        expect(await apply([skill, ask, reply, ...own])).toEqual([...main, reply, ...own]);
+        expect(answersReads).toBe(1);
+        expect(recordsReads).toBe(1);
+        expect(recordedFor(session).length + branch.length).toBe(records);
+      }
+    }
+  );
 });

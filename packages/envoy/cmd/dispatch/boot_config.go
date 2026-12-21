@@ -132,6 +132,11 @@ type bootConfig struct {
 	// expires it, zero for the document service's own minute; only
 	// DISPATCH_TEST_UNRECORDED_MARK_TTL, under the test hooks, sets it.
 	UnrecordedMarkTTL time.Duration
+	// RoomQueryDeadline replaces the room queries' latency budget, on the queries this process asks
+	// and on the flushes it answers, with a test's give-up moment (docs.Deps.RoomQueryDeadline). Its
+	// zero value keeps the budget. Only DISPATCH_TEST_ROOM_QUERY_DEADLINE, under the test hooks,
+	// sets it.
+	RoomQueryDeadline clock.Deadline
 	// RouteRosterTTL is how long a stored listener answer serves issue reads' route_status, zero
 	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks,
 	// sets it.
@@ -419,6 +424,10 @@ type bootConfig struct {
 	// every listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); the listener's
 	// ENVOY_OIDC_GOOGLE_AUDIENCE. At most one of it and EnvoyAccountTokenFile is set.
 	EnvoyGoogleAudience string
+	// EnvoyCallDeadline ends every listener call at a test's give-up moment in place of
+	// envoy.CallWindow after the call began (envoy.WithCallDeadline). Its zero value keeps the
+	// window. Only DISPATCH_TEST_ENVOY_CALL_DEADLINE, under the test hooks, sets it.
+	EnvoyCallDeadline clock.Deadline
 	// RoleHolderWindows are the session windows a role route's holder is judged by
 	// (ENVOY_SESSION_LIVE_WINDOW and ENVOY_SESSION_GONE_HORIZON, roleHolderWindows): what the
 	// outbox's reader of the role and session buckets carries (roles.NewBuckets).
@@ -441,13 +450,11 @@ type bootConfig struct {
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
-	// Answerer is where the server generates text (DISPATCH_ANSWERER, and the DISPATCH_AZURE_CHAT_*
-	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
-	// model configured, which the server says at boot rather than refusing to start.
-	Answerer answererConfig
 	// Writing is Rewrite and Define (DISPATCH_REVIEWER_RULES, the DISPATCH_REWRITE_DEFINE_MODEL_*
-	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
-	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
+	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS), the command bar's model group
+	// (DISPATCH_COMMAND_BAR_MODEL_*), and a test process's stand-in model and test models
+	// (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole; a command bar group left
+	// unset is no model configured, which the server says at boot rather than refusing to start.
 	Writing writingSettings
 	// ClickHouse is the event store's ClickHouse (DISPATCH_CLICKHOUSE_*, clickHouseConfig): no URL
 	// for none, and otherwise the login its migrations run as.

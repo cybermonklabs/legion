@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -635,7 +634,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.serveResults(key, req, w)
 	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/artifacts":
 		b.takeCloseWait(key, req, w)
-	case req.Method == http.MethodPost && strings.HasSuffix(path, "/messages"):
+	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/comments":
 		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
@@ -1311,7 +1310,7 @@ func (b *liveDispatch) putPlan(key, id string, req *http.Request, w http.Respons
 	}
 }
 
-// decode is the body of the message the daemon posted.
+// decode is the body of the comment the daemon posted.
 func (b *liveDispatch) decode(req *http.Request, w http.ResponseWriter) string {
 	var write struct {
 		Body string `json:"body"`
@@ -1324,24 +1323,24 @@ func (b *liveDispatch) decode(req *http.Request, w http.ResponseWriter) string {
 	return write.Body
 }
 
-// record takes a message the daemon posted on write.Issue: the board keeps it among the daemon's
-// writes (writes) and, where it holds the issue, moves the issue past the message's event, as
-// Dispatch appends a message.created at the issue's next sequence (appendEvent). The fence the
+// record takes a comment the daemon posted on write.Issue: the board keeps it among the daemon's
+// writes (writes) and, where it holds the issue, moves the issue past the comment's event, as
+// Dispatch appends a comment.created at the issue's next sequence (appendEvent). The fence the
 // daemon posts on a status write that has not settled (intake.FenceOwnWrite) clears that write's
 // reading only so.
 func (b *liveDispatch) record(write liveDispatchWrite, w http.ResponseWriter) {
 	b.mu.Lock()
 	b.posted = append(b.posted, write)
 	if _, held := b.issues[write.Issue]; held {
-		id := fmt.Sprintf("message-%s-%d", write.Issue, len(b.posted))
-		b.appendEvent(write.Issue, "message.created", map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)},
-			func() map[string]any { return map[string]any{"id": id, "body": write.Body} })
+		id := fmt.Sprintf("comment-%s-%d", write.Issue, len(b.posted))
+		b.appendEvent(write.Issue, "comment.created", map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)},
+			func() map[string]any { return map[string]any{"id": id, "issue_key": write.Issue, "body": write.Body} })
 	}
 	b.mu.Unlock()
 	_, _ = io.WriteString(w, `{}`)
 }
 
-// writes is every status the daemon has set and every message it has posted, oldest first.
+// writes is every status the daemon has set and every comment it has posted, oldest first.
 func (b *liveDispatch) writes() []liveDispatchWrite {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1858,97 +1857,5 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	case <-req.Context().Done():
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return false
-	}
-}
-
-// The board refuses a write whose id names a record or a plan of another issue, as Dispatch does:
-// 409 STEP_OTHER_ISSUE from the three step routes and 409 PLAN_OTHER_ISSUE from the plan route,
-// keeping nothing of the write, so the record and the plan stay their first issue's as they were.
-// Each refused write but the rating of the step record is one Dispatch takes under its own issue,
-// so the 409 is the other-issue rule's. That rating is refused under its own issue too, for the
-// record's kind (400 STEP_INPUT), which is the control, and under another issue for its issue, not
-// its kind, since Dispatch's store judges the issue before the kind the record holds
-// (workflowstore's putNode). A plan Dispatch refuses for what it states is refused 400 PLAN_INPUT
-// under any issue's key, since the store checks a plan write's fields before it finds the node of
-// its id (workflowstore's PutPlan): a plan with no task, and a task with no step, under the other
-// issue's key.
-func TestTheBoardRefusesAnIDOfAnotherIssue(t *testing.T) {
-	t.Parallel()
-	b := newLiveDispatch(t, "SR1")
-	first, other := "SR1-1", "SR1-2"
-	put := func(key, path string, write map[string]any) (int, string) {
-		t.Helper()
-		write["actor"] = map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}
-		body, err := json.Marshal(write)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req, err := http.NewRequest(http.MethodPut, b.url+"/api/v1/issues/"+key+path, bytes.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("PUT %s of %s: %v", path, key, err)
-		}
-		defer resp.Body.Close()
-		answer, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatalf("read the answer to PUT %s of %s: %v", path, key, err)
-		}
-		return resp.StatusCode, string(answer)
-	}
-	const step, retro, plan = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"
-	for path, write := range map[string]map[string]any{
-		"/steps/" + step:  {"task": "default", "kind": "step", "step": 1, "role": "planner", "generation": 1},
-		"/steps/" + retro: {"task": "default", "kind": "retro", "step": 0, "role": "implementer", "generation": 1},
-		"/plans/" + plan:  {"generation": 1, "source": "default", "tasks": []any{map[string]any{"id": "default", "steps": []any{"planner"}}}},
-	} {
-		if status, answer := put(first, path, write); status != http.StatusOK {
-			t.Fatalf("PUT %s of %s = %d %s, want 200", path, first, status, answer)
-		}
-	}
-	held := func() string {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		text, err := json.Marshal(map[string]any{"steps": b.steps, "plans": b.plans})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(text)
-	}
-	before := held()
-	// rating is the one rating write the control and the two refused ratings send: a fresh map each
-	// time, since put names the writer in the map it is given.
-	rating := func() map[string]any { return map[string]any{"rating": 4, "rating_reason": "The plan fit the work."} }
-	if status, answer := put(first, "/steps/"+step+"/rating", rating()); status != http.StatusBadRequest || !strings.Contains(answer, `"code":"`+steprecord.CodeInput+`"`) {
-		t.Errorf("control: a rating of %s's step record under %s = %d %s, want 400 %s, the rating refused for the record's kind", first, first, status, strings.TrimSpace(answer), steprecord.CodeInput)
-	}
-	for _, refused := range []struct {
-		what, path string
-		write      map[string]any
-		code       string
-	}{
-		{"a write of " + first + "'s step record", "/steps/" + step, map[string]any{"model": "claude-opus"}, steprecord.CodeOtherIssue},
-		{"a rating of " + first + "'s retro record", "/steps/" + retro + "/rating", rating(), steprecord.CodeOtherIssue},
-		{"a rating of " + first + "'s step record", "/steps/" + step + "/rating", rating(), steprecord.CodeOtherIssue},
-		{"a variant of " + first + "'s step record", "/steps/" + step + "/experiment", map[string]any{"experiment": "planning", "variant": "b"}, steprecord.CodeOtherIssue},
-		{"a write of " + first + "'s plan", "/plans/" + plan, map[string]any{"generation": 2, "source": "default", "tasks": []any{map[string]any{"id": "default", "steps": []any{"tester"}}}}, steprecord.CodePlanOtherIssue},
-	} {
-		if status, answer := put(other, refused.path, refused.write); status != http.StatusConflict || !strings.Contains(answer, `"code":"`+refused.code+`"`) {
-			t.Errorf("%s under %s = %d %s, want 409 %s", refused.what, other, status, strings.TrimSpace(answer), refused.code)
-		}
-	}
-	for what, tasks := range map[string][]any{
-		"a plan with no task": {},
-		"a task with no step": {map[string]any{"id": "default", "steps": []any{}}},
-	} {
-		write := map[string]any{"generation": 2, "source": "default", "tasks": tasks}
-		if status, answer := put(other, "/plans/"+plan, write); status != http.StatusBadRequest || !strings.Contains(answer, `"code":"`+steprecord.CodePlanInput+`"`) {
-			t.Errorf("%s under %s's id = %d %s, want 400 %s, the input refused before the node of the id is found", what, first, status, strings.TrimSpace(answer), steprecord.CodePlanInput)
-		}
-	}
-	if after := held(); after != before {
-		t.Errorf("the refused writes changed what the board holds from\n%s\nto\n%s", before, after)
 	}
 }

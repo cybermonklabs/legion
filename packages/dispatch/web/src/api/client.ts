@@ -1,3 +1,4 @@
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import {
   type AgentInterruptNoAnswerCause,
   AgentInterruptNoAnswerResponseSchema,
@@ -8,8 +9,7 @@ import {
   type IdempotencyLandedCode,
   type InboxThreadKind,
   type MessageThreadPage,
-} from "@legion/contracts";
-import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+} from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
@@ -1286,6 +1286,7 @@ function statesOfList(
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
+        ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),
         roles: agent.roles,
         session_id: agent.session_id,
         state: unresponsive ? "unresponsive" : "live",
