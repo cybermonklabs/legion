@@ -1001,7 +1001,8 @@ finish, no rejoin, no rerun, no review to enter again and no move owed (`fix_rul
 theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s)
     (hK : Kept (closeFact step s «at» mid post)) (hX : Excluded (closeFact step s «at» mid post))
-    (hR : ∀ t n, NoticeOwed (closeFact step s «at» mid post) t n → reaches n) :
+    (hR : ∀ t ∈ (closeFact step s «at» mid post).tasks, ∀ n,
+      NoticeOwed (closeFact step s «at» mid post) t n → reaches n) :
     Progressing reaches (closeFact step s «at» mid post) := by
   refine progressing_of_settled reaches _ hS hX.mergeAtClosedPull ?_ hR (close_heldBlocked s «at» mid post hs hM)
   rcases closeRel s «at» mid post hs hM with ⟨hRel, -⟩ | hno
@@ -1015,7 +1016,8 @@ def CloseProgressExcluded (stepFn : State → Event → State × List Effect) : 
   ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act), Inv s →
     Inv (closeFact stepFn s «at» mid post) → CloseOK stepFn «at» mid post s →
     Kept (closeFact stepFn s «at» mid post) → Excluded (closeFact stepFn s «at» mid post) →
-    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
+    (∀ t ∈ (closeFact stepFn s «at» mid post).tasks, ∀ n,
+      NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
     Progressing reaches (closeFact stepFn s «at» mid post)
 
 theorem closeProgressExcluded_step : CloseProgressExcluded step :=

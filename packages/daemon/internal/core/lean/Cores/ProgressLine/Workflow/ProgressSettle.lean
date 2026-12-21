@@ -50,12 +50,11 @@ theorem heldStart_of {a b : State} (hw : b.agentWaiters = a.agentWaiters) (hg : 
 and the open runs, and the task, if idle, keeps what it carries between facts. -/
 theorem carried_of {a b : State} {t : Task} (h : Carried a t)
     (hheld : (∃ i, HeldStart a t i) → ∃ i, HeldStart b t i)
-    (hatt : b.attests = a.attests) (hpr : b.pullRequest.state = a.pullRequest.state)
-    (hpb : b.pullRequest.mergedIntoIssueBase = a.pullRequest.mergedIntoIssueBase) (hch : b.closeHeld = a.closeHeld)
+    (hatt : b.attests = a.attests) (hch : b.closeHeld = a.closeHeld)
     (hidle : Idle t → IdleCarried a t → IdleCarried b t) : Carried b t := by
   obtain ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9⟩ := h
   refine ⟨c1, c2, c3, by rw [hatt]; exact c4, c5, c6, ?_, fun hi => hidle hi (c8 hi), fun hs hwa => hheld (c9 hs hwa)⟩
-  rw [hpr, hpb, hch]; exact c7
+  rw [hch]; exact c7
 
 /-- The invariant but its counter, where `b` agrees with `a` on every field the invariant reads but the owed starts and
 the open runs, which shrink, and each idle task outside the exemptions `Q` keeps what it carries between facts. -/
@@ -64,8 +63,7 @@ theorem core_shrink {P Q : List (String × Int64)} {a b : State} (h : InvAt P a)
     (hg : b.generation = a.generation) (hu : b.runs = a.runs) (he : b.entries = a.entries)
     (hra : b.runningAgents = a.runningAgents) (hl : b.lingers = a.lingers) (hb : b.beneath = a.beneath)
     (hres : b.resting = a.resting) (hc : b.openChildren = a.openChildren) (harch : b.ownArchitect = a.ownArchitect)
-    (hatt : b.attests = a.attests) (hpr : b.pullRequest.state = a.pullRequest.state)
-    (hpb : b.pullRequest.mergedIntoIssueBase = a.pullRequest.mergedIntoIssueBase) (hch : b.closeHeld = a.closeHeld)
+    (hatt : b.attests = a.attests) (hch : b.closeHeld = a.closeHeld)
     (ho : ∀ o ∈ b.owed, o ∈ a.owed) (hr : ∀ r ∈ b.openRuns, r ∈ a.openRuns)
     (hidle : ∀ t ∈ a.tasks, (t.«at» = t.«at» → (t.id, t.«at») ∉ Q) → Idle t → IdleCarried a t → IdleCarried b t) :
     Core Q b := by
@@ -88,7 +86,7 @@ theorem core_shrink {P Q : List (String × Int64)} {a b : State} (h : InvAt P a)
   · intro t htm
     rw [ht] at htm
     refine ⟨(hL t htm).1, fun hq => ?_⟩
-    exact carried_of ((hL t htm).2 fun hp => hq (hPQ _ hp)) (heldStart_of hw hg harch htv t).mpr hatt hpr hpb hch
+    exact carried_of ((hL t htm).2 fun hp => hq (hPQ _ hp)) (heldStart_of hw hg harch htv t).mpr hatt hch
       (hidle t htm fun _ => hq)
 
 /-! ## The run end -/
@@ -180,14 +178,16 @@ theorem endOverRuns_keeps {P Q : List (String × Int64)} {A : Stepping} {startin
   have hEo : (endOverRuns A starting).s.owed = (runEnds A.s A.effects starting).2.1 := by rw [hE]
   have hEr : (endOverRuns A starting).s.openRuns =
       A.s.openRuns.filter (fun r => !decide (RunOver A.s starting r)) := by rw [hE]
-  refine core_shrink hi hPQ (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
-    (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
-    (by rw [hE]) (by rw [hE]) (fun o ho => hF.1 o (hEo ▸ ho)) (fun r hr => (List.mem_filter.mp (hEr ▸ hr)).1) ?_
+  refine core_shrink hi hPQ
+    (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
+    (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
+    (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
+    (by rw [hE]) (by rw [hE])
+    (fun o ho => hF.1 o (hEo ▸ ho)) (fun r hr => (List.mem_filter.mp (hEr ▸ hr)).1) ?_
   intro t ht hq hidle hic
   have hq' : (t.id, t.«at») ∉ Q := hq rfl
   have hns : ∀ p, starting = some p → (p.task, p.place) ≠ (t.id, t.«at») := fun p hp he => hq' (he ▸ hs p hp)
   have hc : Carried A.s t := (hi.2.2.1 t ht).2 fun hp => hq' (hPQ _ hp)
-  have hpr : (endOverRuns A starting).s.pullRequest = A.s.pullRequest := by rw [hE]
   have hgen : (endOverRuns A starting).s.generation = A.s.generation := by rw [hE]
   by_cases hz : t.«at» = 0
   · exact Or.inr (Or.inr (Or.inr (Or.inr hz)))
@@ -211,7 +211,7 @@ theorem endOverRuns_keeps {P Q : List (String × Int64)} {A : Stepping} {startin
       exact hor ⟨r, hr, by rw [← h1, hot], by rw [hp, hop], hg⟩
   · exact absurd hic hor
   · exact Or.inr (Or.inr (Or.inl hic))
-  · exact Or.inr (Or.inr (Or.inr (Or.inl (by rw [hpr]; exact hic))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl hic)))
   · exact absurd hic hz
 
 /-! ## `SettleStart` -/

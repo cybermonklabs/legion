@@ -203,18 +203,6 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   `Step.lean:506-507`). -/
   | pullRequestElsewhere : Idle t → phaseAt t = Implementing → ReportTaken s t →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at» }
-  /-- R24: the task stands at its merge and its pull request merged into another issue's branch, which is no merge of
-  its work; the engine tells the architect (`workflow/pullrequest.go:1062-1064` at daemon-cutover 8ddf85a2). -/
-  | mergedIntoIssueBase : Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
-      s.pullRequest.mergedIntoIssueBase = true →
-      NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
-  /-- R13: the task stands at its merge, its own pull request merged to main, and the issue's close is held by the
-  other pull requests of its set: the core tells the engine to tell the holds (`tell_close_holds`, `Step.lean:252-255`),
-  which tells their owners and takes the merge once nothing holds it (`workflow/pullrequest.go:1520-1531`
-  `setHolds`, `tellHolds`). -/
-  | closeHeld : Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
-      s.pullRequest.mergedIntoIssueBase = false → s.closeHeld = true →
-      NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
   /-- R13 (LEGION 2026-12-18 08:34Z, decision 7): the task stands at its merge and the issue's own pull request closed
   unmerged: the engine tells the architect once at the close (`pr-closed-unmerged`, or `pr-closed-others-open` where
   another open pull request holds the close; `workflow/pullrequest.go:1663-1687, 1937-1938` at daemon-cutover
@@ -228,6 +216,25 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   (`stuckRound`, `Step.lean`). The notice named is the owner's. -/
   | reviewRound : Idle t → phaseAt t = Reviewing → ReportTaken s t →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at» }
+
+example (s : State) :
+    ∀ t ∈ s.tasks, ∀ n, NoticeOwed s t n → ∃ u ∈ s.tasks, u.id = n.task := by
+  intro t ht n hn
+  cases hn <;> exact ⟨t, ht, rfl⟩
+
+example :
+    ¬ (∀ u n, NoticeOwed (default : State) u n →
+      ∃ v ∈ (default : State).tasks, v.id = n.task) := by
+  intro h
+  let u : Task := { (default : Task) with
+    id := "absent", line := [{ (default : LineStep) with phase := Accepting }], «at» := 1, state := TaskRunning }
+  let n : Notice :=
+    { (default : Notice) with to := (default : State).owner, kind := NoticePhaseFinished, task := u.id, place := u.«at» }
+  have hn : NoticeOwed (default : State) u n :=
+    NoticeOwed.acceptance (by decide +kernel) (by decide +kernel)
+  obtain ⟨v, hv, -⟩ := h u n hn
+  change v ∈ ([] : List Task) at hv
+  cases hv
 
 /-- M8 (LEGION, 2026-12-17 23:07Z): the task stands at its merge and its own pull request is open, so its merge waits
 for GitHub's merge queue (R13); a queue entry still for 180 minutes is on the controller's list (R40, R42). -/
@@ -370,14 +377,15 @@ def NoHolds (s : State) : Prop :=
 
 /-- What a running task that waits for nothing carries between facts, which the next fact's settle cannot recompute:
 its owed start (M1), the open run of its step (M3, or the report taken that M7 and M8 read), its acceptance, its
-merge into another issue's branch (M7; Go leaves such a task at its merge with nothing owed by design,
-`engine_phase_start.go:151-170`, `doc.go:670-673`), or that it has not started (place 0: M6's wait on its needs, or the
-engine's start of it, M9). A new pull request that takes the own-pull-request place of a task at its merge starts the
+merge into another issue's branch (Go leaves such a task at its merge with nothing owed by design,
+`engine_phase_start.go:151-170`; this state alone gives no notice evidence), or that it has not started (place 0:
+M6's wait on its needs, or the engine's start of it, M9). A new pull request that takes the own-pull-request place
+of a task at its merge starts the
 merger on it after the cutover (LEGION 2026-12-18 23:31Z; `infra-6532/merger-no-pull-refused`); until that lands, the
 state is a named finding (`Writes.ReviewRoutes.gitHub_route_breaks`). -/
 def IdleCarried (s : State) (t : Task) : Prop :=
   StartOwed s t ∨ OpenRunAt s t ∨ phaseAt t = Accepting ∨
-    (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true) ∨
+    (phaseAt t = Merging ∧ t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = true) ∨
     t.«at» = 0
 
 /-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
@@ -391,8 +399,8 @@ def Carried (s : State) (t : Task) : Prop :=
     (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
     (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
     (t.wait = WaitAttestation → implements t = true → merges t = true) ∧
-    (Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
-      s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
+    (Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
+      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
 
@@ -424,6 +432,223 @@ def Occupants (s : State) : Prop :=
 /-- The invariant a fact keeps: the contract, no forbidden hold, every task's history, and the running steps. -/
 def Inv (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger [] s ∧ Occupants s
 
+namespace PullRequestOwnershipWitness
+
+local instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by
+  unfold IdleCarried
+  infer_instance
+
+local instance (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+
+local instance (s : State) (t : Task) : Decidable (Carried s t) := by
+  unfold Carried
+  infer_instance
+
+-- Synthetic controls: the mirror does not yet record the pull request pinned to a merge run.
+private def branchTask : Task :=
+  { (default : Task) with
+    id := "t",
+    line := [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
+             { (default : LineStep) with phase := Merging, role := Merger }],
+    «at» := 2, state := TaskRunning, wait := "", pullState := PullRequestMerged, pullMergedIntoIssueBase := true,
+    pullRepo := "repo", pullNumber := 1 }
+
+def mainTask : Task := { branchTask with pullMergedIntoIssueBase := false }
+
+private def issueMain : State :=
+  { (default : State) with
+    tasks := [branchTask], closeHeld := false, runningAgentsKnown := true,
+    pullRequest := { (default : PullRequest) with state := PullRequestMerged, mergedIntoIssueBase := false } }
+
+private def issueBranch : State :=
+  { (default : State) with
+    tasks := [mainTask], closeHeld := false, runningAgentsKnown := true,
+    pullRequest := { (default : PullRequest) with state := PullRequestMerged, mergedIntoIssueBase := true } }
+
+private def mergeRun : OpenRun :=
+  { (default : OpenRun) with task := "t", place := 2, role := Merger, generation := 0, entry := 0 }
+
+private def issueW : State := { issueMain with pullRequest := default }
+private def issueN : State := { issueBranch with pullRequest := default, openRuns := [mergeRun] }
+
+private def mergeRow : Row :=
+  { (default : Row) with task := "t", place := 2, role := Merger, completed := 1 }
+
+def closeCx : State := { issueBranch with closeHeld := true, openRuns := [mergeRun], rows := [mergeRow] }
+
+-- Replacing only these two task fields makes the new predicate read the old issue-owned values.
+private def oldPullView (s : State) (t : Task) : Task :=
+  { t with pullState := s.pullRequest.state, pullMergedIntoIssueBase := s.pullRequest.mergedIntoIssueBase }
+
+example : Carried issueMain branchTask ∧ ¬ Carried issueMain (oldPullView issueMain branchTask) := by
+  decide +kernel
+
+example : Carried issueBranch (oldPullView issueBranch mainTask) ∧ ¬ Carried issueBranch mainTask := by
+  decide +kernel
+
+example : Carried issueW branchTask ∧ ¬ Carried issueW (oldPullView issueW branchTask) := by
+  decide +kernel
+
+example : Carried issueN (oldPullView issueN mainTask) ∧ ¬ Carried issueN mainTask := by
+  decide +kernel
+
+/-- W's stacked merge carries its history but has no modelled notice or next move. -/
+theorem stacked_merge_no_notice_cx :
+    Carried issueW branchTask ∧ branchTask ∈ issueW.tasks ∧
+    ¬ NextMove (fun _ => True) issueW branchTask := by
+  refine ⟨by decide +kernel, by decide +kernel, ?_⟩
+  intro h
+  cases h with
+  | owed _ ho => exact (by decide +kernel : ¬ StartOwed issueW branchTask) ho
+  | held _ _ hw _ _ _ _ _ => exact (by decide +kernel : branchTask.wait ≠ WaitAgent) hw
+  | report _ _ hr => exact (by decide +kernel : ¬ ReportOwed issueW branchTask) hr
+  | read ha _ => exact (by decide +kernel : ¬ Attesting branchTask) ha
+  | join _ hw => exact (by decide +kernel : branchTask.wait ≠ WaitJoin) hw
+  | waitsOn ha _ _ => exact (by decide +kernel : ¬ Attesting branchTask) ha
+  | needsWait hu _ _ _ _ => exact (by decide +kernel : ¬ Unstarted branchTask) hu
+  | notice _ hn _ =>
+      cases hn with
+      | acceptance _ hp => exact (by decide +kernel : phaseAt branchTask ≠ Accepting) hp
+      | pullRequestElsewhere _ hp _ => exact (by decide +kernel : phaseAt branchTask ≠ Implementing) hp
+      | pullRequestClosed _ _ hs => exact (by decide +kernel : issueW.pullRequest.state ≠ PullRequestClosed) hs
+      | reviewRound _ hp _ => exact (by decide +kernel : phaseAt branchTask ≠ Reviewing) hp
+  | mergeQueued hm => exact (by decide +kernel : ¬ MergeQueued issueW branchTask) hm
+  | startReady hu _ => exact (by decide +kernel : ¬ Unstarted branchTask) hu
+
+example : Inv issueMain := by
+  refine ⟨⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, rfl, by decide,
+    ⟨fun _ => 0, by decide +kernel⟩, by unfold OneMerge; decide +kernel, by decide +kernel,
+    by unfold OwesApart; decide +kernel, by unfold EntriesBelow; decide +kernel,
+    by unfold RunsApart; decide +kernel, by decide +kernel⟩,
+    by unfold NoHolds; decide +kernel, by unfold Ledger; decide +kernel, by unfold Occupants; decide +kernel⟩
+
+example : (∀ t ∈ issueBranch.tasks, Carried issueBranch (oldPullView issueBranch t)) ∧ ¬ Inv issueBranch := by
+  refine ⟨?_, ?_⟩
+  · intro t ht
+    have he : t = mainTask := by simpa [issueBranch] using ht
+    subst t
+    decide +kernel
+  · intro h
+    have hc : Carried issueBranch mainTask :=
+      (h.2.2.1 mainTask (by simp [issueBranch])).2 (by simp)
+    exact (by decide +kernel : ¬ Carried issueBranch mainTask) hc
+
+example : ¬ NextMove (fun _ => True) issueMain branchTask ∧ ¬ Progressing (fun _ => True) issueMain := by
+  have hn : ¬ NextMove (fun _ => True) issueMain branchTask := by
+    intro h
+    cases h with
+    | owed _ ho =>
+        obtain ⟨o, ho, -⟩ := ho
+        have he : issueMain.owed = [] := rfl
+        rw [he] at ho
+        cases ho
+    | report _ _ hr =>
+        obtain ⟨r, hr, -⟩ := hr
+        have he : issueMain.openRuns = [] := rfl
+        rw [he] at hr
+        cases hr
+    | notice _ h _ =>
+        cases h <;> simp_all [issueMain, branchTask, Idle, phaseAt, stepAt, Merging,
+          Implementing, Accepting, Reviewing, PullRequestMerged, PullRequestClosed]
+    | _ =>
+        simp_all [issueMain, branchTask, Idle, Unstarted, Attesting, MergeQueued, TaskRunning,
+          TaskPassed, WaitAgent, WaitJoin, WaitAttestation, PullRequestMerged, PullRequestOpen]
+  refine ⟨hn, ?_⟩
+  intro h
+  apply hn
+  apply h rfl branchTask
+  constructor
+  · simp [issueMain]
+  · decide +kernel
+
+example : mainTask ∈ issueBranch.tasks ∧ Idle mainTask ∧ phaseAt mainTask = Merging ∧
+    issueBranch.pullRequest.state = PullRequestMerged ∧ issueBranch.pullRequest.mergedIntoIssueBase = true := by
+  decide +kernel
+
+
+example : ¬ NextMove (fun _ => True) issueBranch mainTask ∧ ¬ Progressing (fun _ => True) issueBranch := by
+  have hn : ¬ NextMove (fun _ => True) issueBranch mainTask := by
+    intro h
+    cases h with
+    | owed _ ho =>
+        obtain ⟨o, ho, -⟩ := ho
+        have he : issueBranch.owed = [] := rfl
+        rw [he] at ho
+        cases ho
+    | report _ _ hr =>
+        obtain ⟨r, hr, -⟩ := hr
+        have he : issueBranch.openRuns = [] := rfl
+        rw [he] at hr
+        cases hr
+    | notice _ h _ =>
+        cases h <;> simp_all [issueBranch, mainTask, branchTask, Idle, phaseAt, stepAt, Merging,
+          Implementing, Accepting, Reviewing, PullRequestMerged, PullRequestClosed]
+    | _ =>
+        simp_all [issueBranch, mainTask, branchTask, Idle, Unstarted, Attesting, MergeQueued, TaskRunning,
+          TaskPassed, WaitAgent, WaitJoin, WaitAttestation, PullRequestMerged, PullRequestOpen]
+  refine ⟨hn, ?_⟩
+  intro h
+  apply hn
+  apply h rfl mainTask
+  constructor
+  · simp [issueBranch]
+  · decide +kernel
+
+-- The old closeHeld guard holds, but it did not establish a notice or a next move.
+-- The second conjunct is Close.NoMergeAtClosedPull unfolded.
+theorem closeHeld_without_notice_stall : Inv closeCx ∧
+    (∀ u ∈ closeCx.tasks, ¬ (Idle u ∧ ReportTaken closeCx u ∧ phaseAt u = Merging ∧
+      closeCx.pullRequest.state ≠ PullRequestOpen ∧ closeCx.pullRequest.state ≠ PullRequestMerged ∧
+      closeCx.pullRequest.state ≠ PullRequestClosed)) ∧
+    (∀ u n, NoticeOwed closeCx u n → True) ∧ mainTask ∈ closeCx.tasks ∧ Idle mainTask ∧
+    ¬ Unstarted mainTask ∧ mainTask.pullState = PullRequestMerged ∧
+    mainTask.pullMergedIntoIssueBase = false ∧ closeCx.closeHeld = true ∧
+    ¬ NextMove (fun _ => True) closeCx mainTask := by
+  have hi : Inv closeCx := by
+    refine ⟨⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, rfl, by decide,
+      ⟨fun _ => 0, by decide +kernel⟩, by unfold OneMerge; decide +kernel, by decide +kernel,
+      by unfold OwesApart; decide +kernel, by unfold EntriesBelow; decide +kernel,
+      by unfold RunsApart; decide +kernel, by decide +kernel⟩,
+      by unfold NoHolds; decide +kernel, by unfold Ledger; decide +kernel, by unfold Occupants; decide +kernel⟩
+  refine ⟨hi, ?_, fun _ _ _ => trivial, by simp [closeCx, issueBranch],
+    by decide +kernel, by decide +kernel, rfl, rfl, rfl, ?_⟩
+  · intro u _ h
+    exact h.2.2.2.2.1 rfl
+  · intro h
+    cases h with
+    | owed _ ho => exact (by decide +kernel : ¬ StartOwed closeCx mainTask) ho
+    | held _ _ hw _ _ _ _ _ => exact (by decide +kernel : mainTask.wait ≠ WaitAgent) hw
+    | report _ _ hr => exact (by decide +kernel : ¬ ReportOwed closeCx mainTask) hr
+    | read ha _ => exact (by decide +kernel : ¬ Attesting mainTask) ha
+    | join _ hw => exact (by decide +kernel : mainTask.wait ≠ WaitJoin) hw
+    | waitsOn ha _ _ => exact (by decide +kernel : ¬ Attesting mainTask) ha
+    | needsWait hu _ _ _ _ => exact (by decide +kernel : ¬ Unstarted mainTask) hu
+    | notice _ hn _ =>
+        cases hn with
+        | acceptance _ hp => exact (by decide +kernel : phaseAt mainTask ≠ Accepting) hp
+        | pullRequestElsewhere _ hp _ => exact (by decide +kernel : phaseAt mainTask ≠ Implementing) hp
+        | pullRequestClosed _ _ hs => exact (by decide +kernel : closeCx.pullRequest.state ≠ PullRequestClosed) hs
+        | reviewRound _ hp _ => exact (by decide +kernel : phaseAt mainTask ≠ Reviewing) hp
+    | mergeQueued hm => exact (by decide +kernel : ¬ MergeQueued closeCx mainTask) hm
+    | startReady hu _ => exact (by decide +kernel : ¬ Unstarted mainTask) hu
+
+theorem closeHeld_entry_effects :
+    let out := enterReady { s := closeCx, effects := [], «at» := 0 } mainTask
+      (stepAt mainTask mainTask.«at»).1 "c" false default "" default false default
+    out.effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectTellCloseHolds] ∧
+      (out.effects.getD 2 default).merge = { repo := "repo", number := 1 } := by
+  decide +kernel
+
+example :
+    ((enterReady { s := closeCx, effects := [], «at» := 0 } mainTask
+      (stepAt mainTask mainTask.«at»).1 "c" false default "" default false default).effects.filter
+        (fun e => e.kind == EffectNotice)) = [] := by
+  decide +kernel
+
+end PullRequestOwnershipWitness
+
 /-! ## The contract on a fact's events
 
 The engine's writes (`EngineWrite`), the acts, the close and the fact (`closeFact`, `factOf`, `runFacts`) are in the
@@ -447,15 +672,10 @@ def StartMatches (s : State) (start : Owe) : Prop :=
 transaction that applied its owe (`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`), before its delivery
 (`daemon/outbox.go:5026-5038`, a later transaction) and before any report of its worker; so a delivery, and a report of
 a role, find the run of each task owed to it open. The completion route takes a tester's report, and a plan role's, only
-with the verdict pass or fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). An own
-pull request's event carries the pull request the record holds (the handler writes the row, then raises the event in the
-same fact, `workflow/pullrequest.go:437` then `:522`), or, at a task that stands at its merge, rule 2's answer
-(`MergePullRules`; its Go port raises the event at the merge, after the cutover, `merger-no-pull-refused-for-go.md` lines
-290-294): a new own pull request, open, or that pull request merged into the issue's base, which the GitHub write
-before it does not carry (`KeepsBranchMerge`). A merge elsewhere at the merge comes only through that write, after
-which the event carries the record's pull request. An event that newly merged it elsewhere would leave the task idle at
-its merge outside `Carried` (a task at its merge step with its merge run open, and that event: `atMergePull` moves
-nothing; checked by decide +kernel when the clause was set, 2026-12-19). -/
+with the verdict pass or fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). For an
+own pull request event, the event's task selects the pull request the loader reads, and its identity, state and merge
+destination agree with the event's payload. The second arm admits a separate merge-place route for `MergePullRules`;
+main's open handler does not raise that event outside implementing, so this arm is an assumption beyond main. -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
@@ -466,7 +686,9 @@ def EventOK (s : State) (e : Event) : Prop :=
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
   (e.kind = EventPullRequest → e.pullRequest.own = true →
     (e.pullRequest.pullRequest.state = s.pullRequest.state ∧
-        e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∨
+        e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase ∧
+        e.pullRequest.pullRequest.repo = s.pullRequest.repo ∧
+        e.pullRequest.pullRequest.number = s.pullRequest.number) ∨
       ((taskIndex s.tasks e.pullRequest.task).2 &&
           standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) == Merging) = true ∧
         (e.pullRequest.pullRequest.state = PullRequestOpen ∨
@@ -477,6 +699,13 @@ set_option synthInstance.maxSize 1024 in
 /-- `EventOK` decides; its instance search is larger than the default bound, so it is stated once here. -/
 instance eventOK_decidable (s : State) (e : Event) : Decidable (EventOK s e) := by
   unfold EventOK StartMatches; infer_instance
+
+example :
+    let pr : PullRequest := { (default : PullRequest) with state := PullRequestOpen, repo := "repo", number := 1 }
+    let s : State := { (default : State) with pullRequest := pr }
+    let e := NewPullRequest 0 { (default : PullRequestEvent) with task := "t", pullRequest := pr, own := true }
+    EventOK s e ∧ ¬ EventOK s { e with pullRequest.pullRequest.repo := "other" } := by
+  decide +kernel
 
 /-- The contract on a list of acts, from the state `s` with the starts `P` still owed: each act meets `guard` in the
 state it is applied to; each event meets `EventOK` and mints ids above 0; each write is one of `EngineWrite`'s, after
@@ -527,12 +756,13 @@ def FactActs (stepFn : State → Event → State × List Effect) («at» : Core.
   ActsOK stepFn (fun _ _ => True) (CloseOK stepFn «at» mid post)
 
 /-- **Progress over a fact** for a step function: from a state that keeps the invariant, every fact whose acts meet the
-contract leaves the invariant and, where each notice the state then owes reaches its recipient, a next move for every
-open task of an issue that wants agents. -/
+contract leaves the invariant and, where each notice owed for a task of the result reaches its recipient, a next move
+for every open task of an issue that wants agents. -/
 def FactKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act),
     Inv s → FactActs stepFn «at» mid post s [] acts →
-    (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid post) t n → reaches n) →
+    (∀ t ∈ (factOf stepFn s acts «at» mid post).tasks, ∀ n,
+      NoticeOwed (factOf stepFn s acts «at» mid post) t n → reaches n) →
     Inv (factOf stepFn s acts «at» mid post) ∧ Progressing reaches (factOf stepFn s acts «at» mid post)
 
 /-- Every fact of a run meets the contract on its acts, from the state the facts before it left. -/
@@ -543,11 +773,12 @@ def FactsOK (stepFn : State → Event → State × List Effect) :
     FactActs stepFn «at» mid post s [] acts ∧ FactsOK stepFn (factOf stepFn s acts «at» mid post) facts
 
 /-- **Progress over a run**: at every state a run of facts reaches from one that keeps the invariant, every open task of
-an issue that wants agents has a next move, where each notice owed there reaches its recipient. -/
+an issue that wants agents has a next move, where each notice owed for a task there reaches its recipient. -/
 def RunKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act × List Act)), Inv s →
     FactsOK stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
-      (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
+      (∀ t ∈ (runFacts stepFn s (facts.take k)).tasks, ∀ n,
+        NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
       Progressing reaches (runFacts stepFn s (facts.take k))
 
 /-! ## The parts of the proof
@@ -575,7 +806,8 @@ def WriteKeeps : Prop :=
 def CloseKeeps (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act), Inv s →
     CloseOK stepFn «at» mid post s →
-    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
+    (∀ t ∈ (closeFact stepFn s «at» mid post).tasks, ∀ n,
+      NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
     Inv (closeFact stepFn s «at» mid post) ∧ Progressing reaches (closeFact stepFn s «at» mid post)
 
 /-! ## Reading the cases -/

@@ -262,7 +262,8 @@ theorem tellEnded_default (st : Stepping) : tellEnded st default = st := by
 /-- **What an entry from a held start writes** (`enterReady` with `fromAgent`, its tell empty): none of the fields the
 pass reads, nor the held starts; the owed starts of other tasks kept; at most the task's occupant put in the running
 steps; and the task verifying where its merge is taken, or the tasks as they were, with its merge already in the
-issue's base or its start owed. -/
+issue's base or its start owed. The merge cases cover arbitrary inputs; a production merge start is not parked for a
+busy agent. -/
 theorem enterReady_agent_spec (H : Stepping) (Y : Task) (step : LineStep) (claim reason : String) (mb : Bool)
     (c : Handoff) (failed : FailedInput) {k : Nat} (hti : taskIndex H.s.tasks Y.id = (k, true)) :
     Kept H.s (enterReady H Y step claim mb c reason default true failed).s ∧
@@ -274,7 +275,7 @@ theorem enterReady_agent_spec (H : Stepping) (Y : Task) (step : LineStep) (claim
       (((enterReady H Y step claim mb c reason default true failed).s.tasks =
           H.s.tasks.set k { Y with state := TaskVerifying } ∧ step.phase = Merging) ∨
        ((enterReady H Y step claim mb c reason default true failed).s.tasks = H.s.tasks ∧ step.phase = Merging ∧
-          H.s.pullRequest.state = PullRequestMerged ∧ H.s.pullRequest.mergedIntoIssueBase = true) ∨
+          Y.pullState = PullRequestMerged ∧ Y.pullMergedIntoIssueBase = true) ∨
        ((enterReady H Y step claim mb c reason default true failed).s.tasks = H.s.tasks ∧
           ∃ o ∈ (enterReady H Y step claim mb c reason default true failed).s.owed, o.task = Y.id ∧
             o.place = Y.«at»)) := by
@@ -283,8 +284,8 @@ theorem enterReady_agent_spec (H : Stepping) (Y : Task) (step : LineStep) (claim
     intro o ho hne
     simp [ho, hne]
   cases hT : (step.phase == Merging && takesMergeAtMove H.s Y)
-  · cases hmb : (step.phase == Merging && H.s.pullRequest.state == PullRequestMerged &&
-        H.s.pullRequest.mergedIntoIssueBase)
+  · cases hmb : (step.phase == Merging && Y.pullState == PullRequestMerged &&
+        Y.pullMergedIntoIssueBase)
     · rw [enterReady_agent_owe H Y step _ _ _ _ default _ hT hmb, ite_emit_s]
       rw [tellEnded_default, rememberRunningAgent_started]
       exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, fun o ho h => List.mem_append_left _ (hne o ho h),
@@ -304,7 +305,7 @@ theorem enterReady_agent_spec (H : Stepping) (Y : Task) (step : LineStep) (claim
 /-- **What a release writes** where no tree hold stands: the held start withdrawn; the task written at its index,
 released from its wait for its agent, and verifying where its merge is taken; the owed starts of other tasks kept, and
 the released task's start owed, unless its merge is taken or already in the issue's base; at most its occupant put in
-the running steps; and none of the fields the pass reads. -/
+the running steps; and none of the fields the pass reads. Its merge cases describe synthetic held starts. -/
 theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr : st.s.resting = [])
     (hc : st.s.openChildren = []) (hf : (taskIndex st.s.tasks (heldW st i).task).2 = true) :
     ∃ r, Kept st.s (releaseFree st i).s ∧
@@ -319,7 +320,7 @@ theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr 
           (stepAt (heldT st i) (heldT st i).«at»).1.phase = Merging) ∨
        ((releaseFree st i).s.tasks = st.s.tasks.set (heldIdx st i) { heldT st i with wait := "", retroHeldTold := r } ∧
           (stepAt (heldT st i) (heldT st i).«at»).1.phase = Merging ∧
-          st.s.pullRequest.state = PullRequestMerged ∧ st.s.pullRequest.mergedIntoIssueBase = true) ∨
+          (heldT st i).pullState = PullRequestMerged ∧ (heldT st i).pullMergedIntoIssueBase = true) ∨
        ((releaseFree st i).s.tasks = st.s.tasks.set (heldIdx st i) { heldT st i with wait := "", retroHeldTold := r } ∧
           ∃ o ∈ (releaseFree st i).s.owed, o.task = (heldT st i).id ∧ o.place = (heldT st i).«at»)) := by
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
@@ -355,7 +356,7 @@ theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr 
     ?_, ?_⟩
   · rw [occOf_congr _ _ hHK.known hHr hYid hYat, hHr] at hRA
     exact hRA
-  · rw [hHt, hHK.pr] at hT
+  · rw [hHt] at hT
     subst hY
     rcases hT with ⟨h1, h2⟩ | ⟨h1, h2, h3, h4⟩ | ⟨h1, h2⟩
     · refine Or.inl ⟨?_, h2⟩
@@ -487,13 +488,13 @@ def L1 (s : State) : List AgentWaiter := s.agentWaiters.filter (keepW s)
 def i1 (s : State) (i : Nat) : Nat := ((s.agentWaiters.take i).filter (keepW s)).length
 
 /-- `t` released: running and waiting for nothing with its start owed or its merge in the issue's base, or verifying
-at its merge. -/
+at its merge. The merge alternatives cover synthetic held starts. -/
 def Final (s : State) (t : Task) (b : State) : Prop :=
   ∃ r, (b.tasks.getD (kt s t) default = { t with wait := "", retroHeldTold := r, state := TaskVerifying } ∧
         phaseAt t = Merging) ∨
        (b.tasks.getD (kt s t) default = { t with wait := "", retroHeldTold := r } ∧
         ((∃ o ∈ b.owed, o.task = t.id ∧ o.place = t.«at») ∨
-         phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true))
+         phaseAt t = Merging ∧ t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = true))
 
 /-- No running step of another task, not held for its children, holds the agent the held start `i` waits for (an
 occupant held for its children holds no agent: `agentRunning`, `Step.lean:39-45`). -/
@@ -731,8 +732,8 @@ theorem sinv_release {s : State} {t : Task} {i k : Nat} {b : Stepping × Nat} (h
           rw [← hT't]; exact hph
         · refine Or.inr ⟨by rw [e, ← hkk, C5Frames.getD_set_self hlt', hT't], Or.inr ⟨?_, ?_, ?_⟩⟩
           · rw [← hT't]; exact hph
-          · rw [← h.kept.pr]; exact hpr
-          · rw [← h.kept.pr]; exact hmib
+          · rw [← hT't]; exact hpr
+          · rw [← hT't]; exact hmib
         · refine Or.inr ⟨by rw [e, ← hkk, C5Frames.getD_set_self hlt', hT't], Or.inl ⟨o, ho, ?_, ?_⟩⟩
           · rw [hot, hT't]
           · rw [hop, hT't]
@@ -918,7 +919,8 @@ releases `t`: the task at its index, of its id, place and line, waits for nothin
 (finished), or runs with its start owed (M1) or with its merge already in another issue's branch
 (M7 `mergedIntoIssueBase`); no held start of it stands. The release is `t`'s own held start's, or that of an earlier
 held start of the same task. `Occupants` gives that no occupant names a task that waits for its agent, which the proof
-needs (`HeldOccupantCx`). -/
+needs (`HeldOccupantCx`). The merge alternatives cover synthetic held starts; production does not park a merge start
+for a busy agent. -/
 theorem held_releases (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : Inv s) (ht : t ∈ s.tasks)
     (hrun : t.state = TaskRunning) (hH : HeldStart s t i) (hO : ∀ a, ¬ OccupantHolds s i a)
     (hE : ∀ j, ¬ EarlierHolds s i j) :
@@ -927,8 +929,8 @@ theorem held_releases (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : I
     t' ∈ s'.tasks ∧ t'.id = t.id ∧ t'.«at» = t.«at» ∧ t'.line = t.line ∧ t'.wait = "" ∧
       (t'.state = TaskVerifying ∧ Finished t' = true ∨
         t'.state = TaskRunning ∧ (StartOwed s' t' ∨
-          phaseAt t' = Merging ∧ s'.pullRequest.state = PullRequestMerged ∧
-            s'.pullRequest.mergedIntoIssueBase = true)) ∧
+          phaseAt t' = Merging ∧ t'.pullState = PullRequestMerged ∧
+            t'.pullMergedIntoIssueBase = true)) ∧
       ∀ j, ¬ HeldStart s' t' j := by
   intro s' t'
   obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨hl, hb, hr, hc, hu, hw⟩, -, ⟨-, hocc⟩⟩ := hI
@@ -967,24 +969,101 @@ theorem held_releases (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : I
       hnone (by rw [e]) (by rw [e])⟩
     rcases hown with ⟨o, ho, hot, hop⟩ | ⟨hm, hpr, hmib⟩
     · exact Or.inl ⟨o, ho, by rw [e]; exact hot, by rw [e]; exact hop⟩
-    · exact Or.inr ⟨by rw [e, hph]; exact hm, by rw [hK.pr]; exact hpr, by rw [hK.pr]; exact hmib⟩
+    · exact Or.inr ⟨by rw [e, hph]; exact hm, by rw [e]; exact hpr, by rw [e]; exact hmib⟩
 
 /-- **M2 is a move**: under `held_releases`' hypotheses, after the close's `AgentAvailable` the task of `t`'s id is
-finished or has a next move (M1, or M7 where the notice owed reaches its recipient). -/
+finished or has a next move (M1, or M7 where the notice owed reaches its recipient). This statement fails for a
+synthetic merge waiter whose pull request merged into another issue's branch; see `held_moves_cx`. -/
 theorem held_moves (reaches : Notice → Prop) (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : Inv s)
     (ht : t ∈ s.tasks) (hrun : t.state = TaskRunning) (hH : HeldStart s t i) (hO : ∀ a, ¬ OccupantHolds s i a)
     (hE : ∀ j, ¬ EarlierHolds s i j)
-    (hreach : ∀ u n, NoticeOwed (step s (NewAgentAvailable at_ s.generation)).1 u n → reaches n) :
+    (hreach : ∀ u ∈ (step s (NewAgentAvailable at_ s.generation)).1.tasks, ∀ n,
+      NoticeOwed (step s (NewAgentAvailable at_ s.generation)).1 u n → reaches n) :
     let s' := (step s (NewAgentAvailable at_ s.generation)).1
     let t' := s'.tasks.getD (taskIndex s.tasks t.id).1 default
     Finished t' = true ∨ NextMove reaches s' t' := by
   intro s' t'
-  obtain ⟨-, -, -, -, hw, hcase, -⟩ := held_releases s at_ t i hI ht hrun hH hO hE
+  obtain ⟨ht', -, -, -, hw, hcase, -⟩ := held_releases s at_ t i hI ht hrun hH hO hE
   rcases hcase with ⟨-, hf⟩ | ⟨hr, hown | ⟨hm, hpr, hmib⟩⟩
   · exact Or.inl hf
   · exact Or.inr (NextMove.owed ⟨hr, hw⟩ hown)
   · exact Or.inr (NextMove.notice _ (NoticeOwed.mergedIntoIssueBase ⟨hr, hw⟩ hm hpr hmib)
-      (hreach _ _ (NoticeOwed.mergedIntoIssueBase ⟨hr, hw⟩ hm hpr hmib)))
+      (hreach _ ht' _ (NoticeOwed.mergedIntoIssueBase ⟨hr, hw⟩ hm hpr hmib)))
+
+section HeldMovesCounterexample
+namespace HeldMovesFixture
+
+def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "mer" }
+def task : Task :=
+  { (default : Task) with
+    id := "t", line := [mergeStep], «at» := 1, state := TaskRunning, wait := WaitAgent,
+    pullState := PullRequestMerged, pullMergedIntoIssueBase := true }
+
+def waiter : AgentWaiter :=
+  { (default : AgentWaiter) with
+    task := "t", place := 1, role := Merger, claim := "mer", agent := "", claimAgent := "mer", episode := 1,
+    start := { (default : Owe) with task := "t", place := 1, role := Merger, claim := "mer", phase := Merging } }
+
+def state : State :=
+  { (default : State) with
+    tasks := [task], agentWaiters := [waiter], runningAgentsKnown := true, lastEffect := 1 }
+
+def result : State := (step state (NewAgentAvailable 0 state.generation)).1
+def resultTask : Task := result.tasks.getD (taskIndex state.tasks task.id).1 default
+
+end HeldMovesFixture
+open HeldMovesFixture
+
+local instance heldMovesIdleCarriedDecidable (s : State) (t : Task) : Decidable (IdleCarried s t) := by
+  unfold IdleCarried
+  infer_instance
+
+local instance heldMovesHeldStartDecidable (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+
+local instance heldMovesCarriedDecidable (s : State) (t : Task) : Decidable (Carried s t) := by
+  unfold Carried
+  infer_instance
+
+/-- A synthetic merge waiter meets `held_moves`' premises but its released task has no next move. -/
+theorem held_moves_cx :
+    Inv state ∧ task ∈ state.tasks ∧ task.state = TaskRunning ∧ HeldStart state task 0 ∧
+    (∀ a, ¬ OccupantHolds state 0 a) ∧ (∀ j, ¬ EarlierHolds state 0 j) ∧
+    (∀ u ∈ result.tasks, ∀ n, NoticeOwed result u n → True) ∧
+    ¬ (Finished resultTask = true ∨ NextMove (fun _ => True) result resultTask) := by
+  have hi : Inv state := by
+    refine ⟨⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, rfl, by decide,
+      ⟨fun _ => 0, by decide +kernel⟩, by unfold OneMerge; decide +kernel, by decide +kernel,
+      by unfold OwesApart; decide +kernel, by unfold EntriesBelow; decide +kernel,
+      by unfold RunsApart; decide +kernel, by decide +kernel⟩,
+      by unfold NoHolds; decide +kernel, by unfold Ledger; decide +kernel, by unfold Occupants; decide +kernel⟩
+  refine ⟨hi, by decide +kernel, rfl, by decide +kernel, ?_, ?_, fun _ _ _ _ => trivial, ?_⟩
+  · intro a h
+    have hm : a ∈ ([] : List AgentOccupant) := h.1
+    cases hm
+  · intro j h
+    exact Nat.not_lt_zero j h.1
+  · rintro (hf | hn)
+    · exact (by decide +kernel : Finished resultTask ≠ true) hf
+    · cases hn with
+      | owed _ ho => exact (by decide +kernel : ¬ StartOwed result resultTask) ho
+      | held _ _ hw _ _ _ _ _ => exact (by decide +kernel : resultTask.wait ≠ WaitAgent) hw
+      | report _ _ hr => exact (by decide +kernel : ¬ ReportOwed result resultTask) hr
+      | read ha _ => exact (by decide +kernel : ¬ Attesting resultTask) ha
+      | join _ hw => exact (by decide +kernel : resultTask.wait ≠ WaitJoin) hw
+      | waitsOn ha _ _ => exact (by decide +kernel : ¬ Attesting resultTask) ha
+      | needsWait hu _ _ _ _ => exact (by decide +kernel : ¬ Unstarted resultTask) hu
+      | notice _ hno _ =>
+          cases hno with
+          | acceptance _ hp => exact (by decide +kernel : phaseAt resultTask ≠ Accepting) hp
+          | pullRequestElsewhere _ hp _ => exact (by decide +kernel : phaseAt resultTask ≠ Implementing) hp
+          | pullRequestClosed _ _ hs => exact (by decide +kernel : result.pullRequest.state ≠ PullRequestClosed) hs
+          | reviewRound _ hp _ => exact (by decide +kernel : phaseAt resultTask ≠ Reviewing) hp
+      | mergeQueued hm => exact (by decide +kernel : ¬ MergeQueued result resultTask) hm
+      | startReady hu _ => exact (by decide +kernel : ¬ Unstarted resultTask) hu
+
+end HeldMovesCounterexample
 
 /-! ## The occupant held for its children: outside the invariant
 

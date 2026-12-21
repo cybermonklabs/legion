@@ -41,9 +41,10 @@ open Close (StatedExcluded)
 /-- **Progress over a fact, the close's stated exclusions carried**: every fact whose acts meet the contract and whose
 loads meet the loader's and the events' contracts (`FactLoads`), from a state that keeps the invariant and the
 invariants of the evidence and the plan (`KeptAll`), keeps the invariant; and where its result holds none of the stated
-excluded configurations (`Close.StatedExcluded`) and each notice the result owes reaches its recipient, every open task
-of an issue that wants agents has a next move. The fact's close ends with the acts after its `AgentAvailable` (`post`,
-`AvailAct`: the start of each held start the hand-on released, `corerun/workflowcore/carry.go:1051-1079` at
+excluded configurations (`Close.StatedExcluded`) and each notice owed for a task in the result reaches its recipient,
+every open task of an issue that wants agents has a next move. The fact's close ends with the acts after its
+`AgentAvailable` (`post`, `AvailAct`: the start of each held start the hand-on released,
+`corerun/workflowcore/carry.go:1051-1079` at
 HeldReleaseFix 216cc20f; Main's option (a) of 2026-12-19); with no such act (`post = []`) this is the statement before
 them. -/
 def FactKeepsProgressExcluded (stepFn : State → Event → State × List Effect) : Prop :=
@@ -51,19 +52,21 @@ def FactKeepsProgressExcluded (stepFn : State → Event → State × List Effect
     Inv s → KeptAll s → FactActs stepFn «at» mid post s [] acts → FactLoads stepFn s acts «at» mid post →
     Inv (factOf stepFn s acts «at» mid post) ∧
       (StatedExcluded (factOf stepFn s acts «at» mid post) →
-        (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid post) t n → reaches n) →
+        (∀ t ∈ (factOf stepFn s acts «at» mid post).tasks, ∀ n,
+          NoticeOwed (factOf stepFn s acts «at» mid post) t n → reaches n) →
         Progressing reaches (factOf stepFn s acts «at» mid post))
 
 /-- **Progress over a run, the close's stated exclusions carried**: at every state a run of facts reaches from one
 that keeps the invariant and `KeptAll`, its facts meeting the contract and their loads the loader's and the events'
-contracts (`FactsLoads`), where that state holds none of the stated excluded configurations and each notice it owes
-reaches its recipient, every open task of an issue that wants agents has a next move. Each fact's close ends with the
-acts after its `AgentAvailable` (`FactKeepsProgressExcluded`). -/
+contracts (`FactsLoads`), where that state holds none of the stated excluded configurations and each notice owed for a
+task in that state reaches its recipient, every open task of an issue that wants agents has a next move. Each fact's
+close ends with the acts after its `AgentAvailable` (`FactKeepsProgressExcluded`). -/
 def RunKeepsProgressExcluded (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act × List Act)), Inv s →
     KeptAll s → FactsOK stepFn s facts → FactsLoads stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
       StatedExcluded (runFacts stepFn s (facts.take k)) →
-      (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
+      (∀ t ∈ (runFacts stepFn s (facts.take k)).tasks, ∀ n,
+        NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
       Progressing reaches (runFacts stepFn s (facts.take k))
 
 end Progress

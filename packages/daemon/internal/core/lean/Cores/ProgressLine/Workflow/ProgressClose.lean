@@ -10,15 +10,14 @@ open _root_.Workflow
 
 `CloseProgress` (`ProgressWhole.lean`) asks, after the close of a fact (`closeFact`: `Settle`, the engine's acts inside
 the close, then `AgentAvailable` at the issue's generation), a next move (`NextMove`) for every open task of an issue
-that wants agents, where the result keeps the invariant (`Inv`). This file reads that result: from its invariant and
-what the close leaves of the attesting tasks (`AttestSettled`), every open task has a next move
-(`progressing_of_settled`).
+that wants agents, where the result keeps the invariant (`Inv`). This file attempts to read that result from its
+invariant and what the close leaves of the attesting tasks (`AttestSettled`). The idle case is false for a state
+compatible with a boot-only close hold (`idle_direct_cx`), so `progressing_of_settled` is not established.
 
-* A task that waits for nothing at a step (`idle_direct`): its history (`IdleCarried`) is an owed start (M1), an open
-  run whose report is owed (M3) or taken (M7 at a review or an implementation, M8 at a merge whose pull request is
-  open), an acceptance (M7), a merge into another issue's branch (M7), a merge to main whose close the set holds (M7),
-  or a merge whose pull request closed unmerged (M7, the engine's close notice). A merge whose report was taken while
-  the issue holds no pull request has no move: the finding `MergeAtClosedPull`, excluded by `NoMergeAtClosedPull`.
+* A task that waits for nothing at a step (`idle_direct`): its history (`IdleCarried`) can be an owed start (M1), an
+  open run whose report is owed (M3) or taken, an acceptance (M7), a merge into another issue's branch, or place zero.
+  The core state has no evidence of a notice for the branch merge or for a held close. A merge whose report was taken
+  while the issue holds no pull request is named by `MergeAtClosedPull`, excluded by `NoMergeAtClosedPull`.
 * A task that waits for its agent (`held_next`): its held start (M2); each occupant that holds the agent names a task
   that waits for nothing at a step or for a join (`Occupants`), and each earlier held start of the agent is the core's
   (`Contract`'s episodes), so it is its own task's held start, read by induction on the queue's index.
@@ -298,19 +297,71 @@ theorem invalidAgentWait_keeps {s : State} {w : AgentWaiter} (h : invalidAgentWa
 
 /-! ## A task that waits for nothing and has started -/
 
+section IdleDirectCounterexample
+open PullRequestOwnershipWitness
+
+local instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by
+  unfold IdleCarried
+  infer_instance
+
+local instance (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+
+local instance (s : State) (t : Task) : Decidable (Carried s t) := by
+  unfold Carried
+  infer_instance
+
+/-- A state compatible with a boot-only close hold satisfies `idle_direct`'s premises without a next move. -/
+theorem idle_direct_cx :
+    Inv closeCx ∧ NoMergeAtClosedPull closeCx ∧
+    (∀ t ∈ closeCx.tasks, ∀ n, NoticeOwed closeCx t n → True) ∧
+    mainTask ∈ closeCx.tasks ∧ Idle mainTask ∧ ¬ Unstarted mainTask ∧
+    ¬ NextMove (fun _ => True) closeCx mainTask := by
+  have hi : Inv closeCx := by
+    refine ⟨⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, rfl, by decide,
+      ⟨fun _ => 0, by decide +kernel⟩, by unfold OneMerge; decide +kernel, by decide +kernel,
+      by unfold OwesApart; decide +kernel, by unfold EntriesBelow; decide +kernel,
+      by unfold RunsApart; decide +kernel, by decide +kernel⟩,
+      by unfold NoHolds; decide +kernel, by unfold Ledger; decide +kernel, by unfold Occupants; decide +kernel⟩
+  refine ⟨hi, ?_, fun _ _ _ _ => trivial, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
+  · intro u _ h
+    exact h.2.2.2.2.1 rfl
+  · intro h
+    cases h with
+    | owed _ ho => exact (by decide +kernel : ¬ StartOwed closeCx mainTask) ho
+    | held _ _ hw _ _ _ _ _ => exact (by decide +kernel : mainTask.wait ≠ WaitAgent) hw
+    | report _ _ hr => exact (by decide +kernel : ¬ ReportOwed closeCx mainTask) hr
+    | read ha _ => exact (by decide +kernel : ¬ Attesting mainTask) ha
+    | join _ hw => exact (by decide +kernel : mainTask.wait ≠ WaitJoin) hw
+    | waitsOn ha _ _ => exact (by decide +kernel : ¬ Attesting mainTask) ha
+    | needsWait hu _ _ _ _ => exact (by decide +kernel : ¬ Unstarted mainTask) hu
+    | notice _ hn _ =>
+        cases hn with
+        | acceptance _ hp => exact (by decide +kernel : phaseAt mainTask ≠ Accepting) hp
+        | pullRequestElsewhere _ hp _ => exact (by decide +kernel : phaseAt mainTask ≠ Implementing) hp
+        | pullRequestClosed _ _ hs => exact (by decide +kernel : closeCx.pullRequest.state ≠ PullRequestClosed) hs
+        | reviewRound _ hp _ => exact (by decide +kernel : phaseAt mainTask ≠ Reviewing) hp
+    | mergeQueued hm => exact (by decide +kernel : ¬ MergeQueued closeCx mainTask) hm
+    | startReady hu _ => exact (by decide +kernel : ¬ Unstarted mainTask) hu
+
+end IdleDirectCounterexample
+
+/-- This statement fails on a state compatible with a boot-only close hold: `idle_direct_cx` gives no next move. -/
+
 theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hR : ∀ t n, NoticeOwed s t n → reaches n) {t : Task} (ht : t ∈ s.tasks)
+    (hR : ∀ t ∈ s.tasks, ∀ n, NoticeOwed s t n → reaches n) {t : Task} (ht : t ∈ s.tasks)
     (hi : Idle t) (hu : ¬ Unstarted t) : NextMove reaches s t := by
   obtain ⟨-, -, -, -, -, -, hMg, hIC, -⟩ := carried_of_inv hI ht
   have merged : phaseAt t = Merging → s.pullRequest.state = PullRequestMerged → NextMove reaches s t := by
     intro hp hmg
     rcases hMg hi hp hmg with hb | hh
     · exact NextMove.notice _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb)
-        (hR _ _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
+        (hR _ ht _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
     · cases hb : s.pullRequest.mergedIntoIssueBase
-      · exact NextMove.notice _ (NoticeOwed.closeHeld hi hp hmg hb hh) (hR _ _ (NoticeOwed.closeHeld hi hp hmg hb hh))
+      · exact NextMove.notice _ (NoticeOwed.closeHeld hi hp hmg hb hh) (hR _ ht _ (NoticeOwed.closeHeld hi hp hmg hb hh))
       · exact NextMove.notice _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb)
-          (hR _ _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
+          (hR _ ht _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
   rcases hIC hi with ho | ⟨r, hr, h1, h2, h3⟩ | ha | ⟨hm, hpm, -⟩ | hz
   · exact NextMove.owed hi ho
   · by_cases hc : (rowAt s.rows t.id t.«at» r.role).completed = 0 ∨ ¬ WaitsAfterReport t
@@ -319,18 +370,18 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
       have hw : WaitsAfterReport t := Classical.byContradiction fun h => hc (Or.inr h)
       have hTk : ReportTaken s t := ⟨r, hr, h1, h2, h3, hc0, hw⟩
       rcases hw with hp | hp | hp
-      · exact NextMove.notice _ (NoticeOwed.reviewRound hi hp hTk) (hR _ _ (NoticeOwed.reviewRound hi hp hTk))
+      · exact NextMove.notice _ (NoticeOwed.reviewRound hi hp hTk) (hR _ ht _ (NoticeOwed.reviewRound hi hp hTk))
       · exact NextMove.notice _ (NoticeOwed.pullRequestElsewhere hi hp hTk)
-          (hR _ _ (NoticeOwed.pullRequestElsewhere hi hp hTk))
+          (hR _ ht _ (NoticeOwed.pullRequestElsewhere hi hp hTk))
       · by_cases ho : s.pullRequest.state = PullRequestOpen
         · exact NextMove.mergeQueued ⟨hi, hp, ho⟩
         · by_cases hmg : s.pullRequest.state = PullRequestMerged
           · exact merged hp hmg
           · by_cases hcl : s.pullRequest.state = PullRequestClosed
             · exact NextMove.notice _ (NoticeOwed.pullRequestClosed hi hp hcl)
-                (hR _ _ (NoticeOwed.pullRequestClosed hi hp hcl))
+                (hR _ ht _ (NoticeOwed.pullRequestClosed hi hp hcl))
             · exact absurd ⟨hi, hTk, hp, ho, hmg, hcl⟩ (hC t ht)
-  · exact NextMove.notice _ (NoticeOwed.acceptance hi ha) (hR _ _ (NoticeOwed.acceptance hi ha))
+  · exact NextMove.notice _ (NoticeOwed.acceptance hi ha) (hR _ ht _ (NoticeOwed.acceptance hi ha))
   · exact merged hm hpm
   · exact absurd ⟨hi.1, hi.2, hz⟩ hu
 
@@ -347,7 +398,7 @@ theorem not_unstarted_of_step {t : Task} (h : (stepAt t t.«at»).2 = true) : ¬
 `AgentAvailable` leaves); an occupant that holds the agent names a task that waits for nothing at a step or for a join
 (`Occupants`), and an earlier held start of the agent, at a lower index, is its own task's held start. -/
 theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
+    (hR : ∀ t ∈ s.tasks, ∀ n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → NextMove reaches s t := by
   have hN := nodup_of_inv hI
   intro i
@@ -379,10 +430,26 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoM
 
 /-! ## A task that neither attests nor has yet to start -/
 
+open PullRequestOwnershipWitness in
+/-- The boot-compatible idle counterexample also meets every premise of `free_next`. -/
+theorem free_next_cx :
+    Inv closeCx ∧ NoMergeAtClosedPull closeCx ∧
+    (∀ t ∈ closeCx.tasks, ∀ n, NoticeOwed closeCx t n → True) ∧ HeldBlocked closeCx ∧
+    mainTask ∈ closeCx.tasks ∧ Finished mainTask = false ∧ ¬ Attesting mainTask ∧
+    ¬ Unstarted mainTask ∧ ¬ NextMove (fun _ => True) closeCx mainTask := by
+  obtain ⟨hi, hc, hr, ht, _, hu, hn⟩ := idle_direct_cx
+  refine ⟨hi, hc, hr, ?_, ht, by decide +kernel, by decide +kernel, hu, hn⟩
+  intro t ht _ hw
+  change t ∈ [mainTask] at ht
+  have he : t = mainTask := by simpa using ht
+  subst t
+  exact False.elim ((by decide +kernel : mainTask.wait ≠ WaitAgent) hw)
+
+
 /-- An open task that neither attests nor has yet to start has a next move without reading any other task's move but
-through M2: it waits for nothing at a step, for its agent, or for a join. -/
+through M2: it waits for nothing at a step, for its agent, or for a join. It fails on `free_next_cx`. -/
 theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) {t : Task} (ht : t ∈ s.tasks)
+    (hR : ∀ t ∈ s.tasks, ∀ n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) {t : Task} (ht : t ∈ s.tasks)
     (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by
   obtain ⟨hst, hwt, -, -, -, -, -, -, hheld⟩ := carried_of_inv hI ht
   have hrun : t.state = TaskRunning := by
@@ -559,7 +626,7 @@ def ByRank (t : Task) : Prop :=
 by induction on the rank the needs lower: a need not done has not passed (`open_of_not_needDone`) and does not merge,
 and a waiting task's need or input that has not passed is lower than it. -/
 theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
+    (hA : AttestSettled s) (hR : ∀ t ∈ s.tasks, ∀ n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   have hNK : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
@@ -614,7 +681,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
 (`byRank_next`); then the passed tasks that do not merge, by induction on the rank the needs lower; then the task that
 merges, whose lower tasks do not merge. A task that does not attest is read by rank (has yet to start) or directly. -/
 theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
+    (hA : AttestSettled s) (hR : ∀ t ∈ s.tasks, ∀ n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ t ∈ s.tasks, Finished t = false → Attesting t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   have nonAtt : ∀ u ∈ s.tasks, Finished u = false → ¬ Attesting u → NextMove reaches s u := fun u hu huF hau => by
@@ -668,13 +735,30 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
 
 /-! ## The guarantee from the result -/
 
+open PullRequestOwnershipWitness in
+/-- `closeCx` also refutes the reading of the close's result. -/
+theorem progressing_of_settled_cx :
+    Inv closeCx ∧ NoMergeAtClosedPull closeCx ∧ AttestSettled closeCx ∧
+    (∀ t ∈ closeCx.tasks, ∀ n, NoticeOwed closeCx t n → True) ∧ HeldBlocked closeCx ∧
+    ¬ Progressing (fun _ => True) closeCx := by
+  obtain ⟨hi, hc, hr, hb, ht, hf, ha, _, hn⟩ := free_next_cx
+  refine ⟨hi, hc, ?_, hr, hb, ?_⟩
+  · intro t ht _ hat
+    change t ∈ [mainTask] at ht
+    have he : t = mainTask := by simpa using ht
+    subst t
+    exact False.elim (ha hat)
+  · intro hp
+    exact hn (hp rfl mainTask ⟨ht, hf⟩)
+
+
 /-- **The reading of the close's result.** A state that keeps the invariant, holds no merge at rest on a closed pull
 request (the finding `MergeAtClosedPull`), whose attesting tasks are settled (`AttestSettled`) and whose held starts'
 agents are held (`HeldBlocked`, what the close's `AgentAvailable` leaves), has a next move for each of its open tasks,
 where each notice it owes reaches its recipient: an attesting task by `attest_next`, a task that has yet to start by
-`byRank_next` (M9, or M6 on a need), any other by `free_next`. -/
+`byRank_next` (M9, or M6 on a need), any other by `free_next`. It fails on `progressing_of_settled_cx`. -/
 theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
+    (hA : AttestSettled s) (hR : ∀ t ∈ s.tasks, ∀ n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     Progressing reaches s := by
   intro _ t ⟨ht, hF⟩
   by_cases ha : Attesting t

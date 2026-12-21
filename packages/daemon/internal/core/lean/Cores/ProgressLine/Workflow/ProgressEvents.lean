@@ -370,9 +370,9 @@ theorem core_openRuns {P : List (String × Int64)} {a b : State} (h : ProgressEn
   · exact noHolds_tasks ht hS.waiters hS.lingers hS.beneath hS.resting hS.children h.noHolds
   · refine ledger_mk (fun u hu => Ledger.always h.ledger u (htk ▸ hu)) fun u hu hp => ?_
     have hu' : u ∈ a.tasks := htk ▸ hu
-    refine carried_of (Ledger.carried h.ledger u hu' hp) rfl hS.attests hS.prState hS.prBase hS.closeHeld ?_ ?_
+    refine carried_of (Ledger.carried h.ledger u hu' hp) rfl hS.attests hS.closeHeld ?_ ?_
     · intro hi hic
-      exact idleCarried_of hic rfl hS.prState hS.prBase
+      exact idleCarried_of hic rfl
         (fun ho => Or.inl (startOwed_of ho rfl fun o hm _ _ => e0 ▸ hm)) (fun hr => hrun u hu' hi hp hr)
     · intro _ _ hh
       rw [heldStart_iff] at hh ⊢

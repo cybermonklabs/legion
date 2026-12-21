@@ -152,9 +152,9 @@ def MergedToMain (state : String) (intoBase : Bool) : Prop := state = PullReques
 /-- The task at index `i`. -/
 abbrev taskAt (s : State) (i : Nat) : Task := s.tasks.getD i default
 
-/-- G3. GitHub's state, as the engine writes it into the record (daemon-cutover 1f57adef): the own pull request, the
-linked ones, the review decisions on the rows and each task's own pull request. Only a merge to main is monotone: a
-merge into another issue's branch can give way to a later open pull request of the branch
+/-- G3. GitHub's state: the event-subject pull request, linked ones, review decisions, and each task's ranked pull
+request, including repository and number (`corerun/workflowcore/load.go:277-283`). This write relation assumes a merge
+to main stays merged; a merge into another issue's branch can give way to a later open pull request of the branch
 (`record/store_pull_request_readers.go:106-184`). A row is kept by its key, not its index (the loader reads a row only
 where it holds something, `corerun/workflowcore/load.go:482-491`, so a decision can add or drop one), and only its
 decision changes (refusals `workflow/review.go:1140-1155`; decisions `:1189-1192`, `:1203-1229`; deferrals
@@ -169,16 +169,16 @@ def GitHubWrite (s s' : State) : Prop :=
   (∀ k, k < s.tasks.length →
      taskAt s' k = { taskAt s k with pullState := (taskAt s' k).pullState, pullHead := (taskAt s' k).pullHead,
                                      pullMergeForward := (taskAt s' k).pullMergeForward,
-                                     pullMergedIntoIssueBase := (taskAt s' k).pullMergedIntoIssueBase } ∧
+                                     pullMergedIntoIssueBase := (taskAt s' k).pullMergedIntoIssueBase,
+                                     pullRepo := (taskAt s' k).pullRepo, pullNumber := (taskAt s' k).pullNumber } ∧
      (MergedToMain (taskAt s k).pullState (taskAt s k).pullMergedIntoIssueBase →
         MergedToMain (taskAt s' k).pullState (taskAt s' k).pullMergedIntoIssueBase)) ∧
   s' = { s with pullRequest := s'.pullRequest, linked := s'.linked, rows := s'.rows, tasks := s'.tasks }
 
-/-- G3's own pull request as the record holds it. Its state is one the record writes (`record.PullRequestState`,
-`record/record_pull_request.go:420-426`, or `""` where no row stands). While a task runs at its merge, the issue's own
-pull request is that task's (`OneMerge`: one task merges), and a recorded one stays recorded: LEGION's ruling of
-2026-12-19 05:29:34Z on `earlierRunChange` (`workflow/pullrequest.go:1750-1785`), whose clear never deletes the own pull
-request's row of a task standing at its merge (`OwnPullChange.own_row_kept`, `ownAtMerge`). -/
+/-- G3's event-subject pull request has a record state or is empty (`record.PullRequestState`,
+`record/record_pull_request.go:420-426`). This additional write assumption also requires a nonempty event subject to
+stay nonempty while a task runs at its merge. It does not identify the event subject with that task's ranked pull
+request: the loader selects them separately. -/
 def GitHubKeepsOwn (s s' : State) : Prop :=
   (s'.pullRequest.state = "" ∨ s'.pullRequest.state = PullRequestOpen ∨ s'.pullRequest.state = PullRequestMerged ∨
      s'.pullRequest.state = PullRequestClosed) ∧
@@ -540,7 +540,8 @@ def ClearedPulls (s s' : State) : Prop :=
 /-- G25. A task's own pull request across a clear: emptied, or open (or the own pull request of a task standing at its
 merge, LEGION 2026-12-19 09:35:20Z (A)) with its merge forward emptied. -/
 def TaskPullCleared (t t' : Task) : Prop :=
-  t' = { t with pullState := "", pullHead := "", pullMergeForward := default, pullMergedIntoIssueBase := false } ∨
+  (¬ StandsAtMerge t ∧
+    t' = { t with pullState := "", pullHead := "", pullMergeForward := default, pullMergedIntoIssueBase := false }) ∨
     (t.pullState = PullRequestOpen ∨ StandsAtMerge t) ∧ t' = { t with pullMergeForward := default }
 
 /-- G23, G24. The open runs, of every generation, read again on the new generation's lines: each keeps its generation,
@@ -569,12 +570,14 @@ the new generation carried its task at place 0, a task waiting at no act. -/
 def carriedRuns (s' : State) (rs : List OpenRun) : List OpenRun :=
   (rs.filter fun r => r.place != 0 && Carries s' r.task r.place).map fun r => { r with generation := s'.generation }
 
-/-- G3, a named gap: where a task stands idle at its merge and the issue's own pull request merged into another
-issue's branch, the GitHub write keeps that merge (see `EngineWrite.gitHub`). -/
+/-- G3, an assumption, not a property proved of main: each task idle at its merge keeps its ranked branch-merge
+history at the same index. This excludes main's replacement-open route: the handler records a new pull request
+(`workflow/pullrequest.go:427-439`) and returns before raising the implementing event when the task is merging
+(`:473-479`). -/
 def KeepsBranchMerge (s s' : State) : Prop :=
-  (∃ t ∈ s.tasks, Idle t ∧ phaseAt t = Merging) → s.pullRequest.state = PullRequestMerged →
-    s.pullRequest.mergedIntoIssueBase = true →
-    s'.pullRequest.state = PullRequestMerged ∧ s'.pullRequest.mergedIntoIssueBase = true
+  ∀ k, k < s.tasks.length → Idle (taskAt s k) → phaseAt (taskAt s k) = Merging →
+    (taskAt s k).pullState = PullRequestMerged → (taskAt s k).pullMergedIntoIssueBase = true →
+    (taskAt s' k).pullState = PullRequestMerged ∧ (taskAt s' k).pullMergedIntoIssueBase = true
 
 /-- G23, G24. The owes a re-admission leaves (the same ruling): an owe stays open with the run it carries, where the
 new generation carries its task at its place; the owe of a run that ends is withdrawn. -/
@@ -755,8 +758,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | startRun (s : State) (r : OpenRun) (run : Run) (rows : List Row) : r.generation = s.generation →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
-          (phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
-            s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) →
+          (phaseAt t = Merging → t.pullState = PullRequestMerged →
+            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true)) →
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
       StartRows s r rows → StartsStep s r →
@@ -809,21 +812,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       EngineWrite s { s with openRuns := s.openRuns.erase r } [] []
   /-- G3. GitHub's state (`GitHubWrite`): `putPullRequest` (`workflow/pullrequest.go:60-83`), the review decisions
   and refusals (`workflow/review.go:1128-1229`), the stuck round's told marks (`:1867-1877`) and deferrals
-  (`deferred_review.go:80-105`). Where the own pull request newly merges to main, the merged handler takes the merge of
-  the task at its merge in the same fact (`pullrequest.go:986-1131`), so that task is left owed (`mergeTakes`). Go leaves
-  a task idle at its merge with no owe and no run where its own pull request merged into another issue's branch
-  (`engine_phase_start.go:151-170`, `steps.go:563-575, 683-749`; `doc.go:670-673`), and a new pull request can then
-  take the own-pull-request place (`record/store_pull_request_readers.go:131-184`, `pullrequest.go:1044-1053`).
-  LEGION's rule 2 (2026-12-18 23:44Z, `infra-6532/merger-no-pull-refused` 1921529e, `MergePullRules`) answers that
-  new pull request in the core's `PullRequest` event at the merge (`atMergePull`: it tells the open merger run, or
-  starts the merger: `told_not_started`, `starts_merger`). The handler writes the row and raises the event in the same
-  fact, before any other core event (`pullrequest.go:437` then the event, as in implementing, `:522`), so the change of an
-  idle merge task's own pull request is that event's act, not this write's (`KeepsBranchMerge`). **Contract on rule 2's
-  Go port (after the cutover, p-after-cutover, LEGION 23:31Z/00:08Z):** Go raises the `PullRequest` event at the merge,
-  for a new pull request and for a merge into another issue's branch (`merger-no-pull-refused-for-go.md` lines
-  290-294, with ClassifyB's dd9e8bd9 tests as its red cases); at 1f57adef the opened handler returns before it for a
-  task not implementing (`:473-479`). Witness that the contract matters: `Writes.ReviewRoutes.gitHub_route_breaks`.
-  The own pull request stays as the record holds it (`GitHubKeepsOwn`). -/
+  (`deferred_review.go:80-105`). `KeepsBranchMerge` is an assumption about each ranked task, not a fact proved about
+  main: it excludes the replacement-open route that records a pull request but does not raise the event at a merge.
+  `mergeTakes` still uses the event pull request; it does not identify which task's ranked pull request changed or which
+  merge the engine actually took. The own event pull request stays as the record holds it (`GitHubKeepsOwn`). -/
   | gitHub (s s' : State) : KeepsBranchMerge s s' → GitHubWrite s s' → GitHubKeepsOwn s s' →
       EngineWrite s s' (mergeTakes s s'.pullRequest) []
   /-- The record's running steps, read again at each load (`SnapshotOf`; `corerun/workflowcore/load.go:101-109`,
@@ -1420,8 +1412,8 @@ inductive CloseAct : State → Act → Prop
       (∃ t ∈ s.tasks, t.id = r.task ∧ t.«at» = r.place ∧ t.state = TaskRunning ∧ t.wait = "") →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
-          (phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
-            s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) →
+          (phaseAt t = Merging → t.pullState = PullRequestMerged →
+            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true)) →
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
       StartRows s r rows → StartsStep s r → CloseAct s (.write (startWrite s r run rows))
@@ -1557,8 +1549,8 @@ inductive AvailAct : State → Act → Prop
       (∃ t ∈ s.tasks, t.id = r.task ∧ t.«at» = r.place ∧ t.state = TaskRunning ∧ t.wait = "") →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
-          (phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
-            s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) →
+          (phaseAt t = Merging → t.pullState = PullRequestMerged →
+            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true)) →
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
       StartRows s r rows → StartsStep s r → AvailAct s (.write (startWrite s r run rows))

@@ -27,7 +27,8 @@ invariant to one that keeps it. -/
 def CloseProgress (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act), Inv s →
     Inv (closeFact stepFn s «at» mid post) → CloseOK stepFn «at» mid post s →
-    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
+    (∀ t ∈ (closeFact stepFn s «at» mid post).tasks, ∀ n,
+      NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
     Progressing reaches (closeFact stepFn s «at» mid post)
 
 theorem inv_iff_invAt (s : State) : Inv s ↔ InvAt [] s := Iff.rfl
@@ -100,7 +101,8 @@ theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect
       Inv s →
       FactsOK stepFn s facts → ∀ k, k ≤ facts.length →
         Inv (runFacts stepFn s (facts.take k)) ∧
-          (0 < k → (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
+          (0 < k → (∀ t ∈ (runFacts stepFn s (facts.take k)).tasks, ∀ n,
+            NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
             Progressing reaches (runFacts stepFn s (facts.take k))) := by
     intro reaches facts
     induction facts with
@@ -118,7 +120,7 @@ theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect
       | succ k =>
         have hk' : k ≤ facts.length := by simpa using hk
         have step1 : Inv (factOf stepFn s acts «at» mid post) :=
-          (hF (fun _ => True) s acts «at» mid post h hF1 (fun _ _ _ => trivial)).1
+          (hF (fun _ => True) s acts «at» mid post h hF1 (fun _ _ _ _ => trivial)).1
         obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at» mid post) step1 hrest k hk'
         refine ⟨by simpa [runFacts] using hI, fun _ hR => ?_⟩
         cases k with

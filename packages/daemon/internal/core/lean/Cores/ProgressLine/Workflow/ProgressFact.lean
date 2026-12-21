@@ -53,7 +53,8 @@ theorem run_keeps_progress_excluded_of (hF : FactKeepsProgressExcluded step) : R
       KeptAll s → FactsOK step s facts → FactsLoads step s facts → ∀ k, k ≤ facts.length →
         Inv (runFacts step s (facts.take k)) ∧
           (0 < k → StatedExcluded (runFacts step s (facts.take k)) →
-            (∀ t n, NoticeOwed (runFacts step s (facts.take k)) t n → reaches n) →
+            (∀ t ∈ (runFacts step s (facts.take k)).tasks, ∀ n,
+              NoticeOwed (runFacts step s (facts.take k)) t n → reaches n) →
             Progressing reaches (runFacts step s (facts.take k))) := by
     intro reaches facts
     induction facts with
