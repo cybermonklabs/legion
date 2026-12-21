@@ -25,7 +25,7 @@ body: |-
   ends: after a failed bind, a consumer leader change, a lost or reconnecting connection, or a
   durable deleted or created again with its stream, it logs one WARN line, waits 100 ms doubling to
   5 s, and binds again, which creates the durable when it is absent and never deletes it. Nothing
-  starts the reader in this release. Migration `20261220213341_merge_bot_runner_events` adds the
+  starts the reader in this release. Migration `20261221075635_merge_bot_runner_events` adds the
   tables `merge_bot_runner_event_positions`, `merge_bot_runner_events`,
   `merge_bot_runner_events_parked` and `merge_bot_runner_event_failures`.
 
