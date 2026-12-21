@@ -161,9 +161,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 		for _, r := range c.Read(ctx, first.Contender, second.Contender) {
 			readings = append(readings, point+": "+r.Reader+" read "+holderText(r.Holder))
-			if r.Holder == first.Name && succeeded(second) && out.ActedAfterReplaced == "" {
-				out.ActedAfterReplaced = fmt.Sprintf("%s read %s as the holder %s, after %s was told its write landed", r.Reader, first.Name, point, second.Name)
-			}
 		}
 	}
 	breakFor := func() {
@@ -194,9 +191,9 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	// publish is the first publish of its connection after it (Rig.order), and acked their count
 	// once the first record's write was acknowledged.
 	var started, acked int
-	// The faulted read is armed on every member, since a message get may be answered by any
-	// replica, and taken back once the second writer reaches its write or answers, so the read it
-	// fails is that writer's own and never a later reader's.
+	// The faulted read is armed on every member, so it meets the second writer's read whichever
+	// member serves it, and taken back once that writer reaches its write or answers, so the read
+	// it fails is that writer's own and never a later reader's.
 	startSecond := func() {
 		started = rig.Hooks.Mark()
 		if run.Variant == FaultedRead {
@@ -251,7 +248,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	if wroteNothing && failure != nil {
 		failure.Disarm()
 	}
-	read(whileFaultHolds)
 	out.ObservedShape, out.Order = rig.order(started, acked, second.Name)
 
 	out.Answers = map[string]string{first.Name: answerText(first), second.Name: answerText(second)}
@@ -263,6 +259,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	read(onceCleared)
 	contenders := standings(ctx, first, second)
 	out.Acting, out.Gates = acting(run.Variant, contenders)
+	out.ActedAfterReplaced = heldOnAnswers(contenders, c.Bound)
 	out.Window = readings
 	if c.Effects != nil {
 		out.Effects = c.Effects(ctx, t, rig, run, first.Contender, second.Contender)
@@ -416,8 +413,8 @@ func (r *Rig) outage(contenders ...*entrant) []string {
 }
 
 // clear ends a lasting fault: it makes each broken block readable again, starts again each member
-// that turned JetStream off, and waits for every member to be ready and for c's stream to hold
-// three current copies.
+// that turned JetStream off, and waits for every member to be ready, for c's stream to hold three
+// current copies, and for every member's own store to hold the stream's last write.
 func (r *Rig) clear(t *testing.T, c Case) {
 	t.Helper()
 	r.mu.Lock()
@@ -435,7 +432,8 @@ func (r *Rig) clear(t *testing.T, c Case) {
 		}
 	}
 	r.Cluster.AwaitReady(t)
-	testnats.AwaitSettledStream(t, r.Cluster.JetStream(t), c.Stream)
+	info := testnats.AwaitSettledStream(t, r.Cluster.JetStream(t), c.Stream)
+	r.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(r.Cluster.Servers), info.State.LastSeq)
 }
 
 // stored is the copies of c's subject each member's own store holds, each "<seq>:<owners>", the
@@ -486,11 +484,8 @@ func standings(ctx context.Context, contenders ...*entrant) []standing {
 	return all
 }
 
-// The two points of a trial at which a Case's Read reads the record.
-const (
-	whileFaultHolds = "once the second writer was answered, while the fault held"
-	onceCleared     = "once the fault cleared"
-)
+// The point of a trial at which a Case's Read reads the record.
+const onceCleared = "once the fault cleared"
 
 func holderText(holder string) string {
 	if holder == "" {

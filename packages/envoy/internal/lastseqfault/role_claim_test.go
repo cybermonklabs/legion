@@ -29,14 +29,14 @@ const faultRole = "lastseq-fault-role"
 // unclaimed, a soft claim conditional on that read (IfClaimRevision 0, read from the leader), so
 // the claim's write is the role claim bucket's write at revision 0.
 //
-// A session acts as the role's holder in two ways, and the case reads both. Role delivery gives a
-// role's messages to the session the claim record names (roles.ResolveHolder, through
-// store.Registry.RoleClaim), so the case reads the claim through each session's own registry at
-// the harness's two points (Case.Read): once the second claim was answered while the fault held,
-// and once the fault cleared. A read that names the first session after the second was told its
-// claim landed is a delivery that could still reach the first session. A session's client takes
-// the claim's answer as holding the role until its next registration refresh, whose renewal
-// (store.Registry.RenewRoleClaims, the Gate) renews nothing for a claim another write replaced.
+// A session acts as the role's holder on its claim's answer: its client takes the answer as holding
+// the role until its next registration refresh, whose renewal (store.Registry.RenewRoleClaims, the
+// Gate) renews nothing for a claim another write replaced. So where both sessions were told their
+// claims landed, both act as the holder until the first session's renewal (Case.Bound), which the
+// outcome records as two holders from the two answers. Role delivery gives a role's messages to the
+// session the claim record names (roles.ResolveHolder, through store.Registry.RoleClaim), whose
+// read any copy of the bucket answers; the case reads the claim through each session's own
+// registry once the fault cleared (Case.Read), when every copy holds the bucket's last write.
 //
 // Nothing orders two sessions' claims, so the row runs in both shapes: the second claim reads the
 // claim once the first landed (TestLastSeqFaultTheRoleClaim), and before it lands

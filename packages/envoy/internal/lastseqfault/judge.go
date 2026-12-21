@@ -114,6 +114,26 @@ func acting(variant Variant, contenders []standing) ([]string, map[string]string
 	return names, gates
 }
 
+// heldOnAnswers is why two contenders acted as the record's holder in one interval on their writes'
+// answers, "" where fewer than two did: each contender with a Gate that was told its write landed
+// acts as the holder on that answer for as long as the case's bound says (Case.Bound). The two
+// answers decide it, not a delivery the run observed, since a read of the record is answered by
+// whichever copy the read reaches. A contender with no Gate writes a record no writer acts on as
+// its holder, so its write's answer holds nothing.
+func heldOnAnswers(contenders []standing, bound string) string {
+	var held []string
+	for _, who := range contenders {
+		if who.gated && who.landed {
+			held = append(held, who.name)
+		}
+	}
+	if len(held) < 2 {
+		return ""
+	}
+	return fmt.Sprintf("%s were each told their writes landed, so each acts as the holder on that answer, by the bound: %s (both answers decide it, not an observed delivery)",
+		strings.Join(held, " and "), bound)
+}
+
 // lost is the contenders told their write landed whose name no copy on any member carries, stored
 // being each member's copies as Outcome.Stored records them.
 func lost(stored map[string][]string, contenders []standing) []string {

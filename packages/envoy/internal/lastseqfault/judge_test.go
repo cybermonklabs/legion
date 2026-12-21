@@ -795,3 +795,32 @@ func TestLastSeqFaultTheActingContenders(t *testing.T) {
 		})
 	}
 }
+
+// Two contenders act as the holder on their answers where both have a Gate and both were told their
+// writes landed, a planted reading of an error as success included; where either was told its
+// write failed, or has no Gate, no answer holds two.
+func TestLastSeqFaultTheHoldersOnTheirAnswers(t *testing.T) {
+	const bound = "until the next renewal"
+	gated := func(name string, landed bool) standing { return standing{name: name, landed: landed, gated: true} }
+	for _, r := range []struct {
+		name       string
+		contenders []standing
+		held       bool
+	}{
+		{"both landed and gated hold the role on their answers", []standing{gated("a", true), gated("b", true)}, true},
+		{"the second told its write failed holds nothing", []standing{gated("a", true), gated("b", false)}, false},
+		{"the first told its write failed holds nothing", []standing{gated("a", false), gated("b", true)}, false},
+		{"a contender with no Gate holds nothing on its answer", []standing{gated("a", true), {name: "b", landed: true}}, false},
+		{"two contenders with no Gate hold nothing", []standing{{name: "a", landed: true}, {name: "b", landed: true}}, false},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			why := heldOnAnswers(r.contenders, bound)
+			if (why != "") != r.held {
+				t.Fatalf("heldOnAnswers = %q, want two holders %t", why, r.held)
+			}
+			if r.held && (!strings.Contains(why, "a and b") || !strings.Contains(why, bound)) {
+				t.Errorf("heldOnAnswers = %q: it names neither both holders nor the bound", why)
+			}
+		})
+	}
+}

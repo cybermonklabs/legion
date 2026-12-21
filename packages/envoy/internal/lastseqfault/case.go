@@ -202,14 +202,14 @@ type Case struct {
 	// through Envoy's own readers, and why. Nil for a record that carries no role message.
 	Skipped func(ctx context.Context, t *testing.T, rig *Rig, trial Trial, first, second *Contender) (bool, string)
 	// Read, when not nil, reads the record through the read Envoy's code makes before it acts on
-	// it, such as the claim read of role delivery, and answers each reading. Run calls it at two
-	// points of every trial's sequence, never on a clock: once the second writer is answered,
-	// while the fault holds, and once the fault has cleared and the stream has recovered. A
-	// reading that names the first writer after the second writer was told its write landed is a
-	// holder acting in the same interval as that writer.
+	// it, such as the claim read of role delivery, and answers each reading. Run calls it once the
+	// fault has cleared and every member's own store holds the stream's last write, so whichever
+	// copy answers the read, it reads the same. The outcome records the readings.
 	Read func(ctx context.Context, first, second *Contender) []Reading
 	// Bound says what ends the interval in which a writer whose record was replaced still acts,
-	// such as the renewal period of a claim; the outcome records it.
+	// such as the renewal period of a claim. Where two contenders with a Gate were each told their
+	// writes landed, both act as the holder on those answers within it, which the outcome records
+	// as two holders (heldOnAnswers).
 	Bound string
 	// Effects, when not nil, reports the record's own effects once the fault has cleared, through
 	// Envoy's own readers, beside the three questions: a cursor that went back, copies a pass will
@@ -389,9 +389,9 @@ type Outcome struct {
 	// Gates what each one's Gate answered, by connection name.
 	Acting []string          `json:"acting"`
 	Gates  map[string]string `json:"gates,omitempty"`
-	// Window is what the case's Read read at each point, and ActedAfterReplaced a reading that
-	// named the first writer after the second writer was told its write landed, "" where none did;
-	// Bound what ends the interval in which a replaced writer still acts.
+	// Window is what the case's Read read once the fault cleared, ActedAfterReplaced why two
+	// contenders acted as the holder on their writes' answers (heldOnAnswers), "" where they did
+	// not, and Bound what ends the interval in which a replaced writer still acts.
 	Window             []string `json:"window,omitempty"`
 	ActedAfterReplaced string   `json:"acted_after_replaced,omitempty"`
 	Bound              string   `json:"bound,omitempty"`
