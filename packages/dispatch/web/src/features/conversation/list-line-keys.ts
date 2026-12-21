@@ -164,7 +164,7 @@ export function listLineNewline(text: string, start: number, end: number): Newli
   }
   let marker = text.slice(last.start, last.end);
   if (last.digits !== undefined) {
-    const next = String(Number(last.digits) + 1).padStart(last.digits.length, "0");
+    const next = String(Number(last.digits)).padStart(last.digits.length, "0");
     if (next.length > 9) return undefined;
     marker = next + marker.slice(-1);
   }
