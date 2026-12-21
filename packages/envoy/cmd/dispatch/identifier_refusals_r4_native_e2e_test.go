@@ -3998,22 +3998,22 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 //     :152-163 at H) with noSourceSessionSendNotKept (confirmed.go:367-369).
 //   - r4NativeMissClaimReadLost: the listener read the role's claim again after the cut, and the
 //     drop took that read: a claim read's "read role %s's claim: %w" (internal/store/roles.go:1139,
-//     :1161 and :1203 at W, :1144, :1166, :1183 and :1225 at B and H) of the lost request, or, on
-//     B's and H's claim read from the stream's leader (roles.go:1166, which W lacks), of
-//     kv_leader_read.go:413's "read key %s of KV bucket %s from its stream's leader: %w" of it.
+//     :1161 and :1203 at W, :1155, :1177, :1194 and :1236 at B and H) of the lost request, or, on
+//     B's and H's claim read from the stream's leader (roles.go:1177, which W lacks), of
+//     kv_leader_read.go:449's "read key %s of KV bucket %s from its stream's leader: %w" of it.
 //   - r4NativeMissTargetOvertook: the cut overtook a target read already started, which BoundedOn
 //     waits for until its context ends (internal/bus/kv.go:792-794 at H): the holder's read
 //     (internal/roles/roles.go:167) of RefreshFromLeader's "read session %s from the bucket: %w"
-//     (internal/session/registry.go:1516 and :1519 at W, :1655 and :1658 at B, :1656 and :1659 at H)
+//     (internal/session/registry.go:1516 and :1519 at W, :1658 and :1661 at B, :1659 and :1662 at H)
 //     with the context's deadline.
 //   - r4NativeMissTargetLost: the drop took a target read already sent: the same read of the lost
 //     request, as BoundedOn answers it where the connection's loss ended the call it bounds, or of
-//     kv_leader_read.go:413's "read key %s of KV bucket %s from its stream's leader: %w" of it.
+//     kv_leader_read.go:449's "read key %s of KV bucket %s from its stream's leader: %w" of it.
 //   - r4NativeMissTargetRefused: the target read started on the reconnecting connection, and the
-//     leader read's JetStream context refused it at once (kv_leader_read.go:413 of bus's
+//     leader read's JetStream context refused it at once (kv_leader_read.go:449 of bus's
 //     ErrReconnecting, reconnecting.go:26 at W, B and H), so BoundedOn answered and RefreshFromLeader
 //     handed the error on as applyRead returns it, with no "read session" of its own
-//     (registry.go:1521 at W, :1660 at B, :1661 at H). Only a holder nats.go's key alphabet accepts
+//     (registry.go:1521 at W, :1663 at B, :1664 at H). Only a holder nats.go's key alphabet accepts
 //     reaches that read (RefusesRead, r4NativeNATSKeyValid); the same text with any other holder is
 //     r4NativeTargetRefusedBadKey, a path the case does not expect, and names no miss.
 //

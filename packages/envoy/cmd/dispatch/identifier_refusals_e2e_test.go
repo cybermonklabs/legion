@@ -1730,7 +1730,7 @@ func identifierWToBCaptureTables(entry identifierInventoryEntry) []string {
 	if route == (identifierWToBRouteKey{http.MethodPost, "/api/v2/comments/{id}/deliveries"}) {
 		// WB-15 keys the delivery's wake by the mode the comment recorded on its mention
 		// (wtobWB15DeliveryKey), which that mention's comment_mentions row alone holds; only the
-		// comment's create writes the table (api/comment_create.go:1134 at B), so the delivery
+		// comment's create writes the table (api/comment_create.go:1142 at B), so the delivery
 		// leaves it as read.
 		tables = []string{"comment_mentions"}
 	}

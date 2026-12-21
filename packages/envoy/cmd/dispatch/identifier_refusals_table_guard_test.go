@@ -2663,9 +2663,11 @@ func identifierHoldLogsHolder(name string) bool {
 // record watch's (old before the window, nil where none was, next after it), is not the take of
 // the process the window launched, nil where it is. An intake takes its hold under a holder of its
 // own (delivery/held_durable.go:305 at W, :324 at B and H) and logs the take without it (:550 at
-// W, :569 at B and H), as the CI record watch of B and H does (delivery/intakes.go:215,
-// ci_record_marks.go:311 and :324 at 9021eea7 and H), and takeHold (duty/hold.go:64) is the only
-// writer of duty_holds, the same at W 6cece6d2, B 9021eea7 and H: so the one taker the stack's
+// W, :579 at B and H), as the CI record watch of B and H does (delivery/intakes.go:215,
+// ci_record_marks.go:311 and :324 at 9021eea7 and H), and takeHold (duty/hold.go:64 at W, :72 at
+// B and H) is the only writer of duty_holds that sets its holder. At B and H a take that compares
+// tokens (HoldOptions.CompareToken) also needs the row's token to be the take's, which decides
+// only whether the take writes the row, not what it writes: so the one taker the stack's
 // processes logged inside the window, on a database whose every live registry row one of them
 // names, wrote the row, under a holder other than the one the row had before.
 func identifierIntakeTakeExplained(name string, old, next map[string]any, own identifierOwnRows, window identifierTimeWindow) error {
@@ -2694,13 +2696,14 @@ func identifierIntakeTakeExplained(name string, old, next map[string]any, own id
 // stack stopped or launched in the window wrote as its shutdown or start writes it, the same at W
 // 6cece6d2, B 9021eea7 and H. Its registry row: inserted at its start (processes.go:522 at W, :577
 // at B and H), with started_at and heartbeat_at in the window, and deleted at its shutdown (:755 at
-// W, :815 at B and H). A hold of identifierOwnHolds: taken by takeHold (duty/hold.go:64), which
-// inserts the row or takes over a lapsed one, setting holder, token and expires_at to now() + its
-// TTL; and ended by the stopped process's holder through releaseHold (:75), which deletes the row,
-// or lapseHold (:81), which keeps it with expires_at at now(). The outbox ends its hold with
+// W, :815 at B and H). A hold of identifierOwnHolds: taken by takeHold (duty/hold.go:64 at W, :72
+// at B and H), which inserts the row or takes over a lapsed one, setting holder, token and
+// expires_at to now() + its TTL; and ended by the stopped process's holder through releaseHold
+// (:75 at W, :84 at B and H), which deletes the row, or lapseHold (:81 at W, :90 at B and H), which
+// keeps it with expires_at at now(). The outbox ends its hold with
 // Release (outbox/lease.go:522 at W, :526 at B and H), the keyword fill with Release
 // (textversions/run.go:471 at W, :482 at B and H), an intake with Release or Lapse
-// (delivery/held_durable.go:671 and :734 at W, :690 and :753 at B and H), and the CI record watch
+// (delivery/held_durable.go:671 and :734 at W, :701 and :764 at B and H), and the CI record watch
 // of B and H with Release (delivery/ci_record_marks.go:351 at 9021eea7 and H). The keyword fill's
 // and the outbox's holds move only from the stopped process's logged holder to the launched one's;
 // a delivery intake's and the CI record watch's, whose takes log no holder, only as
@@ -3442,12 +3445,12 @@ const (
 
 // The eviction of a document's room, which compacts it (identifierNextCompaction): ygo's idle
 // sweeper evicts a room idle for identifierRoomIdleTimeout (docs' roomIdleTimeout, service.go:68,
-// set as Server.RoomIdleTimeout at :1328-1331 at B 8e79a101 and H, :1259-1262 at W 6cece6d2), and
+// set as Server.RoomIdleTimeout at :1323-1326 at B afce0e52 and H, :1259-1262 at W 6cece6d2), and
 // sweeps every half of it, at most identifierRoomIdleSweep (idleSweepIntervalDur and
 // defaultIdleSweepCap, provider/websocket/idle_sweep.go:9-11 and :36-48 of cybermonklabs/ygo
 // v1.55.1-legion.17, the fork W, B and H all build), so a room goes between the two after it
 // turned idle (sweepIdleRooms, idle_sweep.go:140). A room turns idle when an Apply on it returns
-// with no peer in it (service.go:1315-1320 at B and H, :1246-1251 at W), as each server-side write
+// with no peer in it (service.go:1310-1315 at B and H, :1246-1251 at W), as each server-side write
 // does.
 const (
 	identifierRoomIdleTimeout = time.Minute
