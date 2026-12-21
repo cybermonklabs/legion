@@ -309,18 +309,21 @@ func (route apiRoute) decoded() bool {
 }
 
 // v2DecoderKey holds the comparable parts of a decoder's input. Union arm types are compared
-// separately. Neither the handler nor the route's authority rules are decoder inputs. A field of
-// apiRoute that newV2Decoder or a v2Decoder method comes to read joins this key, or two routes
-// that differ only in it share one decoder.
+// separately. Neither the handler nor the route's authority rules are decoder inputs, but its
+// delegated-write operation and state are: the body read refuses a delegated request by them
+// (delegationBodyRefusal). A field of apiRoute that newV2Decoder or a v2Decoder method comes to
+// read joins this key, or two routes that differ only in it share one decoder.
 type v2DecoderKey struct {
-	pattern     string
-	queryType   reflect.Type
-	bodyType    reflect.Type
-	bodyKind    bodyKind
-	optional    bool
-	textChecked bool
-	list        listBounds
-	bodyLimit   routeBodyLimit
+	pattern         string
+	queryType       reflect.Type
+	bodyType        reflect.Type
+	bodyKind        bodyKind
+	optional        bool
+	textChecked     bool
+	list            listBounds
+	bodyLimit       routeBodyLimit
+	delegation      delegationWrite
+	delegationState string
 }
 
 // v2Decoder is the query and body declarations a request is decoded by. One is shared by
@@ -367,6 +370,7 @@ func newV2Decoder(route apiRoute) (*v2Decoder, error) {
 		bodyType: reflect.TypeOf(route.Body.Type), bodyKind: route.Body.Kind,
 		optional: route.Body.Optional, textChecked: route.Body.TextChecked,
 		list: route.List, bodyLimit: route.bodyLimit(),
+		delegation: route.Delegation, delegationState: route.DelegationState,
 	}, route.Body)
 }
 
@@ -475,6 +479,10 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if decoded, ok := decodedV2(r); ok && decoded.bodyRead && delegatedRequest(r) {
+			handler(w, r)
+			return
+		}
 		decoded, err := decoder.readBody(r)
 		if err != nil {
 			s.writeV2DecodeError(w, r, err)
@@ -1067,6 +1075,9 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 		return nil
 	}
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
+		if d.delegation != "" && delegatedRequest(r) {
+			return delegationRefusal("this operation accepts JSON text, not an upload or form")
+		}
 		return refusal
 	}
 	data, err := readBounded(r, d.bodyLimit)
@@ -1076,6 +1087,13 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if d.optional && len(data) == 0 {
 		decoded.body = reflect.Zero(d.bodyType).Interface()
 		return nil
+	}
+	if d.delegation != "" && delegatedRequest(r) {
+		if json.Unmarshal(data, &decoded.members) == nil {
+			if err := delegationBodyRefusal(d.delegation, d.delegationState, decoded.members, data); err != nil {
+				return err
+			}
+		}
 	}
 	typ, err := d.armOf(r, data)
 	if err != nil {
@@ -1092,9 +1110,11 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	}
 	logUndeclaredMembers(r, value.Interface(), data)
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		decoded.members = members
+	if decoded.members == nil {
+		var members map[string]json.RawMessage
+		if json.Unmarshal(data, &members) == nil {
+			decoded.members = members
+		}
 	}
 	decoded.raw = data
 	decoded.body = value.Elem().Interface()

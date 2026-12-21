@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -34,16 +35,16 @@ func TestMergeBotStagingInitialBuildAuthenticatesItsFetch(t *testing.T) {
 	script := fmt.Sprintf(`#!/bin/sh
 for arg do
  if [ "$arg" = fetch ]; then
-  if [ "$GIT_CONFIG_VALUE_0" != %q ]; then
-   printf 'refused\n' >> %q
+  if [ "$GIT_CONFIG_VALUE_0" != %s ]; then
+   printf 'refused\n' >> %s
    printf 'authenticated origin requires the request token\n' >&2
    exit 1
   fi
-  printf 'authorized\n' >> %q
+  printf 'authorized\n' >> %s
  fi
 done
-exec %q "$@"
-`, "Authorization: Basic "+header, fetchLog, fetchLog, realGit)
+exec %s "$@"
+`, shellword.Word("Authorization: Basic "+header), shellword.Word(fetchLog), shellword.Word(fetchLog), shellword.Word(realGit))
 	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

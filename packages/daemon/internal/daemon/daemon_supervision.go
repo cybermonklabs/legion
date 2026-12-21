@@ -313,11 +313,8 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 // supervisor holds for its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
-	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
-	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
-	// whatever the project's size.
-	claims, err := st.EveryClaimOfProject(boot, p.project)
+	// Retired claims are loaded on demand when a caller needs their machines.
+	claims, err := st.LiveClaims(boot, p.project)
 	if err != nil {
 		return nil, err
 	}
@@ -381,6 +378,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
+		TakeAdoption:              sup.takeAdoption,
+		ReleaseAdoption:           sup.releaseAdoption,
+		AdoptionCopyKnown:         sup.wakeIssue,
 		RoleCommits:               roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:                p.reviewHead,
 		FirstMessageKeepEnds:      p.firstMessageKeepEnds,
@@ -525,6 +525,7 @@ const (
 	holdRecordedSessionsCall     = "hold recorded sessions"
 	askLivePauseStopsCall        = "ask live pause stops"
 	expeditePauseStopsCall       = "expedite pause stops"
+	readControllerClaimCall      = "read controller claim"
 	readControllerRecordCall     = "read controller record"
 	mintControllerCall           = "mint controller"
 	readSessionConflictsCall     = "read session conflicts"

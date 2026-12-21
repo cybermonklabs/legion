@@ -318,6 +318,9 @@ type options struct {
 	askAnsweredBy   string
 	// clockOffsetFile is the file the ca stand's certificates are dated by, --clock-offset-file.
 	clockOffsetFile string
+	// githubNow is the clock the GitHub stand's tokens are minted and refused by: nil, the
+	// system's, for the command, and a fake for a test that moves a token past its expires_at.
+	githubNow func() time.Time
 }
 
 // run reads the subcommand, if there is one, and otherwise serves the stands. The subcommands
@@ -641,7 +644,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	}
 	github := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: o.installations, Permissions: o.permissions, DistinctTokens: true,
-		AppKey: appKey, Lifetime: o.githubLifetime, GitRoot: out.GitHubGitRoot, LogsURL: services[standS].URL(),
+		AppKey: appKey, Lifetime: o.githubLifetime, Now: o.githubNow, GitRoot: out.GitHubGitRoot, LogsURL: services[standS].URL(),
 	})
 	services[standGitHub].AnswerWith(github.Answer)
 	services[standGitHubTLS].AnswerWith(github.Answer)
@@ -674,7 +677,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	access := randomText(32)
 	services[standMetadata].AnswerWith(proxyrulestest.Answers(
 		metadataAccessAnswer(access),
-		proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer,
+		proxyrulestest.NewMetadataStand().Answer,
 	))
 	// The exchange answers an hour's token until a check sets another lifetime, so a stack driven
 	// with no call to its answer route mints as a federation rule of an hour does.

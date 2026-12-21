@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  A project names the review its reviewer submits on GitHub with
+  `projects.<KEY>.review_on_github`: `approve`, the default and today's behaviour, or `comment`.
+  Under `comment` the reviewer's text tells it to submit a `COMMENT` review and send its verdict
+  when it completes, the merger's text asks the reviewer for no approval, and no review of the
+  review App decides a review round or answers a stuck one; the stuck notices say so. This
+  release refuses `comment` at load, naming the key, until the reviewer's completion carries its
+  verdict. Under both words the reviewer's text names its decision as the verdict `approve` or
+  `changes`; under `approve` it submits `APPROVE` for `approve` and `REQUEST_CHANGES` for
+  `changes`, as before. Every role's text also says that a pull request's CI tests its head once
+  the review the repository gates its tests on stands, where it named an approval, and its
+  neutral-cleanup procedure names the reviewer's verdict `changes` and an `approve`, where it
+  named a request for changes and an approval.
+time: 2026-12-16T09:09:23Z
+custom:
+    Issue: INFRA-4192

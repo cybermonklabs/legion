@@ -29,9 +29,10 @@ import (
 // A CI leg whose machine stalls for a few seconds under the load of the tests beside this one gets
 // those answers: on one arm64 leg the listener answered 3 registrations in 4.6 s and refused the 5
 // sent into that stall, the first the 5,651st of 6,000, while the leg's machine began to swap
-// (INFRA-6469). One stall catches only the registrations in flight, so a run may send again at most
-// as many registrations as it keeps in flight (-concurrency); more fails it, since refusals spread
-// through a run are the listener's doing and no stall's.
+// (INFRA-6469). Several stalls in one registration step each refuse the registrations in flight,
+// and the rig cannot tell where one stall ends and the next begins, so no count over the run bounds
+// their refusals. Each refused registration is bounded by its own registerRetryWindow instead, and
+// a listener that keeps refusing a session fails the run at the end of that window.
 const (
 	// registerRetryWindow is how long after its first refusal the rig still sends a registration
 	// again: twice the stall the CI leg showed.
@@ -51,7 +52,9 @@ const (
 // such connection, so every registration of it sends the same one. The body is the listener's own
 // type (listenerwire.SubscribeRequest). Once a registration fails, the run begins no other: the
 // registrations already sent finish, each within its retry window, and the run fails with the first
-// failure. A run that sent any registration again says how many, and quotes the first refusal.
+// failure. The run sets no bound on how many registrations are refused in all, since the refusals
+// of several stalls add up: each registration's own window bounds it. A run that sent any
+// registration again says how many, and quotes the first refusal.
 func runRegister(args []string) error {
 	flags := flag.NewFlagSet("register", flag.ContinueOnError)
 	url := flags.String("url", "", "listener URL")
@@ -89,14 +92,7 @@ func runRegister(args []string) error {
 		if firstSeen == "" {
 			firstSeen = answer
 		}
-		var over error
-		if refused > *workers {
-			over = fmt.Errorf("the listener refused %d registrations with an answer that says to ask again, more than the %d in flight one stall can catch; the first: %s", refused, *workers, firstSeen)
-		}
 		mu.Unlock()
-		if over != nil {
-			fail(over)
-		}
 	}
 	var wg sync.WaitGroup
 	for range *workers {
@@ -203,9 +199,7 @@ func askAgain(resp *http.Response, answer []byte) bool {
 	if resp.Header.Get("Retry-After") != "" {
 		return true
 	}
-	var refusal struct {
-		Reason string `json:"reason"`
-	}
+	var refusal listenerwire.DeliveryRefusal
 	return json.Unmarshal(answer, &refusal) == nil && refusal.Reason == "consumer_error"
 }
 

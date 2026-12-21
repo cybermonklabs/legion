@@ -156,16 +156,6 @@ func waitedSince(t *testing.T, store *Store, since time.Time) time.Duration {
 	return waited
 }
 
-// lockTimeoutPastTheGiveUp is a Timeout under which no lock wait ends before every shared wait of t
-// gives up (testwait.GiveUpAt): the span from now to that moment, in the whole milliseconds a
-// pgmigrate.Locking takes, and the largest lock_timeout Postgres takes, 2147483647 ms, under
-// -timeout 0, where no wait gives up. A wait the test holds open under it can end only where the
-// test ends it, or after the test has failed by name.
-func lockTimeoutPastTheGiveUp(t *testing.T) time.Duration {
-	t.Helper()
-	return testdb.LockTimeoutUntil(testwait.GiveUpAt(t))
-}
-
 // migrationKeyHeld reports whether a session of store's database holds migrationLockKey: one
 // reading of pg_locks, the granted rows of migrationKeyRows.
 func migrationKeyHeld(t *testing.T, store *Store) bool {

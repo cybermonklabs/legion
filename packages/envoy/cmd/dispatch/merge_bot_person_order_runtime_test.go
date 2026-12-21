@@ -59,8 +59,14 @@ func runtimePersonOrderAsk(t *testing.T, h *mergeBotRuntime, head, choice, text 
 	return ask.ID
 }
 
+// Each case owns its origin, database, NATS server and Dispatch process. Run them beside the
+// other non-timed runtime cases; the next-poll recovery proof still runs alone.
 func TestMergeBotPersonOrderRuntime(t *testing.T) {
+	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set for whole-process person-order proof")
+		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set for whole-process person-order proof")
 	}
 	for _, tc := range []struct {
@@ -82,6 +88,7 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var orderedHead, askID string
 			scenario := runtimeScenario{Name: "person-order-" + tc.name, Repo: personOrderRepo, Members: 2}
 			if tc.failedTitle {
@@ -239,6 +246,7 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 		return
 	}
 	t.Run("next-keeps-inflight-staging", func(t *testing.T) {
+		t.Parallel()
 		scenario := runtimeScenario{Name: "person-order-inflight", Repo: personOrderRepo, Members: 1, HoldCI: true, HoldStaging: true}
 		scenario.BeforeChecks = func(h *mergeBotRuntime) {
 			h.pulls[1].Head = h.origin.Commit(t, h.work, h.base, "member 2 conflicts", map[string]string{"pkg/one.go": "second change\n"})
