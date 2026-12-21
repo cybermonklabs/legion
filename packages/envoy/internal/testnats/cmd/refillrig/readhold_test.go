@@ -564,11 +564,12 @@ func TestReadholdReleasesAHoldPastItsLimitAsLimited(t *testing.T) {
 // release does behind a frame being written, is logged as reaching the limit: the release's time
 // is the time it holds the connection, not the time it was called.
 func TestReadholdTimesAReleaseOnceItHoldsTheConnection(t *testing.T) {
-	const limit = 300 * time.Millisecond
-	began := time.Now().Add(50*time.Millisecond - limit)
-	relay, held, log := lateHold(t, limit, began)
+	const limit, short = 2 * time.Second, time.Second
+	relay, held, log := lateHold(t, limit, time.Now())
 	held.link.mu.Lock()
 	called, released := make(chan struct{}), make(chan struct{})
+	began := time.Now().Add(short - limit)
+	held.began = began
 	go func() {
 		defer close(released)
 		close(called)
@@ -609,12 +610,16 @@ func (w *releaseOrderWriter) Write(p []byte) (int, error) {
 
 // The release line is in the log, and the release file gone, before the first held frame reaches
 // the client: that frame lets the listener's read go on to complete, after which the script judges
-// the relay's log and arms the next phase without waiting for the goroutine that released.
+// the relay's log and arms the next phase without waiting for the goroutine that released. The
+// frame is longer than the relay's write buffer, so its write reaches the client at once rather than
+// at the flush.
 func TestReadholdLogsTheReleaseBeforeItPassesTheHeldFrames(t *testing.T) {
 	relay, held, log := lateHold(t, time.Hour, time.Now())
 	client := &releaseOrderWriter{log: log, release: filepath.Join(relay.cfg.control, "release")}
-	held.link.toClient = bufio.NewWriter(client)
-	held.frames = [][]byte{[]byte("MSG $KV.late.k1 7 2\r\nv1\r\n")}
+	const buffer = 1 << 16
+	held.link.toClient = bufio.NewWriterSize(client, buffer)
+	value := strings.Repeat("v", buffer)
+	held.frames = [][]byte{fmt.Appendf(nil, "MSG $KV.late.k1 7 %d\r\n%s\r\n", len(value), value)}
 	relay.release(held, releaseObserved)
 	switch {
 	case client.writes == 0:
