@@ -564,23 +564,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":                      {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
-	"index_upkeep.index_oid":                       {meets: "the oid type, which the seed has no value for", literal: "'1'"},
-	"index_upkeep.rebuild_filenode":                {meets: "the oid type, which the seed has no value for", literal: "'1'"},
-	"index_upkeep.rebuild_horizon":                 {meets: "the xid8 type, which the seed has no value for", literal: "'1'"},
-	"index_upkeep_wants.wanted_xid":                {meets: "the xid8 type, which the seed has no value for", literal: "'1'"},
-	"meaning_vectors_hidden_copies.hidden_xid":     {meets: "the xid8 type, which the seed has no value for", literal: "'1'"},
-	"meaning_vectors_residency.partition_oid":      {meets: "the oid type, which the seed has no value for", literal: "'1'"},
-	"meaning_vectors_residency.partition_filenode": {meets: "the oid type, which the seed has no value for", literal: "'1'"},
-	"meaning_vectors_residency.graph_oid":          {meets: "the oid type, which the seed has no value for", literal: "'1'"},
-	"meaning_vectors_residency.graph_filenode":     {meets: "the oid type, which the seed has no value for", literal: "'1'"},
-	"meaning_vectors_shrink_seen.xid":              {meets: "the xid8 type, which the seed has no value for", literal: "'1'"},
-	"check_results.commit_sha":                     {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
-	"check_results.role":                           {meets: "check_results_role_check", literal: "'tester'"},
-	"check_results.verdict":                        {meets: "check_results_verdict_check", literal: "'pass'"},
-	"check_state_sets.head_sha":                    {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
-	"check_states.head_sha":                        {meets: "check_states_head_sha_check", literal: seedCommitSHA},
-	"check_states.state":                           {meets: "check_states_state_check", literal: "'yes'"},
+	"block_grammar_owed.kind":   {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"check_results.commit_sha":  {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
+	"check_results.role":        {meets: "check_results_role_check", literal: "'tester'"},
+	"check_results.verdict":     {meets: "check_results_verdict_check", literal: "'pass'"},
+	"check_state_sets.head_sha": {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
+	"check_states.head_sha":     {meets: "check_states_head_sha_check", literal: seedCommitSHA},
+	"check_states.state":        {meets: "check_states_state_check", literal: "'yes'"},
 	"ci_reconcile_passes": {
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
@@ -652,9 +642,23 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
 		},
 	},
-	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
-	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
-	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
+	"handoffs.phase": {meets: "handoffs_phase_check", literal: "'implement'"},
+	// The seed has no value for xid8 or oid (seedTypeValue), and these four columns carry no
+	// default, so each needs its own. Every other xid8 column of the schema but meaning_vectors's
+	// two (below) defaults to pg_current_xact_id(), which the seed leaves to the table, and these
+	// two and meaning_vectors_residency's four are its only oid columns. A constant, not
+	// pg_current_xact_id() or a catalog read: the two apply orders are
+	// compared on the rows they hold, and a value that moved between them would differ for that
+	// reason alone. The oids name nothing in pg_class, and the upkeep reads its own from the
+	// catalog; the seed's rows are never read as a catalog reference. index_upkeep_wants takes one
+	// literal in both its rows, since its key (table_name, wanted_xid) already differs in
+	// table_name, which the seed writes per row.
+	"index_upkeep.index_oid":        {meets: "the type oid", literal: "'1'::oid"},
+	"index_upkeep.rebuild_filenode": {meets: "the type oid", literal: "'2'::oid"},
+	"index_upkeep.rebuild_horizon":  {meets: "the type xid8", literal: "'1'::xid8"},
+	"index_upkeep_wants.wanted_xid": {meets: "the type xid8", literal: "'1'::xid8"},
+	"issue_components.mode":         {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
+	"issue_filings.class":           {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{
@@ -669,11 +673,19 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_merges.action":        {meets: "merge_bot_merges_action_check", literal: "'merge'"},
-	"merge_bot_outcomes.kind":        {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
-	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
-	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
-	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+	// meaning_vectors's six xid8 and oid columns carry no default either, so each takes a constant
+	// for the reasons index_upkeep's note above gives; the oids name nothing in pg_class.
+	"meaning_vectors_hidden_copies.hidden_xid":     {meets: "the type xid8", literal: "'1'::xid8"},
+	"meaning_vectors_residency.partition_oid":      {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.partition_filenode": {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.graph_oid":          {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.graph_filenode":     {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_shrink_seen.xid":              {meets: "the type xid8", literal: "'1'::xid8"},
+	"merge_bot_merges.action":                      {meets: "merge_bot_merges_action_check", literal: "'merge'"},
+	"merge_bot_outcomes.kind":                      {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+	"merge_bot_queue_actions.action":               {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
+	"merge_bot_run_causes.verdict":                 {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
+	"merge_bot_stagings.members":                   {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
