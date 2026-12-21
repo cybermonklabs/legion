@@ -4,6 +4,11 @@
 -- The way back removes the queue of conversions that boot has not consumed. It cannot restore
 -- converted stops: work keeps the place it now has, and Dispatch keeps any backlog move it took.
 -- begin;
+-- update claims set failure_cause = 'launch_refused' where failure_cause = 'role_unavailable';
+-- alter table plan_tasks add column if not exists stopped_reason text not null default '';
+-- alter table plan_tasks drop constraint if exists plan_tasks_hold_origin_unknown_check;
+-- alter table plan_tasks add constraint plan_tasks_hold_origin_unknown_check check (not hold_origin_unknown
+--   or (state in ('held', 'stopped') and running_kind = '' and position = 0 and hold_reason <> 'children'));
 -- alter table plan_tasks drop constraint if exists plan_tasks_state_check;
 -- alter table plan_tasks add constraint plan_tasks_state_check
 --   check (state in ('waiting', 'running', 'held', 'passed', 'done', 'stopped', 'left'));
@@ -38,8 +43,7 @@ where i.status not in ('backlog', 'done', 'icebox', 'triage') and i.phase <> 'do
 update plan_tasks t set
   state = case when i.phase = 'done' or i.generation <> t.generation then 'left'
                when t.running_kind = '' then 'waiting' else 'running' end,
-  hold_origin_unknown = false,
-  stopped_reason = ''
+  hold_origin_unknown = false
 from issues i where t.issue = i.key and t.state = 'stopped';
 
 update plan_tasks set state = 'left', hold_origin_unknown = false where state = 'stopped';
@@ -47,6 +51,10 @@ update plan_tasks set state = 'left', hold_origin_unknown = false where state = 
 alter table plan_tasks drop constraint plan_tasks_state_check;
 alter table plan_tasks add constraint plan_tasks_state_check
   check (state in ('waiting', 'running', 'held', 'passed', 'done', 'left'));
+alter table plan_tasks drop constraint plan_tasks_hold_origin_unknown_check;
+alter table plan_tasks add constraint plan_tasks_hold_origin_unknown_check check (not hold_origin_unknown
+  or (state = 'held' and running_kind = '' and position = 0 and hold_reason <> 'children'));
+alter table plan_tasks drop column stopped_reason;
 
 update issues set phase = coalesce(held_from, 'admitted'), held_from = null, hold_reason = null
 where phase = 'held' and hold_reason = 'task-stopped';

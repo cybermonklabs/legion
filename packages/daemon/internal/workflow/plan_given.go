@@ -328,7 +328,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			continue
 		}
 		state := task.State
-		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
+		if refusal := intake.FinishedTask(fact.Issue, id, state); refusal != nil {
 			return refusal, nil
 		}
 		// A held task is read as a running one (record.TaskState.RunningOrHeld): it stands at its
@@ -651,35 +651,25 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err != nil {
 		return err
 	}
-	if err := e.startRepairedPlanSteps(ctx, tx, *now, given.stored, stored); err != nil {
+	if err := e.startRepairedPlanSteps(ctx, tx, *now, stored); err != nil {
 		return err
 	}
 	return e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version))
 }
 
-func (e *Engine) startRepairedPlanSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, previous, next *record.StoredPlan) error {
-	if previous == nil || next == nil || !record.InWorkflow(issue) {
+func (e *Engine) startRepairedPlanSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
+	if stored == nil || !record.InWorkflow(issue) || issue.BacklogAt != nil {
 		return nil
 	}
-	before := walksOf(issue.Key, previous)
 	for _, step := range OpenStepsOf(issue) {
-		at := slices.IndexFunc(before, func(w Walk) bool { return w.Task == step.Task })
-		if at < 0 {
-			continue
-		}
-		prior := before[at]
-		_, _, wasUnavailable := prior.lostWork(prior.Place, e.cfg.Deployment)
-		if !wasUnavailable || prior.Place != step.Place {
-			continue
-		}
-		s, err := scopeOfStepOn(issue, next, step)
+		s, err := scopeOfStepOn(issue, stored, step)
 		if err != nil {
 			return err
 		}
 		if _, _, unavailable := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); unavailable {
 			continue
 		}
-		previousRun, err := e.entryRunOn(ctx, tx, issue, prior, prior.endingRole(prior.placePhase()))
+		previousRun, err := e.entryRunOn(ctx, tx, issue, s.walk, step.Role)
 		if err != nil {
 			return err
 		}
@@ -690,7 +680,7 @@ func (e *Engine) startRepairedPlanSteps(ctx context.Context, tx pgx.Tx, issue re
 		if err != nil {
 			return err
 		}
-		if role.Claim == nil || role.Claim.State != supervise.StateFailed || role.StartQueued() {
+		if role.Claim == nil || role.Claim.State != supervise.StateFailed || role.Claim.FailureCause != supervise.CauseRoleUnavailable || role.StartQueued() {
 			continue
 		}
 		if _, err := e.StartPromotedWorker(ctx, tx, s, step.Role, false, nil); err != nil {

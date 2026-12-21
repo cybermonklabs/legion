@@ -341,14 +341,6 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 	return credential.Grant{}, 0, false
 }
 
-// TaskStopRequest is stop_task: the owner of a recorded issue stops one task of the plan Legion
-// runs for it, so that a later version of the plan may change that task.
-type TaskStopRequest struct {
-	GrantID string `json:"grantId"`
-	Issue   string `json:"issue"`
-	Task    string `json:"task"`
-}
-
 func (s *server) removedTaskStopRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed: Legion stops no single task of a plan. To stop the issue, move it to backlog in Dispatch or remove its legion label.")
 }

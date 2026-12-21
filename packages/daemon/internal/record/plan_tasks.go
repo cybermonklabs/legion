@@ -190,8 +190,6 @@ func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	}
 	switch reason {
 	case "", HoldEscalated, HoldForChildren:
-	case HoldTaskStopped:
-		return fmt.Errorf("%s: a stop is StopTask's, which records why", describe)
 	default:
 		return fmt.Errorf("%s: a task is held for no such reason", describe)
 	}

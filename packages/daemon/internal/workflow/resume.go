@@ -392,7 +392,7 @@ func (e *Engine) queuedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwners,
 }
 
 // queuedPhaseOwnersOf is queuedPhaseOwners over issues, every issue the store holds.
-func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []record.Issue) (phaseOwners, error) {
+func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []record.Issue, only ...string) (phaseOwners, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
@@ -403,6 +403,9 @@ func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []re
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
+		if len(only) != 0 && issue.Key != only[0] {
+			continue
+		}
 		if len(OpenStepsOf(issue)) == 0 || !record.InWorkflow(issue) || issue.BacklogAt != nil {
 			continue
 		}

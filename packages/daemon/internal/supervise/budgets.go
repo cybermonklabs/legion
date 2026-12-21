@@ -110,6 +110,9 @@ const (
 	// refused it in a way no try changes, a system prompt past the start frame (launchTries,
 	// promptRefused), with no other cause pending for the relaunch it refused.
 	CauseLaunchRefused FailureCause = "launch_refused"
+	// CauseRoleUnavailable is a terminal definition or model refusal, not a spent launch budget.
+	// The public claim view renders it as launch_refused.
+	CauseRoleUnavailable FailureCause = "role_unavailable"
 	// CauseDied: the process died until the deaths or the launch budget ran out (died, directly
 	// and through relaunchAfterFailure).
 	CauseDied FailureCause = "died"
@@ -154,10 +157,9 @@ const (
 	CauseUnrecorded FailureCause = "unrecorded"
 )
 
-// FailureCauses is the closed set the constants above are, in the order they are declared: the
-// roster of the set, which nothing in Go can read off the constants themselves. A cause added
-// here with no word added to the `legion-api.ts` enum of the same set would make every strict
-// plugin refuse the whole state body, so the two are pinned to each other through one file both
+// FailureCauses is the public list; the claim view maps CauseRoleUnavailable to CauseLaunchRefused.
+// An added public cause must also be added to the `legion-api.ts` enum or a strict
+// plugin refuses the whole state body. The public list is pinned to the TypeScript enum by a fixture both
 // suites read: `internal/api`'s TestFailureCausesGolden writes this list to
 // `packages/contracts/fixtures/daemon-api/failure-causes.json`, and
 // `packages/contracts/src/legion-api.test.ts` holds that file equal to `LEGION_FAILURE_CAUSES`.

@@ -67,15 +67,6 @@ const (
 	// false of an issue its hold stopped, and unclassified says that no rule names what the issue
 	// waits for, where this word names it.
 	HeldChildrenBeforeRetro HeldReason = "children_before_retro"
-	// HeldTaskStopped is an issue whose task was stopped, by its owner or by a failed step with no
-	// step to return to (HoldTaskStopped), and that keeps no slot where it stands: for example,
-	// one held from accepting, retro or merging with no live binding (SlotRule.KeepsSlotAt).
-	// No issue holds it, so heldBy is empty. A later plan version from its owner that changes the
-	// stopped task, or a person's todo on the root, ends the hold (workflow's startAtFirstStep and
-	// waitForFirstStep). A task stopped at a step keeps that step's slot and stands in the active
-	// set. A task that keeps its slot but holds none reads unclassified. The two hold reasons,
-	// task_stopped and children_before_retro, cannot apply to the same issue.
-	HeldTaskStopped HeldReason = "task_stopped"
 	// HeldCloseWaits is an issue whose pull request merged and whose close waits
 	// (record.Issue.CloseWait): for a check of its goal, its production check, a reported defect, an
 	// open next change, or an issue beneath it, which is why it stands in phase.Verifying. No role
@@ -131,7 +122,6 @@ var HeldReasons = []HeldReason{
 	HeldChildrenFirst,
 	HeldAcceptedAncestor,
 	HeldChildrenBeforeRetro,
-	HeldTaskStopped,
 	HeldCloseWaits,
 	HeldAtWork,
 	HeldUnclassified,
@@ -394,16 +384,8 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	if accepted := acceptedAncestorHolding(issue, facts.Chain); accepted != "" {
 		return HeldAcceptedAncestor, []string{accepted}
 	}
-	// The two holds an owner's plan makes stand here, below every word above, each of which holds
-	// the issue whatever its own hold is, and above at_work and unclassified (each word's doc says
-	// why). A stopped task that keeps its slot is not one of them: it stands in the active set, and
-	// one that holds no slot row there is the gap unclassified reports. Whether it keeps one is
-	// asked of the rule the facts carry (LineFacts.KeepsSlot), as at_work's clause below asks it.
-	switch {
-	case HeldForChildren(issue):
+	if HeldForChildren(issue) {
 		return HeldChildrenBeforeRetro, retroHeldBy(issue, facts.Facts)
-	case HeldFor(issue, HoldTaskStopped) && !facts.Facts.KeepsSlot(issue):
-		return HeldTaskStopped, nil
 	}
 	// An issue whose pull request merged waits in verifying for its close (record.Issue.CloseWait),
 	// a phase no role works and that keeps no slot. It stands here, below every word above, each of

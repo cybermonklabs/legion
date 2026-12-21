@@ -1063,14 +1063,14 @@ export function createLegionTool(deps: {
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
-        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
-        "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
+        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version can change " +
+        "a running task's text, steps that have not started, and who runs the next attempt of its current step in the same phase. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
         "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a running task, and " +
-        "a change to a running task beyond its text or to a role its steps name. " +
+        "a change to a running task's earlier steps, dependencies, or merge ownership. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +

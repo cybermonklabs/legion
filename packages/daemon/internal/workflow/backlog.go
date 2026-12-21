@@ -23,9 +23,16 @@ func (e *Engine) ObserveBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !wanted && issue.BacklogAt == nil && !issue.AncestorInBacklog {
 		return false, nil
 	}
-	observed, err := e.observedIssue(ctx, tx, issue, fact)
-	if err != nil {
-		return true, err
+	if fact.Status != "backlog" && record.OutOfWorkflow(fact.Status) {
+		// Done, icebox and triage keep their normal transition. A pending writer stop still
+		// runs, but a completed one needs no return through the admission line.
+		if issue.BacklogStopped {
+			_, err := tx.Exec(ctx, `update issues set backlog_at = null, backlog_stopped = false where key = $1`, issue.Key)
+			if err != nil {
+				return false, err
+			}
+		}
+		return false, nil
 	}
 	if ancestor != issue.AncestorInBacklog {
 		if _, err := tx.Exec(ctx, `update issues set ancestor_in_backlog = $2 where key = $1`, issue.Key, ancestor); err != nil {
@@ -34,6 +41,10 @@ func (e *Engine) ObserveBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	if issue.Phase == phase.Done && issue.BacklogAt == nil && !ancestor {
 		return false, nil
+	}
+	observed, err := e.observedIssue(ctx, tx, issue, fact)
+	if err != nil {
+		return true, err
 	}
 	if err := e.WriteIssue(ctx, tx, observed); err != nil {
 		return true, err
@@ -93,16 +104,32 @@ func (e *Engine) ReturnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.
 			return err
 		}
 	}
-	owners, err := e.queuedPhaseOwners(ctx, tx)
+	issue.BacklogAt, issue.BacklogStopped = nil, false
+	if !beforeItsWork(issue) {
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if err := e.startRepairedPlanSteps(ctx, tx, issue, stored); err != nil {
+			return err
+		}
+		if err := e.startReady(ctx, tx, issue, stored, "", "the issue returned from Dispatch backlog"); err != nil {
+			return err
+		}
+	}
+	issues := []record.Issue{issue}
+	if issue.Tree != issue.Key {
+		root, err := e.store.Issue(ctx, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		if root != nil {
+			issues = append(issues, *root)
+		}
+	}
+	owners, err := e.queuedPhaseOwnersOf(ctx, tx, issues, issue.Key)
 	if err != nil {
 		return err
 	}
-	wanted := owners.queued[:0]
-	for _, owner := range owners.queued {
-		if owner.scope.issue.Key == issue.Key {
-			wanted = append(wanted, owner)
-		}
-	}
-	owners.queued = wanted
 	return e.startQueuedOwners(ctx, tx, owners, "backlog return")
 }

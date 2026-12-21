@@ -216,9 +216,8 @@ func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role cl
 // stands in that task's phase. It is the held task of the open run that claim runs
 // (record.Store.RunOfClaim; a held task's run stays open while its hold stands) where that run is
 // role's (record.Run.Role); and for a claim that runs no open run of role, the one held task whose
-// held step is role's. Which tasks stand held is record.HeldTasks, the rule the owner's
-// retry_or_escalate reads them by, less a stopped task and a task held for its children
-// (record.HoldForChildren). Such a task is held for no claim's failure: the end of its children's
+// held step is role's. A task held for its children (record.HoldForChildren) does not take a retry.
+// Such a task is held for no claim's failure: the end of its children's
 // work releases it, the workflow refuses its retry (intake.HeldParentWaitsBefore), and its issue
 // stands at its retro on every line (record.StandsAt), where worksPhase reads it, while the hold is
 // from merging on the line of the retro beside the merge and from retro on the other, so a retry
@@ -236,7 +235,7 @@ func (s *server) heldTaskOfClaim(ctx context.Context, recorded *record.Issue, ro
 			return err
 		}
 		ofRole := slices.DeleteFunc(record.HeldTasks(*recorded, stored), func(task record.HeldTask) bool {
-			return task.Stopped || task.Role != role || task.Reason == record.HoldForChildren
+			return task.Role != role || task.Reason == record.HoldForChildren
 		})
 		run, ran, err := s.records.RunOfClaim(ctx, tx, recorded.Key, recorded.Generation, token)
 		if err != nil {

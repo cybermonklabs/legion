@@ -170,6 +170,16 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 		return nil
 	}
 	return Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var backlogged bool
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from issues where key = $1
+			and (dispatch_status = 'backlog' or ancestor_in_backlog or backlog_at is not null)
+		)`, c.Issue).Scan(&backlogged); err != nil {
+			return err
+		}
+		if backlogged {
+			return fmt.Errorf("%s is stopped for Dispatch backlog: %w", c.Issue, supervise.ErrLaunchWaits)
+		}
 		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}

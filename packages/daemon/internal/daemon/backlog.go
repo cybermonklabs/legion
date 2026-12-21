@@ -31,7 +31,10 @@ func (r *outbox) stopForBacklog(ctx context.Context, row record.OutboxRow, effec
 	}
 	// Ask each process at once. A stop can wait for its shim and cleanup; that wait must not
 	// delay sending the stop to the other writers of this issue.
-	machines := r.claimsOfIssueWhere(row.Issue, func(c supervise.Claim) bool { return !c.RunsNothing() })
+	machines := r.claimsOfIssueWhere(row.Issue, func(c supervise.Claim) bool {
+		// The published view can still be queued when a start has the machine lock.
+		return !c.RunsNothing() || c.State == supervise.StateQueued
+	})
 	var attempts sync.WaitGroup
 	answers := make([]error, len(machines))
 	for i, machine := range machines {
@@ -42,17 +45,22 @@ func (r *outbox) stopForBacklog(ctx context.Context, row record.OutboxRow, effec
 		})
 	}
 	attempts.Wait()
-	if err := errors.Join(answers...); err != nil {
-		return err
-	}
+	stopErr := errors.Join(answers...)
 	if suspender, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender); ok {
 		if err := suspender.SuspendIssue(ctx, row.Issue, effect.Tree, pending); err != nil {
-			return err
+			return errors.Join(stopErr, err)
 		}
 		r.endPods(ctx, row.Issue)
+		if stopErr != nil {
+			r.log.Warn("backlog pod ended after a launcher refused to stop its claim", "issue", row.Issue, "error", stopErr)
+		}
+	} else if stopErr != nil {
+		return stopErr
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update issues set backlog_stopped = true
+		tag, err := tx.Exec(ctx, `update issues set
+			backlog_stopped = dispatch_status not in ('done', 'icebox', 'triage'),
+			backlog_at = case when dispatch_status in ('done', 'icebox', 'triage') then null else backlog_at end
 			where key = $1 and generation = $2 and tree = $3 and backlog_at = $4`, row.Issue,
 			int64(effect.Generation), effect.Tree, effect.At)
 		if err != nil || tag.RowsAffected() == 0 {

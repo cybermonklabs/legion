@@ -743,8 +743,8 @@ type Admission struct {
 	// issue key. It is the other half of the three lists above — a reader that has `active`,
 	// `waiting` and this one has every issue of the workflow and what each is doing — so the
 	// list names no issue `active` or `waiting` names. `heldBy` is absent where no issue holds
-	// the one that waits: a root whose Legion label is off, a task that was stopped
-	// (`task_stopped`), an issue none of the other words is true of, or an issue in accepting, retro or merging
+	// the one that waits: a root whose Legion label is off, an issue none of the other words is true of,
+	// or an issue in accepting, retro or merging
 	// under `at_work`, which no other issue holds (record.HeldAtWork says which issues read it).
 	// Never null; empty when every issue of the workflow runs or waits in the line.
 	Held []HeldIssue `json:"held,omitzero"`
@@ -894,14 +894,9 @@ type Issue struct {
 	// (record.Issue.RepoChange's Reason), absent with RepoChangePending. It is what tells a reader
 	// of a record that still names the old repository why it does.
 	RepoChangeReason string `json:"repoChangeReason,omitempty"`
-	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
-	// sent it to the controller (record.HoldEscalated), `task-stopped` once its owner stopped the task
-	// it ran (record.HoldTaskStopped), and `children` while a parent whose task's last step is not
-	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
-	// on its approval or its open Dispatch children (record.HoldForChildren). A hold of either of
-	// the last two is no architect's to retry or escalate: a later version of the plan
-	// starts a stopped task again, and a parent's retro starts once none of those holds it. A
-	// caller below OwnerPlanContract is served no reason for those two (withoutUnadmittedHoldReason).
+	// HoldReason names an escalation to the controller or a parent's wait before its retro for
+	// its open Dispatch children or roots that rest on its approval. A retry does not release
+	// the children's wait.
 	// Absent otherwise, and absent while the issue's tree lingers or is closed: the record keeps the
 	// reason, and the view shows it again once the tree is re-admitted.
 	HoldReason string `json:"holdReason,omitempty"`
@@ -1659,8 +1654,12 @@ func FailureViewOf(c supervise.Claim) *ClaimFailureView {
 	if c.FailureCause == "" || c.Failure == "" {
 		return nil
 	}
+	cause := c.FailureCause
+	if cause == supervise.CauseRoleUnavailable {
+		cause = supervise.CauseLaunchRefused
+	}
 	return &ClaimFailureView{
-		Cause:    c.FailureCause,
+		Cause:    cause,
 		Detail:   c.Failure,
 		At:       instant(c.FailedAt),
 		Attempts: BudgetsViewOf(c.Budgets),

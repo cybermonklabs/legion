@@ -1103,7 +1103,7 @@ type Store interface {
 	// PutPlan stores version v of the plan of v's issue at v's generation, with the tasks it
 	// gives and their steps. The same version given twice is refused, and so is a step of a task
 	// it does not give. A task the generation holds already takes the version's text and
-	// attributes and keeps where it stands (MoveTask, StopTask, PutReturnCounts); the steps of
+	// attributes and keeps where it stands and its counts; the steps of
 	// each task it gives are its steps alone.
 	PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error
 	// PutPlanRoles writes the roles version of the plan of issue at generation defines over every
@@ -1158,13 +1158,8 @@ type Store interface {
 	// read from its plan rows with issue standing where stands says (RunningOf): the caller's
 	// standing, never issue's copy of its phase and hold.
 	RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) ([]RunningStep, error)
-	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
-	// (HoldTask), clears a stop's reason and ends a hold's reason, its step's wait and what its
-	// start kept for after that wait, and clears the hold's unknown-origin mark.
+	// MoveTask writes the new place and clears the previous hold and wait.
 	MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
-	// step's wait and what its start kept for after that wait.
-	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
 	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error

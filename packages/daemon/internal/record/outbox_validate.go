@@ -197,9 +197,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
 			return err
 		}
-		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
-			return err
-		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
@@ -262,9 +259,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 		if err := validateNoticeEscalation(value.Kind, value.Reason, value.Escalation); err != nil {
-			return err
-		}
-		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
@@ -763,17 +757,6 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	}
 	if role != "" {
 		return fmt.Errorf("an intake-gave-up notice carries no role, not %q: it is the controller's alone", role)
-	}
-	return nil
-}
-
-// validateNoticeStopper holds the claim of the architect that stopped a task to the one notice
-// that carries it: the task-stopped notice of its owner's stop_task (workflow's taskStopped),
-// which the daemon's executor publishes only to an architect that is not that claim. Both arms
-// of the switch above call it, as they call validateNoticeFailure and for the same reason.
-func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
-	if stoppedBy != "" && kind != "task-stopped" {
-		return fmt.Errorf("a %s notice names the architect that stopped its task; only a task-stopped notice does", kind)
 	}
 	return nil
 }

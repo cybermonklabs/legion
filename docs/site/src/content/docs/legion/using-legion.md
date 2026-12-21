@@ -76,8 +76,8 @@ run by another project. The descendants keep their own statuses.
 
 Legion saves no unpushed work and does not take pull requests out of GitHub's merge queue. Remove
 those pull requests yourself if you also want them out of the queue. Return the issue to `todo`
-to resume the same work through the admission line. A descendant in backlog on its own does not
-return with its parent.
+to resume the same work through the admission line, even if you removed its label. A descendant
+in backlog on its own does not return with its parent.
 
 ## Ask Legion in Slack
 

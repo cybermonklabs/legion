@@ -111,9 +111,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if issue.Outdates(record.EventSeq, fact.Seq) {
 		return intake.Result{}, nil
 	}
-	if handled, err := e.ObserveBacklog(ctx, tx, *issue, fact); err != nil || handled {
-		return intake.Result{}, err
-	}
 	// The daemon has seen the issue move (record.Issue.MovedAt). This is the first of the eleven
 	// points that write that mark, and the rule every one of them follows is written here.
 	//
@@ -202,14 +199,18 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// more of it from the record read before that move. Where it moved nothing, the judge may still
 	// have written the issue's row, the stored wait of an issue in verifying and its merge snapshot
 	// among it (judgeVerifyingSet), so the rest of the event reads the issue again.
+	moved := false
 	if fact.LinksKnown {
-		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
-		if err != nil || moved {
+		moved, err = e.takeLinks(ctx, tx, *issue, fact.Links, true)
+		if err != nil {
 			return intake.Result{}, err
 		}
 		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
 			return intake.Result{}, err
 		}
+	}
+	if handled, err := e.ObserveBacklog(ctx, tx, *issue, fact); err != nil || handled || moved {
+		return intake.Result{}, err
 	}
 	// The engine reacts to a newer status alone: an event carrying the status the record holds is
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
