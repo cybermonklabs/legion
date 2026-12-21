@@ -44,17 +44,22 @@ func (f publisherFixture) Exec(query string, args ...any) {
 
 func (f publisherFixture) publish(posts ...mergewindow.HeadPost) mergewindow.PublishOutcome {
 	f.t.Helper()
+	out, err := f.tryPublish(posts...)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
+func (f publisherFixture) tryPublish(posts ...mergewindow.HeadPost) (mergewindow.PublishOutcome, error) {
+	f.t.Helper()
 	ctx := f.t.Context()
 	lease, err := f.Store.Pool.Acquire(ctx)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	defer lease.Release()
-	out, err := f.publisher.Publish(ctx, lease, mergewindowtest.Repo, posts)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return out
+	return f.publisher.Publish(ctx, lease, mergewindowtest.Repo, posts)
 }
 
 func (f publisherFixture) post(conclusion string) mergewindow.HeadPost {
@@ -370,5 +375,122 @@ func TestThePublisherRetriesALostConclusionUpdateInPlace(t *testing.T) {
 	}
 	if id, rev, _, conclusion, confirmed := f.row(post.Head); id != writes[0].ID || rev != 18 || conclusion != "failure" || !confirmed {
 		t.Fatalf("wrong recovered publication: run=%d revision=%d conclusion=%s confirmed=%t", id, rev, conclusion, confirmed)
+	}
+}
+
+func TestOrdinaryFirstRunsStayUnderHalfTheHour(t *testing.T) {
+	f := newPublisher(t)
+	old := f.Clock.Now().Add(-30 * time.Minute).Truncate(time.Microsecond)
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1, $2)`,
+		old, mergewindow.CapWaitPostsPerHour)
+	ordinary := f.post("failure")
+	group := f.post("failure")
+	group.Head = "3333333333333333333333333333333333333333"
+	f.group(group.Head)
+	out := f.publish(ordinary)
+	if out.Created != 0 || !out.RetryAt.Equal(old.Add(time.Hour)) || f.Attempts() != 0 {
+		t.Fatalf("an ordinary first run went past half the hour: %+v, attempts=%d, want retry %v", out, f.Attempts(), old.Add(time.Hour))
+	}
+	if out := f.publish(group); out.Created != 1 {
+		t.Fatalf("a live group's first run waited at half the hour: %+v", out)
+	}
+}
+
+func TestThePublisherCreatesSuccessesFirst(t *testing.T) {
+	f := newPublisher(t)
+	f.attempts("merge_window_post_attempts", mergewindow.CapWaitPostsPerMinute-1)
+	failure := f.post("failure")
+	success := f.post("success")
+	success.Head = "4444444444444444444444444444444444444444"
+	out := f.publish(failure, success)
+	writes := f.Posted()
+	if out.Created != 1 || len(writes) != 1 || writes[0].Head != success.Head || writes[0].Conclusion != "success" {
+		t.Fatalf("the one free first run did not go to the success: %+v, writes=%+v", out, writes)
+	}
+}
+
+func TestASummaryChangeAlonePatchesTheOutput(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.publish(post)
+	post.Summary = "Different evidence"
+	out := f.publish(post)
+	writes := f.Posted()
+	if out.Patched != 1 || len(writes) != 2 || writes[1].Method != http.MethodPatch || writes[1].ID != writes[0].ID ||
+		writes[1].Conclusion != "" || writes[1].Summary != "Different evidence" || writes[1].Title != writes[0].Title {
+		t.Fatalf("want an output-only patch of the summary, got %+v, %+v", out, writes)
+	}
+}
+
+func TestAConclusionUpdateUsesTheFullLimit(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("success")
+	f.publish(post)
+	f.attempts("merge_window_post_attempts", mergewindow.CapWaitPostsPerMinute)
+	post.Conclusion, post.Revision = "failure", 18
+	if out := f.publish(post); !out.Complete || out.Updated != 1 {
+		t.Fatalf("a conclusion update waited at half the limit: %+v", out)
+	}
+}
+
+func TestThePublisherChecksSuccessAfterJournaling(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("success")
+	post.Current = func(ctx context.Context, q store.Queryer) (bool, error) {
+		var journaled bool
+		err := q.QueryRow(ctx, `select exists (select 1 from check_run_post_attempts where head_sha=$1 and unresolved)`, post.Head).Scan(&journaled)
+		return journaled, err
+	}
+	if out := f.publish(post); out.Created != 1 || out.Superseded != 0 {
+		t.Fatalf("the success was judged before its write was journaled: %+v", out)
+	}
+}
+
+func TestThePublisherBacksOffAfterAMintRefusal(t *testing.T) {
+	f := newPublisher(t)
+	f.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
+	post := f.post("failure")
+	out, err := f.tryPublish(post)
+	if err == nil || out.RetryAt.IsZero() || f.Attempts() != 0 {
+		t.Fatalf("a refused mint: %+v, err=%v", out, err)
+	}
+	again, err := f.tryPublish(post)
+	if err == nil || !again.RetryAt.Equal(out.RetryAt) || f.CheckMints(mergewindowtest.Repo) != 1 || f.Attempts() != 0 {
+		t.Fatalf("a call inside the mint backoff minted again: %+v, err=%v, mints=%d", again, err, f.CheckMints(mergewindowtest.Repo))
+	}
+	f.Clock.Advance(out.RetryAt.Sub(f.Clock.Now()) + time.Second)
+	if after := f.publish(post); after.Created != 1 || f.CheckMints(mergewindowtest.Repo) != 2 {
+		t.Fatalf("after the backoff: %+v, mints=%d", after, f.CheckMints(mergewindowtest.Repo))
+	}
+}
+
+func TestThePublisherReturnsTheWriteRateLimitWait(t *testing.T) {
+	f := newPublisher(t)
+	f.RefuseWritesWithBody(http.MethodPost, http.StatusForbidden, 1,
+		`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+	before := f.Clock.Now()
+	out := f.publish(f.post("failure"))
+	if out.Created != 0 || out.Complete || out.RetryAt.Before(before.Add(59*time.Second)) {
+		t.Fatalf("a rate-limited write did not answer GitHub's wait: %+v", out)
+	}
+	f.Clock.Advance(out.RetryAt.Sub(f.Clock.Now()) + time.Second)
+	if after := f.publish(f.post("failure")); after.Created != 1 {
+		t.Fatalf("after the limit: %+v", after)
+	}
+}
+
+func TestPublisherObservationKeepsTheReadAllowance(t *testing.T) {
+	f := newPublisher(t)
+	posts := make([]mergewindow.HeadPost, 61)
+	for i := range posts {
+		posts[i] = f.post("failure")
+		posts[i].Head = fmt.Sprintf("%040x", i+100)
+	}
+	f.Exec(`insert into check_run_post_attempts (installation, attempted_at, repo, head_sha, check_name, unresolved, creates_run)
+		select 'installation:1', $1, $2, lpad(to_hex(i+100), 40, '0'), $3, true, true from generate_series(0, 60) i`,
+		f.Clock.Now().Add(-3*time.Minute), mergewindowtest.Repo, publisherCheck)
+	out := f.publish(posts...)
+	if reads := f.PublicationRequests(); reads > 60 || reads == 0 || out.Complete {
+		t.Fatalf("observation read %d times for 61 unresolved heads, want 1..60 and an incomplete call: %+v", reads, out)
 	}
 }
