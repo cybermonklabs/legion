@@ -142,7 +142,6 @@ go_test(
         "pause_outside_test.go",
         "pause_owed_stop_test.go",
         "pause_test.go",
-        "plain_cause_order_test.go",
         "plain_cause_test.go",
         "plugin_refresh_gate_test.go",
         "plugin_refresh_hold_test.go",

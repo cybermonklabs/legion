@@ -149,7 +149,7 @@ const fullColumns = [
   '<object aria-label="An object" style="display: block; height: 10px; width: 100px"></object>',
 ].join("");
 
-test("the layout measure holds each column to the room it is laid out in, the page's own region to the room beside navigation, and fails a reading that compared no column @pr", async ({
+test("the layout measure holds each column to the room it is laid out in, the page's own region to the room beside navigation, and fails a reading that compared no column", async ({
   page,
 }) => {
   expect(

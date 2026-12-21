@@ -20,10 +20,6 @@ import { withAlice } from "./users";
  * broker (e2e/fake-broker.ts), which lists the pending rows before the expired ones and drops a
  * row once Dispatch relays its dismissal; the reload after a Dismiss reads that list again, so a
  * row still gone then is gone at the broker and not only on the page.
- *
- * The rows carry no `@pr`: the pull-request lane's real-stack share is full
- * (e2e/__tests__/pull-request-lane.test.ts), so they gate `main` on the full lane, at the merge
- * queue and on the nightly.
  */
 
 /** When the expired rows' deadlines passed, as the broker wrote them: an hour before this run.

@@ -15,7 +15,6 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -36,8 +35,9 @@ import (
 )
 
 // testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
-// to test: the store has no in-memory mode by design. A pool a test opens on it keeps the
-// pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
+// to test: the store has no in-memory mode by design, so a test is skipped, and on GitHub Actions,
+// whose store_test starts its server, failed (testdb.ServerDSN). A pool a test opens on it keeps
+// the pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
 // (testdb.PoolBounded): each URL this package's tests build from it goes only to a pool, Open's or
 // pgxpool's, and a pool sized by the CPU count would ask a large machine's Postgres for more
 // connections than it allows.
@@ -45,12 +45,9 @@ import (
 // These tests use testdb directly: internal/testpg imports this package to migrate its
 // fixtures, so importing it here would create a cycle. testdb.Template shares the fixture
 // lifecycle while TestMain supplies this package's migration callback.
-func testDSN(t *testing.T) string {
+func testDSN(t testing.TB) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against: start one and set it as internal/testpg's own skip message says, which holds the whole recipe and the image to run.")
-	}
+	dsn := testdb.ServerDSN(t)
 	bounded, err := testdb.PoolBounded(dsn, dsn)
 	if err != nil {
 		t.Fatal(err)
