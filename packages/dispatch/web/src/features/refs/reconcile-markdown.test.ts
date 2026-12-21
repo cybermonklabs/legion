@@ -258,3 +258,19 @@ test("keeps the unchanged list attached even when a longer run of edited sibling
     observer.disconnect();
   }
 });
+
+test("a repaint in batches that takes out every old block puts a first block of more than a batch in with that removal, so no task ends on an empty body", () => {
+  const live = document.createElement("div");
+  paint(live, draftOf("<pre><code>Old words.</code></pre>"));
+  const draft = draftOf(`<p>${"<em>a</em> ".repeat(300)}</p><p>Last words.</p>`);
+  const empty: number[] = [];
+  let tasks = 0;
+  for (const slice of reconcileMarkdown(live, draft, noOutlets, noOutlets, undefined, 500, false)) {
+    if (slice !== "page") continue;
+    tasks += 1;
+    if (live.firstChild === null) empty.push(tasks);
+  }
+  expect(empty).toEqual([]);
+  expect(live.querySelectorAll("p em")).toHaveLength(300);
+  expect(live.querySelector("pre")).toBeNull();
+});

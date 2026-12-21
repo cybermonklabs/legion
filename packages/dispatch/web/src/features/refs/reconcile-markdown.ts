@@ -534,13 +534,20 @@ export function* reconcileMarkdown(
   const outlets = new Map<HTMLElement, HTMLElement>();
   const ids = new Map<Node, number>();
   let left = batchLimit;
+  // Whether this task has put anything on the page but a removal. A task that has only taken
+  // nodes out puts a whole holder in with them, so no frame shows their removal alone.
+  let placed = false;
 
-  function* spent(count: number): Generator<SliceYield> {
+  function* endTask(): Generator<SliceYield> {
+    left = batchLimit;
+    placed = false;
+    yield "page";
+  }
+
+  function* spent(count: number, placing = true): Generator<SliceYield> {
     left -= count;
-    if (left <= 0) {
-      left = batchLimit;
-      yield "page";
-    }
+    placed ||= placing;
+    if (left <= 0) yield* endTask();
   }
 
   // A first paint needs no identity pass. Remember attributes only as nodes reach the page.
@@ -558,10 +565,9 @@ export function* reconcileMarkdown(
     intoEmptyShell = false
   ): Generator<SliceYield> {
     // A holder of more nodes than a batch goes in whole, in a task of its own, with the shells it
-    // leads; the first child of a shell just put in goes in with that shell.
-    if (!intoEmptyShell && left < batchLimit && leadsWithWholeHolder(node, batchLimit)) {
-      left = batchLimit;
-      yield "page";
+    // leads.
+    if (!intoEmptyShell && placed && left < batchLimit && leadsWithWholeHolder(node, batchLimit)) {
+      yield* endTask();
     }
     const size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
     if (size <= batchLimit || !opensForAttach(node)) {
@@ -591,16 +597,13 @@ export function* reconcileMarkdown(
       size = 1;
     }
     node.remove();
-    yield* spent(size);
+    yield* spent(size, false);
   }
 
   function* move(parent: Node, node: ChildNode, before: Node | null): Generator<SliceYield> {
     const size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit);
     // A live subtree moves intact, so give a large move its own layout batch.
-    if (size > left) {
-      left = batchLimit;
-      yield "page";
-    }
+    if (size > left) yield* endTask();
     parent.insertBefore(node, before);
     yield* spent(size);
   }

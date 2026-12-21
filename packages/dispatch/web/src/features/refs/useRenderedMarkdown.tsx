@@ -683,7 +683,7 @@ function* swapInBlocks(
         }
       }
       // An old container whose last block this takes out goes with it, so no frame shows it empty
-      // beside the new one; an old block already gone that way needs no step of its own.
+      // beside the new one.
       if (prior !== undefined && !filled && prior.parentNode !== null) {
         let gone: ChildNode = prior;
         while (
@@ -1366,8 +1366,11 @@ export function useRenderedMarkdown(
             if (decoding !== undefined) yield decoding;
             yield* swapInBlocks(element, built, paintOutlets(rebuilt));
           } catch (error) {
-            // A rebuild that fails never reaches `finish`, which gives the hold up.
+            // A rebuild that fails never reaches `finish`, which gives up the diagrams' hold, the
+            // reader's place and the staged portals and settles the pending mark.
             releaseDiagrams();
+            setStaged(undefined);
+            settlePending();
             throw error;
           }
         })();

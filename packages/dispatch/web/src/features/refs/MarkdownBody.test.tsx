@@ -2581,6 +2581,44 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
+  // The agent live view's body keeps its painted nodes. Its first formatted paint takes out the
+  // text it showed while the worker parsed, and its first block, a paragraph of more than a
+  // batch's nodes, goes in whole in a task of its own.
+  test("keeping its painted nodes, goes from its pending text to its first block with no task ending on an empty body", async () => {
+    const worker = installFakeParseWorker();
+    const markdown = `${"*a* ".repeat(600).trim()}\n\nThe last words of a streamed turn.`;
+    expect(markdown.length).toBeGreaterThan(markdownWorkerThreshold);
+    const clock = stepPageTasks();
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} preservePaintedNodes />
+    );
+    const element = markdownElement(view.container);
+    const empty: number[] = [];
+    let reads = 0;
+    /** Reads the element as a task leaves it. */
+    const read = (): void => {
+      reads += 1;
+      if (element.firstChild === null) empty.push(reads);
+    };
+    try {
+      clock.stepUntil(() => pendingMark(view.container) === "true");
+      expect(looseText(view.container)).toBe(markdown);
+      await clock.land("answer 0", worker.answer(0));
+      read();
+      clock.stepUntil(() => {
+        read();
+        return pendingMark(view.container) === null;
+      });
+      expect(empty).toEqual([]);
+      expect(topParagraphs(view.container).map((p) => p.querySelectorAll("em").length)).toEqual([
+        600, 0,
+      ]);
+    } finally {
+      view.unmount();
+      clock.restore();
+    }
+  });
+
   function storedFrame(lines: readonly string[], onRendered: () => void): ReactNode {
     return (
       <MarkdownBody

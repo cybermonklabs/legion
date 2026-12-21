@@ -13,8 +13,10 @@ import { inboxOpenPrefix } from "../../lib/inbox-open-end";
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import * as readersPlace from "../doc/readers-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { answeredAsk, thread } from "../inbox/ask-card-fixture";
+import * as codeHighlighting from "./code-highlighting";
 import { resetCodeHighlighting } from "./code-highlighting";
 import { drawnSources } from "./drawn-sources";
 import { invalidateGitHubSnippets } from "./github-snippets";
@@ -970,6 +972,71 @@ test("a reselection that a render of its own staging stops paints that render's 
   } finally {
     clock?.mockRestore();
     tasks?.restore();
+    view.unmount();
+  }
+});
+
+test("a reselection whose rebuild throws leaves no pending mark, no keeper of the reader's place and no staged paint", async () => {
+  /** The hosts of each decision card mounted now, on the page or in a paint still off it. */
+  const cards = new Set<AskBlockHost>();
+  let stagedSeen = false;
+  function CountedCard({ host }: { host: AskBlockHost }): ReactNode {
+    useLayoutEffect(() => {
+      cards.add(host);
+      stagedSeen ||= !host.header.isConnected;
+      return () => {
+        cards.delete(host);
+      };
+    }, [host]);
+    return null;
+  }
+  const draw = (generation: string) => (
+    <SelectedResult generation={generation}>
+      <TextAskCard.Provider value={CountedCard}>
+        <MarkdownBody markdown={ASK_BLOCK} taskComments={WHOLE_TEXT} />
+      </TextAskCard.Provider>
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1"));
+  const highlighter = spyOn(codeHighlighting, "drawCodeHighlights");
+  const keep = readersPlace.keepTheReadersPlace;
+  let keepers = 0;
+  const keeper = spyOn(readersPlace, "keepTheReadersPlace").mockImplementation((drawn) => {
+    keepers += 1;
+    const release = keep(drawn);
+    return () => {
+      keepers -= 1;
+      release();
+    };
+  });
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => {
+      expect(body).not.toHaveAttribute("data-markdown-pending");
+      expect(cards.size).toBe(1);
+    });
+    await act(async () => {});
+    expect(keepers, "cannot decide: the first paint still keeps the reader's place").toBe(0);
+    highlighter.mockImplementation(() => {
+      throw new Error("The highlighter failed.");
+    });
+    tasks = pageTasks(() => {});
+    view.rerender(draw("2"));
+    expect(() => tasks?.until(() => false)).toThrow("The highlighter failed.");
+    tasks.restore();
+    tasks = undefined;
+    await act(async () => {});
+    expect(stagedSeen, "cannot decide: the rebuild staged no card").toBe(true);
+    expect({
+      pending: body.getAttribute("data-markdown-pending"),
+      keepers,
+      staged: [...cards].filter(({ header }) => !header.isConnected).length,
+    }).toEqual({ pending: null, keepers: 0, staged: 0 });
+  } finally {
+    tasks?.restore();
+    keeper.mockRestore();
+    highlighter.mockRestore();
     view.unmount();
   }
 });
