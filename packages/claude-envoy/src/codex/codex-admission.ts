@@ -201,10 +201,37 @@ function claimOf(db: Database, messageId: string): ClaimRow | null {
     .get(messageId)
 }
 
+/** A claim's read of the Send `messageId`: the claim `read` answers, whether that claim holds its
+ *  Send, and then whether the rollout holds the Send's row. The holder's liveness is read before
+ *  the rollout, so a holder found dead wrote each of its rows before that read, and one whose claim
+ *  the read found held holds the Send. A holder that cannot be judged throws, unless the rollout
+ *  holds the Send's row, which settles the Send whatever its holder is. Both hooks' claims read
+ *  through it, each with its own lock and wait. */
+function readClaim<C extends ClaimRow | null | undefined>(
+  transcriptPath: string,
+  messageId: string,
+  read: () => C,
+): { readonly claim: C; readonly held: boolean; readonly written: boolean } {
+  const claim = read()
+  let held = false
+  let unjudged: { readonly error: unknown } | undefined
+  try {
+    held = claim !== null && claim !== undefined && claimHeld(claim)
+  } catch (error) {
+    unjudged = { error }
+  }
+  const written = nativeMessageRows(transcriptPath).has(messageId)
+  if (unjudged !== undefined && !written) throw unjudged.error
+  return { claim, held, written }
+}
+
 /** SQLite's immediate transaction publishes the whole claim and serializes competing hook processes.
  * The native host owns it, not the short-lived hook. A claim never counts as a transcript receipt.
  * With `line`, the claim is this process's, a `PostToolUse` hook taking the inbox line `line`, and
- * holds only while it runs or once it wrote its completion record (`claimHeld`). */
+ * holds only while it runs or once it wrote its completion record (`claimHeld`). It reads the
+ * store's claim under that transaction's lock, waiting for it as each statement does, so it judges
+ * a claim another hook wrote meanwhile. The prompt hook's claim (`seeClaim`, `writeClaim`) is
+ * another policy: it reads with no wait, to keep its one wait, and stops on such a claim. */
 export function claimAdmission(
   options: CodexAdmission,
   messageId: string,
@@ -219,9 +246,10 @@ export function claimAdmission(
   return withAdmission(options, (db) =>
     db
       .transaction(() => {
-        if (nativeMessageRows(options.transcriptPath).has(messageId)) return false
-        const old = claimOf(db, messageId)
-        if (old !== null && claimHeld(old)) return false
+        const { held, written } = readClaim(options.transcriptPath, messageId, () =>
+          claimOf(db, messageId),
+        )
+        if (written || held) return false
         db.query(
           "INSERT OR REPLACE INTO claims (message_id,pid,started,take,handed) VALUES (?,?,?,?,NULL)",
         ).run(messageId, host.pid, host.started, take)
@@ -244,6 +272,10 @@ type ClaimSight =
     }
   | { readonly error: unknown }
 
+/** The prompt hook's read of its claim, before the store's lock and with no wait, so that its
+ *  transaction's BEGIN is its one wait (`admitPrompt`); `writeClaim` then answers a claim that came
+ *  since with an error. `claimAdmission`, the `PostToolUse` hook's claim, is another policy: it
+ *  reads under its write lock and judges such a claim. */
 function seeClaim(
   db: Database,
   transcriptPath: string,
@@ -253,11 +285,7 @@ function seeClaim(
   try {
     // `claimantAlive` validates the identity before it reads the process.
     if (!claimantAlive(host)) throw new Error("the native admission claimant is not live")
-    const claim = peekClaim(db, messageId)
-    const held = claim !== null && claim !== undefined && claimHeld(claim)
-    // Read once the claimant's death is known: every row a dead claimant wrote is in the file.
-    const written = nativeMessageRows(transcriptPath).has(messageId)
-    return { messageId, claim, held, written }
+    return { messageId, ...readClaim(transcriptPath, messageId, () => peekClaim(db, messageId)) }
   } catch (error) {
     return { error }
   }
@@ -360,8 +388,10 @@ export function hookTakeState(
 ): HookTakeState | undefined {
   const claim = readAdmission(options, (db) => claimOf(db, messageId))
   if (claim === null || claim.take === null) return undefined
-  const take = hookTake(claim, claim.take)
-  return take.line === line ? take.state : undefined
+  // Another hook's take says nothing of `line`: that hook's liveness, a lookup that can fail, is
+  // read only for its own line.
+  if (HookTakeSchema.parse(JSON.parse(claim.take)).line !== line) return undefined
+  return hookTake(claim, claim.take).state
 }
 
 /** The admission hook's bundle under the plugin's root, which the UserPromptSubmit hook of the

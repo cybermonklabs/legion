@@ -565,6 +565,129 @@ await takeInbox(${JSON.stringify(inbox)}, "hook", undefined, (item, line) => {
   expect(await takeInbox(inbox, "server")).toEqual([])
 })
 
+// A claim's read finds its host alive or dead before it reads the rollout, so a host that dies
+// after that read was judged live, and a host found dead had written each of its rows before the
+// read. Here the claim's host dies while the PostToolUse hook reads the rollout, a pipe that gets
+// none of the host's rows, as a row the host appended once the hook had read the file.
+test("a claim whose host dies while the PostToolUse hook reads the rollout is not taken over", async () => {
+  const options = setup()
+  const claimant = Bun.spawn(
+    [codexHostExecutable(join(options.stateDirectory, "claimant")), "-c", "read line"],
+    { stdin: "pipe", stdout: "ignore", stderr: "ignore" },
+  )
+  const claim = { pid: claimant.pid, started: processStarted(claimant.pid) ?? "" }
+  expect(claimAdmission(options, "m", claim)).toBe(true)
+  rmSync(options.transcriptPath)
+  expect(Bun.spawnSync(["mkfifo", options.transcriptPath]).exitCode).toBe(0)
+  await putInbox(codexInboxDirectory(options.stateDirectory, options.sessionId), {
+    content: "words",
+    dispatchMessageId: "m",
+  })
+  const hook = startHook(options, "codex-tool-hook.ts", {
+    session_id: options.sessionId,
+    transcript_path: options.transcriptPath,
+  })
+  try {
+    const rollout = await rolloutRead(options.transcriptPath, hook.status)
+    claimant.kill("SIGKILL")
+    await claimant.exited
+    closeSync(rollout)
+    expect(await exitStatus(hook.status, "the shipped tool hook to finish")).toBe("0")
+    expect({
+      stdout: readFileSync(hook.output, "utf8"),
+      stderr: readFileSync(hook.errors, "utf8"),
+    }).toEqual({ stdout: "", stderr: "" })
+    expect(storeRows(options).claims).toEqual([{ message_id: "m", pid: claim.pid }])
+  } finally {
+    if (claimant.exitCode === null && claimant.signalCode === null) claimant.kill("SIGKILL")
+    await claimant.exited
+    releaseRollout(options.transcriptPath)
+    await hook.end()
+  }
+})
+
+// A row in the rollout settles its Send whatever the claim's holder is, so the PostToolUse hook
+// skips the Send though that holder cannot be judged, here because the claim's take is broken.
+test("the PostToolUse hook skips a Send whose row the rollout holds though its claim's holder cannot be judged", async () => {
+  const options = setup()
+  const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
+  expect(claimAdmission(options, "m", nativeHost)).toBe(true)
+  const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+  try {
+    db.exec("UPDATE claims SET take='{broken'")
+  } finally {
+    db.close()
+  }
+  expect(() => admissionHeld(options, "m")).toThrow()
+  writeFileSync(options.transcriptPath, userRow("m"))
+  await putInbox(inbox, { content: "words", dispatchMessageId: "m" })
+  expect(await runToolHook(options)).toEqual({ stdout: "", stderr: "" })
+  expect(await takeInbox(inbox, "server")).toEqual([])
+})
+
+// A claim whose take names another hook's line says nothing of a line this hook skipped, so the
+// server's sweep reads that other hook's liveness for no line but its own. Here that lookup fails
+// in the hook and in the server, as for a process of another user: the hook skips the Send, whose
+// row the rollout holds, and the sweep settles the skipped line's write.
+test("a Send line the PostToolUse hook skips settles though the claim names another hook whose liveness cannot be read", async () => {
+  const options = setup()
+  const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
+  const { delivery, sweep, queued, warnings } = serverDelivery(options)
+  const other = {
+    pid: 4_194_303,
+    started: "another hook's start",
+    line: "000000000000000-0000.json",
+  }
+  const preload = join(options.stateDirectory, "denied.ts")
+  writeFileSync(
+    preload,
+    `const kill = process.kill.bind(process)
+process.kill = (pid, signal) => {
+  if (pid === ${other.pid}) throw Object.assign(new Error("denied"), { code: "EPERM" })
+  return kill(pid, signal)
+}
+`,
+  )
+  const kill = process.kill.bind(process)
+  spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid === other.pid) throw Object.assign(new Error("denied"), { code: "EPERM" })
+    return kill(pid, signal)
+  })
+  try {
+    const send = await sendDuringTurn(delivery, inbox, "m")
+    expect(claimAdmission(options, "m", nativeHost)).toBe(true)
+    const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+    try {
+      db.query("UPDATE claims SET take=?").run(JSON.stringify(other))
+    } finally {
+      db.close()
+    }
+    writeFileSync(options.transcriptPath, userRow("m"))
+    const hook = startHook(
+      options,
+      "codex-tool-hook.ts",
+      { session_id: options.sessionId, transcript_path: options.transcriptPath },
+      { preload },
+    )
+    try {
+      expect(await exitStatus(hook.status, "the shipped tool hook to finish")).toBe("0")
+      expect({
+        stdout: readFileSync(hook.output, "utf8"),
+        stderr: readFileSync(hook.errors, "utf8"),
+      }).toEqual({ stdout: "", stderr: "" })
+    } finally {
+      await hook.end()
+    }
+    expect(inboxLines(inbox, "taken")).toEqual([send.name])
+    await sweep()
+    expect({ outcome: send.outcome(), warnings }).toEqual({ outcome: "delivered", warnings: [] })
+    await delivery.turnEnded()
+    expect(queued).toEqual([])
+  } finally {
+    await delivery.stop()
+  }
+})
+
 /** Starts the server's write of a person's Send `id` into the running turn, and answers the line
  *  it waits in and how the write settled, undefined while it has not. */
 async function sendDuringTurn(
@@ -1228,11 +1351,19 @@ async function runPromptHook(
   }
 }
 
-/** The claims the session's store holds, by Send and native host. */
-function storedClaims(options: CodexAdmission): unknown[] {
+/** The claims, by Send and native host, and the record of the hook's native run the session's
+ *  store holds. A table the store lacks holds none. */
+function storeRows(options: CodexAdmission): { claims: unknown[]; capability: unknown[] } {
   const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
   try {
-    return db.query("SELECT message_id, pid FROM claims").all()
+    const tables = db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'")
+      .all()
+      .map(({ name }) => name)
+    return {
+      claims: tables.includes("claims") ? db.query("SELECT message_id, pid FROM claims").all() : [],
+      capability: tables.includes("capability") ? db.query("SELECT pid FROM capability").all() : [],
+    }
   } finally {
     db.close()
   }
@@ -1251,7 +1382,7 @@ async function rolloutRead(rollout: string, status: string): Promise<number> {
       if ((error as NodeJS.ErrnoException).code !== "ENXIO") throw error
       return false
     }
-  }, "the prompt hook to read the rollout")
+  }, "the hook to read the rollout")
   return writer
 }
 
@@ -1270,7 +1401,7 @@ test("the shipped prompt hook stops a marked prompt whose Send a live host claim
   const run = await runPromptHook(options, plugin)
   try {
     expect(run.printed).toEqual({ stdout: STOPPED, stderr: "" })
-    expect(storedClaims(options)).toEqual([{ message_id: "m", pid: host.pid }])
+    expect(storeRows(options).claims).toEqual([{ message_id: "m", pid: host.pid }])
   } finally {
     await run.end()
   }
@@ -1297,7 +1428,7 @@ test("a dead claim lets the shipped prompt hook claim a Send once, unless the ro
   const stopped = await runPromptHook(written, writtenPlugin)
   try {
     expect(stopped.printed).toEqual({ stdout: STOPPED, stderr: "" })
-    expect(storedClaims(written)).toEqual([{ message_id: "m", pid: host.pid }])
+    expect(storeRows(written).claims).toEqual([{ message_id: "m", pid: host.pid }])
   } finally {
     await stopped.end()
   }
@@ -1313,7 +1444,7 @@ test("a dead claim lets the shipped prompt hook claim a Send once, unless the ro
     } finally {
       await again.end()
     }
-    expect(storedClaims(unwritten)).toEqual([{ message_id: "m", pid: first.host }])
+    expect(storeRows(unwritten).claims).toEqual([{ message_id: "m", pid: first.host }])
   } finally {
     await first.end()
   }
@@ -1328,29 +1459,11 @@ test("the shipped prompt hook stops a marked prompt whose Send's row the rollout
   const run = await runPromptHook(options, plugin)
   try {
     expect(run.printed).toEqual({ stdout: STOPPED, stderr: "" })
-    expect(storedClaims(options)).toEqual([])
+    expect(storeRows(options).claims).toEqual([])
   } finally {
     await run.end()
   }
 })
-
-/** The claims and the record of the hook's native run the session's store holds. A table the
- *  store lacks holds none. */
-function storeRows(options: CodexAdmission): { claims: unknown[]; capability: unknown[] } {
-  const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
-  try {
-    const tables = db
-      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'")
-      .all()
-      .map(({ name }) => name)
-    return {
-      claims: tables.includes("claims") ? db.query("SELECT message_id, pid FROM claims").all() : [],
-      capability: tables.includes("capability") ? db.query("SELECT pid FROM capability").all() : [],
-    }
-  } finally {
-    db.close()
-  }
-}
 
 // The hook commits under the `synchronous` setting its connection opens with, so a commit of a
 // SQLite whose default is below FULL may not outlive a crash of the machine. The preload opens
@@ -1419,8 +1532,9 @@ async function promptWithLateClaim(started: string) {
   const hook = startHook(options, "codex-admission-hook.ts", markedPrompt(options), {
     env: { PLUGIN_ROOT: plugin },
   })
+  let rollout: number | undefined
   try {
-    const rollout = await rolloutRead(options.transcriptPath, hook.status)
+    rollout = await rolloutRead(options.transcriptPath, hook.status)
     const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
     try {
       db.query("INSERT INTO claims (message_id,pid,started) VALUES (?,?,?)").run(
@@ -1432,13 +1546,16 @@ async function promptWithLateClaim(started: string) {
       db.close()
     }
     closeSync(rollout)
+    rollout = undefined
     expect(await exitStatus(hook.status, "the shipped prompt hook to finish")).toBe("0")
     return {
       stdout: readFileSync(hook.output, "utf8"),
       stderr: readFileSync(hook.errors, "utf8"),
-      claims: storedClaims(options),
+      claims: storeRows(options).claims,
     }
   } finally {
+    // A row that failed before it closed the pipe would leave the hook reading it for good.
+    if (rollout !== undefined) closeSync(rollout)
     releaseRollout(options.transcriptPath)
     await hook.end()
   }
@@ -1499,7 +1616,7 @@ test("the shipped prompt hook claims a Send that no claim holds though the store
   const options = setup()
   const run = await promptAfterBusyClaimRead(options)
   expect({ stdout: run.stdout, stderr: run.stderr }).toEqual({ stdout: "", stderr: "" })
-  expect(storedClaims(options)).toEqual([{ message_id: "m", pid: run.host }])
+  expect(storeRows(options).claims).toEqual([{ message_id: "m", pid: run.host }])
 })
 
 // A claim the hook could not read, because the store was busy then, may hold the Send or have
@@ -1512,7 +1629,7 @@ test("the shipped prompt hook stops a marked prompt whose claim it could not rea
   expect(run.stderr).toContain(
     "the claim store was busy when this hook read it, and holds a claim of Send m it could not judge",
   )
-  expect(storedClaims(options)).toEqual([{ message_id: "m", pid: host.pid }])
+  expect(storeRows(options).claims).toEqual([{ message_id: "m", pid: host.pid }])
 })
 
 // Prompt hooks of one Send that run at once leave one claim of it. Each reads its own rollout, a
@@ -1536,12 +1653,12 @@ test("prompt hooks of one Send that decide at once leave exactly one claim of it
       { env: { PLUGIN_ROOT: plugin } },
     ),
   )
+  const writers: number[] = []
   try {
-    const writers: number[] = []
     for (const [index, rollout] of rollouts.entries()) {
       writers.push(await rolloutRead(rollout, hooks[index]?.status ?? ""))
     }
-    for (const writer of writers) closeSync(writer)
+    for (const writer of writers.splice(0)) closeSync(writer)
     const printed = await Promise.all(
       hooks.map(async (hook) => {
         expect(await exitStatus(hook.status, "a shipped prompt hook to finish")).toBe("0")
@@ -1550,8 +1667,10 @@ test("prompt hooks of one Send that decide at once leave exactly one claim of it
     )
     expect(printed.toSorted()).toEqual(["", STOPPED, STOPPED, STOPPED])
     const claimant = hooks[printed.indexOf("")]?.host
-    expect(storedClaims(options)).toEqual([{ message_id: "m", pid: claimant }])
+    expect(storeRows(options).claims).toEqual([{ message_id: "m", pid: claimant }])
   } finally {
+    // A row that failed before it closed the pipes would leave a hook reading one for good.
+    for (const writer of writers.splice(0)) closeSync(writer)
     for (const rollout of rollouts) releaseRollout(rollout)
     await Promise.all(hooks.map((hook) => hook.end()))
   }
