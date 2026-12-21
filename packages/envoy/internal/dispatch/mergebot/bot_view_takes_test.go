@@ -5,9 +5,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // The bot's view keeps each WouldTake answer that read every fact (mergebot.TakeCache), so a pass
@@ -53,6 +58,61 @@ func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing
 	if got := asked(); got != 2 {
 		t.Fatalf("the pass after #1's result read #1's results %d times in all; want 2", got)
 	}
+}
+
+func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T) {
+	t.Parallel()
+	w := newBotWindow(t, mergebot.ModePrint)
+	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
+	attributor := delivery.NewAttributor()
+	pool := w.h.Store.Pool
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return attributor.LoadEveryWindowSnapshot(ctx, pool, repo, now)
+	}
+	ctx := t.Context()
+	step := workflowstore.StepWrite{
+		ID: uuid.NewString(), Issue: "ACME-1", Task: new("build"), Place: new(1),
+		Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(int64(1)),
+		StartedAt: new(w.h.Clock.Now()),
+	}
+	daemon := model.Actor{Kind: "session", ID: "legion-daemon:ACME"}
+	check := func(name string, wantChanges, wantReads int) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := workflowstore.PutStep(ctx, tx, step, daemon, w.h.Clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var changes int
+		if err := pool.QueryRow(ctx, `select count(*) from merge_window_dispatch_changes where issue=$1 and source_id=$2`,
+			step.Issue, step.ID).Scan(&changes); err != nil {
+			t.Fatal(err)
+		}
+		if changes != wantChanges {
+			t.Errorf("%s queued %d issue changes; want %d", name, changes, wantChanges)
+		}
+		w.h.Pass()
+		w.mu.Lock()
+		reads := w.asked
+		w.mu.Unlock()
+		if reads != wantReads {
+			t.Errorf("%s: the window read #1's issue %d times; want %d", name, reads, wantReads)
+		}
+	}
+
+	w.h.Pass()
+	w.requireHooked(t, "the first pass", 1)
+	check("the daemon starts an unlinked step", 0, 1)
+	step.PullRequest = &workflowstore.StepPullRequest{Repo: mergewindowtest.Repo, Number: 1}
+	check("the daemon names #1", 1, 2)
+	step.EndedAt, step.Result = new(w.h.Clock.Now()), new(workflowstore.ResultPassed)
+	check("the daemon finishes the same linked step", 0, 2)
 }
 
 // appendEvent appends an event of kind to issue's events, as a write of it does.
