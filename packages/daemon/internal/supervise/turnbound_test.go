@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // turnBound is the bound these tests end a controller turn past (controller_turn_bound_minutes'
@@ -278,7 +279,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)
 		release()
-		<-compacted
+		testwait.Receive(t, "the compaction's answer", compacted)
 	})
 
 	t.Run("a compaction with no turn under it is left alone after a daemon restart", func(t *testing.T) {
@@ -304,7 +305,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		h.wantNoStartSince(resumes, spawns)
 		h.wantEnds(0)
 		release()
-		<-compacted
+		testwait.Receive(t, "the compaction's answer", compacted)
 	})
 
 	t.Run("after a displacement, a compaction with no turn under it is left alone after a daemon restart", func(t *testing.T) {
@@ -324,7 +325,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		release, compacted := h.compactHeld()
 		defer func() {
 			release()
-			<-compacted
+			testwait.Receive(t, "the compaction's answer", compacted)
 		}()
 		// The daemon restarts during the compaction, and the new machine knows no compaction: it
 		// reads the claim stored working, with the cut-off turn closed by the compaction's start.
@@ -368,7 +369,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 			release, compacted := h.compactHeld()
 			defer func() {
 				release()
-				<-compacted
+				testwait.Receive(t, "the compaction's answer", compacted)
 			}()
 			h.restart()
 			// The follow-up turn is already running at the new daemon's hello, which finds the
@@ -405,7 +406,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		h.wantNoStartSince(resumes, spawns)
 		h.wantEnds(0)
 		release()
-		if err := <-compacted; err != nil {
+		if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 			t.Fatalf("the compaction answered %v, want it run to its end", err)
 		}
 	})
@@ -417,7 +418,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		began := h.clock.Now()
 		h.must(StreamTurnStart{Claim: h.token})
 		release()
-		if err := <-compacted; err != nil {
+		if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 			t.Fatalf("the compaction answered %v, want it run to its end", err)
 		}
 		// What the keeper reads: the claim working, in the turn that began under the compaction.
@@ -465,7 +466,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		h.wantNoStartSince(resumes, spawns)
 		h.wantEnds(0)
 		release()
-		if err := <-compacted; err != nil {
+		if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 			t.Fatalf("the compaction answered %v, want it run to its end", err)
 		}
 	})

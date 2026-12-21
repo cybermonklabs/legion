@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // startTask is the task a start row of the given run and entry gives token's claim, as the
@@ -275,7 +276,7 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 			if err := h.m.StartedBy(h.ctx, 15, c.task); err != nil {
 				t.Fatalf("record the start: %v", err)
 			}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if c.task != nil {
 				// The start's own task follows, as the outbox delivers it once the claim is
 				// brought back; behind a held task it is refused, and its row retried.
@@ -352,7 +353,7 @@ func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
 			if err := h.m.StartedBy(h.ctx, c.task.Row, &c.task); err != nil {
 				t.Fatalf("record the start: %v", err)
 			}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if prompts := h.prompts(); len(prompts) != 1 || prompts[0].DeliveryID != wake.ID {
 				t.Fatalf("prompts after the start = %+v, want the held wake's task alone", prompts)
 			}

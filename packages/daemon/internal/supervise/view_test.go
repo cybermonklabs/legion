@@ -50,7 +50,7 @@ func TestViewAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 	}
 
 	close(gated.release)
-	if err := <-died; err != nil {
+	if err := testwait.Receive(t, "the relaunch decision", died); err != nil {
 		t.Fatalf("handle the death: %v", err)
 	}
 	if c := h.m.View(); c.State != StateLaunching || c.Generation != 2 || c.Locator == nil || *c.Locator == dead {
@@ -107,7 +107,7 @@ func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 		}
 	}
 	close(gated.release)
-	if err := <-died; err != nil {
+	if err := testwait.Receive(t, "the relaunch decision", died); err != nil {
 		t.Fatalf("handle the death: %v", err)
 	}
 }
@@ -154,8 +154,8 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 				t.Errorf("while the runtime stops the process View says stopping %t, want %t", v.Stopping, tc.stopping)
 			}
 			close(gated.release)
-			<-stopped
-			h.m.Wait()
+			testwait.Receive(t, "the stop's decision", stopped)
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if h.m.View().Stopping {
 				t.Error("once the decision returned View still says the process is stopping")
 			}
@@ -199,7 +199,7 @@ func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
 	// test holding the machine's lock.
 	t.Cleanup(func() {
 		release()
-		<-decided
+		testwait.Receive(t, "the held turn start's decision", decided)
 	})
 	go func() {
 		defer close(decided)
@@ -216,7 +216,7 @@ func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
 		t.Fatalf("the claim is published %s while the store holds it %s, want it published as written", published.State, StateWorking)
 	}
 	release()
-	<-decided
+	testwait.Receive(t, "the held turn start's decision", decided)
 	if started != nil {
 		t.Fatalf("the turn's start: %v", started)
 	}
