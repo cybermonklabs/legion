@@ -32,6 +32,7 @@ go_test(
     name = "answerloop_test",
     srcs = [
         "classify_test.go",
+        "compacted_models_test.go",
         "delivery_test.go",
         "dispatch_test.go",
         "engine_test.go",
