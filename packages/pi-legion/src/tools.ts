@@ -105,7 +105,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
     "register_gate",
     "register_plan",
-    "stop_task",
     "release_children",
     "request_backward_move",
     "retry_or_escalate",
@@ -154,7 +153,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
   register_plan: ["issue", "artifactId", "version"],
-  stop_task: ["issue", "task"],
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
@@ -638,7 +636,7 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of: retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
+        "The task of the issue's plan the call is of, by the id of its plan_task block, default for the project's default steps: sign_off, retry_or_escalate and request_backward_move take it. retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more tasks stand in accepting"
       )
       .optional(),
     to: phaseOp.to,
@@ -1071,8 +1069,8 @@ export function createLegionTool(deps: {
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a running task, " +
-        "a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a running task, and " +
+        "a change to a running task beyond its text or to a role its steps name. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
@@ -1087,23 +1085,6 @@ export function createLegionTool(deps: {
         "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
-        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the task is " +
-        "held until a later version of the plan, given with register_plan, changes or replaces it, " +
-        "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
-        "gate and its line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
-        "defines, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
-        "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
-        "of it runs. On an " +
-        "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
-        "current-generation plan or, without one, the project's default steps (task default) for a next change and the newest plan " +
-        "you gave or the default steps for any other run. The daemon refuses a task the plan does not hold " +
-        "(TASK_NOT_FOUND, naming the plan's tasks), one that is done (TASK_DONE), a stop in a tree that lingers after it left the " +
-        "workflow (TREE_LINGERING), every task of an issue whose experiment's group runs the project's default steps, since its owner " +
-        "stops none of its tasks (PLAN_NOT_TAKEN), a stop of a root that waits on a person before its first step " +
-        "(TASK_AWAITING_PERSON: change its task with a later version of the plan, or stop it once the person has answered) and a stop " +
-        "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
-        "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
-        "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
         "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
         "and any other task is done. task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
@@ -1380,7 +1361,7 @@ export function createLegionTool(deps: {
     parameters: toolSchema(pi),
     execute: async (_id, parameters, signal, onUpdate, context) => {
       // The writes the daemon applies at most once however often they arrive (handoff_complete,
-      // sign_off, register_gate, register_plan, stop_task, escalate) wait out its restart until
+      // sign_off, register_gate, register_plan, escalate) wait out its restart until
       // the agent's abort.
       // The retry notice goes out once as a partial result, which Oh My Pi shows in its TUI and
       // RPC event stream; the model sees only the final result.
@@ -1663,18 +1644,6 @@ export function createLegionTool(deps: {
               restart
             );
             return jsonSuccess(taken);
-          }
-          case "stop_task": {
-            const issue = requiredString(parameters, operation, "issue");
-            const task = requiredString(parameters, operation, "task");
-            // A repeat after a stop that landed finds the task stopped and changes nothing.
-            await retryWhileDaemonRestarts(
-              "stop_task",
-              async () =>
-                client.taskStop({ grantId: await mintClaimGrant(client, active), issue, task }),
-              restart
-            );
-            return jsonSuccess({});
           }
           case "release_children": {
             const issues = parameters.issues;

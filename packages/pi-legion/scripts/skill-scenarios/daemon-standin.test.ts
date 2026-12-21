@@ -604,10 +604,10 @@ for (const row of UNREADABLE)
     expect(existsSync(path.join(dir, "daemon.log"))).toBe(false);
   });
 
-// Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
-// gates/register answered 404, answered with something other than {}, or logged without its body,
-// a refused one included.
-test("tasks/stop, release_children's waves/release and gates/register answer {} with a 200 and log the body", async () => {
+// Catches: release_children (its route is POST /legion/v1/waves/release) or gates/register
+// answered 404, answered with something other than {}, or logged without its body, a refused one
+// included.
+test("release_children's waves/release and gates/register answer {} with a 200 and log the body", async () => {
   const dir = freshDir();
   await withStandin(
     dir,
@@ -616,7 +616,6 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
       const claim = await register(standin);
       const grantId = await grant(standin, claim);
       const bodies = {
-        "/legion/v1/tasks/stop": { grantId, issue: worldIssueKey(8), task: "rig-task" },
         "/legion/v1/waves/release": { grantId, issues: [worldIssueKey(8)] },
         "/legion/v1/gates/register": {
           grantId,
@@ -634,11 +633,11 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
       }
 
       // A grant the stand-in never minted is refused, and its line still keeps the body.
-      const unknown = { grantId: randomUUID(), issue: worldIssueKey(8), task: "rig-task" };
-      expect((await post(standin, "/legion/v1/tasks/stop", unknown)).status).toBe(403);
+      const unknown = { grantId: randomUUID(), issues: [worldIssueKey(8)] };
+      expect((await post(standin, "/legion/v1/waves/release", unknown)).status).toBe(403);
       expect(
         logLines(standin)
-          .filter((line) => line.path === "/legion/v1/tasks/stop")
+          .filter((line) => line.path === "/legion/v1/waves/release")
           .at(-1)
       ).toMatchObject({ status: 403, body: unknown });
     }

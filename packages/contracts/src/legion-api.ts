@@ -630,7 +630,6 @@ const legionTaskView = z.object({
   givenEntry: z.number().int().nonnegative().optional(),
   phaseEntryRole: nonEmptyString.optional(),
   holdReason: nonEmptyString.optional(),
-  stoppedReason: nonEmptyString.optional(),
   wait: nonEmptyString.optional(),
   waitsFor: z
     .object({
@@ -1291,11 +1290,13 @@ const legionIssue = z.object({
   repoChangePending: nonEmptyString.optional(),
   repoChangeReason: nonEmptyString.optional(),
   /** Why a held issue is held, when its hold has one: `escalated` once its architect sent it to
-   * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
-   * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
-   * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-   * open Dispatch children. A caller whose contract (the one it states, else its pod's
-   * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
+   * the controller; and from contract 219 `children` while a parent whose task's last step is not
+   * the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
+   * on its approval or its open Dispatch children. `task-stopped` came with contract 219 too, and
+   * no daemon serves it since entry 20261221081412 (task-stop-removed); the
+   * enum keeps it, as the daemon's record of every contract since 219 admits it. A caller
+   * whose contract (the one it states, else its pod's lowest) is below 219 is served an issue held
+   * for either of those two with no `holdReason`
    * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
    * whose origin the record does not know: a hold an earlier release left with no phase, which
@@ -1615,7 +1616,9 @@ const legionBlockedIssue = z.object({
  * served each such row as `children_first`. `close_waits` came with entry 20261203053525
  * (defect-calls); a caller below it is served each such row as `at_work`, the word a merged issue
  * whose close waits read before that entry gave the wait a held word of its own. Those are the
- * two words that strip stands another in for (`heldReasonStandIn`).
+ * two words that strip stands another in for (`heldReasonStandIn`). No daemon serves
+ * `task_stopped` since entry 20261221081412 (task-stop-removed); the list
+ * keeps it, as the daemon's record of every contract since 219 admits it.
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.
  */
@@ -3748,30 +3751,6 @@ export const LegionPlanRegisterRequest = z.strictObject({
   issue: nonEmptyString,
   artifactId: z.uuid(),
   version: z.number().int().positive(),
-});
-
-/** `api.TaskStopRequest`, stop_task (contract 219): the owner of a recorded issue stops one task of
- * the plan Legion runs for it, so that a later version of the plan may change that task; the issue
- * is then held with `holdReason` `task-stopped`. On an issue whose first step has not run, the
- * stop first settles the plan that step would walk, then stops its task: its current-generation
- * plan or, without one, the project's default steps (task `default`) for a next change and the
- * newest plan its owner gave or the default steps for any other run. A task the plan does not
- * hold is refused (`TASK_NOT_FOUND`), and so is
- * one that is done (`TASK_DONE`), a stop in a tree that lingers after it left the workflow
- * (`TREE_LINGERING`), a stop of an issue outside the architect's tree or one that left it
- * (`ISSUE_OUTSIDE_TREE`), a stop of a run of the issue that ended before the daemon applied it
- * (`TASK_STALE_GENERATION`), a stop of a root that waits on a person before its first step
- * (`TASK_AWAITING_PERSON`), which a later version of the plan changes, or which stops once the
- * person has answered, every task of an issue whose experiment's group runs the project's
- * default steps, since its owner stops none of its tasks (`PLAN_NOT_TAKEN`, contract 220), and,
- * since entry 20261125161152 (gate-basis), a stop of a parent that waits in `awaiting_children` on its open Dispatch
- * children (`WAITING_ON_CHILDREN`, naming them and what the architect can do about each). A stop
- * on an issue that meets both is answered `PLAN_NOT_TAKEN`, since the daemon reads the issue's
- * group before anything of its plan. Each refusal writes nothing. */
-export const LegionTaskStopRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  task: nonEmptyString,
 });
 
 /** `api.DefectReportRequest`, report_defect (the defect-calls entry): a defect of the change of
