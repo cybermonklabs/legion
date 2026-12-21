@@ -138,13 +138,22 @@ export type AgentVariant =
       replace?: boolean;
     }
   /** `control`: the host keeps its own control around the name, and the live link renders
-   *  beside it, outside the host control. */
+   *  beside it, outside the host control. The host draws the name's words in a box of its own,
+   *  which inside an Inbox result it builds with `box` (`InboxOpenTextBox`): Chromium then times
+   *  the host's box, the clamp, title and ellipsis it draws everywhere. */
   | {
       kind: "control";
-      control: (name: ReactNode) => ReactNode;
+      control: (name: ReactNode, box?: SessionNameBox) => ReactNode;
       onNavigate?: never;
       replace?: never;
     };
+
+/** What a session's name box is tagged with and built again for inside an Inbox result
+ *  (`InboxOpenTextBox`): the open's identifier, and the state and the name it shows. */
+export interface SessionNameBox {
+  readonly identifier: string;
+  readonly shows: readonly string[];
+}
 
 /** Whether the byline's host cuts its one line around the name (`CUT_LINE_HOST`), as AskHeader's
  *  "Asked by" and ReplyQuote's "Replying to" do inside an Inbox result: the name is then drawn in
@@ -274,27 +283,26 @@ export function SessionAgentName({
   const words = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
   const cuts = useContext(BylineCutsLine);
-  const linked = variant.kind !== "static" && variant.kind !== "control";
+  const linked = variant.kind !== "static";
   // Inside an Inbox result the name is a box of its own, built again for each name and state it
-  // shows, so Chromium times the paint of what it shows now. Where the host wraps its line, the
-  // box is inline and positioned (`WRAPPING_NAME_CLASS`): the name breaks across lines and takes
-  // its link's colour and underline, as its words do. Where the host cuts the line, the box is
-  // an inline-block (`NAME_BOX_CLASS`), which takes neither its link's colour and underline nor
-  // its host's ellipsis: it cuts its own words in the ink of the host, while the words carry the
-  // link's colour, its hover and its underline, as the link's own words do.
+  // shows, so Chromium times the paint of what it shows now. A control host draws that box
+  // itself (`box`). Where the host wraps its line, the box is inline and positioned
+  // (`WRAPPING_NAME_CLASS`): the name breaks across lines and takes its link's colour and
+  // underline, as its words do. Where the host cuts the line, the box is an inline-block
+  // (`NAME_BOX_CLASS`), which takes neither its link's colour and underline nor its host's
+  // ellipsis: it cuts its own words in the ink of the host, while the words carry the link's
+  // colour, its hover and its underline, as the link's own words do.
+  const box: SessionNameBox | undefined =
+    identifier === undefined ? undefined : { identifier, shows: [state, name] };
   const shownName =
-    identifier === undefined ? (
+    box === undefined ? (
       words
     ) : !cuts ? (
-      <InboxOpenTextBox
-        className={WRAPPING_NAME_CLASS}
-        identifier={identifier}
-        shows={[state, name]}
-      >
+      <InboxOpenTextBox className={WRAPPING_NAME_CLASS} {...box}>
         {words}
       </InboxOpenTextBox>
     ) : (
-      <InboxOpenTextBox className={NAME_BOX_CLASS} identifier={identifier} shows={[state, name]}>
+      <InboxOpenTextBox className={NAME_BOX_CLASS} {...box}>
         {linked ? (
           <span
             className={`${tooltips ? LINK_WORDS_CLASS : PAGE_LINK_WORDS_CLASS}${inline === true || !tooltips ? " underline" : ""}`}
@@ -306,14 +314,14 @@ export function SessionAgentName({
         )}
       </InboxOpenTextBox>
     );
-  const cutBox = identifier !== undefined && cuts;
+  const cutBox = box !== undefined && cuts;
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
 
   let named: ReactNode;
   let liveLink: ReactNode = null;
   if (variant.kind === "control") {
-    named = variant.control(shownName);
+    named = variant.control(words, box);
     const openLabel = `Open live conversation with ${name}${attribution}`;
     liveLink = (
       <WorkspaceLink
