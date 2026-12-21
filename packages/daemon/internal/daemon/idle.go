@@ -636,8 +636,8 @@ func leftPodStopsAfterCheck(now, turnStart time.Time, pod string) func(pods.Idle
 }
 
 // leftPodStopRows is the close itself, the rows that issue's departure wrote (the workflow's leave):
-// one `suspend` supervise row per live claim, at the issue's generation, which suspends the claim
-// for the daemon with its session kept, and then the issue's Sandbox suspension
+// one `end_session` supervise row per live claim, at the issue's generation, which ends the claim's
+// session, keeping it, and leaves the claim queued, and then the issue's Sandbox suspension
 // (record.IssueSuspend), which deletes the Sandbox, the pod and the disk once every role has
 // stopped (store.IssueSuspension). Every close reaches it only through its workspace check
 // (leftPodCloseRows, checkLeftPodWorkspace), and every row of it is fenced on turnStart, the turn

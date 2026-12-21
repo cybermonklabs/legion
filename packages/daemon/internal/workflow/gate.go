@@ -105,7 +105,7 @@ func gateOfDocument(gates map[record.DesignStep]record.DesignGate, document stri
 // A root out of the workflow, or whose tree lingers (record.Stopped, of the root as this
 // transaction reads it), takes no basis, standing or pending: the registration drops the basis
 // before anything reads it, so it refuses nothing and is written as one with no basis. Its
-// architect can still be in the turn its leave suspends, so its registration can land after the
+// architect can still be in a turn when its leave comes, so its registration can land after the
 // leave, which told the ancestor's architect that the root left and ended any wait of its steps
 // on an ancestor's request (leaveBases). A basis taken then would tell that architect the root
 // rests on it again, post the basis on the root's issue, and open the step, or let a later
@@ -1688,8 +1688,8 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // owed, settleChildArchitectOpenings); that gate's hold of a merger's start reaches the child's
 // merger once it holds merging.
 //
-// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of it is
-// suspended there, so a gate that moves then tells nobody, as a CI settlement tells nobody.
+// Linger holds a member of a closed tree where it stood (record.TreeLingers), so a gate that
+// moves then tells nobody, as a CI settlement tells nobody. Open checks and retros can still run.
 //
 // The closed message is sent to each of them, with the ending of its recipient
 // (gateClosedSentence): a merger at work is told that its phase goes on, and every other holder
@@ -2066,7 +2066,7 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 // (dispatch://INFRA-714/spec R5).
 //
 // Two writes of a gate row stay outside it, each because its tree has nobody to tell: the record
-// of a person's approval on a parked root (recordHandover), whose roles are suspended and whose
+// of a person's approval on a parked root (recordHandover), whose roles' sessions are ended and whose
 // decision goes to the controller instead, and the carry of a gate onto a re-admitted orphan
 // (admit's own write), which is a tree that has not started. The clearing of a told changes
 // request (untellUnresumedChanges) writes a row that cannot move the standing gate at all, since

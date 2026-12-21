@@ -113,7 +113,7 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 			// so the relaunch that follows it is refused over a claim with no process.
 			h.m.deps.Runtime = &reservingSuspend{Runtime: h.rt, store: store}
 			h.advance(testRPC)
-			if lines := h.logs.lines("ending the claim's session for the tree's close"); len(lines) != 1 {
+			if lines := h.logs.lines("the tree's lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session"); len(lines) != 1 {
 				t.Fatalf("control: the refused relaunch logged %v, want it to end the claim's session once", lines)
 			}
 			return h, held

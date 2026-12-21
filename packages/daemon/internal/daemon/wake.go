@@ -14,7 +14,7 @@ const (
 	// before it reads the claim again (parkedWait). The turn the pacing gave that launch lives in
 	// the machine's memory alone, and the park can end before it: an operator's retry, spawn or
 	// task drops the wake and launches at once (supervise's dropWakeFor), a daemon
-	// restart loses the wake, and a suspension takes it. The row hears none of these, so a park
+	// restart loses the wake, and a session's end takes it. The row hears none of these, so a park
 	// that ends early costs it up to this long before it publishes. Against that, a park that
 	// lasts the hour a wave can take costs the row about twelve attempts, each logged at debug,
 	// where its backoff's 64 s would make about 57 of them.

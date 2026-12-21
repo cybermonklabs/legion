@@ -722,9 +722,9 @@ type slotHolder struct {
 	generation uint64
 }
 
-// slotHolders reads the stored claims of issues once, in any state (a retired holder's stored role
-// and generation still decide its slot's credential), and indexes them by Sandbox name and slot.
-// No issue named reads nothing.
+// slotHolders reads the stored claims of issues once, in any state (the stored role and generation
+// of a holder whose claim is over still decide its slot's credential), and indexes them by
+// Sandbox name and slot. No issue named reads nothing.
 func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey]slotHolder, error) {
 	if len(issues) == 0 {
 		return map[slotKey]slotHolder{}, nil

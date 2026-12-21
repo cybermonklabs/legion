@@ -697,7 +697,7 @@ func writeRows() []planRow {
 				return err
 			}
 			f.meter.Reset()
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return upsertClaim(ctx, tx, written) })
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { _, err := upsertClaim(ctx, tx, written); return err })
 		}
 	}
 	existing := func(ctx context.Context, f *planFixture) (supervise.Claim, error) {
@@ -821,7 +821,7 @@ func TestTheUpsertOfAClaimFindsItsConflictByItsTokenAlone(t *testing.T) {
 		written := tmuxClaim(c.token)
 		written.Tree, written.Issue = "LEGION-5", "LEGION-8"
 		f.meter.Reset()
-		if err := f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return upsertClaim(ctx, tx, written) }); err != nil {
+		if err := f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { _, err := upsertClaim(ctx, tx, written); return err }); err != nil {
 			t.Fatalf("upsert %s: %v", c.token, err)
 		}
 		statements := f.meter.Statements()

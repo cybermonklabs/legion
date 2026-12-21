@@ -2,7 +2,7 @@
 // script, and plays observations into the sweep on demand.
 //
 // It exists because the things the supervisor does are mostly invisible in their return values —
-// a suspend, a release, an orphan reconciliation all return only an error — and because the
+// a stop, a release, an orphan reconciliation all return only an error — and because the
 // interesting orderings (an observation that arrives during a resume, a stale incarnation, a
 // duplicated verdict) are not reachable by driving a real tmux server.
 //

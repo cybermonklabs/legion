@@ -21,7 +21,7 @@ const (
 	// stop (EndPauseStop).
 	PauseStopStopped PauseStopEnd = "stopped"
 	// PauseStopTakenOver: something else stopped the role first: a park, a close, a linger, an
-	// operator, an earlier pause's late stop or an idle release (EndPauseStop).
+	// operator or an earlier pause's late stop (EndPauseStop).
 	PauseStopTakenOver PauseStopEnd = "taken_over"
 	// PauseStopFailed: the claim failed.
 	PauseStopFailed PauseStopEnd = "failed"

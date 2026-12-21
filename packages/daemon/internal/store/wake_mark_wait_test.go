@@ -108,7 +108,8 @@ func TestAMessageMarkThatWaitsOnTheEndOfTheClaimsSessionMarksTheQueuedClaim(t *t
 	waited := turn.Add(time.Minute)
 	var mark time.Time
 	err := markWhileAWriteHolds(t, st, "the earlier mark", nil, func(ctx context.Context, tx pgx.Tx) error {
-		return st.putClaim(ctx, tx, c)
+		_, err := st.putClaim(ctx, tx, c)
+		return err
 	}, func(pool *Pool) error {
 		var err error
 		mark, err = MarkClaimMessage(ctx, pool, c.Token, waited)
@@ -185,7 +186,10 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 			t.Fatal(err)
 		}
 		c.LastTurnStart = at.Add(-time.Hour)
-		return func(ctx context.Context, tx pgx.Tx) error { return st.putClaim(ctx, tx, c) }
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, err := st.putClaim(ctx, tx, c)
+			return err
+		}
 	}
 	// atRepeatableRead answers an error where pool's transactions do not default to repeatable
 	// read, which would leave this test proving nothing.

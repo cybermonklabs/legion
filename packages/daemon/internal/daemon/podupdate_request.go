@@ -200,7 +200,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 			"a replacement of the pod of %s, or the finish of a record one left standing, is in flight, and a sweep reads the issue afresh once it ends. Nothing was opened; ask again then", issue)
 	case pod == "":
 		return refusePodUpdate(api.PodUpdateNoPod,
-			"no claim of %s records a process in a pod: each one is between launches or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
+			"no claim of %s records a process in a pod. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
 	}
 	told := s.noticeGroup(group)
 	round := supervise.PodRound(pod)
