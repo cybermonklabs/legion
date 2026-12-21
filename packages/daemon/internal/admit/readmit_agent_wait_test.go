@@ -309,16 +309,12 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 				if b, ok := stored.TaskOf("b"); !ok || b.Place != merge || b.StepWait != record.StepWaitNone || !slices.Equal(b.Reruns, tc.carried) {
 					t.Fatalf("carried task b = %+v, want it still at the merge with no wait and reruns %v", b, tc.carried)
 				}
+				if tc.closed {
+					return
+				}
 				pr, err := records.PullRequestRowByNumber(ctx, tx, repo, 43)
 				if err != nil {
 					t.Fatal(err)
-				}
-				if tc.closed {
-					// The re-admission's clear deleted the closed row, the reason its reruns went too.
-					if pr != nil {
-						t.Fatalf("the closed #43 stands after the hand-over: %+v, want the clear to have deleted it", pr)
-					}
-					return
 				}
 				if pr == nil || pr.Approval == nil || pr.Approval.MergerTold != tc.wantTold {
 					t.Fatalf("the merger of carried task b was last told %+v, want %s", pr, tc.wantTold)

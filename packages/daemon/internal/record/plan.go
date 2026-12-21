@@ -1670,10 +1670,11 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 
 // keepOpenReruns empties, at generation to, the reruns of each carried task whose own pull request
 // (ownOfTask) is not open, or that has none. The reruns were owed against that pull request's
-// approval, and the re-admission's clear deletes each row of the issue that is not open
-// (clearPullRequests, notOpen), so the reruns go with the row. The carry runs before the issue is
-// written at generation to and before that clear, so the own pull request is read as the record
-// holds it at the generation the issue leaves.
+// approval: a closed or merged one holds no merge for the stale steps to wait on, and where a
+// re-admission's clear deletes its row (clearPullRequests, notOpen) the new generation reads no own
+// pull request, so a carried rerun would start told no reason. The carry runs before the issue is
+// written at generation to and before any such clear, so the own pull request is read as the
+// record holds it at the generation the issue leaves.
 func keepOpenReruns(ctx context.Context, tx pgx.Tx, issue string, to uint64) error {
 	rows, err := tx.Query(ctx, `select task from plan_tasks where issue = $1 and generation = $2 and cardinality(reruns) > 0 order by task`,
 		issue, int64(to))

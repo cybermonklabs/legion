@@ -25,12 +25,12 @@ func putOwnPullRequest(t *testing.T, tx pgx.Tx, state PullRequestState) {
 }
 
 // A re-admission carries a task's reruns only where its own pull request stands open: the reruns
-// were owed against that pull request's approval, and the re-admission's clear deletes every row
-// of the issue that is not open (clearPullRequests), so a closed or merged one, or none, takes the
-// reruns with it (CarryPlan, keepOpenReruns). The open case is the control: its reruns are carried.
-// The fault it catches is a carry that copies the reruns whatever the own pull request's state, so
-// the new generation starts a stale step for a pull request the record no longer holds, told no
-// reason (the core's oweCarriedReruns reads the loaded pull request's ResetWhy).
+// were owed against that pull request's approval, and a closed or merged one, or none, holds no
+// merge for the stale steps to wait on (CarryPlan, keepOpenReruns). The open case is the control:
+// its reruns are carried. The fault it catches is a carry that copies the reruns whatever the own
+// pull request's state, so the new generation starts a stale step for a pull request that will not
+// merge, told no reason where a re-admission's clear deleted its row (clearPullRequests, notOpen;
+// the core's oweCarriedReruns reads the loaded pull request's ResetWhy).
 func TestACarriedTaskKeepsItsRerunsOnlyWhileItsOwnPullRequestIsOpen(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
