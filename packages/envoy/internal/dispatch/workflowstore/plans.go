@@ -52,9 +52,9 @@ var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, 
 const PlansChannel = "dispatch_workflow_plans"
 
 // PutPlan keeps the plan the daemon registered for one generation. A higher document version
-// replaces its plan fact; a default plan counts as version zero. A write of the same version can
-// fill in missing block IDs or attesters without changing the fields already recorded. A write
-// that changes the node sends PlansChannel at the caller's commit.
+// replaces its plan fact; a default plan counts as version zero. A write of the same version of
+// the same document can fill in missing block IDs or attesters without changing the fields
+// already recorded. A write that changes the node sends PlansChannel at the caller's commit.
 func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor, at time.Time) (Plan, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
@@ -79,6 +79,9 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 				return task.BlockID != "" || task.Attesters != nil
 			}) {
 				return nil, nil
+			}
+			if same, err := sameDocument(id, held, stated); err != nil || !same {
+				return nil, err
 			}
 			var heldTasks []PlanTask
 			if err := json.Unmarshal(raw, &heldTasks); err != nil {
@@ -244,6 +247,20 @@ func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
 		return attribute{}, fmt.Errorf("encode the tasks of plan %s: %w", id, err)
 	}
 	return attribute{AttributeTasks, json.RawMessage(text), string(text)}, nil
+}
+
+// sameDocument reports whether held records the source and document that stated names.
+func sameDocument(id string, held map[string]json.RawMessage, stated []attribute) (bool, error) {
+	for _, name := range []string{AttributeSource, AttributeArtifactID} {
+		text, err := heldString(held, name)
+		if err != nil {
+			return false, fmt.Errorf("decode the %s of plan %s: %w", name, id, err)
+		}
+		if at := slices.IndexFunc(stated, func(a attribute) bool { return a.name == name }); text != stated[at].text {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func fillPlanTaskMetadata(held, incoming []PlanTask) bool {

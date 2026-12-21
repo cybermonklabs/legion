@@ -155,8 +155,10 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 
 // IssueAttestations reads the plan and evidence in one statement so a plan change cannot pair
 // evidence with a plan from a different snapshot. If the latest plan of a generation has no task
-// block IDs (or no plan has arrived), only legacy evidence is visible. An identity-aware plan
-// requires both task slugs and their block IDs to match, without rechecking the roles at each place.
+// block IDs (or no plan has arrived), only legacy evidence is visible. Once that plan names any
+// block ID, evidence is visible only where it states both block IDs and they are the IDs that plan
+// gives its task and attester, without rechecking the roles at each place: a task the plan leaves
+// unidentified cannot tell its own legacy evidence from an earlier occurrence's.
 func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([]Attestation, error) {
 	return readAttestations(ctx, q, issueKey, nil)
 }
@@ -196,8 +198,9 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, readBa
 				or (not coalesce(p.scoped, false)
 					and coalesce(n.attributes->>'`+AttributeTaskBlockID+`', '') = ''
 					and coalesce(n.attributes->>'`+AttributeAttesterBlockID+`', '') = '')
-				or (p.ids->>(n.attributes->>'`+AttributeTask+`') = coalesce(n.attributes->>'`+AttributeTaskBlockID+`', '')
-					and p.ids->>(n.attributes->>'`+AttributeAttester+`') = coalesce(n.attributes->>'`+AttributeAttesterBlockID+`', ''))
+				or (n.attributes->>'`+AttributeTaskBlockID+`' <> '' and n.attributes->>'`+AttributeAttesterBlockID+`' <> ''
+					and p.ids->>(n.attributes->>'`+AttributeTask+`') = n.attributes->>'`+AttributeTaskBlockID+`'
+					and p.ids->>(n.attributes->>'`+AttributeAttester+`') = n.attributes->>'`+AttributeAttesterBlockID+`')
 			)
 	`, issue, readBackNodeID)
 	if err != nil {

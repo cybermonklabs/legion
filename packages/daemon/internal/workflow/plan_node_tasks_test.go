@@ -3,9 +3,11 @@ package workflow
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -109,8 +111,30 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 	})
 }
 
+// A task the owner removes and recreates under the same slug starts over: its join attempt starts
+// below the old incarnation's, it inherits none of the old verdicts, its new verdict is stored under
+// its new block, and its first run's step record is none of the old incarnation's runs'. That holds
+// whether the daemon took the version that removed it or only the later version that recreated it
+// (plan.Task.Replaces). A text edit before either keeps the block, the pass and its attempt.
+//
+// The step records differ because a place's count of starts only rises, across every generation
+// and every incarnation of its task (record's StartRun), and StepID hashes that count. Its control:
+// record's DeleteTasks also deleting the removed tasks' step_starts rows, under which the recreated
+// task's first run takes the old first run's record id.
 func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) {
 	t.Parallel()
+	for name, removedFirst := range map[string]bool{
+		"removed in a version the daemon took":          true,
+		"recreated in the next version the daemon took": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			recreateTask(t, removedFirst)
+		})
+	}
+}
+
+func recreateTask(t *testing.T, removedFirst bool) {
 	pool, engine := migratedPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
@@ -136,6 +160,11 @@ func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) 
 		}
 		return records.PutAttestation(ctx, tx, evidence)
 	})
+	tester := claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))
+	for range 2 {
+		seedRun(t, pool, root.Key, root.Generation, "c", 1, tester, false)
+	}
+	oldRuns := taskRunsOf(t, pool, root.Key, "c")
 	stopTasks(t, pool, root.Key, root.Generation, "c")
 	apply := applyFacts(t, pool, engine)
 	register := func(version int, tasks ...plan.Task) {
@@ -153,17 +182,35 @@ func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) 
 		}
 	}
 	read(c.BlockID, true)
-	// The owner explicitly removes c, then gives another task the same slug.
-	d.Needs = []string{"a"}
-	register(3, a, d)
-	read("", false)
-	d.Needs = []string{"a", "c"}
+	if edited := tasksOf(t, pool, engine, root.Key)["c"]; edited.JoinAttempt != evidence.Attempt {
+		t.Fatalf("the edited task's attempt is %d, want %d", edited.JoinAttempt, evidence.Attempt)
+	}
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		kept, err := records.Attestations(ctx, tx, issue.Key, issue.Generation)
+		if err != nil || len(kept) != 1 || kept[0].Verdict != "pass" || kept[0].Attempt != evidence.Attempt || kept[0].AttesterBlockID != c.BlockID {
+			t.Fatalf("the edited task's evidence = %+v (%v), want its pass at attempt %d under %s", kept, err, evidence.Attempt, c.BlockID)
+		}
+		return nil
+	})
+	if removedFirst {
+		d.Needs = []string{"a"}
+		register(3, a, d)
+		read("", false)
+		d.Needs = []string{"a", "c"}
+	}
 	c.BlockID = root.Key + "/plan-md#c@4"
 	register(4, a, c, d)
 	read(c.BlockID, true)
 	recreated := tasksOf(t, pool, engine, root.Key)["c"]
 	if recreated.JoinAttempt >= evidence.Attempt || evidence.Attempt != 3 {
 		t.Fatalf("recreated task's attempt %d, old attempt %d; want the counter to start over", recreated.JoinAttempt, evidence.Attempt)
+	}
+	seedRun(t, pool, root.Key, root.Generation, "c", 1, tester, false)
+	runs := taskRunsOf(t, pool, root.Key, "c")
+	fresh := slices.IndexFunc(runs, func(run taskRun) bool { return run.block == c.BlockID })
+	if len(oldRuns) != 2 || fresh < 0 || slices.ContainsFunc(oldRuns, func(old taskRun) bool { return old.id == runs[fresh].id }) {
+		t.Fatalf("the step records of c went from %+v to %+v; want the recreated task's first run under %s with an id no earlier run of c holds",
+			oldRuns, runs, c.BlockID)
 	}
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		before, err := records.Attestations(ctx, tx, issue.Key, issue.Generation)
@@ -181,4 +228,25 @@ func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) 
 		}
 		return nil
 	})
+}
+
+// taskRun is one run of a task as step_starts keeps it: the id of the record its start kept and the
+// block of the task it started on.
+type taskRun struct{ id, block string }
+
+// taskRunsOf is every run of task on key, in the order of their starts.
+func taskRunsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []taskRun {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select record->>'id', block_id from step_starts where issue = $1 and task = $2 order by starts`, key, task)
+	if err != nil {
+		t.Fatalf("read the runs of %s of %s: %v", task, key, err)
+	}
+	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskRun, error) {
+		var run taskRun
+		return run, row.Scan(&run.id, &run.block)
+	})
+	if err != nil {
+		t.Fatalf("read the runs of %s of %s: %v", task, key, err)
+	}
+	return runs
 }
