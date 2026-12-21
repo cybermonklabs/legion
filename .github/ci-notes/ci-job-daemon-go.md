@@ -102,8 +102,8 @@ the job's Postgres service, its images and its command, and the merge group's pr
   3.58 of the four slots `TestMain`'s `-parallel 4` gives, and the 65 tests that run alone sum
   69 s.
   At `-parallel 8` that whole package took 628.3 s (job 138480582657), so more slots did not help it then.
-  Split into targets, eight slots helped the one whose tests mostly wait on processes and clocks: `daemon_test` took 913.1 s at 8 against 1183.9 s at 4 (runs 49454919820 and 49450357891), while the two group targets, heavier on the database, slowed (602.5 to 799.5 s, 294.9 to 420.7 s).
-  Every target of the package now runs at 4, `TestMain`'s `daemonTestParallelism`, and a long target is cut at its tests' causes or dealt into more groups rather than given more slots.
+  Every target of the package runs at 4, `TestMain`'s `daemonTestParallelism`, the runner's core count; a fixed count bounds the databases and connections its tests open at once on any machine.
+  A long target is cut at its tests' causes or dealt into more groups rather than given more slots.
 
 Three groups, not two: splitting internal/daemon's 1,530 tests by name, as the same scratch run
 measured them, two halves took 392.4 and 450.6 s (jobs 139190707040, 139190707062) and three
@@ -116,8 +116,7 @@ Six targets, not three: by run 49637940230 (the INFRA-3570 batch's head) `daemon
 1,181.6 s, its leg's Bazel run 1,305 s (job 152914535869, 27.6 min), against 323.1 and 321.1 s for
 the two groups. INFRA-7828 cut its longest tests at their cause and split `daemon_test`'s tests into
 four dealt targets, `daemon_group3_test` to `daemon_group5_test` and `daemon_test`, dealt from
-run 49686203223's logs to about 274 s each at eight tests at a time. The two fixed groups keep
-their tests. The
+run 49686203223's logs. The two fixed groups keep their tests. The
 heading above keeps its old words because pinned copies of `go_legs.py` and `go_legs_groups.py`
 link to it.
 
