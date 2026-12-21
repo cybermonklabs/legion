@@ -474,6 +474,7 @@ The entry holds the session's id and the Dispatch message's id; a text turn's en
 A command whose outcome reads `ran`, `refused` or `not_sent` is taken whatever the file holds; `not_known` is also what a command still running reads, so it needs the entry.
 A handled attempt, a claim or a frame received proves nothing: a message the host still holds, one whose frame has not reached the plugin, as at a start or a resume, and one an older release took on a path that left no proof, are all left out until the session takes them or they leave the 72 hours.
 A request also leaves out every targeted message it carries as its new input, after its last reply, so the first request after the session's reply to it adds a list that holds it.
+An update applies the same check before showing an item that was below the full list's cutoff.
 Each list rendered again for this keeps its header, its window and its cut: the items it still prints keep their bytes, and its left-out line counts the same items, so no item the character cap left out takes a removed item's place.
 An answers message sent before that prints such a message, as an older release could send, is rebuilt the same way, by the target the current read names where its own items name none; an affected legacy list without structured items follows the legacy path above.
 An item Dispatch marks no target for, every item of an older Dispatch among them, stays as read.

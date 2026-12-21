@@ -559,6 +559,35 @@ function takenOnly(
   return sessionAnswersAfterTakes(carried, taken, newInput);
 }
 
+/** A delta can bring an item below the full list's cut into view. Check its take before
+ * comparing versions or rendering the update, without refilling the full list. */
+function eligibleForDelta(
+  carried: CarriedAnswers | undefined,
+  gate: TakeGate
+): CarriedAnswers | undefined {
+  const snapshot = carried?.snapshot;
+  if (carried?.words === undefined || snapshot === undefined || gate.targeted.size === 0) {
+    return carried;
+  }
+  const items = snapshot.items.filter(
+    (item) =>
+      item.kind !== "message" || item.targeted !== true || !sessionAnswerHeld(item, gate.takes())
+  );
+  const held = snapshot.items.length - items.length;
+  if (held === 0) return carried;
+  const { options } = snapshot;
+  const total = options.total;
+  return {
+    ...carried,
+    ...sessionAnswersWindow(items, options.now),
+    snapshot: {
+      ...snapshot,
+      items,
+      options: total === undefined ? options : { ...options, total: Math.max(0, total - held) },
+    },
+  };
+}
+
 /** `snapshot` with each message item the request's lists mark targeted (`TakeGate.targeted`)
  *  marked so: a list an earlier build read from a Dispatch that named no target holds such an
  *  item unmarked. `snapshot` itself when it holds none. */
@@ -853,20 +882,21 @@ function withAnswersSent(
       : carried;
   const present = sent?.present ?? [];
   const visible = sent?.visible ?? [];
-  const full = addedBlocks(present, current);
+  const eligible = eligibleForDelta(current, gate);
+  const full = addedBlocks(present, eligible);
   // A compaction can remove the full list while leaving a later update. Then the held update is
   // not a complete base, so add items its cut removed even when the read itself did not change.
   const missingBase =
     visible.some((sent) => isList(sent.blocks[0])) &&
     !visible.some((sent) => isList(sent.blocks[0]) && sent.blocks[1] === SESSION_ANSWERS_REPLACES);
   const delta =
-    (full !== undefined || missingBase) && current?.text !== undefined && isList(current.text)
-      ? answersDelta(visible, current, SESSION_ANSWERS_REPLACES)
+    (full !== undefined || missingBase) && eligible?.text !== undefined && isList(eligible.text)
+      ? answersDelta(visible, eligible, SESSION_ANSWERS_REPLACES)
       : undefined;
   const added = delta === null ? undefined : (delta?.blocks ?? full);
   tellFailure(carried, request, added !== undefined);
   if (added === undefined) return sent?.messages;
-  const words = current?.words;
+  const words = eligible?.words;
   request.record({
     after: messageKey(messages.at(-1)),
     blocks: added,

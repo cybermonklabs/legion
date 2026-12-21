@@ -804,11 +804,9 @@ test.each(["fresh", "failed", "off"] as const)(
       listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
       readCall,
       readResult,
-      ...(mode === "fresh"
-        ? [listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text)]
-        : mode === "failed"
-          ? [{ role: "user", content: [{ type: "text", text: failure }], timestamp: 0 }]
-          : []),
+      ...(mode === "failed"
+        ? [{ role: "user", content: [{ type: "text", text: failure }], timestamp: 0 }]
+        : []),
     ]);
     expect(
       await withSessionAnswers([skill, ask, readCall, readResult, grepCall, grepResult], request)
@@ -1029,7 +1027,6 @@ test.each(["fresh", "failed", "off"] as const)(
     if (mode === "fresh") {
       expect(messages?.slice(5)).toEqual([
         listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
-        listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
       ]);
       expect(notices).toBe(0);
     } else {
@@ -1079,7 +1076,7 @@ test("a Stop leaves an unaffected capped historical list byte-for-byte and appen
     listMessage(original),
     readCall,
     readResult,
-    listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
+    updateMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
   ]);
 });
 

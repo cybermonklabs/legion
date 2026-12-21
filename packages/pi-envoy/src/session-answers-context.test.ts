@@ -2193,6 +2193,31 @@ const answer = {
   timestamp: 8,
 };
 
+test("a targeted message below the full-list cap becomes a delta only after its take", async () => {
+  const shown = {
+    ...threadComment,
+    at: "2026-10-27T11:45:00.000Z",
+    text: "s".repeat(7_100),
+  };
+  const held = { ...waitingSend, text: "An untaken Send. ".padEnd(1_000, "h") };
+  const capped = answeredWith(shown, held);
+  expect(capped.snapshot?.shown).toEqual([{ kind: shown.kind, id: shown.id }]);
+
+  const session = {};
+  const read = readingEach(answeredWith(shown), capped);
+  const request = requestOf(read, noBranch, session);
+  await withSessionAnswers([skill, ask], request);
+  const turn = [skill, ask, readCall, readResult];
+  const untaken = await withSessionAnswers(turn, request);
+  expect(untaken).toEqual([skill, ask, listOf(listText(shown)), readCall, readResult]);
+
+  const taken = await withSessionAnswers([...turn, grepCall, grepResult], {
+    ...request,
+    takes: () => takesOf(held.id),
+  });
+  expect(taken?.at(-1)).toEqual(deltaOf(listText(held)));
+});
+
 test("a targeted message the session has not taken leaves the list; the request that carries its turn as new input leaves it out too; the request after the reply appends one that holds it", async () => {
   const session = {};
   const all = [waitingSend, takenSend, threadComment];
