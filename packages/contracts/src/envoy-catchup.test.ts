@@ -614,6 +614,14 @@ test("the largest legal context values encode within v62's sizes, and one past a
     revision: JSON_SEQUENCE_MAX,
   });
   expect(request.length).toBeLessThanOrEqual(CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES);
+  expect([
+    CATCHUP_LIMITS.topic_bytes,
+    CATCHUP_AUTHORITY_PART_MAX_BYTES,
+    CATCHUP_CONTEXT_HEAD_MAX_BYTES,
+    CATCHUP_CONTEXT_CREATION_MAX_BYTES,
+    CATCHUP_CONTEXT_SYNC_MAX_BYTES,
+    CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
+  ]).toEqual([4032, 262144, 83154, 61, 50, 23735]);
 
   const longestTopic = `notifications.${"t".repeat(CATCHUP_LIMITS.topic_bytes - "notifications.".length)}`;
   expect(encodeCatchupTopicText(longestTopic)).toHaveLength(CATCHUP_LIMITS.topic_bytes);
@@ -675,7 +683,7 @@ function wideTopics(n: number, bytes: number): string[] {
   });
 }
 
-// A registration whose topics are at their pending bounds, every byte past notifications. one JSON
+// A registration whose topics are at their bounds, every byte past notifications. one JSON
 // writes as two, with the token answer's fields of the committed vector and acknowledges at the
 // largest native binding, encodes to exactly CATCHUP_REQUEST_MAX_BYTES, as the Go twin measures
 // it; and the largest manifest that acknowledges that binding fits the native manifest's bound.
@@ -987,6 +995,19 @@ test("an authority past one part spans parts of CATCHUP_AUTHORITY_PART_MAX_BYTES
   expect(decodeCatchupAuthorityParts(sid, wideCtx, [head, tail])).toEqual(wide);
   const whole = new Uint8Array([...head, ...tail]);
   expect(() => decodeCatchupAuthorityParts(sid, wideCtx, [whole])).toThrow();
+
+  // A full part followed by an empty one is refused, though their bytes are the authority's.
+  const full: CatchupAuthority = {
+    scope: "s".repeat(CATCHUP_AUTHORITY_PART_MAX_BYTES - overhead),
+    read_only: false,
+    projects: [],
+  };
+  const fullCtx = contextId(sid, full.scope, full.read_only, full.projects);
+  const fullParts = encodeCatchupAuthorityParts(sid, full);
+  expect(fullParts.map((part) => part.length)).toEqual([CATCHUP_AUTHORITY_PART_MAX_BYTES]);
+  expect(() =>
+    decodeCatchupAuthorityParts(sid, fullCtx, [...fullParts, new Uint8Array()])
+  ).toThrow();
 });
 
 // Spec v51 states the sender budget's sizes: an entry in at most 137 bytes and a separating comma,

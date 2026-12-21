@@ -223,13 +223,7 @@ const (
 // The bound of each catch-up field. Generated from CATCHUP_LIMITS, whose comments say what each
 // bounds. The token answer's scope and projects state no bound of their own.
 const (
-	// PENDING: a person's decision on a byte bound for a context's topics
-	// (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) may change it; no final
-	// request or record maximum is stated.
-	CatchupTopicsMax = 256
-	// PENDING: a person's decision on a byte bound for a context's topics
-	// (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) may change it; no final
-	// request or record maximum is stated.
+	CatchupTopicsMax      = 256
 	CatchupTopicMaxBytes  = 4032
 	CatchupReasonMaxBytes = 64
 	CatchupDetailMaxBytes = 1024
@@ -326,14 +320,10 @@ const (
 // size of its largest legal value; catchup_live_test.go measures it.
 const CatchupTailRegistrationMaxBytes = 417
 
-// CatchupRequestMaxBytes is not a final maximum: the encoding of a registration whose topics are at
-// their pending bounds, CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token
-// answer's fields at the size its committed vector uses and acknowledges at the largest native
-// binding. Generated from CATCHUP_REQUEST_MAX_BYTES, whose comment gives its derivation;
-// catchup_live_test.go measures it.
-// PENDING: a person's decision on a byte bound for a context's topics
-// (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) may change it; no final
-// request or record maximum is stated.
+// CatchupRequestMaxBytes is the encoding of a registration whose topics are at their bounds,
+// CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token answer's fields at the size
+// its committed vector uses and acknowledges at the largest native binding. Generated from
+// CATCHUP_REQUEST_MAX_BYTES, whose comment gives its derivation; catchup_live_test.go measures it.
 const CatchupRequestMaxBytes = 2062289
 
 // CatchupResponseThresholdSetting is the setting whose value is the session export's response
@@ -370,7 +360,7 @@ var CatchupSessionExports = []CatchupExport{
 	{Subject: "envoy.catchup.v1.*.session.>", ResponseThresholdSetting: "ENVOY_CATCHUP_RESPONSE_THRESHOLD"},
 }
 
-// CatchupVerbTypes omits the context-change answers that INFRA-8631's native codec owns.
+// CatchupVerbTypes omits the context-change answers, whose codec is listenerwire/native's.
 var CatchupVerbTypes = map[CatchupVerb][]string{
 	CatchupVerbTail:       {"CatchupTailRequest", "CatchupTailAnswer"},
 	CatchupVerbCatchup:    {"CatchupCatchupRequest", "CatchupCatchupAnswer"},

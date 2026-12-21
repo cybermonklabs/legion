@@ -123,7 +123,7 @@ func checkTransferID(transferID string) error {
 	return nil
 }
 
-// TransferTkey is a transfer's tkey: textDigest of TransferKeyTag over the session id and the
+// TransferTkey is a transfer's tkey: TextDigest of TransferKeyTag over the session id and the
 // transfer id, which every topic key of the transfer holds.
 func TransferTkey(sid, transferID string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
@@ -132,7 +132,7 @@ func TransferTkey(sid, transferID string) (string, error) {
 	if err := checkTransferID(transferID); err != nil {
 		return "", err
 	}
-	return textDigest(TransferKeyTag, sid, transferID)
+	return TextDigest(TransferKeyTag, sid, transferID)
 }
 
 // TransferTopicKey is the topic key of one followed subject of a transfer, t.<tkey>.<topic>, where

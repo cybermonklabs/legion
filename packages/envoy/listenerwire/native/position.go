@@ -85,13 +85,13 @@ func LegacyPositionKey(sid string) (string, error) {
 }
 
 // NativePositionKey is the key of a native context's position, n.<pkey>, where <pkey> is
-// textDigest of PositionKeyTag over the session id and the context id: 66 bytes, whatever the
+// TextDigest of PositionKeyTag over the session id and the context id: 66 bytes, whatever the
 // session id's length. A reader computes it from the session and context it reads for.
 func NativePositionKey(sid, ctx string) (string, error) {
 	if err := checkContext(sid, ctx); err != nil {
 		return "", err
 	}
-	pkey, err := textDigest(PositionKeyTag, sid, ctx)
+	pkey, err := TextDigest(PositionKeyTag, sid, ctx)
 	if err != nil {
 		return "", err
 	}
@@ -99,7 +99,7 @@ func NativePositionKey(sid, ctx string) (string, error) {
 }
 
 // PredecessorProgressKey is the key of a successor's progress through one predecessor's context
-// mailboxes, p.<pred>, where <pred> is textDigest of PredecessorProgressKeyTag over the successor's
+// mailboxes, p.<pred>, where <pred> is TextDigest of PredecessorProgressKeyTag over the successor's
 // session id sid, its context id ctx and the predecessor's session id predecessor, in that order:
 // 66 bytes, whatever the two session ids' lengths. A reader computes it from the successor's
 // session and context and the predecessor.
@@ -110,7 +110,7 @@ func PredecessorProgressKey(sid, ctx, predecessor string) (string, error) {
 	if err := checkNativeSessionID(predecessor); err != nil {
 		return "", err
 	}
-	pred, err := textDigest(PredecessorProgressKeyTag, sid, ctx, predecessor)
+	pred, err := TextDigest(PredecessorProgressKeyTag, sid, ctx, predecessor)
 	if err != nil {
 		return "", err
 	}

@@ -95,6 +95,10 @@
     {
       "name": "a time made past the largest number",
       "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"f598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":9007199254740992}]}"
+    },
+    {
+      "name": "a key digest of 64 characters with a letter past f",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"e\":[{\"k\":\"g598f3c5e8e100bfb18546b76721f97b67ed86648fb0cbed2962baa09cac7436\",\"i\":\"00112233445566778899aabbccddeeff\",\"o\":1765530000500000}]}"
     }
   ],
   "builders": [

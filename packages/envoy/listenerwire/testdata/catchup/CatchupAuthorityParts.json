@@ -151,6 +151,14 @@
       "parts": [
         "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJwcm9qZWN0cyIsZmFsc2UsWyJJTkZSQSIsIkxFR0lPTiJdXQ=="
       ]
+    },
+    {
+      "name": "a session id that is no session id, named in parts that hash to ctx",
+      "sid": "ses.a",
+      "ctx": "b97497805ea4f916f42d94d84bf9068e0016208beeac564ab6b756e103f3d241",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzLmEiLCJwcm9qZWN0cyIsZmFsc2UsWyJJTkZSQSIsIkxFR0lPTiJdXQ=="
+      ]
     }
   ]
 }

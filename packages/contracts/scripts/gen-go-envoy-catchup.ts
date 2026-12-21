@@ -59,15 +59,12 @@ import {
   CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_STORED_READ_KINDS,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
-  CATCHUP_TOPIC_BOUND_PENDING,
   CATCHUP_TOPIC_REFUSALS,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   CATCHUP_VERBS,
 } from "../src/envoy-catchup";
 import { CATCHUP_CLOSED_LISTS, encodeCatchup } from "../src/envoy-catchup-codec";
 import {
-  CATCHUP_RESOLUTION_REFUSALS,
-  CATCHUP_RESOLUTION_VECTORS,
   CATCHUP_SHAPES,
   CATCHUP_VERB_TYPES,
   CATCHUP_WIRE_TYPES,
@@ -76,9 +73,13 @@ import {
   type CatchupFieldType,
   type CatchupFlatPiece,
   type CatchupNativePiece,
-  type CatchupResolutionJson,
   type CatchupShape,
 } from "../src/envoy-catchup-shapes";
+import {
+  CATCHUP_RESOLUTION_REFUSALS,
+  CATCHUP_RESOLUTION_VECTORS,
+  type CatchupResolutionJson,
+} from "../src/envoy-catchup-vectors.test-support";
 
 // gen-go's output packages/envoy/listenerwire/catchup_generated.go: the catch-up wire's closed
 // lists, bounds, export list, the struct type of every body and record and the field tables
@@ -192,9 +193,6 @@ const LIMIT_NAMES = {
   detail_bytes: "CatchupDetailMaxBytes",
   source_bytes: "CatchupSourceMaxBytes",
 } as const satisfies Record<keyof typeof CATCHUP_LIMITS, string>;
-
-/** The bounds that wait on the decision CATCHUP_TOPIC_BOUND_PENDING names. */
-const PENDING_LIMITS: readonly (keyof typeof CATCHUP_LIMITS)[] = ["topics", "topic_bytes"];
 
 /** The Go identifier of each field kind of catchup.go. */
 const KINDS: Record<CatchupFieldType["of"], string> = {
@@ -559,12 +557,7 @@ const (
 // bounds. The token answer's scope and projects state no bound of their own.
 const (
 ${Object.entries(LIMIT_NAMES)
-  .map(([key, name]) => {
-    const pending = PENDING_LIMITS.includes(key as keyof typeof CATCHUP_LIMITS)
-      ? `${comment(CATCHUP_TOPIC_BOUND_PENDING, "\t")}\n`
-      : "";
-    return `${pending}\t${name} = ${CATCHUP_LIMITS[key as keyof typeof CATCHUP_LIMITS]}`;
-  })
+  .map(([key, name]) => `\t${name} = ${CATCHUP_LIMITS[key as keyof typeof CATCHUP_LIMITS]}`)
   .join("\n")}
 )
 
@@ -658,12 +651,10 @@ const (
 // size of its largest legal value; catchup_live_test.go measures it.
 const CatchupTailRegistrationMaxBytes = ${CATCHUP_TAIL_REGISTRATION_MAX_BYTES}
 
-// CatchupRequestMaxBytes is not a final maximum: the encoding of a registration whose topics are at
-// their pending bounds, CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token
-// answer's fields at the size its committed vector uses and acknowledges at the largest native
-// binding. Generated from CATCHUP_REQUEST_MAX_BYTES, whose comment gives its derivation;
-// catchup_live_test.go measures it.
-${comment(CATCHUP_TOPIC_BOUND_PENDING)}
+// CatchupRequestMaxBytes is the encoding of a registration whose topics are at their bounds,
+// CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token answer's fields at the size
+// its committed vector uses and acknowledges at the largest native binding. Generated from
+// CATCHUP_REQUEST_MAX_BYTES, whose comment gives its derivation; catchup_live_test.go measures it.
 const CatchupRequestMaxBytes = ${CATCHUP_REQUEST_MAX_BYTES}
 
 // CatchupResponseThresholdSetting is the setting whose value is the session export's response
@@ -700,7 +691,7 @@ var CatchupSessionExports = []CatchupExport{
 ${exports}
 }
 
-// CatchupVerbTypes omits the context-change answers that INFRA-8631's native codec owns.
+// CatchupVerbTypes omits the context-change answers, whose codec is listenerwire/native's.
 var CatchupVerbTypes = map[CatchupVerb][]string{
 ${verbTypes}
 }

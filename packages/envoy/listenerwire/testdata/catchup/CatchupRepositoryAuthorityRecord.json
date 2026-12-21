@@ -107,6 +107,14 @@
     {
       "name": "a repository with a field it does not know",
       "value": "{\"protocol\":2,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"],\"later\":1}]}"
+    },
+    {
+      "name": "an owner opened by a hyphen",
+      "value": "{\"protocol\":2,\"repositories\":[{\"owner\":\"-acme\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "a name holding a plus sign",
+      "value": "{\"protocol\":2,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site+io\",\"projects\":[\"INFRA\"]}]}"
     }
   ]
 }

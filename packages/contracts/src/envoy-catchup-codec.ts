@@ -60,7 +60,7 @@ import {
   type PredecessorMail,
   type ProgressReport,
 } from "./envoy-native-catchup";
-import { ENVOY_CONTEXT_DOMAIN } from "./envoy-native-context";
+import { contextText, ENVOY_CONTEXT_DOMAIN } from "./envoy-native-context";
 import {
   decodeEnvoyContextBinding,
   decodeEnvoyContextChallenge,
@@ -82,15 +82,12 @@ import {
   type CatchupGap,
   decodeCatchupGap,
   decodeRestoredThrough,
+  decodeStoredReadPage,
+  encodeCatchupGap,
   encodeStoredReadPage,
-  formatNatsTimeStamp,
   isStreamId,
   JSON_SEQUENCE_MAX,
   parseCanonicalTime,
-  parseNatsTimeStamp,
-  STORED_READ_MAX_WAIT_MS,
-  STORED_READ_PAGE_MAX_ITEMS,
-  type StoredReadItem,
   type StoredReadPage,
 } from "./envoy-native-frames";
 import { isFollowedSubject } from "./envoy-native-records";
@@ -104,8 +101,6 @@ import {
   roleMailboxSubject,
 } from "./envoy-native-subjects";
 import {
-  BASE64_ALPHABET,
-  base64,
   isDigestHex,
   isRandomId,
   isWellFormedText,
@@ -699,71 +694,8 @@ function asObject(what: string, value: unknown): Fields {
   return value as Fields;
 }
 
-/** The bytes of standard base64 with padding, refused unless `text` is their one encoding. */
-function decodeBase64(what: string, text: string): Uint8Array {
-  let bytes: Uint8Array;
-  try {
-    bytes = Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
-  } catch {
-    fail(what, "not standard base64");
-  }
-  if (base64(bytes, BASE64_ALPHABET, true) !== text) fail(what, "not canonical base64");
-  return bytes;
-}
-
 /** A JSON object read as the fields named K, each of any JSON type and possibly absent. */
 type Named<K extends string> = { readonly [P in K]?: unknown };
-
-/** A stored-read page, as `encodeStoredReadPage` writes it. */
-function decodePage(what: string, value: unknown): StoredReadPage {
-  const page = asObject(what, value) as Named<
-    "stream_id" | "messages" | "next_seq" | "gap" | "bound_ended" | "max_wait_ms"
-  >;
-  const streamId = page.stream_id;
-  if (typeof streamId !== "string" || !isStreamId(streamId))
-    fail(what, "stream_id is no stream id");
-  const messages = page.messages;
-  if (!Array.isArray(messages) || messages.length > STORED_READ_PAGE_MAX_ITEMS) {
-    fail(what, `messages is not a list of at most ${STORED_READ_PAGE_MAX_ITEMS}`);
-  }
-  const items = messages.map((entry, i): StoredReadItem => {
-    const itemWhat = `${what} messages[${i}]`;
-    const item = asObject(itemWhat, entry) as Named<"seq" | "subject" | "stored_at" | "envelope">;
-    if (!isWholeNumber(item.seq, JSON_SEQUENCE_MAX)) fail(itemWhat, "seq is not a sequence");
-    const subject = item.subject;
-    if (typeof subject !== "string" || subject === "" || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
-      fail(itemWhat, "subject is not a subject");
-    }
-    const stamp = item.stored_at;
-    const storedAt = typeof stamp === "string" ? parseNatsTimeStamp(stamp) : undefined;
-    if (storedAt === undefined || formatNatsTimeStamp(storedAt) !== stamp) {
-      fail(itemWhat, "stored_at is not a Nats-Time-Stamp");
-    }
-    const envelope = item.envelope;
-    if (typeof envelope !== "string") fail(itemWhat, "envelope is not base64");
-    return {
-      seq: BigInt(item.seq),
-      subject,
-      stored_at_ns: storedAt,
-      envelope: decodeBase64(`${itemWhat} envelope`, envelope),
-    };
-  });
-  if (!isWholeNumber(page.next_seq, JSON_SEQUENCE_MAX)) fail(what, "next_seq is not a sequence");
-  if (!("gap" in page)) fail(what, "missing field gap");
-  const gap = decodeCatchupGap(JSON.stringify(page.gap));
-  if (gap === undefined) fail(what, "gap is not a catch-up gap or null");
-  if (typeof page.bound_ended !== "boolean") fail(what, "bound_ended is not true or false");
-  if (page.max_wait_ms !== STORED_READ_MAX_WAIT_MS) {
-    fail(what, `max_wait_ms is not ${STORED_READ_MAX_WAIT_MS}`);
-  }
-  return {
-    stream_id: streamId,
-    messages: items,
-    next_seq: BigInt(page.next_seq),
-    gap,
-    bound_ended: page.bound_ended,
-  };
-}
 
 /** The value of one field, read by its type. */
 function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?: string): unknown {
@@ -859,7 +791,7 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
       return gap;
     }
     case "page":
-      return decodePage(what, value);
+      return decodeNativeField(what, type.of, value, raw);
     case "binding":
     case "challenge":
     case "commit":
@@ -919,13 +851,14 @@ const NATIVE_PIECES: Record<
 };
 
 const NATIVE_FIELDS: Record<
-  "binding" | "challenge" | "commit" | "pair",
+  "binding" | "challenge" | "commit" | "pair" | "page",
   (text: string) => unknown
 > = {
   binding: decodeEnvoyContextBinding,
   challenge: decodeEnvoyContextChallenge,
   commit: decodeEnvoyContextCommitAnswer,
   pair: decodeEnvoyContextRetirementPair,
+  page: decodeStoredReadPage,
 };
 
 /** The native piece `shape` is, which names it. */
@@ -1276,11 +1209,8 @@ function encodeValue(type: CatchupFieldType, value: unknown): string {
     case "list":
       if (!Array.isArray(value)) throw new TypeError("not a list");
       return `[${value.map((item) => encodeValue(type.item, item)).join(",")}]`;
-    case "gap": {
-      if (value === null) return "null";
-      const gap = value as CatchupGap;
-      return `{"kind":${jsonText(gap.kind)},"first_seq":${jsonNumber(Number(gap.first_seq))}}`;
-    }
+    case "gap":
+      return encodeCatchupGap(value as CatchupGap | null);
     case "page":
       return encodeStoredReadPage(value as StoredReadPage);
     case "commit":
@@ -1395,13 +1325,6 @@ function registrationField(name: keyof CatchupAuthority): CatchupFieldType {
   return field.type;
 }
 
-/** The UTF-8 JSON text a context id hashes, as `contextId` writes it for an authority whose
- *  projects are each once and in order. */
-function authorityBytes(sid: string, authority: CatchupAuthority): Uint8Array {
-  const { scope, read_only: readOnly, projects } = authority;
-  return textBytes(JSON.stringify([ENVOY_CONTEXT_DOMAIN, sid, scope, readOnly, projects]));
-}
-
 /**
  * The authority of context `ctx` of session `sid` that its parts hold, the values of
  * `<ckey>.authority.<n>` in order (or of a change's staged parts, `<ckey>.staged.<change>.<n>`,
@@ -1462,7 +1385,8 @@ export function decodeCatchupAuthorityParts(
     ) as boolean,
     projects: decodeValue(`${what} projects`, registrationField("projects"), projects) as string[],
   };
-  if (!sameBytes(authorityBytes(sid, authority), bytes)) {
+  const canonical = contextText(sid, authority.scope, authority.read_only, authority.projects);
+  if (!sameBytes(canonical, bytes)) {
     fail(what, "not the one encoding of its authority");
   }
   return authority;
@@ -1475,7 +1399,7 @@ export function encodeCatchupAuthorityParts(
   sid: string,
   authority: CatchupAuthority
 ): Uint8Array[] {
-  const bytes = authorityBytes(sid, authority);
+  const bytes = contextText(sid, authority.scope, authority.read_only, authority.projects);
   const parts: Uint8Array[] = [];
   for (let at = 0; at < bytes.length; at += CATCHUP_AUTHORITY_PART_MAX_BYTES) {
     parts.push(bytes.slice(at, at + CATCHUP_AUTHORITY_PART_MAX_BYTES));

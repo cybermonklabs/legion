@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -317,32 +315,17 @@ func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 		return "", fmt.Errorf("listenerwire: %q is not a session id of the native path", sid)
 	case !native.ValidContextID(ctx):
 		return "", fmt.Errorf("listenerwire: %q is not a context id", ctx)
-	case !lowerHex(digest, 64):
+	case !native.IsLowerHex(digest, 64):
 		return "", fmt.Errorf("listenerwire: %q is not a publication digest", digest)
 	}
 	return CatchupDeadLetterDedupePrefix + sid + "." + ctx + "." + digest, nil
 }
 
-// catchupLengthPrefixedSum is SHA-256 over parts, each as its byte length (an unsigned 64-bit
-// big-endian integer) followed by its bytes, as native's digests are written.
-func catchupLengthPrefixedSum(parts ...string) [sha256.Size]byte {
-	size := 8 * len(parts)
-	for _, part := range parts {
-		size += len(part)
-	}
-	input := make([]byte, 0, size)
-	for _, part := range parts {
-		input = append(binary.BigEndian.AppendUint64(input, uint64(len(part))), part...)
-	}
-	return sha256.Sum256(input)
-}
-
 // CatchupBudgetKeyDigest is the digest a budget record's entry holds for its reservation key, the
 // sending session sid and the logical publication's id, so a long publication id cannot make the
-// record larger: SHA-256, in lowercase hexadecimal, over CatchupBudgetKeyDigestTag, sid and
-// publicationID, each written as catchupLengthPrefixedSum writes its parts. It refuses a session id
-// that is not one of the native path and a publication id that is empty or not UTF-8: the twin of
-// catchupBudgetKeyDigest in src/envoy-catchup.ts.
+// record larger: native.TextDigest of CatchupBudgetKeyDigestTag over sid and publicationID. It
+// refuses a session id that is not one of the native path and a publication id that is empty or
+// not UTF-8: the twin of catchupBudgetKeyDigest in src/envoy-catchup.ts.
 func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
 	switch {
 	case !native.ValidNativeSessionID(sid):
@@ -350,30 +333,27 @@ func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
 	case publicationID == "" || !utf8.ValidString(publicationID):
 		return "", fmt.Errorf("listenerwire: %q is not a publication id", publicationID)
 	}
-	sum := catchupLengthPrefixedSum(CatchupBudgetKeyDigestTag, sid, publicationID)
-	return hex.EncodeToString(sum[:]), nil
+	return native.TextDigest(CatchupBudgetKeyDigestTag, sid, publicationID)
 }
 
 // CatchupDispatchUnfollowChangeID is the change id a context's commit of Dispatch's removal takes,
 // derived from Dispatch's change id change and the context id ctx, so that a retry takes effect once
-// in each context: the first 16 bytes of SHA-256 over CatchupDispatchUnfollowChangeTag, change and
-// ctx, each written as CatchupBudgetKeyDigest writes its parts, as 32 lowercase hexadecimal
-// characters, the form of every change id. It refuses a change that is not a change id and a ctx
-// that is not a context id: the twin of catchupDispatchUnfollowChangeId in src/envoy-catchup.ts.
+// in each context: the first 16 bytes of native.TextDigest of CatchupDispatchUnfollowChangeTag over
+// change and ctx, as 32 lowercase hexadecimal characters, the form of every change id. It refuses a
+// change that is not a change id and a ctx that is not a context id: the twin of
+// catchupDispatchUnfollowChangeId in src/envoy-catchup.ts.
 func CatchupDispatchUnfollowChangeID(change, ctx string) (string, error) {
 	switch {
-	case !lowerHex(change, 32):
+	case !native.IsLowerHex(change, 32):
 		return "", fmt.Errorf("listenerwire: %q is not a change id", change)
 	case !native.ValidContextID(ctx):
 		return "", fmt.Errorf("listenerwire: %q is not a context id", ctx)
 	}
-	sum := catchupLengthPrefixedSum(CatchupDispatchUnfollowChangeTag, change, ctx)
-	return hex.EncodeToString(sum[:16]), nil
-}
-
-// lowerHex reports whether value is exactly n lowercase hexadecimal characters.
-func lowerHex(value string, n int) bool {
-	return len(value) == n && strings.Trim(value, "0123456789abcdef") == ""
+	digest, err := native.TextDigest(CatchupDispatchUnfollowChangeTag, change, ctx)
+	if err != nil {
+		return "", err
+	}
+	return digest[:32], nil
 }
 
 // validCatchupTopic reports whether subject is a followed subject (native.ValidFollowedSubject) of
@@ -606,9 +586,9 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 		}
 		out.Set(reflect.ValueOf(gap))
 	case catchupPage:
-		page, err := decodeCatchupPage(what, raw)
+		page, err := native.DecodeStoredReadPage(raw)
 		if err != nil {
-			return err
+			return catchupFail(what, "%v", err)
 		}
 		setOptional(out, reflect.ValueOf(page))
 	case catchupCommit:
@@ -637,7 +617,7 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 		if field.landed && pair.Seq == 0 {
 			return catchupFail(what, "seq is not a whole number from 1 to %d", uint64(native.JSONSequenceMax))
 		}
-		if field.landed && !lowerHex(pair.Stream, 64) {
+		if field.landed && !native.IsLowerHex(pair.Stream, 64) {
 			return catchupFail(what, "stream is not 64 lowercase hexadecimal characters")
 		}
 		setOptional(out, reflect.ValueOf(pair))
@@ -658,9 +638,9 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 func validCatchupText(field catchupField, text string) (string, bool) {
 	switch field.kind {
 	case catchupRandomID:
-		return "128 random bits as 32 lowercase hexadecimal characters", lowerHex(text, 32)
+		return "128 random bits as 32 lowercase hexadecimal characters", native.IsLowerHex(text, 32)
 	case catchupDigest:
-		return "a digest of 64 lowercase hexadecimal characters", lowerHex(text, 64)
+		return "a digest of 64 lowercase hexadecimal characters", native.IsLowerHex(text, 64)
 	case catchupSession:
 		return "a session id of the native path", native.ValidNativeSessionID(text)
 	case catchupContext:
@@ -738,78 +718,6 @@ func catchupGoName(shape, jsonName string) string {
 		}
 	}
 	return ""
-}
-
-// decodeCatchupPage reads a stored-read page as native.EncodeStoredReadPage writes it, ignoring a
-// field it does not know as a body does.
-func decodeCatchupPage(what string, raw json.RawMessage) (native.StoredReadPage, error) {
-	fields, err := readCatchupObject(what, raw)
-	if err != nil {
-		return native.StoredReadPage{}, err
-	}
-	var page native.StoredReadPage
-	if streamID, ok := catchupString(fields["stream_id"]); !ok || !native.ValidStreamID(streamID) {
-		return page, catchupFail(what, "stream_id is no stream id")
-	} else {
-		page.StreamID = streamID
-	}
-	var messages []json.RawMessage
-	if native.IsJSONNull(fields["messages"]) || json.Unmarshal(fields["messages"], &messages) != nil || len(messages) > native.StoredReadPageMaxItems {
-		return page, catchupFail(what, "messages is not a list of at most %d", native.StoredReadPageMaxItems)
-	}
-	page.Messages = make([]native.StoredReadItem, len(messages))
-	for i, message := range messages {
-		itemWhat := fmt.Sprintf("%s messages[%d]", what, i)
-		if page.Messages[i], err = decodeCatchupPageItem(itemWhat, message); err != nil {
-			return page, err
-		}
-	}
-	nextSeq, ok := catchupNumber(fields["next_seq"], 0, native.JSONSequenceMax)
-	if !ok {
-		return page, catchupFail(what, "next_seq is not a sequence")
-	}
-	page.NextSeq = nextSeq
-	gapRaw, present := fields["gap"]
-	if !present {
-		return page, catchupFail(what, "missing field gap")
-	}
-	if page.Gap, err = native.DecodeCatchupGap(gapRaw); err != nil {
-		return page, catchupFail(what, "%v", err)
-	}
-	if native.IsJSONNull(fields["bound_ended"]) || json.Unmarshal(fields["bound_ended"], &page.BoundEnded) != nil {
-		return page, catchupFail(what, "bound_ended is not true or false")
-	}
-	if wait, ok := catchupNumber(fields["max_wait_ms"], 0, native.JSONSequenceMax); !ok || wait != native.StoredReadMaxWaitMs {
-		return page, catchupFail(what, "max_wait_ms is not %d", native.StoredReadMaxWaitMs)
-	}
-	return page, nil
-}
-
-func decodeCatchupPageItem(what string, raw json.RawMessage) (native.StoredReadItem, error) {
-	fields, err := readCatchupObject(what, raw)
-	if err != nil {
-		return native.StoredReadItem{}, err
-	}
-	var item native.StoredReadItem
-	var ok bool
-	if item.Seq, ok = catchupNumber(fields["seq"], 0, native.JSONSequenceMax); !ok {
-		return item, catchupFail(what, "seq is not a sequence")
-	}
-	if item.Subject, ok = catchupString(fields["subject"]); !ok || item.Subject == "" || len(item.Subject) > native.SubjectMaxBytes {
-		return item, catchupFail(what, "subject is not a subject")
-	}
-	stamp, _ := catchupString(fields["stored_at"])
-	if item.StoredAt, ok = native.ParseNatsTimeStamp(stamp); !ok {
-		return item, catchupFail(what, "stored_at is not a Nats-Time-Stamp")
-	}
-	envelope, ok := catchupString(fields["envelope"])
-	if !ok {
-		return item, catchupFail(what, "envelope is not base64")
-	}
-	if item.Envelope, err = base64.StdEncoding.DecodeString(envelope); err != nil || base64.StdEncoding.EncodeToString(item.Envelope) != envelope {
-		return item, catchupFail(what, "envelope is not canonical standard base64")
-	}
-	return item, nil
 }
 
 // exactlyOne refuses a value that holds not exactly one of forms, or holds one in part: each form
@@ -1098,14 +1006,7 @@ func appendCatchupValue(dst []byte, field catchupField, v reflect.Value) ([]byte
 		return append(dst, ']'), nil
 	case catchupGap:
 		gap, _ := v.Interface().(*native.CatchupGap)
-		if gap == nil {
-			return append(dst, "null"...), nil
-		}
-		dst, err := appendCatchupJSONString(append(dst, `{"kind":`...), gap.Kind)
-		if err != nil {
-			return nil, err
-		}
-		return append(strconv.AppendUint(append(dst, `,"first_seq":`...), gap.FirstSeq, 10), '}'), nil
+		return native.AppendCatchupGap(dst, gap)
 	case catchupPage:
 		encoded, err := native.EncodeStoredReadPage(v.Interface().(native.StoredReadPage))
 		return append(dst, encoded...), err
@@ -1145,29 +1046,6 @@ func DecodeCatchupTopicText(value []byte) (string, error) {
 		return topic, nil
 	}
 	return "", catchupFail("CatchupTopicText", "not a followed subject under notifications.")
-}
-
-// catchupAuthorityText is the UTF-8 JSON text a context id hashes, as native.ContextID writes it,
-// for an authority whose projects are each once and in order.
-func catchupAuthorityText(sid, scope string, readOnly bool, projects []string) ([]byte, error) {
-	text := []byte{'['}
-	var err error
-	for _, member := range []string{native.ContextDomain, sid, scope} {
-		if text, err = appendCatchupJSONString(text, member); err != nil {
-			return nil, err
-		}
-		text = append(text, ',')
-	}
-	text = append(strconv.AppendBool(text, readOnly), ',', '[')
-	for i, project := range projects {
-		if i > 0 {
-			text = append(text, ',')
-		}
-		if text, err = appendCatchupJSONString(text, project); err != nil {
-			return nil, err
-		}
-	}
-	return append(text, ']', ']'), nil
 }
 
 // DecodeCatchupAuthorityParts is the authority of context ctx of session sid that its parts hold,
@@ -1230,7 +1108,7 @@ func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (scope string,
 			return "", false, nil, err
 		}
 	}
-	canonical, err := catchupAuthorityText(sid, registration.Scope, registration.ReadOnly, registration.Projects)
+	canonical, err := native.ContextText(sid, registration.Scope, registration.ReadOnly, registration.Projects)
 	if err != nil || !bytes.Equal(canonical, text) {
 		return "", false, nil, catchupFail(what, "not the one encoding of its authority")
 	}
@@ -1242,7 +1120,7 @@ func DecodeCatchupAuthorityParts(sid, ctx string, parts [][]byte) (scope string,
 // CatchupAuthorityPartMaxBytes, their bytes' SHA-256 the context id. It refuses what that decoder
 // refuses. Each part is a slice of its own capacity, so appending to one never writes another.
 func EncodeCatchupAuthorityParts(sid, scope string, readOnly bool, projects []string) ([][]byte, error) {
-	text, err := catchupAuthorityText(sid, scope, readOnly, projects)
+	text, err := native.ContextText(sid, scope, readOnly, projects)
 	if err != nil {
 		return nil, catchupFail("CatchupAuthorityParts", "%v", err)
 	}

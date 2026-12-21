@@ -48,20 +48,20 @@ const (
 	contextPartItemHeadBytes = 1 + 8 + 8
 )
 
-// TopicDigest is the topic digest: textDigest of TopicDigestTag over the topic's UTF-8 bytes, so a
+// TopicDigest is the topic digest: TextDigest of TopicDigestTag over the topic's UTF-8 bytes, so a
 // topic text stored under its key proves itself, and the key is as long whatever the topic's length.
 // A topic that is not UTF-8 is refused.
 func TopicDigest(topic string) (string, error) {
-	return textDigest(TopicDigestTag, topic)
+	return TextDigest(TopicDigestTag, topic)
 }
 
-// ContextCkey is a context's ckey: textDigest of ContextKeyTag over the session id and the context
+// ContextCkey is a context's ckey: TextDigest of ContextKeyTag over the session id and the context
 // id, which every key of the context's topic texts and authority parts starts with.
 func ContextCkey(sid, ctx string) (string, error) {
 	if err := checkContext(sid, ctx); err != nil {
 		return "", err
 	}
-	return textDigest(ContextKeyTag, sid, ctx)
+	return TextDigest(ContextKeyTag, sid, ctx)
 }
 
 // ContextHeadKey is a context's head key, h.<sid>.<ctx>, which names the session and the context in
@@ -613,7 +613,7 @@ type ContextHistoryRestore struct {
 	RestoredThrough uint64
 }
 
-// ContextHistory is the history a binding names: textDigest of ContextHistoryTag over
+// ContextHistory is the history a binding names: TextDigest of ContextHistoryTag over
 // ENVOY_NOTIFICATIONS's current stream identity, then each recorded restore's identity and
 // RestoredThrough as decimal text with no leading zero, in chain order, framed as the ckey is. So a
 // binding read against one recovery chain names another history than one read against a longer or
@@ -634,7 +634,7 @@ func ContextHistory(currentStreamID string, restores []ContextHistoryRestore) (s
 		}
 		texts = append(texts, restore.StreamID, strconv.FormatUint(restore.RestoredThrough, 10))
 	}
-	return textDigest(ContextHistoryTag, texts...)
+	return TextDigest(ContextHistoryTag, texts...)
 }
 
 // bindingTimeLayout is a binding's time: RFC 3339 in UTC with exactly nine fraction digits, 30

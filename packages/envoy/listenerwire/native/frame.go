@@ -778,6 +778,24 @@ func DecodeCatchupGap(raw []byte) (*CatchupGap, error) {
 	return &CatchupGap{Kind: kind, FirstSeq: firstSeq}, nil
 }
 
+// AppendCatchupGap appends gap as a catch-up answer and a stored-read page write it: null for no
+// gap, else {"kind","first_seq"}. It refuses a kind outside catchupGapKinds and a first sequence
+// past JSONSequenceMax; DecodeCatchupGap reads back what it writes.
+func AppendCatchupGap(dst []byte, gap *CatchupGap) ([]byte, error) {
+	if gap == nil {
+		return append(dst, "null"...), nil
+	}
+	if !slices.Contains(catchupGapKinds, gap.Kind) {
+		return nil, fmt.Errorf("native: %q is no catch-up gap kind", gap.Kind)
+	}
+	dst = append(AppendJSONString(append(dst, `{"kind":`...), gap.Kind), `,"first_seq":`...)
+	dst, err := appendJSONSequence(dst, gap.FirstSeq)
+	if err != nil {
+		return nil, err
+	}
+	return append(dst, '}'), nil
+}
+
 // DecodeRestoredThrough reads a catch-up tail answer's restored_through (RestoredThroughField),
 // the last sequence of ENVOY_MAILBOXES that a restore recovered while writers were held, from the
 // restore's recovery record, so the library knows which copies the restore kept: every copy at or

@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -551,14 +552,11 @@ func encodedSize[T listenerwire.CatchupWireType](t *testing.T, v T) int {
 	return len(raw)
 }
 
-// This measures what is still bounded and is not a final maximum: a byte bound on a context's
-// topics waits on a person's decision, so CatchupTopicsMax, CatchupTopicMaxBytes and
-// CatchupRequestMaxBytes are pending, and the token answer's scope and projects state no bound.
-// A registration whose topics are at their pending bounds, CatchupTopicsMax topics of
-// CatchupTopicMaxBytes each, every byte one JSON writes as two, with the token answer's fields of
-// the committed vector and acknowledges at the largest native binding, encodes to exactly
-// CatchupRequestMaxBytes, so an encoder that grows fails; the largest manifest that acknowledges
-// that binding fits native.ContextManifestMaxBytes.
+// The token answer's scope and projects state no bound. A registration whose topics are at their
+// bounds, CatchupTopicsMax topics of CatchupTopicMaxBytes each, every byte one JSON writes as two,
+// with the token answer's fields of the committed vector and acknowledges at the largest native
+// binding, encodes to exactly CatchupRequestMaxBytes, so an encoder that grows fails; the largest
+// manifest that acknowledges that binding fits native.ContextManifestMaxBytes.
 // The largest request of each other verb, of the daemon's read and of the replay is smaller, a tail
 // check's and an inherited read's among them with a progress report of every predecessor the
 // largest inherited answer at NATS's default max_payload covers, and a registration one topic or
@@ -580,9 +578,9 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 	binding := maximalBinding()
 	register.Acknowledges = &binding
 	largest := encodedSize(t, register)
-	t.Logf("a registration at the pending topic bounds encodes to %d bytes", largest)
+	t.Logf("a registration at the topic bounds encodes to %d bytes", largest)
 	if largest != listenerwire.CatchupRequestMaxBytes {
-		t.Errorf("a registration at the pending topic bounds encodes to %d bytes, want CatchupRequestMaxBytes = %d", largest, listenerwire.CatchupRequestMaxBytes)
+		t.Errorf("a registration at the topic bounds encodes to %d bytes, want CatchupRequestMaxBytes = %d", largest, listenerwire.CatchupRequestMaxBytes)
 	}
 	manifestTopics := make([]native.ContextManifestTopic, native.ContextManifestMaxTopics)
 	for i := range manifestTopics {
@@ -625,7 +623,7 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 	overBytes.Topics = maximalTopics(1, listenerwire.CatchupTopicMaxBytes+1)
 	for name, over := range map[string]listenerwire.CatchupRegisterRequest{"topic count": overCount, "topic bytes": overBytes} {
 		if raw, err := listenerwire.EncodeCatchup(over); err == nil {
-			t.Errorf("a registration with its %s one past its pending bound encodes to %d bytes, want a refusal", name, len(raw))
+			t.Errorf("a registration with its %s one past its bound encodes to %d bytes, want a refusal", name, len(raw))
 		}
 	}
 
@@ -715,7 +713,8 @@ func dispatchRefusalText(retry string) []byte {
 // and contexts above 0 with no seq, and a refusal answer of exactly
 // CatchupDispatchUnfollowRefusalAnswerMaxBytes, and refuses contexts 0 with a seq, a seq of 0, and
 // a refusal answer one byte longer, though it is within the success answer's maximum. Each
-// accepted value encodes back to its own text.
+// accepted value encodes back to its own text, and each refused one is refused by its decoder
+// alone.
 func TestTheDispatchUnfollowDecodersDecideEachCaseOf27(t *testing.T) {
 	t.Parallel()
 	sixteen := make([]string, listenerwire.CatchupDispatchUnfollowTopicsMax)
@@ -759,13 +758,13 @@ func TestTheDispatchUnfollowDecodersDecideEachCaseOf27(t *testing.T) {
 	if len(refusalAtMax) != listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes || len(refusalPastMax) != listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes+1 {
 		t.Fatalf("UNKNOWN: the refusal answers are %d and %d bytes, not %d and one more", len(refusalAtMax), len(refusalPastMax), listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes)
 	}
-	request := codecOf[listenerwire.CatchupDispatchUnfollowRequest]().roundTrip
-	answer := codecOf[listenerwire.CatchupDispatchUnfollowAnswer]().roundTrip
+	request := codecOf[listenerwire.CatchupDispatchUnfollowRequest]()
+	answer := codecOf[listenerwire.CatchupDispatchUnfollowAnswer]()
 	for _, row := range []struct {
-		name      string
-		body      []byte
-		roundTrip func([]byte) ([]byte, error)
-		accepted  bool
+		name     string
+		body     []byte
+		codec    catchupCodec
+		accepted bool
 	}{
 		{"16 topics", dispatchRequestText(t, "ses_a", sixteen, "person", "person-1"), request, true},
 		{"17 topics", dispatchRequestText(t, "ses_a", append(slices.Clone(sixteen), "notifications.topic.16"), "person", "person-1"), request, false},
@@ -788,14 +787,16 @@ func TestTheDispatchUnfollowDecodersDecideEachCaseOf27(t *testing.T) {
 		{"a refusal answer of exactly 120 bytes", refusalAtMax, answer, true},
 		{"a refusal answer of 121 bytes", refusalPastMax, answer, false},
 	} {
-		encoded, err := row.roundTrip(row.body)
-		switch {
-		case row.accepted && err != nil:
+		if !row.accepted {
+			if err := row.codec.decode(row.body); err == nil {
+				t.Errorf("%s: decodes", row.name)
+			}
+			continue
+		}
+		if encoded, err := row.codec.roundTrip(row.body); err != nil {
 			t.Errorf("%s: refused: %v", row.name, err)
-		case row.accepted && !bytes.Equal(encoded, row.body):
+		} else if !bytes.Equal(encoded, row.body) {
 			t.Errorf("%s: encodes to %.80s, want its own text %.80s", row.name, encoded, row.body)
-		case !row.accepted && err == nil:
-			t.Errorf("%s: decodes, and encodes to %.80s", row.name, encoded)
 		}
 	}
 }
@@ -1448,21 +1449,43 @@ func TestEveryCatchupAuthorityPartsVectorDecodesAndEncodes(t *testing.T) {
 		}
 	}
 	for _, r := range refused {
-		if scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(r.SID, r.Ctx, r.Parts); err == nil {
-			t.Errorf("refused %q decodes to %.40q, %t, %q", r.Name, scope, readOnly, projects)
-		}
+		func() {
+			// A decoder that panics on a refused value refuses nothing: the panic would end the
+			// binary rather than fail this row.
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("refused %q panics the decoder: %v", r.Name, p)
+				}
+			}()
+			if scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(r.SID, r.Ctx, r.Parts); err == nil {
+				t.Errorf("refused %q decodes to %.40q, %t, %q", r.Name, scope, readOnly, projects)
+			}
+		}()
 	}
 }
 
-// Each context record's largest legal value encodes within its stated maximum: 83,108 bytes for a
-// head (46 below CatchupContextHeadMaxBytes because its 11 numeric fields cap at 16-digit
-// native.JSONSequenceMax and retirement requires change.kind "retirement"), 21 bytes for a bare
-// creation record, and CatchupContextSyncMaxBytes for a sync record. The tail result's largest
-// registration adds at most CatchupTailRegistrationMaxBytes with its member key, and the native
-// encoders' largest binding and challenge answer, the pieces a registration and a tail answer
-// carry, fit native.ContextBindingMaxBytes and native.ContextChallengeMaxBytes.
+// storedHeaderMaxBytes is the most bytes the spec lets a stored value's header block take, every
+// value's but a sourced head's.
+const storedHeaderMaxBytes = 256
+
+// Each context record's largest legal value encodes within its stated maximum, the maxima the
+// spec states: a topic text of 4,032 bytes, an authority part of 262,144, a head of 83,154, a
+// creation record of 21 and of 61 with collect, a sync record of 50 and an owner's retirement
+// request of 23,735 bytes, under a header block of at most 256 bytes at the owner's copy fence.
+// The largest legal head encodes to 83,108 bytes (46 below CatchupContextHeadMaxBytes because its
+// 11 numeric fields cap at 16-digit native.JSONSequenceMax and retirement requires change.kind
+// "retirement"). The tail result's largest registration adds at most
+// CatchupTailRegistrationMaxBytes with its member key, and the native encoders' largest binding
+// and challenge answer, the pieces a registration and a tail answer carry, fit
+// native.ContextBindingMaxBytes and native.ContextChallengeMaxBytes.
 func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T) {
 	t.Parallel()
+	if got, want := []int{
+		listenerwire.CatchupTopicMaxBytes, listenerwire.CatchupAuthorityPartMaxBytes, listenerwire.CatchupContextHeadMaxBytes,
+		listenerwire.CatchupContextCreationMaxBytes, listenerwire.CatchupContextSyncMaxBytes, listenerwire.CatchupOwnerRetirementRequestMaxBytes,
+	}, []int{4032, 262144, 83154, 61, 50, 23735}; !slices.Equal(got, want) {
+		t.Errorf("the stated maxima are %v, want the spec's %v", got, want)
+	}
 	digests := func(n int) []string {
 		out := make([]string, n)
 		for i := range out {
@@ -1543,6 +1566,16 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	if request > listenerwire.CatchupOwnerRetirementRequestMaxBytes {
 		t.Errorf("the largest owner's retirement request encodes to %d bytes, past CatchupOwnerRetirementRequestMaxBytes = %d", request, listenerwire.CatchupOwnerRetirementRequestMaxBytes)
 	}
+	// The owner's copy fence names its partition's fence subject and the sequence it expects there;
+	// each number is at its longest.
+	fence, err := native.EncodeHeaderBlock(native.Headers{
+		{Name: native.HeaderNatsExpectedLastSubjectSequence, Value: strconv.FormatUint(math.MaxUint64, 10)},
+		{Name: native.HeaderNatsExpectedLastSubjectSequenceSubject, Value: native.CopyFenceSubject(math.MaxUint64)},
+	})
+	t.Logf("the owner's retirement request takes a header block of %d bytes at its copy fence", len(fence))
+	if err != nil || len(fence) > storedHeaderMaxBytes {
+		t.Errorf("the owner's retirement request takes a header block of %d bytes at its copy fence, %v; want at most %d", len(fence), err, storedHeaderMaxBytes)
+	}
 	result := listenerwire.CatchupTailResult{MailboxStreamID: maximalStreamID, TailSeq: maximalSeq, TailAt: maximalTime, Registration: listenerwire.CatchupTailRegistration{
 		Change: maximalChangeID, ContextRetirementPair: native.ContextRetirementPair{Seq: maximalSeq, Stream: strings.Repeat("f", 64)},
 		Watermark: head.Registration.Watermark, AccountedSeq: maximalSeq, AccountedAt: maximalTime,
@@ -1617,6 +1650,19 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	whole := append(slices.Clone(wideParts[0]), wideParts[1]...)
 	if _, _, _, err := listenerwire.DecodeCatchupAuthorityParts(sid, wideCtx, [][]byte{whole}); err == nil {
 		t.Errorf("one authority part of CatchupAuthorityPartMaxBytes + 1 bytes decodes")
+	}
+	// A full part followed by an empty one is refused, though their bytes are the authority's.
+	full := strings.Repeat("s", listenerwire.CatchupAuthorityPartMaxBytes-len(`["envoy-context-v1","ses_a","",false,[]]`))
+	fullCtx, err := native.ContextID(sid, full, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullParts, err := listenerwire.EncodeCatchupAuthorityParts(sid, full, false, nil)
+	if err != nil || len(fullParts) != 1 || len(fullParts[0]) != listenerwire.CatchupAuthorityPartMaxBytes {
+		t.Fatalf("an authority of exactly one part encodes to %d parts, %v; want one of CatchupAuthorityPartMaxBytes", len(fullParts), err)
+	}
+	if _, _, _, err := listenerwire.DecodeCatchupAuthorityParts(sid, fullCtx, [][]byte{fullParts[0], {}}); err == nil {
+		t.Errorf("an authority's one full part followed by an empty part decodes")
 	}
 
 	progress := listenerwire.CatchupPredecessorProgress{

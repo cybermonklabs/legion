@@ -88,6 +88,10 @@
     {
       "name": "mailbox_seq a string",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":\"1\"}"
+    },
+    {
+      "name": "a request id of 32 characters with a letter past f",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdeg\",\"mailbox_seq\":1186}"
     }
   ]
 }
