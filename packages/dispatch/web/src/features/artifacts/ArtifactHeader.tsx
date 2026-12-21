@@ -9,7 +9,6 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  borderDefault,
   card,
   dangerText,
   inputClasses,
@@ -36,30 +35,9 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
-
-export function artifactVersionUrl(
-  artifactID: string,
-  version: number,
-  // Links only: the server answers no-cache there, and a document as its Markdown file;
-  // pictures keep the year-long cache.
-  options: { download?: boolean } = {}
-): string {
-  const url = `/api/v1/artifacts/${encodeURIComponent(artifactID)}/versions/${version}`;
-  return options.download === true ? `${url}?download=true` : url;
-}
-
-export function formatArtifactBytes(bytes: number | undefined): string {
-  if (bytes === undefined) {
-    return "Size unavailable";
-  }
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+import { FileView } from "./FileView";
+import { formatArtifactBytes } from "./file-words";
+import { artifactVersionUrl } from "./version-address";
 
 export function versionLabel(version: Version): string {
   // A version's summary, as its writer gave it: the reading list's `artifact-version-summary`.
@@ -359,14 +337,7 @@ export function ArtifactBlobView({
 
   return (
     <section aria-label={`${artifact.name} version ${selected.number}`} className="space-y-3">
-      {artifact.kind === "image" ? (
-        <img
-          alt={`${artifact.name} version ${selected.number}`}
-          className={`h-auto w-full rounded-lg border ${borderDefault}`}
-          src={artifactVersionUrl(artifact.id, selected.number)}
-          {...timing}
-        />
-      ) : null}
+      <FileView artifact={artifact} elementTiming={elementTiming} version={selected} />
       <dl className="grid grid-cols-2 gap-3 text-sm">
         <div>
           <dt className={textMutedOnCanvas}>Version</dt>
