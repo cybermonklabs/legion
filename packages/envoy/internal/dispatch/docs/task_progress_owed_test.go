@@ -142,14 +142,14 @@ func TestTwoCommitsThatOweTwoIssuesInOppositeOrderBothCommit(t *testing.T) {
 			return
 		}
 		if err != nil {
-			t.Errorf("%s failed (SQLSTATE %q): %v", what, pgErrorCode(err), err)
+			t.Errorf("%s failed: %v", what, err)
 		}
 	}
 	settle := func() {
 		t.Helper()
 		for index, answered := range pending {
 			if err := testwait.Receive(t, whats[index]+", which waited, to answer", answered); err != nil {
-				t.Errorf("%s, which waited, failed (SQLSTATE %q): %v", whats[index], pgErrorCode(err), err)
+				t.Errorf("%s, which waited, failed: %v", whats[index], err)
 			}
 		}
 		pending, whats = nil, nil
@@ -157,7 +157,7 @@ func TestTwoCommitsThatOweTwoIssuesInOppositeOrderBothCommit(t *testing.T) {
 	commit := func(probe *oweProbe) {
 		t.Helper()
 		if err := probe.tx.Commit(ctx); err != nil {
-			t.Errorf("%s did not commit (SQLSTATE %q): %v", probe.name, pgErrorCode(err), err)
+			t.Errorf("%s did not commit: %v", probe.name, err)
 		}
 	}
 

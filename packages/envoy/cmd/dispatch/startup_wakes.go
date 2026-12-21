@@ -16,6 +16,7 @@ import (
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -116,6 +117,9 @@ func (state *startupState) configureWakes() {
 	// since a wake has one reader.
 	announcerMembershipWake := listenerHub.Wake(processes.MembershipChannel)
 	announcerAnnouncedWake := listenerHub.Wake(startup.AnnouncedChannel)
+	// The kept backlink counts' worker (refs.KeptCounts): the marking triggers notify at each
+	// writer's commit that wrote a mark or a pending row.
+	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
 	state.listenerHub = listenerHub
 	state.wakes = startupWakes{
 		embeddings:             embeddingsWake,
@@ -143,5 +147,6 @@ func (state *startupState) configureWakes() {
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,
 		announcerAnnounced:     announcerAnnouncedWake,
+		keptCounts:             keptCountsWake,
 	}
 }

@@ -8,7 +8,7 @@
  * a stand-in that serves the socket's wire and the broker's token exchange on one origin
  * (`@legion/envoy-client/test/relay-socket-stand-in`).
  */
-import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
@@ -18,6 +18,7 @@ import {
   standInDeliverSubject,
   startRelaySocketStandIn,
 } from "@legion/envoy-client/test/relay-socket-stand-in"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -40,8 +41,10 @@ import {
 import { isolatePaneEnvironment } from "./pane-environment"
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
+// is a hang guard, not a verdict, for every row of this file that states none of its own, and
+// each row's waits end by it (`useRowGuard`), naming what they waited for.
 setDefaultTimeout(HANG_GUARD_MS)
+beforeEach(() => useRowGuard(HANG_GUARD_MS))
 
 isolatePaneEnvironment()
 
@@ -145,6 +148,7 @@ test("a relay socket session dials the socket, and neither live view takes a sub
 })
 
 test("trades refused before the session starts are said on stderr once, and the socket opens once one succeeds", async () => {
+  useRowGuard(30_000)
   const server = startRelaySocketStandIn()
   started.push(() => server.stop())
   const settings = await relaySettings(server)
@@ -281,6 +285,7 @@ function notices(notifier: FakeNotifier, heading: string): string[] {
 // ends with that error, as a nats.js one the server refused does. So the session is told why it
 // receives nothing and takes the subject again at the heartbeat.
 test("a relay subject the listener refuses is told as an outage naming why, and the heartbeat takes it again", async () => {
+  useRowGuard(30_000)
   const server = startRelaySocketStandIn()
   started.push(() => server.stop())
   const settings = await relaySettings(server)
@@ -341,6 +346,7 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
 // A reopen of the socket takes the subject again on the new socket and begins a new delivery
 // epoch, which the session registers, as it does a NATS reconnect's.
 test("a reopen of the relay socket takes the relay subject again and registers a new epoch", async () => {
+  useRowGuard(30_000)
   const server = startRelaySocketStandIn()
   started.push(() => server.stop())
   const settings = await relaySettings(server)

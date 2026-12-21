@@ -36,7 +36,7 @@ export function parseDuration(text: string): number {
 }
 
 /** True when `value` is one of the modes a kind takes. */
-export function isMode(value: unknown): value is Mode {
+function isMode(value: unknown): value is Mode {
   return MODES.some((mode) => mode === value);
 }
 

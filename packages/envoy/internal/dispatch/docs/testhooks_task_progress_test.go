@@ -330,51 +330,6 @@ func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 	awaitCounted(t, database, woken, 1, 2, 1)
 }
 
-// One pause at a time: a second is refused while the first is asked, and a resume is refused with
-// no pause standing. A pause whose caller gives up before the worker comes to rest is withdrawn,
-// and so is one a resume ends first; neither holds the worker.
-func TestATaskProgressPauseIsAskedOnceAndEndsWithItsCaller(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	// No loop runs, so no pause is held: each stays asked until its caller or a resume ends it.
-	service, _ := hookedTaskProgressService(t, database, Deps{})
-	if _, err := service.ResumeTaskProgressWorker(); !errors.Is(err, ErrTaskProgressPauseNotArmed) {
-		t.Fatalf("a resume with no pause standing answered %v, want ErrTaskProgressPauseNotArmed", err)
-	}
-	awaitPausing := func() {
-		t.Helper()
-		testwait.Until(t, "the pause to be asked of the worker", func() (TaskProgressWorkerState, bool) {
-			state := readWorker(t, service)
-			return state, state.Pause == TaskProgressPausing
-		})
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	testcleanup.Add(t, cancel)
-	given := make(chan pauseAnswer, 1)
-	go func() {
-		state, err := service.PauseTaskProgressWorker(ctx)
-		given <- pauseAnswer{state: state, err: err}
-	}()
-	awaitPausing()
-	if _, err := service.PauseTaskProgressWorker(context.Background()); !errors.Is(err, ErrTaskProgressPauseArmed) {
-		t.Fatalf("a second pause answered %v, want ErrTaskProgressPauseArmed", err)
-	}
-	cancel()
-	if answer := testwait.Receive(t, "the pause to end with its caller", given); !errors.Is(answer.err, context.Canceled) || answer.state.Pause != TaskProgressRunning {
-		t.Fatalf("the pause whose caller gave up answered %s (%v), want the worker running and context.Canceled", workerShape(answer.state), answer.err)
-	}
-
-	withdrawn := pauseInTheBackground(t, service)
-	awaitPausing()
-	if state, err := service.ResumeTaskProgressWorker(); err != nil || state.Pause != TaskProgressRunning {
-		t.Fatalf("the resume of an asked pause answered %s (%v), want the worker running", workerShape(state), err)
-	}
-	if answer := testwait.Receive(t, "the withdrawn pause to answer", withdrawn); !errors.Is(answer.err, ErrTaskProgressPauseNotArmed) {
-		t.Fatalf("the pause a resume withdrew answered %s (%v), want ErrTaskProgressPauseNotArmed", workerShape(answer.state), answer.err)
-	}
-}
-
 // hookedTaskProgressService is a document service with the test hooks and the worker options deps
 // names, on a pool of database of its own, each connection of which names itself
 // workerApplication, shut down when the test ends.

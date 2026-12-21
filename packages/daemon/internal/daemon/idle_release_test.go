@@ -340,7 +340,8 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
-		now: func() time.Time { return time.Now().Add(time.Minute) },
+		now:           func() time.Time { return time.Now().Add(time.Minute) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 	// The rig's issue records carry the Dispatch project key and its claims the claim token's
 	// spelling, as a deployment's do, and the two passes read the two: the candidate answer of

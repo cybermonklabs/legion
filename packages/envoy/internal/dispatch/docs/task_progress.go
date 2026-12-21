@@ -560,14 +560,10 @@ const taskProgressRemaining = `select exists(select 1 from task_progress_owed)`
 
 // publishTaskProgress is a batch's publish, in a transaction of its own: it tries the owner lock of
 // each counted issue without waiting (store.TryLockOwners, the advisory form of `for no key update
-// skip locked`, which beside an earlier build in the fleet tries the owners' rows that way too), so
-// an issue another writer holds stays owed for the next pass; then writes the counts and stamps of
-// the issues it took and deletes the owed rows the snapshot read of them in one statement
-// (taskProgressPublish), which leaves out an issue whose version moved, or whose count another
-// writer recorded, after the snapshot, and keeps the rows of one still drift; then reads whether
-// any issue is still owed (taskProgressRemaining); and commits. After its begin it runs those four
-// statements, and one more where TryLockOwners takes owner rows beside an earlier build. It answers
-// the keys it wrote.
+// skip locked`), so an issue another writer holds stays owed for the next pass. It writes the
+// counts and stamps and deletes the owed rows read by the snapshot in one statement
+// (taskProgressPublish). An issue that moved after the snapshot or still has drift stays owed.
+// The pass reads whether anything is still owed before committing and returns the keys it wrote.
 func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue) (written []string, remaining bool, err error) {
 	err = s.runTaskProgressTransaction(ctx, "publish", len(counted), func(ctx context.Context, tx pgx.Tx) error {
 		owners := make([]store.Owner, len(counted))

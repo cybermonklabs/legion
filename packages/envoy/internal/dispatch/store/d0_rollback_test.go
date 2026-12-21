@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -130,7 +131,7 @@ func TestTheRollbackScriptsOfD0sTriggersRemoveTheirCommitCost(t *testing.T) {
 
 	for _, run := range psqlRuns {
 		err := runDownScript(t, store, "20261217042206_task_progress_owe", run)
-		if !isSQLState(err, "2BP01") {
+		if !ReadSQLState(err).Is(pgerrcode.DependentObjectsStillExist) {
 			t.Fatalf("the function's rollback, run by %s while its triggers stand, answered %v, want 2BP01 (dependent objects still exist)", run.name, err)
 		}
 		if recorded := recordedD0Versions(t, store); !slices.Contains(recorded, int64(20261217042206)) {
@@ -230,7 +231,7 @@ func TestEachRollbackScriptOfD0sTriggersChangesNothingWhenItFailsPartway(t *test
 		}
 		for _, run := range psqlRuns {
 			err := runDownScript(t, store, name, run)
-			if !isSQLState(err, "P0001") || !strings.Contains(err.Error(), fmt.Sprintf("refused the delete of version %d", version)) {
+			if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), fmt.Sprintf("refused the delete of version %d", version)) {
 				t.Fatalf("%s.down.sql, run by %s with its version row's delete refused, answered %v, want that refusal", name, run.name, err)
 			}
 			if after := read(); !slices.Equal(after.triggers, before.triggers) || !slices.Equal(after.functions, before.functions) || !slices.Equal(after.recorded, before.recorded) {
@@ -409,7 +410,7 @@ func TestTheStampTablesRollbackRefusesUnderD0sTriggersAndLetsTheNextBootOweEvery
 		"run the rollback scripts 20261217042208_task_progress_owe_issues.down.sql, then 20261217042207_task_progress_owe_versions.down.sql, then 20261217042206_task_progress_owe.down.sql first"
 	for _, run := range psqlRuns {
 		err := runDownScript(t, store, stampTableRollback, run)
-		if !isSQLState(err, "P0001") || !strings.Contains(err.Error(), functionRefusal) {
+		if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), functionRefusal) {
 			t.Fatalf("%s.down.sql, run by %s with D-0's version rows deleted by hand and its function standing, answered %v, want the refusal %q", stampTableRollback, run.name, err, functionRefusal)
 		}
 		if after := readStampTableState(t, store); !after.sameAs(handDeleted) {
@@ -438,7 +439,7 @@ func TestTheStampTablesRollbackRefusesUnderD0sTriggersAndLetsTheNextBootOweEvery
 				"run the rollback scripts 20261217042208_task_progress_owe_issues.down.sql, then 20261217042207_task_progress_owe_versions.down.sql, then 20261217042206_task_progress_owe.down.sql first"
 			for _, run := range psqlRuns {
 				err := runDownScript(t, store, stampTableRollback, run)
-				if !isSQLState(err, "P0001") || !strings.Contains(err.Error(), refusal) {
+				if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), refusal) {
 					t.Fatalf("%s.down.sql, run by %s before %s.down.sql, answered %v, want the refusal %q", stampTableRollback, run.name, name, err, refusal)
 				}
 				if after := readStampTableState(t, store); !after.sameAs(before) {

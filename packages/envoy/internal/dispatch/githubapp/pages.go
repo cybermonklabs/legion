@@ -346,21 +346,45 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 	return total, err
 }
 
-// ListPullRequestFiles visits each page of pull request number's files, 100 to a page, following
-// GitHub's next-page links, and reads at most maxPages pages. Each page asks for its own
-// installation token, and a page GitHub refuses ends the listing with CheckRepositoryResponse's
-// error.
-func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, number, maxPages int, retry PageRetry, visit func([]byte) error) error {
+// PullRequestFilesResponseLimit bounds each page of a pull request's files. A page of files with
+// their patches passes the 1 MiB bound of a single read for large changes, so a page is read
+// within PollResponseLimit, the bound of the other large listings.
+const PullRequestFilesResponseLimit = PollResponseLimit
+
+// PullRequestFilesPageTooLargeError reports a page of a pull request's files that GitHub answered
+// with success and whose body passed PullRequestFilesResponseLimit: the same page at the same head
+// passes it again. A refusal, a failed read of another status, or a failed token request is never
+// this error.
+type PullRequestFilesPageTooLargeError struct {
+	Page, PerPage int
+	Limit         int64
+}
+
+func (e *PullRequestFilesPageTooLargeError) Error() string {
+	return fmt.Sprintf("page %d of the files, %d to a page, passes the %d-byte bound", e.Page, e.PerPage, e.Limit)
+}
+
+// ListPullRequestFiles visits each page of pull request number's files, perPage to a page, each
+// read within PullRequestFilesResponseLimit, following GitHub's next-page links, and reads at most
+// maxPages pages. Each page asks for its own installation token, and a page GitHub refuses ends the
+// listing with CheckRepositoryResponse's error. A successful page past the bound ends it with a
+// *PullRequestFilesPageTooLargeError.
+func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, number, perPage, maxPages int, retry PageRetry, visit func([]byte) error) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
 	path := RepoPath(owner, repo) + fmt.Sprintf("/pulls/%d/files", number)
-	return c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
+	return c.walkPages(path, pageWalk{perPage: perPage, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
 		token, err := c.RepositoryToken(ctx, owner, repo)
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, err)
 		}
-		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
+		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PullRequestFilesResponseLimit}, retry)
+		var tooLarge *ResponseTooLargeError
+		var otherStatus *ResponseReadError
+		if errors.As(err, &tooLarge) && !errors.As(err, &otherStatus) && (status == 0 || status/100 == 2) {
+			err = &PullRequestFilesPageTooLargeError{Page: page, PerPage: perPage, Limit: tooLarge.Limit}
+		}
 		if err == nil {
 			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target)
 		}
@@ -374,14 +398,23 @@ func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, n
 	})
 }
 
-// commitPullsPerPage is GitHub's default page size for a commit's pull requests: each carries its
-// body and both its repositories, so a page of 100 can pass the 1 MiB bound of a read.
-const commitPullsPerPage = 30
+// commitPullsPerPage is GitHub's default page size for a commit's pull requests, and
+// CommitPullRequestsResponseLimit bounds each page's body in place of the generic 1 MiB
+// (responseLimit). Each pull request in the list is GitHub's whole object, with its body and both
+// its repositories, and a commit that many pull requests hold, such as one merged into each of
+// their branches, fills every page with them: one such page of 30 has measured 1,917,258 bytes, its
+// largest pull request 277,376 bytes. Thirty of that largest fit within PollResponseLimit twice
+// over, where a page of 100 of them would pass it.
+const (
+	commitPullsPerPage              = 30
+	CommitPullRequestsResponseLimit = PollResponseLimit
+)
 
 // ListCommitPullRequests visits each page of the pull requests GitHub associates with commit sha,
-// following GitHub's next-page links, and reads at most maxPages pages. Each page asks for its own
-// installation token. GitHub's 422 for a commit the repository lacks ends the listing with no page
-// visited; any other refusal ends it with CheckRepositoryResponse's error.
+// each read within CommitPullRequestsResponseLimit, following GitHub's next-page links, and reads
+// at most maxPages pages. Each page asks for its own installation token. GitHub's 422 for a commit
+// the repository lacks ends the listing with no page visited; a page past the bound ends it with a
+// *ResponseTooLargeError, and any other refusal with CheckRepositoryResponse's error.
 func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha string, maxPages int, retry PageRetry, visit func([]byte) error) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -392,7 +425,7 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, err)
 		}
-		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
+		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: CommitPullRequestsResponseLimit}, retry)
 		if err == nil {
 			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target, http.StatusUnprocessableEntity)
 		}

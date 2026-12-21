@@ -503,9 +503,18 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	stopping, stop := context.WithCancel(rig.ctx)
 	defer stop()
 	rig.lane.notices = stoppingPublisher{outboxNotices: rig.listener, cancel: stop}
-	if err := rig.lane.execute(stopping, row); err != nil {
-		t.Fatalf("the ask delivered as the daemon stopped = %v, want the row finished", err)
-	}
+	// A machine whose lock is held answers a wait having published nothing (supervise's
+	// ErrMachineBusy), and the lane runs that row again, as runAsk does.
+	testwait.Eventually(t, "the ask delivered as the daemon stopped to finish", func() bool {
+		err := rig.lane.execute(stopping, row)
+		if errors.Is(err, supervise.ErrMachineBusy) {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("the ask delivered as the daemon stopped = %v, want the row finished", err)
+		}
+		return true
+	})
 	if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
 		t.Fatalf("the implementer's topic was delivered %d asks, want one", n)
 	}

@@ -7,7 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // afterMergeStatesVersion is the migration that stores merge metadata, commit ancestry answers and
@@ -99,7 +103,7 @@ func TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails(t *testing.T) {
 	}
 	for _, run := range psqlRuns {
 		err := runDownScript(t, store, afterMergeStatesDown, run)
-		if refusal := fmt.Sprintf("refused the delete of version %d", afterMergeStatesVersion); !isSQLState(err, "P0001") || !strings.Contains(err.Error(), refusal) {
+		if refusal := fmt.Sprintf("refused the delete of version %d", afterMergeStatesVersion); !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), refusal) {
 			t.Fatalf("run the down migration by %s with its version delete refused = %v, want that refusal", run.name, err)
 		}
 		if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
@@ -174,7 +178,7 @@ func TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded(
 	}
 	for _, run := range psqlRuns {
 		err := runDownScript(t, store, afterMergeStatesDown, run)
-		if refusal := "schema_migrations records 20261203074732, 20261203074731, which build on deploys: run the rollback each one's .up.sql prints first, newest first, each with psql -v ON_ERROR_STOP=1 --single-transaction"; !isSQLState(err, "P0001") || !strings.Contains(err.Error(), refusal) {
+		if refusal := "schema_migrations records 20261203074732, 20261203074731, which build on deploys: run the rollback each one's .up.sql prints first, newest first, each with psql -v ON_ERROR_STOP=1 --single-transaction"; !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), refusal) {
 			t.Fatalf("run the down migration by %s with 20261203074732 and 20261203074731 recorded = %v, want the refusal %q", run.name, err, refusal)
 		}
 		if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
@@ -201,11 +205,47 @@ func TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded(
 // connection with no lock_timeout, as psql's is by default, fails on its own 5 s lock_timeout
 // (SQLSTATE 55P03) and leaves every object and the version row. Without that timeout it held
 // check_results, deploys, commit_holds and pull_request_heads for as long as the holder held
-// delivery_runs, and every read of them waited behind it; the test gives that wait 30 s.
+// delivery_runs, and every read of them waited behind it. The timeout it sets must be at most
+// 30 s; the test reads it from the server rather than timing the wait.
 func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, afterMergeStatesVersion)
+	operator, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the operator's session: %v", err)
+	}
+	defer operator.Close(ctx)
+	if _, err := operator.Exec(ctx, `set lock_timeout = 0`); err != nil {
+		t.Fatalf("clear the operator's session lock_timeout: %v", err)
+	}
+	down, err := migrationFiles.ReadFile("migrations/" + afterMergeStatesDown + ".down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements := pgmigrate.Statements(string(down))
+	// The down migration is one statement, so nothing runs between its lock waits: run it once
+	// with nothing held, inside a transaction, and read the lock_timeout its set_config(..., true)
+	// leaves in force there. The rollback puts back every drop and the version row.
+	trial, err := operator.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the operator's trial transaction: %v", err)
+	}
+	for _, statement := range statements {
+		if _, err := trial.Exec(ctx, statement); err != nil {
+			t.Fatalf("run the down migration with nothing held: %v", err)
+		}
+	}
+	var lockTimeout time.Duration
+	if err := trial.QueryRow(ctx, `select current_setting('lock_timeout')::interval`).Scan(&lockTimeout); err != nil {
+		t.Fatalf("read lock_timeout in the down migration's transaction: %v", err)
+	}
+	if err := trial.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the operator's trial transaction: %v", err)
+	}
+	if lockTimeout <= 0 || lockTimeout > 30*time.Second {
+		t.Fatalf("the down migration's transaction runs under lock_timeout %v, want it set and at most 30 s: a wait for delivery_runs holds check_results, deploys, commit_holds and pull_request_heads", lockTimeout)
+	}
 	holder, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect the lock holder: %v", err)
@@ -219,28 +259,21 @@ func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.
 	if _, err := held.Exec(ctx, `lock table delivery_runs in access share mode`); err != nil {
 		t.Fatalf("hold a lock on delivery_runs: %v", err)
 	}
-	operator, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect the operator's session: %v", err)
-	}
-	defer operator.Close(ctx)
-	if _, err := operator.Exec(ctx, `set lock_timeout = 0`); err != nil {
-		t.Fatalf("clear the operator's session lock_timeout: %v", err)
-	}
-	down, err := migrationFiles.ReadFile("migrations/" + afterMergeStatesDown + ".down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
 	done := make(chan error, 1)
-	go func() { done <- runStatements(ctx, operator, string(down), psqlStops) }()
-	select {
-	case err = <-done:
-	case <-time.After(30 * time.Second):
+	go func() {
+		defer close(done)
+		done <- runStatements(ctx, operator, string(down), psqlStops)
+	}()
+	// Release the holder and wait for the script before closing the operator's session.
+	defer func() {
 		_ = held.Rollback(ctx)
-		t.Fatalf("the down migration still waited for delivery_runs' lock after 30 s (once released it answered %v), want it to give up on its 5 s lock_timeout", <-done)
-	}
-	if !isSQLState(err, "55P03") {
-		t.Fatalf("run the down migration while delivery_runs is held = %v, want a lock timeout (SQLSTATE 55P03)", err)
+		if err := <-done; err != nil {
+			t.Logf("once released, the down migration answered %v", err)
+		}
+	}()
+	err = testwait.Receive(t, "the down migration to give up on its lock_timeout while another transaction holds delivery_runs", done)
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("run the down migration while delivery_runs is held = %v, want a lock timeout (SQLSTATE %s)", err, pgerrcode.LockNotAvailable)
 	}
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatalf("release delivery_runs: %v", err)

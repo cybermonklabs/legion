@@ -41,17 +41,10 @@ import (
 // heartbeat check that reads the project after the change, closed as a socket whose sign-in no
 // longer resolves is closed: with no close frame. No socket closes while every check so far read
 // the project before the change, and the owner's socket stays open through the checks after it.
-// The heartbeats are on the server's clock, a fake the test moves one heartbeat at a time
-// (driveHeartbeats).
 //
-// The server arms a socket's next heartbeat before its check runs, so a heartbeat seen armed does
-// not show the check before it done: one still reading would read the change, and close its socket
-// a heartbeat early. So the row holds every lookup of a caller that starts once it has moved
-// through its heartbeats (heldLookups), moves the clock to the next one, which starts a check on a
-// socket that had none under way, and changes the access only once each of the three sockets
-// waits on that hold: each check before then has read the project, each held one reads it only
-// after the release. A socket still short of the heartbeat the clock moves to is held as well, at
-// its next check, and arms the one after on the moved clock.
+// Arming the next heartbeat does not mean the previous check returned. Wait for the
+// preceding checks (checkedThrough), then hold each next lookup until the access writes
+// commit, so none of those checks can read the project before the change.
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
 	const heartbeat = 250 * time.Millisecond
@@ -75,7 +68,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	listed := open(listedPerson, rig.private.document)
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 2, heartbeat, 3)
+	next := checkedThrough(t, rig.served, fake, opened.Add(heartbeat), 2, heartbeat, 3)
 	release := lookups.hold(t)
 	fake.Set(next)
 	peers := []*docstest.Peer{listed, public, owner}
@@ -112,11 +105,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		{"the socket of the person taken off the private project's list", listed},
 		{"the unlisted person's socket of the project made private", public},
 	} {
-		select {
-		case <-closing.peer.Ended:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s stayed open past the heartbeat after its person stopped reading the project", closing.what)
-		}
+		testwait.Receive(t, closing.what+" to close at the heartbeat after its person stopped reading the project", closing.peer.Ended)
 		dropped, err := closing.peer.DroppedWithoutCloseFrame()
 		if code := closing.peer.CloseFrame(); code != 0 || !dropped {
 			t.Errorf("%s closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", closing.what, code, err)

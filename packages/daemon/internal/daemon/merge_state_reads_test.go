@@ -108,11 +108,22 @@ func (rig *readRig) follows(t *testing.T) []map[string]any {
 }
 
 // ladders is how many ladders w marks as running, of one pull request and of a base's batch, and
-// how many issues and bases wait for one.
+// how many issues and bases wait for one. A pull request waits from the moment
+// queueMergeStateRead puts it in mergeStateQueued, under mergeStateMu, until readMergeStates takes
+// it out under the same lock that marks its ladder running. So it is counted before its key
+// reaches mergeStates and after readMergeStates has taken the key, and one in both counts once.
 func ladders(w *workflowRuntime) (running, waiting int) {
 	w.mergeStateMu.Lock()
 	defer w.mergeStateMu.Unlock()
-	return len(w.mergeStateRunning) + len(w.baseReads), w.mergeStates.waiting() + w.baseWake.waiting()
+	w.mergeStates.mu.Lock()
+	queued := len(w.mergeStates.keys)
+	for read := range w.mergeStateQueued {
+		if !w.mergeStates.keys[read] {
+			queued++
+		}
+	}
+	w.mergeStates.mu.Unlock()
+	return len(w.mergeStateRunning) + len(w.baseReads), queued + w.baseWake.waiting()
 }
 
 // moveLadderTo waits until the only timer armed on the ladders' clock ends at at, then moves the
@@ -649,13 +660,26 @@ func (rig *readRig) readOnceMovingNothing(t *testing.T, why string) {
 
 // readsMovingNothing holds that GitHub was read reads times for CAPTURE-1, which stands in merging
 // with status retro, and that the last answer, which the record holds as mergeability and state,
-// asked for no read after it and moved nothing: the test waits out forty of the runtime's waits
-// (readRigWait) after the reads, so a climb's next read, one wait on, would be seen, and the
-// record then holds GitHub's answer as every read's answer is applied, with no base push standing
-// unanswered, no conflict read and no row in the outbox. why says why that many reads are all.
+// asked for no read after it and moved nothing. Once the reads are in, it waits until ladders
+// counts none running and none waiting, since a ladder applies its last answer before it ends
+// and a loaded machine can make that slower than any fixed wait. A read past reads, such as a
+// climb's next one, ends the wait at once, so a merging head that climbs fails on the count below
+// without waiting for the deadline; a ladder that neither reads again nor ends fails the wait,
+// with the counts, at the test binary's deadline less testwait.Margin. The forty of the runtime's
+// waits (readRigWait) after that see a read asked once the ladders ended, and the record then
+// holds GitHub's answer as every read's answer is applied, with no base push standing unanswered,
+// no conflict read and no row in the outbox. why says why that many reads are all.
 func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability record.Mergeability, state record.MergeState, why string) {
 	t.Helper()
 	testwait.Eventually(t, "the reads of GitHub", func() bool { return rig.reads.Load() >= reads })
+	var running, waiting int
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+		running, waiting = ladders(rig.w)
+		return running == 0 && waiting == 0 || rig.reads.Load() > reads
+	}) {
+		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none after the reads; the wait for them gave up %s before the test binary's deadline",
+			waiting, running, testwait.Margin)
+	}
 	time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
 	if got := rig.reads.Load(); got != reads {
 		t.Fatalf("GitHub was read %d times, want %d: %s, and GitHub's answer asks for no climb and no follow", got, reads, why)
