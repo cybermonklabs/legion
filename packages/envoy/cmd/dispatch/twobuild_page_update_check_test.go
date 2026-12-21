@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
@@ -155,8 +156,12 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 // from the store.
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	t.Parallel()
+	mark := func(step string) { t.Logf("TIMING %s %s", step, time.Now().UTC().Format("15:04:05.000")) }
+	mark("start")
 	b := newTwoBuilds(t)
+	mark("newTwoBuilds")
 	current := b.startCurrent(t, checkedPageSettleEnv)
+	mark("startCurrent")
 	t.Logf("the earlier build is commit %s", b.build.commit)
 	checkedPageLogBuild(t, b.currentName(), current)
 	ctx := context.Background()
@@ -178,6 +183,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 		}
 		return markerVersion, markerVersion > 0
 	})
+	mark("U stored")
 	rowsAfterU := checkedPageRows(t, b.database, id)
 	// Write one ordinary edit after U so the earlier build's compaction folds U's marked row into
 	// a higher version: the smallest-row-at-or-above rule must then map markerVersion to that row.
@@ -189,6 +195,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 		rows := checkedPageRows(t, b.database, id)
 		return len(rows), len(rows) > len(rowsAfterU)
 	})
+	mark("edit stored")
 	withValid := checkedPageCopy(t, state, checkedPageControlClient)
 	checkedPageApply(t, withValid, parking.valid)
 	rows := logCheckedPageRows(t, b.database, id, "once U parked and the later edit stored")
@@ -196,7 +203,9 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	requireCheckedPageOpenPeer(t, page, "the page that sent U")
 	text := current.documentText(t, id)
 	requireNoCheckedPageRefusal(t, id, current)
+	mark("before stop current")
 	stop(t, current)
+	mark("stopped current")
 
 	// The document's rows come of age, and nothing owes its settlement or holds this hour's sweep,
 	// so the earlier build's boot sweep folds them, by its own code.
@@ -212,11 +221,18 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 		t.Fatalf("free this hour's compaction sweep: %v", err)
 	}
 	earlier := b.startPrevious(t, checkedPageSettleEnv)
+	mark("startPrevious")
 	checkedPageLogBuild(t, b.previousName(), earlier)
 	folded := testwait.Until(t, "the earlier build's compaction sweep to fold the document", func() ([]checkedPageRow, bool) {
 		folded := checkedPageRows(t, b.database, id)
 		return folded, len(folded) == 1
 	})
+	mark("folded")
+	for _, line := range strings.Split(earlier.Output.String(), "\n") {
+		if strings.Contains(line, "compact") || strings.Contains(line, "document-compaction") || strings.Contains(line, "listening") || strings.Contains(line, "owner lock") || strings.Contains(line, "wait") {
+			t.Logf("EARLIER %s", line)
+		}
+	}
 	logCheckedPageRows(t, b.database, id, "after the earlier build's compaction")
 	if folded[0].version != rows[len(rows)-1].version || folded[0].version <= markerVersion {
 		t.Fatalf("the compaction folded the rows into version %d (marker at %d), want the head %d above the marker", folded[0].version, markerVersion, rows[len(rows)-1].version)
@@ -239,9 +255,12 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	if got := earlier.documentText(t, id); got != text {
 		t.Fatalf("the earlier build reads the document as %q, want %q", got, text)
 	}
+	mark("before stop earlier")
 	stop(t, earlier)
+	mark("stopped earlier")
 
 	current = b.startCurrent(t, checkedPageSettleEnv)
+	mark("startCurrent again")
 	sender := checkedPageRoom(t, current, id)
 	observer := checkedPageRoom(t, current, id)
 	requireCheckedPageSame(t, checkedPageRoomDoc(t, observer), withValid, "this tree's room on the compacted history")
@@ -256,12 +275,14 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 		stored := checkedPageStoredHolds(t, b.database, id, checkedPagePredecessorClient)
 		return stored, stored
 	})
+	mark("P durable")
 	awaitCheckedPageDoc(t, observer.Doc, want, "this tree's page once P arrived")
 	requireCheckedPageSame(t, checkedPageRoomDoc(t, observer), want, "this tree's room once P arrived")
 	testwait.Until(t, "the refusal to remove U's client from the store", func() (bool, bool) {
 		holds := checkedPageStoredHolds(t, b.database, id, checkedPageInvalidClient)
 		return holds, !holds
 	})
+	mark("U removed")
 	logCheckedPageRows(t, b.database, id, "after the refusal")
 	requireCheckedPageSame(t, checkedPageStored(t, b.database, id), want, "the real stored load after the refusal")
 	requireCheckedPageOpenPeer(t, sender, "the page that sent P")
@@ -272,6 +293,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	if fields["clock"] != "0" {
 		t.Fatalf("the refusal line names clock %q, want U's first clock, 0: %v", fields["clock"], fields)
 	}
+	mark("end")
 }
 
 // This tree's process receives the mixed frame (a valid edit and a parked invalid list), then its
