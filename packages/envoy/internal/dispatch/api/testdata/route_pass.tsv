@@ -52,6 +52,7 @@ pattern	reads	checked	leak
 /api/v1/issues/{key}/artifacts/{slug}/text	P	yes	
 /api/v1/issues/{key}/artifacts/{slug}/versions/{number}	P	yes	
 /api/v1/issues/{key}/asks	P	yes	
+/api/v1/issues/{key}/attestations	P	yes	
 /api/v1/issues/{key}/collaborators	P	yes	
 /api/v1/issues/{key}/comments	P	yes	
 /api/v1/issues/{key}/constraints	P	yes	
@@ -106,7 +107,7 @@ pattern	reads	checked	leak
 /api/v1/projects/{key}/related	P	yes	exclude_issue answers 400 'exclude_issue issue X not found' and 'exclude_issue X is not an issue of project P' apart, which tells an unread project's issue exists (api/related_routes.go:163,169)
 /api/v1/projects/{key}/results	P	yes	
 /api/v1/projects/{key}/spec-sources	P	yes	
-/api/v1/reference-targets	P	yes	only a document or a block of one of an unread project is answered gone (hiddenDocumentRefs); refs.Node takes the author alone (refs/graph.go:752), so an issue, comment, ask, message, item block, result or lens of an unread project answers its name, status and author
+/api/v1/reference-targets	P	yes	
 /api/v1/references	P	yes	refs.Node, refs.Edges and refs.StoredExcerpts take the author alone (refs/graph.go:455,752; refs/excerpts.go:446): an issue, comment, ask or message node of an unread project and every edge with its excerpt
 /api/v1/references/questions	P	yes	a copy block in a readable document answers the copied ask's ref, the issue key of its own possibly unread project, held to its author alone (refs/question_map.go)
 /api/v1/related-checks	P	no	
@@ -170,6 +171,7 @@ pattern	reads	checked	leak
 /api/v2/delivery/timeline	P	no	
 /api/v2/deploy-runs/{id}	G	no	
 /api/v2/deploys	G	no	
+/api/v2/design-gate-changes	P	yes	
 /api/v2/events	P	no	
 /api/v2/events/pages	P	no	
 /api/v2/going-actions	D	yes	
@@ -179,6 +181,7 @@ pattern	reads	checked	leak
 /api/v2/issues/{key}	P	yes	blocked_by[], needs[] still name a hidden project's rows (api/sight_walk_test.go sightKnownLeaks (E1's mounted walk))
 /api/v2/issues/{key}/artifacts	P	yes	
 /api/v2/issues/{key}/asks	P	yes	
+/api/v2/issues/{key}/attestations	P	yes	
 /api/v2/issues/{key}/checks	P	yes	
 /api/v2/issues/{key}/collaborators	P	yes	
 /api/v2/issues/{key}/comments	P	yes	
@@ -221,6 +224,7 @@ pattern	reads	checked	leak
 /api/v2/merge-bot/shadow	D	yes	rank.has_issue and known, and the left_out reasons issue_results_not_passed and issue_acceptance_not_passed, answer an unread project's issue unredacted (mergeBotGroupV2Of, api/merge_bot.go)
 /api/v2/merge-bot/staging	D	yes	rank.has_issue and known, and the left_out reasons issue_results_not_passed and issue_acceptance_not_passed, answer an unread project's issue unredacted (mergeBotGroupV2Of, api/merge_bot.go); left.told and the retried targets too (api/merge_bot_staging.go)
 /api/v2/merge-bot/tree-checks	D	yes	
+/api/v2/merge-window/decisions	G	no	
 /api/v2/messages/{id}	P	yes	
 /api/v2/messages/{id}/corrections	P	yes	
 /api/v2/near-copy-checks/{id}	P	no	
@@ -247,7 +251,7 @@ pattern	reads	checked	leak
 /api/v2/projects/{key}/plans	P	yes	
 /api/v1/reference-reads	M	no	
 /api/v2/reference-reads	M	no	
-/api/v2/reference-targets	P	yes	only a document or a block of one of an unread project is answered gone (hiddenDocumentRefs); refs.Node takes the author alone (refs/graph.go:752), so an issue, comment, ask, message, item block, result or lens of an unread project answers its name, status and author
+/api/v2/reference-targets	P	yes	
 /api/v2/references	P	yes	refs.Node, refs.Edges and refs.StoredExcerpts take the author alone (refs/graph.go:455,752; refs/excerpts.go:446): an issue, comment, ask or message node of an unread project and every edge with its excerpt
 /api/v2/related-check-stats	P	no	
 /api/v2/repositories/{owner}/{repo}/app-installation	D	yes	
