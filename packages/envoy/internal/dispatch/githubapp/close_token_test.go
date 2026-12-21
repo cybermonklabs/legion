@@ -208,7 +208,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"RepositoryAuthority": true, "RepositoryAuthorityREST": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "RateBucket": true, "RateSnapshot": true, "Read": true, "ReadConditionalWithin": true,
-		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
+		"ReadInstallations": true, "ReadLimited": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
 		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
 		"Ref": true, "RegisterInstallationToken": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
