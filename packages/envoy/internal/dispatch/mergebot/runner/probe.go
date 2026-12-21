@@ -389,10 +389,12 @@ func (e *noExecutor) Error() string { return e.reason + ": " + e.detail }
 // stalled, and stops. Progress ends the watch at once; a signal of every set lets the bound pass;
 // the run's end ends it too.
 type startSignal struct {
+	sets    []probeSet
 	mu      sync.Mutex
 	states  map[string]string
 	details map[string]string
-	done    chan struct{}
+	// done is closed when the watch ends.
+	done chan struct{}
 }
 
 // watchStart starts the watch of p's run. stop cancels the run with its cause; the watch ends
@@ -408,7 +410,7 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 		stop(&noExecutor{"executor_refused:arch=" + p.r.s.Arch, err.Error()})
 		return
 	}
-	w := &startSignal{states: map[string]string{}, details: map[string]string{}, done: make(chan struct{})}
+	w := &startSignal{sets: sets, states: map[string]string{}, details: map[string]string{}, done: make(chan struct{})}
 	// The build event files of the run's Bazel commands, followed by the kernel's notice of each
 	// write (inotify), not read on a clock.
 	watch, grew, err := watchBuildEvents(p.temp)
@@ -432,10 +434,10 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 		})
 	}
 	go func() {
+		defer close(w.done)
 		defer cancelProbes()
 		defer watch.Close()
-		deadline := time.NewTimer(time.Until(p.requestedAt.Add(p.r.s.DetectBound)))
-		defer deadline.Stop()
+		bound := p.r.detectBound(p.requestedAt.Add(p.r.s.DetectBound), w)
 		events := &buildEvents{offsets: map[string]int64{}}
 		if events.progress(p.temp) {
 			return
@@ -451,8 +453,8 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 				if events.progress(p.temp) {
 					return
 				}
-			case <-deadline.C:
-				if events.progress(p.temp) || w.signalled(sets) {
+			case <-bound:
+				if events.progress(p.temp) || w.signalled() {
 					return
 				}
 				stop(&noExecutor{"executor_stalled", fmt.Sprintf("no worker took a probe and no test result came from the executor or a cache within %s of the run's request: %s", p.r.s.DetectBound, w.describe())})
@@ -462,10 +464,14 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 	}()
 }
 
-func (w *startSignal) signalled(sets []probeSet) bool {
+// clockBound passes a run's detection bound at at, on the clock.
+func clockBound(at time.Time, _ *startSignal) <-chan time.Time { return time.After(time.Until(at)) }
+
+// signalled says each set the run owes has a probe that shows a signal.
+func (w *startSignal) signalled() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, set := range sets {
+	for _, set := range w.sets {
 		if !signal(w.states[set.name]) {
 			return false
 		}
