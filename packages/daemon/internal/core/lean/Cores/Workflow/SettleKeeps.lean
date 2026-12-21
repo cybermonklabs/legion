@@ -388,6 +388,15 @@ theorem Kept.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
+theorem Kept.waitVerifying {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (waitVerifying st ti) := by
+  kept_unfold [Workflow.waitVerifying]
+  repeat' kept_step
+
+
+theorem Kept.releaseVerifying {st : Stepping} (h : Kept a st) : Kept a (Workflow.releaseVerifying st) := by
+  kept_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' kept_step
+
 theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (rejoinAttester st ti) := by
   kept_unfold [Workflow.rejoinAttester]
   repeat' kept_step
@@ -474,20 +483,6 @@ theorem numbered_append : ∀ (last : Core.EffectID) (es : List Effect) (e : Eff
   | last, f :: es, e => by
     obtain ⟨h1, h2⟩ := numbered_append (last + 1) es e
     exact ⟨by simp [numbered, lastOf, h1], by simp [lastOf, h2]⟩
-
-theorem forIn_range_induct {β : Type} (n : Nat) (init : β) (f : Nat → β → Id (ForInStep β))
-    (P : Nat → β → Prop) (h0 : P 0 init)
-    (hs : ∀ k b, k < n → P k b → ∃ b', f k b = ForInStep.yield b' ∧ P (k + 1) b') :
-    P n (forIn (List.range' 0 n) init f) := by
-  suffices ∀ m k b, k + m = n → P k b → P n (forIn (List.range' k m) b f) from this n 0 init (by omega) h0
-  intro m
-  induction m with
-  | zero => intro k b hk h; simp only [Nat.add_zero] at hk; subst hk; exact h
-  | succ m ih =>
-    intro k b hk h
-    obtain ⟨b', hf, hP⟩ := hs k b (by omega) h
-    rw [List.range'_succ, List.forIn_cons, hf]
-    exact ih (k + 1) b' (by omega) hP
 
 theorem joinsAgain_bool (t : Task) :
     (!(stepAt t t.«at»).2 || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued ||

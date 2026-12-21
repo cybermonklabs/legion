@@ -98,8 +98,12 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion config check` names both accounts on a line of its own when it is set (`controller service account: the controller's pod runs as <account> (runtime.kubernetes.pod.controller_service_account); every other pod runs as <account> (runtime.kubernetes.pod.service_account)`), and while `runtime.kubernetes.repository_cache.bucket` is set it names the cache's account too (`…; every other pod but a repository cache's runs as <account> (runtime.kubernetes.pod.service_account); a repository cache's pod runs as <account> (runtime.kubernetes.repository_cache.service_account)`).
 
 - **A change of `runtime.kubernetes.pod.service_account`** reaches a running pod only by replacing it ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)):
-  an update round replaces each issue pod a claim names, the next launch of the controller's role replaces the controller's pod where `controller_service_account` is unset, and a repository cache's pod is replaced at the first boot, sweep or new issue pod of its repository that finds it serving no stream, unless `runtime.kubernetes.repository_cache.bucket` is set, under which a cache's pod runs as `runtime.kubernetes.repository_cache.service_account` and a change of this key leaves it alone ([The repository cache](the-repository-cache.md#the-repository-cache), "The bucket");
-  the sweep does not replace the pod of the cache of a repository no live issue record of the project names any more, and that pod goes when the cache's retention deletes the cache ([The repository cache](the-repository-cache.md#the-repository-cache)).
+  An update round replaces each issue pod a claim names.
+  The next controller launch replaces its pod where `controller_service_account` is unset.
+  A cache pass after startup or a new issue pod of that repository replaces its cache pod when the cache serves no stream.
+  If `runtime.kubernetes.repository_cache.bucket` is set, the cache uses `runtime.kubernetes.repository_cache.service_account`, so a change to the pod service account leaves it alone ([The repository cache](the-repository-cache.md#the-repository-cache), "The bucket").
+  The cache pass does not replace the cache pod of a repository that no live issue record names.
+  That pod goes when the cache exceeds its retention period ([The repository cache](the-repository-cache.md#the-repository-cache)).
   An issue pod's disk goes with its pod, except a microVM pod's under `keep_volume`, whose Sandbox keeps the volume for the issue's next pod.
   Under the secrets broker the replacement also costs each live role its session name, until `BROKER_SESSION_ACCOUNT_PAIRS` pairs the old account with the new:
   the broker refuses that name to the role's pod on the new account (`403 SESSION_HELD`), so the role's grants, pending requests and withheld secrets stay behind, and the setting has to be live on the broker before the change (the `BROKER_SERVICES` item below, and the item **Moving the daemon's pods to another ServiceAccount under the secrets broker**).
@@ -218,17 +222,18 @@ each issue's pod (every role of it alike) and the image probe's.
     The bound holds while it stays in that queue until its let-out.
     `k` counts first-queue let-outs ahead of it during that interval, including returned kept places.
     An older kept place can delay a newer one.
-    The log's `joinedAt` and `turnsWaited` count from the original join.
+    The log's `joinedAt` names the original join.
+    `turnsWaited` counts from that join within one daemon boot, or from the kept place's return after a restart.
 
-  - When the controller or operator suspends or stops a waiting launch, its machine keeps the launch's queue position.
-    It saves the queue, join sequence, original join time and original join turn.
+  - When the controller or operator suspends or stops a waiting launch, the claim keeps the launch's queue position.
+    It saves the queue, the original join's boot ID, sequence and time, and its turn counter.
     After a resume, retry or fresh session, the claim's next launch returns before later joins of that queue.
     A kept first-queue position survives the clearing of a charged death.
     A current first-queue reason, including sign-off, promotes a kept second-queue position.
     A let-out that wins the race with the suspension or stop spends the position.
 
-    The kept place is memory-only and ends at the next let-out or ready agent.
-    A daemon restart instead restores launches in the existing order of their owed work.
+    The claim stores the kept place until its next let-out, an unpaced launch run, or a ready agent.
+    After a daemon restart, it returns ahead of places joined in its queue by later boots; other launches are restored in the existing order of their owed work.
     An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
   - The pacing reads no rank.
@@ -245,7 +250,7 @@ each issue's pod (every role of it alike) and the image probe's.
     A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
     The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_suspend`, `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
 
-  - The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's original join to its let-out.
+  - The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns from its join in this boot to its let-out.
     A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when one stands; a wake of the second queue names none.
     A restored first-queue position whose old reason cleared names no reason.
     Each paced release names `letOutAt`, the let-out moment.
@@ -260,7 +265,7 @@ each issue's pod (every role of it alike) and the image probe's.
     For a returned kept place, these four fields describe the wait at its return, not its original join.
 
     A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
-    `joinedAt` and `turnsWaited` still describe the original join.
+    `joinedAt` still names the original join; after a daemon restart, `turnsWaited` counts from the return.
 
     A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
     A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
