@@ -208,8 +208,8 @@ type Conn struct {
 	// treated as a replay from the shim's backlog.
 	sent map[string]struct{}
 	// unanswered maps the request id of each prompt this connection wrote and stopped waiting on
-	// when its wait ran out to the delivery it carried. The first response consumes the entry;
-	// a refusal then says this prompt ran no turn (answer).
+	// when its wait ran out to the delivery it carried. A late acknowledgement leaves the
+	// entry; the first refusal consumes it and says this prompt ran no turn (answer).
 	unanswered map[string]string
 	closed     bool
 	done       chan struct{}
@@ -1043,19 +1043,18 @@ func (c *Conn) answerShim(id string, frame shimwire.Frame) {
 // answer routes a response to the request waiting on its id. One nobody is waiting on is either
 // a success for a request that gave up — the shim fans OMP's one answer out to every request id
 // of a retried delivery (worker-shim.ts:254-270), and a retry's earlier ids are long abandoned —
-// or a refusal. A refusal reverses the acknowledged prompt it names. The first response for
-// a prompt this connection sent and stopped waiting on consumes its unanswered entry; if it
-// is a refusal, it is an Unanswered LateRefusal and says that prompt ran no turn. A refusal
-// replayed from the shim's backlog for a prompt this connection never sent is a Replayed
-// LateRefusal for the delivery its request id names (runtime.SendDelivery). Any other refusal
-// is logged. The request id, the words and the code are the far side's: each is cut before a line
-// or an event reads it, the code once its outcome is read whole (dispatch).
+// or a refusal. A refusal reverses the acknowledged prompt it names. A prompt whose wait ran
+// out can receive a late acknowledgement and then be refused before its turn starts. Keep
+// that prompt's unanswered entry until its first refusal, which emits one Unanswered
+// LateRefusal. A refusal replayed from the shim's backlog for a prompt this connection never
+// sent is a Replayed LateRefusal for the delivery its request ID names (runtime.SendDelivery).
+// Other refusals are logged. The request ID, the words and the code are the far side's:
+// each is cut before a line or an event reads it, the code once its outcome is read whole.
 func (c *Conn) answer(response shimwire.Response) {
 	c.mu.Lock()
 	request, waiting := c.pending[response.ID]
 	_, sentHere := c.sent[response.ID]
 	waitedOut, ranOut := c.unanswered[response.ID]
-	delete(c.unanswered, response.ID)
 	var late *ackedPrompt
 	var earlier, unanswered string
 	refusal := response.Command == shimwire.TypePrompt && !response.Success
@@ -1068,6 +1067,7 @@ func (c *Conn) answer(response shimwire.Response) {
 	case refusal && c.acked != nil && c.acked.requestID == response.ID:
 		late, c.acked = c.acked, nil
 	case refusal && ranOut:
+		delete(c.unanswered, response.ID)
 		unanswered = waitedOut
 	case refusal && !sentHere:
 		earlier = runtime.SendDelivery(response.ID)

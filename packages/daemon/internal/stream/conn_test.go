@@ -671,17 +671,16 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 	}
 }
 
-// A prompt whose wait ran out before any answer came may still be answered: OMP took it late and
-// refused it. That refusal is the prompt's own answer, and says it ran no turn, so it is one event
-// naming the send and marked unanswered. Repeating the refusal emits no event. A late success
-// emits no event and consumes the unanswered marker, so a refusal after it emits none either.
+// A prompt whose wait ran out can still be refused, whether or not it was
+// acknowledged in the meantime. Only the first refusal produces an event,
+// and that event names the send.
 func TestARefusalOfAPromptWhoseWaitRanOutIsOneUnansweredEvent(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		success bool
 	}{
 		{name: "a late refusal then a repeat", success: false},
-		{name: "a late success then a refusal", success: true},
+		{name: "a late success then a refusal and its repeat", success: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h := startListener(t, harnessOptions{rpcTimeout: 300 * time.Millisecond})
@@ -694,22 +693,19 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsOneUnansweredEvent(t *testing.T) {
 			refusal := shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"}
 			if test.success {
 				p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-			} else {
-				p.send(refusal)
 			}
 			p.send(refusal)
+			p.send(refusal)
 			p.conn.Close()
-			want := []Event{Closed{Claim: testClaim}}
-			if !test.success {
-				want = append([]Event{LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "Agent is busy",
-					Outcome: runtime.OutcomeUnrecognised, Unanswered: true, ConnSequence: conn.Sequence()}}, want...)
+			want := []Event{
+				LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: frame.ID, Error: "Agent is busy",
+					Outcome: runtime.OutcomeUnrecognised, Unanswered: true, ConnSequence: conn.Sequence()},
+				Closed{Claim: testClaim},
 			}
-			var got []Event
-			for range want {
-				got = append(got, h.next())
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("events = %#v, want %#v", got, want)
+			for _, event := range want {
+				if got := h.next(); got != event {
+					t.Fatalf("event = %#v, want %#v", got, event)
+				}
 			}
 			if rest := h.stop(); len(rest) != 0 {
 				t.Fatalf("further events = %#v, want none", rest)
