@@ -42,12 +42,13 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1, Summary: "looks right"})
+	entryOnOpenRun(t, pool, "LEGION-208", placeOf("step", 4), record.RunEntry{Entry: 1, Task: "Review #42."})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+	report := reviewCompletion(t, pool, "LEGION-208", headOne, "pass")
+	report.Summary = "looks right"
+	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), report)
 
 	assertPhase(t, pool, phase.Accepting)
 	var status string

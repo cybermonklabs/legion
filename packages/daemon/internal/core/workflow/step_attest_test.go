@@ -475,7 +475,7 @@ func attestSequences() []sequence {
 				s.Applied = []Applied{{Key: "c-review", Report: reviewBody}}
 				s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Verdict: VerdictPass, Summary: "reviewed",
 					Record: "rec-c-review", Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200,
-					Decision: ReviewDecision{State: DecisionApproved, Head: "c1", Body: reviewBody, Entry: 1},
+					Decision:     ReviewDecision{State: DecisionApproved, Head: "c1", Body: reviewBody, Entry: 1},
 					ReviewedHead: "c1", Reviews: []ReviewRead{{Claim: cReviewer, Head: "c1", Entry: 1}}}}
 				s.PullRequest.Approval = Approval{Yes: true, Head: "c1"}
 				s.MovedAt = 200

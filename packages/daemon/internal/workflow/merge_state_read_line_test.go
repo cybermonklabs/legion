@@ -86,11 +86,11 @@ func TestAReviewRequestChangeReadsMergeStateForAnApprovingCompletion(t *testing.
 	const repo = "sjawhar/legion"
 	for _, tc := range []struct {
 		name, report, head, verdict string
-		decision                   *record.ReviewDecision
-		approved                   bool
-		conflicting                bool
-		linked                     bool
-		want                       bool
+		decision                    *record.ReviewDecision
+		approved                    bool
+		conflicting                 bool
+		linked                      bool
+		want                        bool
 	}{
 		{name: "a GitHub approval without a completion", approved: true,
 			decision: &record.ReviewDecision{State: "approved", Head: headOne, Person: true}},
@@ -102,9 +102,10 @@ func TestAReviewRequestChangeReadsMergeStateForAnApprovingCompletion(t *testing.
 			decision: &record.ReviewDecision{State: "approved", Head: headOne}},
 		{name: "a completion approving another head", report: "review-1", head: headTwo, verdict: "pass",
 			decision: &record.ReviewDecision{State: "approved", Head: headOne}},
-		{name: "a completion approving this head", report: "review-1", head: headOne, verdict: "pass", approved: true, want: true},
+		{name: "a completion approving this head", report: "review-1", head: headOne, verdict: "pass", approved: true, want: true,
+			decision: &record.ReviewDecision{State: "approved", Head: headOne, Entry: 1}},
 		{name: "a completion approving this conflicting head", report: "review-1", head: headOne, verdict: "pass", approved: true, conflicting: true, want: true,
-			decision: &record.ReviewDecision{State: "changes_requested", Head: headOne, Review: 9, Person: true}},
+			decision: &record.ReviewDecision{State: "approved", Head: headOne, Entry: 1}},
 		{name: "a completion on the task's own pull request does not authorize an unrelated link", report: "review-1",
 			head: headOne, verdict: "pass", approved: true, linked: true},
 	} {
@@ -114,14 +115,14 @@ func TestAReviewRequestChangeReadsMergeStateForAnApprovingCompletion(t *testing.
 			seedMergeStateRound(t, pool, record.MergeStateBlocked)
 			pr := recordedPR(t, pool, "LEGION-208")
 			if tc.approved {
-				pr.Approval = &record.Approval{Yes: true}
+				pr.Approval = &record.Approval{Yes: true, Head: headOne}
 			}
 			if tc.conflicting {
 				pr.ConflictingHead, pr.Mergeability, pr.MergeState = headOne, record.MergeabilityConflicting, record.MergeStateDirty
 			}
 			seedPR(t, pool, pr)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-				HandoffRecord: tc.report, HandoffCommit: tc.head, Verdict: tc.verdict, Decision: tc.decision})
+				CompletedAt: time.Unix(1, 0).UTC(), HandoffRecord: tc.report, HandoffCommit: tc.head, Verdict: tc.verdict, Decision: tc.decision})
 			engine := readsAfter(0)
 			var reads []PullRequestKey
 			engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
@@ -168,11 +169,11 @@ func TestAReviewRequestChangeReadsMergeStateAfterAMergeOfMain(t *testing.T) {
 			pool := migratedPool(t)
 			seedMergeStateRound(t, pool, record.MergeStateBlocked)
 			pr := recordedPR(t, pool, key)
-			pr.Approval = &record.Approval{Yes: true}
+			pr.Approval = &record.Approval{Yes: true, Head: headOne}
 			seedPR(t, pool, pr)
 			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewClaim,
-				HandoffRecord: "review-1", HandoffCommit: headOne, Verdict: "pass",
-				Decision: &record.ReviewDecision{State: "approved", Head: headOne}})
+				CompletedAt: time.Unix(1, 0).UTC(), HandoffRecord: "review-1", HandoffCommit: headOne, Verdict: "pass",
+				Decision: &record.ReviewDecision{State: "approved", Head: headOne, Entry: 1}})
 			engine := readsAfter(time.Hour)
 			var reads []PullRequestKey
 			engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }

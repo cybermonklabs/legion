@@ -144,9 +144,9 @@ type rigDaemonLive struct {
 	reviewBarrier chan chan struct{}
 	// origin is the run's bare Git repository, and git runs commands under the request's HOME.
 	// pushes records the heads synchronized from origin.
-	origin   string
-	git      fixturegit.Runner
-	pushes   []rigDaemonPush
+	origin string
+	git    fixturegit.Runner
+	pushes []rigDaemonPush
 }
 
 // newRigDaemonLive readies the run before its first fake step: the `legion` the pane's shim is,

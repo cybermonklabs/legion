@@ -136,6 +136,7 @@ func reviewingFirst() State {
 		}
 		s.Tasks[0].At = 1
 		s.Runs = []Run{run(1, Reviewer, cReviewer, 1)}
+		s.Rows = nil
 		s.PullRequest.Repo, s.PullRequest.Number, s.PullRequest.MergeState = "o/r", 7, MergeStateClean
 	})
 }
@@ -222,6 +223,7 @@ func noDeadEndSequences() []sequence {
 			start:   reviewingFirst(),
 			steps: []step{{NewReport(200, reviewerCompletion(VerdictFail)), with(reviewingFirst(), func(s *State) {
 				s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
+				s.PullRequest.ResetWhy = "the reviewer requested changes"
 				s.Rows = []Row{{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h2",
 					Reviews: []ReviewRead{{Claim: cReviewer, Head: "h2", Entry: 1}}}}
 				s.MovedAt = 200

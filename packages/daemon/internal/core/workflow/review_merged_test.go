@@ -57,7 +57,10 @@ func TestAReviewRerunFailureDoesNotReturnWorkOnMain(t *testing.T) {
 	fail.Key, fail.Entry = "reviewer-rerun", 2
 	for _, onMain := range []bool{false, true} {
 		start := with(abRerunOwed(), func(s *State) {
+			s.Tasks[0].PullState = PullRequestOpen
+			s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = "o/r", 7
 			if onMain {
+				s.PullRequest.State = PullRequestMerged
 				s.Tasks[0].PullState = PullRequestMerged
 			}
 		})
@@ -67,9 +70,15 @@ func TestAReviewRerunFailureDoesNotReturnWorkOnMain(t *testing.T) {
 			toldReviewer := slices.ContainsFunc(effects, func(e Effect) bool {
 				return e.Kind == EffectRoleMessage && e.Message.To == cReviewer && e.Message.Role == Reviewer
 			})
-			if task.At != 6 || task.State != TaskRunning || len(task.Reruns) != 0 || endsFailed(effects) || !rrEndsAt(effects, 4) || !toldReviewer {
-				t.Errorf("failed review of work on main: task=%+v, effects=%v; want a passed review rerun at merge and notice to the reviewer",
-					task, effectKinds(effects))
+			tookMerge := slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectTakeMerge && e.Step.Task == "a" && e.Step.Place == 6 &&
+					e.Merge == (PullRequestKey{Repo: "o/r", Number: 7})
+			})
+			if task.At != 6 || task.State != TaskVerifying || task.Pass != 0 || len(task.Reruns) != 0 ||
+				!slices.Equal(effectKinds(effects), []EffectKind{EffectRoleMessage, EffectEndStep, EffectTakeMerge}) ||
+				!rrEndsAt(effects, 4) || effects[1].Step.Entry != 2 || effects[1].Step.ReturnedTo != 0 || !toldReviewer || !tookMerge {
+				t.Errorf("failed review of work on main: task=%+v, effects=%+v; want notice to the reviewer, a passed rerun without return, and the take of o/r#7",
+					task, effects)
 			}
 		} else if task.At != 2 || task.State != TaskRunning || !endsFailed(effects) {
 			t.Errorf("control: failed review of unmerged work: task=%+v, effects=%v; want return to implementation and a failed run",

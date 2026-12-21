@@ -308,7 +308,8 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 	t.Run("a completed approval of a behind head is stuck", func(t *testing.T) {
 		t.Parallel()
 		r, completion := reviewingRig(t, &record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3",
-			Base: "main", MergeState: record.MergeStateBehind})
+			Base: "main", MergeState: record.MergeStateBehind, Mergeability: record.MergeabilityMergeable, CheckedHead: "c3",
+			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1, Head: "c3", Conclusion: record.RunSucceeded}}})
 		const key = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
 		reviewed := workflowcore.ReportOf(key, completion(key))
 		got := r.apply(key, workflow.NewReport(0, reviewed))

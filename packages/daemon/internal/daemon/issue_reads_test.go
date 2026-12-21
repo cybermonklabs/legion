@@ -419,8 +419,8 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			switch {
 			case tc.approved86:
-				seedCapture(t, pool, phase.Reviewing, "needs_review", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim",
-					Decision: &record.ReviewDecision{State: "approved", Head: "code"}})
+				seedCapture(t, pool, phase.Reviewing, "needs_review")
+				seedPassedMergeReadReview(t, pool, "CAPTURE-1", "code")
 			default:
 				seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
 			}

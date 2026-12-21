@@ -8,6 +8,7 @@ import "testing"
 func TestTheMergersHoldWordsNameWhyTheApprovalReset(t *testing.T) {
 	t.Parallel()
 	pr := PullRequest{State: PullRequestOpen, Head: "h2", Base: "main", Repo: "acme/app", Number: 7}
+	task := Task{Line: []LineStep{{Phase: Reviewing, Role: Reviewer}, {Phase: Merging, Role: Merger}}, At: 2, State: TaskRunning}
 	for _, tc := range []struct {
 		name     string
 		resetWhy string
@@ -15,16 +16,16 @@ func TestTheMergersHoldWordsNameWhyTheApprovalReset(t *testing.T) {
 		catches  string
 	}{
 		{name: "hold_words_never_reset", want: "Do not merge pull request acme/app#7 now: its approval reads no; a review that approves the head sets it to yes.",
-			catches: "empty brackets told to the merger at a push before a first approval"},
-		{name: "hold_words_reset", resetWhy: "a review was dismissed",
-			want:    "Do not merge pull request acme/app#7 now: its approval reads no (a review was dismissed); a review that approves the head sets it to yes.",
+			catches: "empty brackets told to the merger before a first approval"},
+		{name: "hold_words_reset", resetWhy: "the head changed without a forward merge of main",
+			want:    "Do not merge pull request acme/app#7 now: its approval reads no (the head changed without a forward merge of main); a review that approves the head sets it to yes.",
 			catches: "the reset's reason dropped from the merger's hold words"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			held := pr
 			held.ResetWhy = tc.resetWhy
-			if got := mergeHoldWords(held, holdWhy(held, Task{})); got != tc.want {
+			if got := mergeHoldWords(held, holdWhy(held, task)); got != tc.want {
 				t.Fatalf("the merger's hold words = %q, want %q\nthis case catches: %s", got, tc.want, tc.catches)
 			}
 		})

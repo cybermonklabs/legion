@@ -56,12 +56,12 @@ func replayFact(kind string) intake.Fact {
 // which a failed test prints. applied names each fact a handler of the runtime applied, in order
 // (replayApplies).
 type replayRig struct {
-	t                  *testing.T
-	pool               *store.Pool
-	w                  *workflowRuntime
-	log                syncBuffer
-	mu                 sync.Mutex
-	applied            []string
+	t       *testing.T
+	pool    *store.Pool
+	w       *workflowRuntime
+	log     syncBuffer
+	mu      sync.Mutex
+	applied []string
 }
 
 func newReplayRig(t *testing.T, from phase.Phase, status string) *replayRig {

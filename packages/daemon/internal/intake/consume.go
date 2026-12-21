@@ -1835,7 +1835,6 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 	return metadata.Consumer
 }
 
-
 // prepareRepository runs ConsumerSpec.PrepareRepository for a Dispatch issue fact, within AckWait,
 // and is the fact to apply. Every other fact passes through untouched.
 func prepareRepository(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
@@ -1859,7 +1858,6 @@ func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, e
 	defer cancel()
 	return spec.PrepareArtifact(read, artifact)
 }
-
 
 // HeadComparisonError means GitHub could not classify a known head move. It does not cover
 // reading the recorded head: a failure to read the daemon's own record must not be bypassed.
@@ -1914,7 +1912,6 @@ func readHeadCommits(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, e
 	}
 	return fact, nil
 }
-
 
 // nakResolve naks message, whose delivery delivered failed as outcome says, at the delay that
 // delivery earns (retryDelay: the doubled nak delay, or a longer RetryLater wait in outcome.err),

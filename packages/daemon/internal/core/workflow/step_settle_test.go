@@ -93,6 +93,8 @@ func ownObjectFaults(s, next State, effects []Effect) []string {
 			task = e.Inputs.Task
 		case EffectTakeMerge:
 			task = e.Step.Task
+		case EffectBindApproval:
+			task = e.Bind.Task
 		case EffectOpen:
 			if !ownSubject(e.Open.Subject) {
 				faults = append(faults, "it opened an obligation of another issue: "+e.Open.Subject)
@@ -190,7 +192,7 @@ func settleSequences() []sequence {
 	// Settle must bind to the reviewed pull request and end the run only once.
 	cReviewed := Row{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Verdict: VerdictPass, Summary: "reviewed",
 		Record: "rec-c-review", Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200,
-		Decision: ReviewDecision{State: DecisionApproved, Head: "c1", Body: reviewBody, Entry: 1},
+		Decision:     ReviewDecision{State: DecisionApproved, Head: "c1", Body: reviewBody, Entry: 1},
 		ReviewedHead: "c1", Reviews: []ReviewRead{{Claim: cReviewer, Head: "c1", Entry: 1}}}
 	cRun := OpenRun{Generation: 3, Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1}
 	gated := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100,

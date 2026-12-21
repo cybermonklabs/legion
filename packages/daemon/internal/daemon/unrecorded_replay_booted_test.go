@@ -1121,7 +1121,6 @@ func (p *replayPull) arm() {
 	p.armed = true
 }
 
-
 // reads is the count of reads of a review's body and of its author's permission.
 func (p *replayPull) reads() (body, permission int) {
 	p.gh.mu.Lock()

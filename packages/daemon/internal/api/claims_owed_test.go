@@ -77,27 +77,10 @@ func machineOf(t *testing.T, c liveClaim) *supervise.Machine {
 	return machine
 }
 
-// The defect this route cures (dispatch://INFRA-2746): a reminder state kept per process nagged
-// every role whose phase had finished, and started again as open at every restart. The answer is
-// read from the record instead, so it follows the workflow as the workflow moves the issue, and a
-// restarted process reads what its predecessor would have.
-//
-// The issue is driven through the daemon's own workflow, one completion at a time, and each role is
-// asked at each step: the worker of the current phase, with its work undone, owes that phase and
-// the answer names it; a worker whose phase has finished owes nothing, whether the issue moved to
-// another role's phase (the implementer and the tester) or stayed in the role's own phase with the
-// completion recorded on its row (the reviewer, whose round waits for a review that decides it).
+// Claim work follows the workflow's recorded completions, even when a worker restarts.
 func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
-	h, _, _ := newEntryHarness(t)
-	ctx := context.Background()
-	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
-		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
-	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-	}); err != nil {
-		t.Fatalf("record the pull request: %v", err)
-	}
+	h, engine, _ := newEntryHarness(t)
+	owedIssue(t, h)
 
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	implementer.owes(t, "the implementing phase of LEGION-208")
@@ -124,6 +107,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	takeStart(t, h, reviewer.token, "LEGION-208", claim.RoleReviewer)
+	recordOwedHeadClean(t, h, engine)
 	reviewer.owes(t, "the reviewing phase of LEGION-208")
 
 	completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
@@ -198,13 +182,23 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	})
 
 	t.Run("completion recorded", func(t *testing.T) {
-		h, _, _ := newEntryHarness(t)
+		h, engine, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		reviewer := tested(t, h, tester)
-		completion(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)))
-		assertIssuePhase(t, h, phase.Accepting)
+		reviewer.owes(t, "the reviewing phase of LEGION-208")
+		request := completionOf(t, reviewer, "review", headSHA, 1)
+		completion(t, h.complete(request))
+		assertIssuePhase(t, h, phase.Reviewing)
+		if row := phaseRowOf(t, h, reviewer.issue, claim.RoleReviewer); row == nil || row.Claim != reviewer.token ||
+			row.HandoffRecord != h.writtenRecord(request.Report).ID || row.HandoffCommit != headSHA || row.HandoffSession != reviewer.session ||
+			row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headSHA {
+			t.Fatalf("reviewer row = %+v, want the approval and report at %s from claim %s and session %s", row, headSHA, reviewer.token, reviewer.session)
+		}
 		reviewer.owesNothing(t)
+
+		recordOwedHeadClean(t, h, engine)
+		assertIssuePhase(t, h, phase.Accepting)
 		refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
@@ -642,6 +636,12 @@ func owedIssue(t *testing.T, h *harness) {
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}
+}
+
+func recordOwedHeadClean(t *testing.T, h *harness, engine *workflow.Engine) {
+	t.Helper()
+	applyEntryFact(t, h, engine, "owed-head-clean", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 42, Base: "main",
+		HeadSHA: headSHA, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 }
 
 // retroIntoMerging has the implementer's completion of LEGION-208's retro at headSHA taken, with

@@ -210,6 +210,14 @@ func msWaitingAt(id string, line []LineStep, at int64, pullHead string, row Row)
 	return s
 }
 
+func msWaitingReview(line []LineStep) State {
+	s := msWaitingAt("x", line, 2, "x2", Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v",
+		Commit: "x1", Verdict: VerdictPass, Report: "review body", Record: "rec-review", Version: 1, Completed: 250,
+		Decision: ReviewDecision{State: DecisionApproved, Head: "x1", Entry: 1, Body: "review body"}})
+	s.Runs[0].PullRequest = s.PullRequest.Number
+	return s
+}
+
 // mergedStandsDump is the trace's dump (Row78.lean dump): each task, each attestation, each told
 // mark, and each effect of the last step.
 func mergedStandsDump(s State, effects []Effect) []string {
@@ -229,6 +237,8 @@ func mergedStandsDump(s State, effects []Effect) []string {
 		switch e.Kind {
 		case EffectRefuse:
 			line = fmt.Sprintf("refuse %d %s", e.Refuse.Status, e.Refuse.Code)
+		case EffectBindApproval:
+			line = fmt.Sprintf("bind_approval task=%s head=%s entry=%d pull=%d", e.Bind.Task, e.Bind.Head, e.Bind.Entry, e.Bind.PullRequest)
 		case EffectOweTask:
 			line = fmt.Sprintf("owe_task task=%s place=%d", e.Owe.Task, e.Owe.Place)
 		case EffectEndStep:
@@ -334,7 +344,8 @@ func TestMergedStandsTable(t *testing.T) {
 			start: msImplementing(PullRequestMerged, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, true),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictPass)),
 			want: []string{"task m: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0", "evidence m<-m pass",
-				"effect notice", "effect take_merge", "effect end_step task=m result=passed returnedTo=0"}},
+				"effect bind_approval task=m head=m1 entry=1 pull=12", "effect notice", "effect take_merge",
+				"effect end_step task=m result=passed returnedTo=0"}},
 		{name: "site4_b2_control_open",
 			start: msImplementing(PullRequestOpen, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, true),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictFail)),
@@ -365,21 +376,21 @@ func TestMergedStandsTable(t *testing.T) {
 		// held for the review, and it moves on. The settle's next pass finds x passed and asks the ancestry
 		// read of its head (finishAttested).
 		{name: "site1_go_only_review_hold_merged",
-			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
-				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
+			start: msWaitingReview(implReview),
 			event: NewSettle(300),
-			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "effect bind_approval", "effect notice",
+			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0",
+				"effect bind_approval task=x head=x1 entry=1 pull=12", "effect notice",
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"}},
 		// Go only: the same for x whose line merges (the copy's Step.lean:479-482 and its mergeAttested,
 		// merged-gate item 3): x moves on, its gate opens on its own merge, and its merge takes the merge
 		// already made (the state's pull request is x's own, merged to main). No read of x's head is asked
 		// at its gate: its work is on main (row 7b of Main9982.lean, mergeAttested).
 		{name: "site1_go_only_review_hold_merged_merges",
-			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep, msMergeStep}, 2, "x2",
-				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
+			start: msWaitingReview(implReviewMerge),
 			event: NewSettle(300),
 			want: []string{"task x: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
-				"effect bind_approval", "effect notice", "effect take_merge", "effect end_step task=x result=passed returnedTo=0"}},
+				"effect bind_approval task=x head=x1 entry=1 pull=12", "effect notice", "effect take_merge",
+				"effect end_step task=x result=passed returnedTo=0"}},
 		// Site 2a: t's failure records no failed input, and t's own pull request merged.
 		{name: "site2a_t_merged", start: msNoFailed(PullRequestMerged, ""), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
@@ -413,7 +424,8 @@ func TestMergedStandsTable(t *testing.T) {
 			start: msImplementing(PullRequestMerged, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, false),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictPass)),
 			want: []string{"task m: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
-				"effect notice", "effect take_merge", "effect end_step task=m result=passed returnedTo=0"}},
+				"effect bind_approval task=m head=m1 entry=1 pull=12", "effect notice", "effect take_merge",
+				"effect end_step task=m result=passed returnedTo=0"}},
 		// Site 5: a passed task's own pull request event, the pull request merged.
 		{name: "site5_passed_not_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),

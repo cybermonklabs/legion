@@ -4,55 +4,48 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A repository can be transferred while a pull request is open. The synchronize must compare
-// the new head against the head recorded under the configured former name.
-func TestASynchronizeReadsTheHeadUnderTheOtherNameOfARename(t *testing.T) {
+// Intake forwards the observed repository and pull request to the daemon's comparison reader.
+func TestASynchronizeIdentifiesThePullRequestForTheHeadComparison(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	recordPullRequest(t, pool, "LEGION-208", 42)
-	renamed := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	for _, tc := range []struct {
-		name    string
-		renames ghrepo.Renames
-		repo    string
-		number  int
-		want    bool
+		name   string
+		repo   string
+		number int
+		want   bool
 	}{
-		{name: "current name with the rename configured", renames: renamed, repo: "cybermonklabs/legion", number: 42, want: true},
-		{name: "former name with the rename configured", renames: renamed, repo: "sjawhar/legion", number: 42, want: true},
-		{name: "recorded name without a rename", repo: "sjawhar/legion", number: 42, want: true},
-		{name: "current name without a rename", repo: "cybermonklabs/legion", number: 42},
-		{name: "unrecorded number with the rename configured", renames: renamed, repo: "cybermonklabs/legion", number: 43},
+		{name: "observed repository", repo: "cybermonklabs/legion", number: 42, want: true},
+		{name: "former repository spelling", repo: "sjawhar/legion", number: 42, want: true},
+		{name: "no recorded pull request", repo: "cybermonklabs/legion", number: 43},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const next = "new-head"
 			fact := PullRequestSynchronized{Repo: tc.repo, Number: tc.number, HeadSHA: next, Base: "main"}
 			commits := &HeadCommits{From: "head-captured", To: next}
 			var reads int
-			spec := ConsumerSpec{AckWait: testwait.Remaining(t), Renames: tc.renames,
-				ReadHeadCommits: func(_ context.Context, repo, from, to, base string) (*HeadCommits, error) {
+			spec := ConsumerSpec{AckWait: testwait.Remaining(t),
+				ReadHeadCommits: func(_ context.Context, repo string, number int, to string) (*HeadCommits, error) {
 					reads++
-					if repo != tc.repo || from != "head-captured" || to != next || base != "main" {
-						t.Errorf("read commits of %s from %s to %s on %s, want %s from head-captured to %s on main", repo, from, to, base, tc.repo, next)
+					if repo != tc.repo || number != tc.number || to != next {
+						t.Errorf("read %s#%d at %s, want %s#%d at %s", repo, number, to, tc.repo, tc.number, next)
+					}
+					if !tc.want {
+						return nil, nil
 					}
 					return commits, nil
 				},
 			}
-			got, err := readHeadCommits(t.Context(), spec, pool, fact)
+			got, err := readHeadCommits(t.Context(), spec, fact)
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantReads := 0
 			if tc.want {
-				wantReads = 1
 				fact.Commits = commits
 			}
-			if got != fact || reads != wantReads {
-				t.Fatalf("fact after %d reads = %#v, want %#v after %d reads", reads, got, fact, wantReads)
+			if got != fact || reads != 1 {
+				t.Fatalf("fact after %d reads = %#v, want %#v after one read", reads, got, fact)
 			}
 		})
 	}

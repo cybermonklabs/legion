@@ -31,7 +31,7 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	t.Helper()
 	at, stepType, word, verdict := phase.Testing, plan.TypeTesting, "test", "fail"
 	if role == claim.RoleReviewer {
-		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", ""
+		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", "changes"
 	}
 	// The workflow core decides the completion (Options.Completions), its failed inputs among it;
 	// facts records every fact the route applies.
@@ -63,12 +63,6 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 		}
 		for _, id := range []string{"a", "b"} {
 			if err := records.SetPassedHead(ctx, tx, key, 1, id, "source-"+id); err != nil {
-				return err
-			}
-		}
-		if role == claim.RoleReviewer {
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: 1,
-				Decision: &record.ReviewDecision{State: "changes_requested", Head: "joined-head"}}); err != nil {
 				return err
 			}
 		}

@@ -26,12 +26,12 @@ func replayNamedSubtests(t *testing.T) {
 	from, to := "acme/u1named9065", "ACME/U1Named9065To"
 	b.cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(from, to))
 	rows := map[string]*replayRow{
-		"order":             b.row(replayRowSpec{name: "order", at: phase.Reviewing, reviewer: true, unserialized: true}),
-		"unlink":            b.row(replayRowSpec{name: "unlink", at: phase.Merging, branch: "contrib/u1-unlink"}),
-		"rename":            b.row(replayRowSpec{name: "rename", at: phase.Merging, recordAs: from, spellAs: to}),
-		"reopened":          b.row(replayRowSpec{name: "reopened", at: phase.Reviewing, reviewer: true}),
-		"no-sequence":       b.row(replayRowSpec{name: "no-sequence", at: phase.Reviewing, reviewer: true}),
-		"epoch":             b.row(replayRowSpec{name: "epoch", at: phase.Reviewing, reviewer: true}),
+		"order":       b.row(replayRowSpec{name: "order", at: phase.Reviewing, reviewer: true, unserialized: true}),
+		"unlink":      b.row(replayRowSpec{name: "unlink", at: phase.Merging, branch: "contrib/u1-unlink"}),
+		"rename":      b.row(replayRowSpec{name: "rename", at: phase.Merging, recordAs: from, spellAs: to}),
+		"reopened":    b.row(replayRowSpec{name: "reopened", at: phase.Reviewing, reviewer: true}),
+		"no-sequence": b.row(replayRowSpec{name: "no-sequence", at: phase.Reviewing, reviewer: true}),
+		"epoch":       b.row(replayRowSpec{name: "epoch", at: phase.Reviewing, reviewer: true}),
 	}
 	b.boot(nil)
 

@@ -166,7 +166,7 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool, observers ...intake.Handl
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),
-		ReadHeadCommits: func(context.Context, string, string, string, string) (*intake.HeadCommits, error) {
+		ReadHeadCommits: func(context.Context, string, int, string) (*intake.HeadCommits, error) {
 			t.Error("a metadata-only review or Dispatch issue event asked GitHub for commits")
 			return nil, nil
 		},

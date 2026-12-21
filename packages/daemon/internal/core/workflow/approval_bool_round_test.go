@@ -11,7 +11,7 @@ import (
 )
 
 // Each case checks the raw step's round episode and the order of its obligation effects,
-// merge-state reads, and rejoins.
+// approval bindings, merge-state reads, and rejoins.
 
 const rSubject = "LEG-7/a/" + Reviewer + "/round"
 
@@ -31,7 +31,8 @@ func rViewOf(s State, effects []Effect, task string) rView {
 	}
 	for _, e := range effects {
 		if e.Kind == EffectOpen && e.Open.Kind == "round" || e.Kind == EffectClose && e.Close.Kind == "round" ||
-			e.Kind == EffectMoot && e.Moot.Kind == "round" || e.Kind == EffectReadMergeState || e.Kind == EffectJoin && e.Join.Task == task {
+			e.Kind == EffectMoot && e.Moot.Kind == "round" || e.Kind == EffectBindApproval ||
+			e.Kind == EffectReadMergeState || e.Kind == EffectJoin && e.Join.Task == task {
 			v.Effects = append(v.Effects, e)
 		}
 	}
@@ -54,6 +55,8 @@ func rShow(v rView) string {
 			fmt.Fprintf(&b, "  %d moot %+v\n", e.ID, e.Moot)
 		case EffectJoin:
 			fmt.Fprintf(&b, "  %d join %+v\n", e.ID, e.Join)
+		case EffectBindApproval:
+			fmt.Fprintf(&b, "  %d bind_approval %+v\n", e.ID, e.Bind)
 		default:
 			fmt.Fprintf(&b, "  %d read_merge_state %+v\n", e.ID, e.Read)
 		}
@@ -219,6 +222,8 @@ func rCases() []rCase {
 	unanswered := reviewing(ReviewDecision{}, PullRequest{})
 	approvedOpen := rOpen(reviewing(ReviewDecision{}, pull(nil)), 2)
 	approvedWithPush := rCompleted(pr)
+	behind := rMergeState(approvedWithPush, "behind")
+	behind.PullRequest.PullRequest.Checks = headChecksLine
 	return []rCase{{
 		name:    "a_approval_at_a_conflicting_head_asks_for_a_read_instead_of_a_round",
 		start:   trConflicting(),
@@ -235,19 +240,19 @@ func rCases() []rCase {
 		name:    "c_the_completion_answers_the_open_round",
 		start:   approvedOpen,
 		event:   NewReport(200, reviewerCompletion(VerdictPass)),
-		want:    rView{Effects: []Effect{roundAnswered(6, "a", 2)}},
-		control: "a report that moves on closes the old episode as answered rather than mooting it",
+		want:    rView{Effects: []Effect{bindApproval(1, "a", "h2", 1, 7), roundAnswered(6, "a", 2)}},
+		control: "the approving completion binds its review before progress and closes the old episode as answered after the move",
 	}, {
 		name:    "d_the_round_comes_to_wait_on_github_moot",
 		start:   approvedWithPush,
-		event:   rMergeState(approvedWithPush, "behind"),
+		event:   behind,
 		want:    rView{Effects: []Effect{rMoot(3, 1)}},
-		control: "a fresh read of merge state makes the approved round wait on GitHub and moots the open round",
+		control: "a fresh behind read with check evidence tells the reviewer and owner before mooting the episode without moving the approved round",
 	}, {
 		name:    "e_a_merge_state_read_that_moves_the_task_moots_the_round",
 		start:   approvedWithPush,
 		event:   rMergeState(approvedWithPush, MergeStateClean),
-		want:    rView{Effects: []Effect{rMoot(6, 1)}},
+		want:    rView{Effects: []Effect{bindApproval(1, "a", "h2", 1, 7), rMoot(6, 1)}},
 		control: "the clean head resolves the recorded approval and the move moots the open episode",
 	}, {
 		name:    "f_changes_completion_clears_the_open_round",
@@ -276,8 +281,8 @@ func rCases() []rCase {
 		want:    rView{Task: "d", Effects: []Effect{rJoin(2)}},
 		control: "the same rejoin with no round open emits the join alone: the moot is the round's, not the join's",
 	}, {
-		name:    "i_a_round_the_completion_opens_and_the_settle_rejoins_is_mooted",
-		task:    "d",
+		name: "i_a_round_the_completion_opens_and_the_settle_rejoins_is_mooted",
+		task: "d",
 		start: with(rGap(0, ReviewDecision{}), func(s *State) {
 			s.PullRequest = PullRequest{}
 		}),
@@ -285,8 +290,8 @@ func rCases() []rCase {
 		want:    rView{Task: "d", Effects: []Effect{roundAsked(1, "d"), rMootOf(3, "d", 1), rJoin(4)}},
 		control: "a round the completion opens, in the same step as the settle rejoins the task, is mooted again before the join (TestRoundHeadGap's state)",
 	}, {
-		name:    "i2_the_answered_close_follows_the_rejoin",
-		task:    "d",
+		name: "i2_the_answered_close_follows_the_rejoin",
+		task: "d",
 		start: with(lastEffect(rGap(1, ReviewDecision{}), 1), func(s *State) {
 			s.PullRequest = PullRequest{}
 		}),

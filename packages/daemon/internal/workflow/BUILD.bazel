@@ -88,7 +88,6 @@ go_library(
         "return_carry.go",
         "review.go",
         "review_round.go",
-        "review_submitted.go",
         "role_messages.go",
         "role_run.go",
         "run_end.go",

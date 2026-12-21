@@ -163,7 +163,7 @@ const loadRateFloor = 0.95
 // loadInputs is one run's inputs (loadInputsOf).
 type loadInputs struct {
 	legion, arm, standin, contract, out string
-	reviewVerdicts bool
+	reviewVerdicts                      bool
 	// mode is the driver's mode (loadModeEnv), and dispatchRate, githubRate and wakeRate its stated
 	// rates a second (loadModeRates), the GitHub rate replaced by the measured mix's where one is
 	// given: nine times it in c-keeps-up-9x, once in c-hot-tree.

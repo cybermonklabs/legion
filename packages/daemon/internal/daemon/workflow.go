@@ -105,7 +105,7 @@ type workflowRuntime struct {
 	// roleApps is the App of each role for a claim of an issue, the boot's one value (run's
 	// claimApps: plan.deploymentApps, and run's reader of a role of an issue's plan), set once
 	// openWorkflow returns, which identity reads through appauth.RoleApps.Of.
-	roleApps appauth.RoleApps
+	roleApps        appauth.RoleApps
 	grants          *credential.Grants
 	projectID       string
 	dispatchProject string

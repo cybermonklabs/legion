@@ -2371,7 +2371,6 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 	}
 }
 
-
 func TestAReviewWebhookOnlyRefreshesGitHubsReviewRequests(t *testing.T) {
 	t.Parallel()
 	decode := func(t *testing.T, set map[string]any) decodedMessage {
@@ -2415,7 +2414,6 @@ func TestAReviewWebhookOnlyRefreshesGitHubsReviewRequests(t *testing.T) {
 		t.Fatalf("an edited review decodes as %#v, want no fact", decoded.Fact)
 	}
 }
-
 
 // prepareArtifact has the daemon ready a Dispatch review event before it is applied
 // (ConsumerSpec.PrepareArtifact), as prepareRepository does an issue event's: the workflow
@@ -2475,8 +2473,6 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 		t.Fatalf("the preparer was asked %#v for facts that are not reviews, want nothing", asked)
 	}
 }
-
-
 
 func TestAMergeGroupEnvelopeIsNoFact(t *testing.T) {
 	t.Parallel()

@@ -1451,22 +1451,10 @@ type PullRequestReview struct {
 	CommitID    string
 	HeadSHA     string
 	Author      string
-	// AuthorCanWrite is whether Author has write access or higher to the repository, as GitHub's
-	// collaborator permission answers it (ConsumerSpec.ReviewPermission reads it before the fact is
-	// applied, since the workflow decides inside a transaction and performs no I/O). It is never
-	// looked up, and stays false, for a review that does not decide (Decides), one with no author,
-	// one on a pull request the daemon does not record, and one the review App submitted, which
-	// decides only by the daemon's record of its submission (the workflow core's reviewOn). It is also
-	// false for an author GitHub does not give write access.
+	// AuthorCanWrite is legacy enrichment retained for decoding older facts.
 	AuthorCanWrite bool
 	Body           string
-	// Submitted is the daemon's record of the review where the daemon itself submitted it as the
-	// review App for a role (api's review submission route), with GitHub's review id and
-	// submission time, and nil on every other fact: the review's webhook carries none, and the
-	// decoder never sets it. The route writes the record (record.Store.PutSubmittedReview) in the
-	// transaction that applies this fact. A webhook or kept replay can restore the same provenance
-	// from that row (workflow's attachSubmittedReview). The pull request's ReviewSeen, not the
-	// existence of the submission row, prevents a deciding review from deciding twice.
+	// Submitted is the legacy receipt once included when the daemon posted this review.
 	Submitted *record.SubmittedReview
 }
 
