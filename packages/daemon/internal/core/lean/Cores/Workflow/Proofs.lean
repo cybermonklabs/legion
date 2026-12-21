@@ -5371,9 +5371,9 @@ theorem passAttested_frameAt (st : Stepping) (j : Nat) : FrameAt st.s.tasks (pas
   rw [passAttested_eq, recordThen_eq]
   exact passGate_frameAt _ _ _ _ _ (passRecorded_id st j).symm
 
+attribute [local irreducible] mergeAttested in
 /-- A gate read may change heads and the wait at its own index. If that task verifies, not even the finish in the
 gate read changes its state: the finish makes only passed tasks done. -/
-attribute [local irreducible] mergeAttested in
 private theorem passAttested_keeps_verifying_at (st : Stepping) {j : Nat} (hj : j < st.s.tasks.length)
     (hv : (st.s.tasks.getD j default).state = TaskVerifying) :
     ((passAttested st j).2.s.tasks.getD j default).state = TaskVerifying := by
