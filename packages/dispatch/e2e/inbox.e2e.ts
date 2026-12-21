@@ -31,7 +31,7 @@ import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { controlRow, listTrigger, pickFromList } from "./filters";
 import { frameAndTask } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
-import { peekTrigger } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
   assigneeOptions,
@@ -1838,9 +1838,7 @@ for (const refusal of [
           box: async () => {
             await page.goto(`/issues/${issue.key}`);
             await peekTrigger(page).click();
-            return page
-              .getByRole("dialog", { name: "Inbox" })
-              .locator(`[data-inbox-row="${ask.id}"]`);
+            return openDrawerRow(page, ask.id);
           },
           name: "the drawer's card",
         },

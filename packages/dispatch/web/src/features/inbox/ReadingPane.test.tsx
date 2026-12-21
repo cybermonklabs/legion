@@ -927,10 +927,11 @@ function expectApprovedSpecChip(container: HTMLElement, version = 4): void {
   expect(chip).toHaveAttribute("aria-haspopup", "dialog");
 }
 
-/** The box under the request's question and its replies that holds the request's state and the
- *  document (`ApprovalDocumentFloor`, `[data-approval-held]`). */
+/** The request's own content, below the action controls and outside the shared card head. */
 function approvalItem(): HTMLElement {
-  const item = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-approval-held]");
+  const item = screen
+    .getByTestId("inbox-pane")
+    .querySelector<HTMLElement>("[data-inbox-approval-content]");
   if (item === null) throw new Error("the question has no box under it");
   return item;
 }

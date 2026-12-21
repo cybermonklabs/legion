@@ -33,7 +33,7 @@ import {
   seedDoneMembers,
 } from "./done-seed";
 import { frameAndTask } from "./focus";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
   closeAssigneeFilter,
   hidePhoneOptions,
@@ -1552,7 +1552,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await openDrawer();
         const { id, threadId } = thread(0);
-        const card = drawer(page).locator(`[data-inbox-row="${id}"]`);
+        const card = await openDrawerRow(page, id);
         const read = page.waitForResponse(
           (response) =>
             response.request().method() === "PUT" &&
@@ -1570,7 +1570,8 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await openDrawer();
         const { id, threadId } = thread(5);
-        await drawer(page).locator(`[data-inbox-row="${id}"] [data-inbox-dismiss="${id}"]`).click();
+        const card = await openDrawerRow(page, id);
+        await card.locator(`[data-inbox-dismiss="${id}"]`).click();
         await expectBackInInbox(threadId);
       },
     },
@@ -1580,7 +1581,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       main: "features/inbox/ThreadRowCard.tsx:81-95",
       reach: async () => {
         await openDrawer();
-        const card = drawer(page).locator(`[data-inbox-row="${threadAskRow}"]`);
+        const card = await openDrawerRow(page, threadAskRow);
         await expect(card.getByRole("link", { exact: true, name: "Open" })).toHaveAttribute(
           "href",
           /\S/

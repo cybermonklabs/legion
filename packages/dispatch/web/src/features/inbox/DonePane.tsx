@@ -23,6 +23,7 @@ import {
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
+import { issuePriority } from "../issue/issue-priority";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -41,7 +42,7 @@ import {
 } from "./DoneControls";
 import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
-import { type AnsweredAsk, answeredReferenceRoute, rowPriority, rowType } from "./list-row";
+import { type AnsweredAsk, answeredReferenceRoute, rowType } from "./list-row";
 import { PaneFrame } from "./PaneDocument";
 import { ThreadBody } from "./ThreadBody";
 import { AskThreadPane } from "./ThreadPane";
@@ -62,16 +63,16 @@ function PendingAnsweredCard({
   dismissInHead: boolean;
 }): ReactNode {
   const [newest] = answered.entries;
+  const { issue, priority } = answeredHead(answered, dismissInHead);
   return (
     <article className={ASK_CARD_FRAME}>
       <ThreadHead
         dismissThread={dismissInHead ? answered.thread : undefined}
+        issueStatus={issue?.status}
         kind={rowType({ answered, kind: "answered" })}
         openPage={newest.ref}
         owner={newest.owner}
-        priority={
-          answered.thread === undefined ? undefined : rowPriority({ answered, kind: "answered" })
-        }
+        priority={priority === undefined ? undefined : issuePriority(priority)}
         reference={answeredReferenceRoute(answered)}
       />
       <div className="px-4 pt-3 pb-4 max-md:px-3">{children}</div>
@@ -84,20 +85,22 @@ function PendingAnsweredCard({
  *  (`ThreadCardControls`), so its head draws none. */
 function answeredHead(answered: AnsweredAsk, dismissInHead: boolean): AskCardHead {
   const thread = answered.thread;
+  const [newest] = answered.entries;
+  const marks = newest.issue_status === undefined ? thread : newest;
   return {
-    issue: { ...answered.entries[0].owner.issue, elementTiming: "inbox-content" },
+    issue: { ...newest.owner.issue, status: marks?.issue_status, elementTiming: "inbox-content" },
     priority:
-      thread === undefined || answered.entries[0].owner.issue === undefined
+      marks === undefined || newest.owner.issue === undefined
         ? undefined
         : {
-            priority: thread.priority ?? null,
-            priority_from: thread.priority_from ?? null,
-            resolved_priority: thread.resolved_priority ?? null,
+            priority: marks.priority ?? null,
+            priority_from: marks.priority_from ?? null,
+            resolved_priority: marks.resolved_priority ?? null,
           },
     actions: {
       dismissThread: dismissInHead ? thread : undefined,
       oneQuestion: true,
-      openPage: answered.entries[0].ref,
+      openPage: newest.ref,
       snoozes: true,
     },
   };

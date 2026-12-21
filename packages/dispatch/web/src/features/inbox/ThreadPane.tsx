@@ -31,7 +31,7 @@ import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
 import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
 import { ApprovalLines, type QuestionDocument } from "./ReadingPaneHead";
-import { ThreadBody } from "./ThreadBody";
+import { replyAskIssueHead, ThreadBody } from "./ThreadBody";
 import { ThreadPaneHead, threadPagePath } from "./ThreadPaneHead";
 import { threadSubjectSource } from "./ThreadTitle";
 
@@ -250,15 +250,7 @@ export function AskThreadPane({
   const ask = read.data?.ask;
   const decision = ask !== undefined && isDecisionAsk(ask);
   const head: AskCardHead = {
-    issue: { ...thread.issue, elementTiming: "inbox-content" },
-    priority:
-      thread.issue === undefined
-        ? undefined
-        : {
-            priority: thread.priority ?? null,
-            priority_from: thread.priority_from ?? null,
-            resolved_priority: thread.resolved_priority ?? null,
-          },
+    ...replyAskIssueHead(thread),
     actions: {
       assigns: ask?.state === "open",
       dismissThread: thread,

@@ -22,6 +22,7 @@ type ThreadHeadOwner = OpenAskOwner | { session: { id: string; name: string } } 
 /** The named facts of a thread or an answered ask while its own card is loading. */
 export interface ThreadHeadProps {
   dismissThread?: MyReplyRow;
+  issueStatus?: string;
   kind: InboxThreadType;
   openPage: string;
   owner: ThreadHeadOwner;
@@ -31,6 +32,7 @@ export interface ThreadHeadProps {
 
 export function ThreadHead({
   dismissThread,
+  issueStatus,
   kind,
   openPage,
   owner,
@@ -41,8 +43,9 @@ export function ThreadHead({
   const issue = owner !== null && "issue" in owner ? owner.issue : undefined;
   const document = owner !== null && "document" in owner ? owner.document : undefined;
   const session = owner !== null && "session" in owner ? owner.session : undefined;
-  const issueRead = useQuery({ ...issueQuery(issue?.key), enabled: issue !== undefined });
-  const status = issueRead.data?.status;
+  const needsIssue = issue !== undefined && (issueStatus === undefined || priority === undefined);
+  const issueRead = useQuery({ ...issueQuery(issue?.key), enabled: needsIssue });
+  const status = issueStatus ?? issueRead.data?.status;
   const showOwner = !inReadingView && owner !== null;
   const shownPriority =
     priority ?? (issueRead.data === undefined ? undefined : issuePriority(issueRead.data));

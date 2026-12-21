@@ -243,7 +243,8 @@ export function registerCardHeadDetailStubTests(): void {
       expect(await textCut(optionBox), `${state}: options are not clipped`).toEqual([]);
     }
     if (state === "open") {
-      await expect(own.getByText("3 replies", { exact: true })).toBeVisible();
+      const thread = own.getByRole("region", { name: "Replies" });
+      await expect(thread.getByText("3 replies", { exact: true })).toBeVisible();
       const earlier = own.getByRole("button", { name: /^Show \d+ earlier repl/ });
       if (await earlier.isVisible()) await earlier.click();
       for (const reply of replies) {
@@ -251,7 +252,7 @@ export function registerCardHeadDetailStubTests(): void {
         await expect(text).toBeVisible();
         expect(await textCut(text), "the reply is not clipped").toEqual([]);
       }
-      await expect(own.getByRole("region", { name: "Replies" })).toBeVisible();
+      await expect(thread).toBeVisible();
       await expect(own.locator("textarea[data-ask-answer]").first()).toBeVisible();
     } else if (state === "answered") {
       await expect(head.locator("[data-ask-state]").first()).toHaveText("Answered");
@@ -419,17 +420,20 @@ export function registerCardHeadDetailStubTests(): void {
     expect(read.broken, "no word or issue key breaks").toEqual([]);
     expect(read.clipped, "the asker's name is never clipped or ellipsized").toEqual([]);
     expect(read.lineStarts.length).toBeGreaterThan(0);
-    for (const left of read.lineStarts.slice(1))
-      expect(Math.abs(left - read.indent)).toBeLessThanOrEqual(1);
+    for (const left of read.lineStarts) expect(Math.abs(left - read.indent)).toBeLessThanOrEqual(1);
     if (askedOf === undefined) return { wrapped: read.lineStarts.length > 1, cut: false };
     const chip = own.locator(`[data-testid="turn-${askId}"] [data-agent-name]`).first();
     await expect(chip).toBeVisible();
     await expect(chip.getByRole("link").first()).toHaveAccessibleName(askedOf);
     const readChip = await chip.evaluate((node) => {
-      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      const run = node.querySelector<HTMLElement>("[data-name-cut]");
+      const ellipsis = run?.querySelector<HTMLElement>("[aria-hidden='true']");
+      if (!run || !ellipsis) throw new Error("The Asked of name has no whole-word run");
+      const walker = document.createTreeWalker(run, NodeFilter.SHOW_TEXT);
       const tops: number[] = [];
       const partialWords: string[] = [];
       for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+        if (ellipsis.contains(text)) continue;
         for (const word of (text.textContent ?? "").matchAll(/\S+/gu)) {
           const range = document.createRange();
           range.setStart(text, word.index);
@@ -466,28 +470,26 @@ export function registerCardHeadDetailStubTests(): void {
           }
         }
       }
-      let box: HTMLElement | null = node.parentElement;
-      while (
-        box &&
-        !box.hasAttribute("data-ask-card") &&
-        getComputedStyle(box).overflowX === "visible"
-      )
-        box = box.parentElement;
-      if (!box || box.hasAttribute("data-ask-card"))
-        throw new Error("The Asked of name has no clipping box");
-      const style = getComputedStyle(box);
+      const style = getComputedStyle(run);
       tops.sort((a, b) => a - b);
       const lines = tops.filter(
         (top, index) => index === 0 || top - (tops[index - 1] ?? 0) > 6
       ).length;
-      const cutRun = node.querySelector<HTMLElement>("[data-name-cut]") ?? box;
+      const cut = run.scrollWidth > run.clientWidth + 1;
+      const runBounds = run.getBoundingClientRect();
+      const mark = ellipsis.getBoundingClientRect();
       return {
         lines,
         partialWords,
         text: node.textContent,
         nowrap: style.whiteSpace,
-        ellipsis: style.textOverflow,
-        cut: cutRun.scrollWidth > cutRun.clientWidth + 1 || box.scrollWidth > box.clientWidth + 1,
+        cut,
+        ellipsisVisible:
+          ellipsis.textContent === "…" &&
+          ellipsis.checkVisibility({ visibilityProperty: true }) &&
+          mark.width > 0 &&
+          mark.left >= runBounds.left - 1 &&
+          mark.right <= runBounds.right + 1,
       };
     });
     expect(readChip.text).toContain(askedOf);
@@ -497,7 +499,7 @@ export function registerCardHeadDetailStubTests(): void {
     ).toEqual([]);
     expect(readChip.lines).toBe(1);
     expect(["nowrap", "pre"]).toContain(readChip.nowrap);
-    expect(readChip.ellipsis).toBe("ellipsis");
+    expect(readChip.ellipsisVisible, "the cut name visibly ends in an ellipsis").toBe(readChip.cut);
     return { wrapped: read.lineStarts.length > 1, cut: readChip.cut };
   }
 

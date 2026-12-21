@@ -917,6 +917,21 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
+  /* Reserve the head's 44 px press widths horizontally without changing its painted height. */
+  [data-ask-card-head] :is([data-ask-more], [data-inbox-snooze]) {
+    min-width: 44px;
+  }
+
+  /* The reading strip ends just above the card. The head keeps a 44 px press target without
+     extending it into the strip. */
+  [data-testid="inbox-reading-view"]
+    [data-ask-card-head]
+    .ds-control:is(a, button, label, [role])::after {
+    top: -3px;
+    height: 44px;
+    transform: translateX(-50%);
+  }
+
   /* A design control drawn in a 1 px border (`border`) lays its `::after` inside that border: an
      absolutely positioned box is placed in its containing block's padding box, so a square of
      100% alone stops 1 px short of each edge of the box the control draws (the approval chip,

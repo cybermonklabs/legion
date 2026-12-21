@@ -11,6 +11,7 @@ import {
 import { keptRewrite, rewriteRule, seedProject, seedSurface } from "./ask-card";
 import { HEAD_WIDTHS, openCardHead, STUB_HEAD_SURFACES } from "./ask-card-head-surfaces";
 import { setModelRules } from "./fake-model-helpers";
+import { drawer } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -144,13 +145,13 @@ for (const surface of STUB_HEAD_SURFACES) {
       const firstControl = frame.locator("[data-ask-option]").first();
       const badge = frame.locator("[data-ask-rewrite]").first();
       const resting = { question: await position(question), control: await position(firstControl) };
-      const kept = async (state: string) => {
+      const kept = async (state: string, expected = resting) => {
         expect(
-          Math.abs((await position(question)) - resting.question),
+          Math.abs((await position(question)) - expected.question),
           `${surface} ${width}px ${state}: question`
         ).toBeLessThanOrEqual(1);
         expect(
-          Math.abs((await position(firstControl)) - resting.control),
+          Math.abs((await position(firstControl)) - expected.control),
           `${surface} ${width}px ${state}: first control`
         ).toBeLessThanOrEqual(1);
       };
@@ -185,12 +186,26 @@ for (const surface of STUB_HEAD_SURFACES) {
         });
       });
       await firstControl.click();
-      await card.locator("[data-ask-action]").click();
+      await kept("option picked");
+      const answer = card.locator("[data-ask-action]");
+      let beforeAnswer = resting;
+      if (surface === "drawer") {
+        // At 390 px the click driver scrolls Answer into view before pressing it. Prove that
+        // this changes both viewport coordinates by just the drawer's scroll, then check
+        // that sending and receiving a refusal cause no further movement.
+        const panel = drawer(page);
+        const before = await panel.evaluate((element) => element.scrollTop);
+        await answer.click({ trial: true });
+        const scrolled = (await panel.evaluate((element) => element.scrollTop)) - before;
+        beforeAnswer = { control: resting.control - scrolled, question: resting.question - scrolled };
+        await kept("Answer scrolled into view", beforeAnswer);
+      }
+      await answer.click();
       await sent.promise;
-      await kept("answer pending");
+      await kept("answer pending", beforeAnswer);
       release.resolve();
       await expect(frame.getByRole("alert")).toBeVisible();
-      await kept("answer refused");
+      await kept("answer refused", beforeAnswer);
       expect((await getAsk(seed.askId)).ask.state).toBe("open");
     });
   }

@@ -33,6 +33,7 @@ import {
   address,
   inboxIssue,
   mockIssueReads,
+  pressDrawerRow,
   renderInbox,
   rowIds,
   selectedIds,
@@ -791,16 +792,16 @@ test("in Done at 1024 px, a dismissed thread opened with nothing typed closes it
   }
 });
 
-// The drawer draws every thread as a card with its box, and holds the card the reader's focus is
-// in after its thread left the Inbox (`Inbox.tsx`'s held rows): the card draws Open alone, no
-// Mark read and no Dismiss, and the page says the thread left, as the column and the reading
-// view do.
+// The drawer holds the open card the reader's focus is in after its thread left the Inbox
+// (`Inbox.tsx`'s held rows): the card draws Open alone, no Mark read and no Dismiss, and the
+// page says the thread left, as the column and the reading view do.
 test("in the drawer, a thread card the reader is typing in stays after its thread left the Inbox, draws no Mark read and no Dismiss, and the page says it left", async () => {
   const user = userEvent.setup();
   const reads = threadAboveAsk();
   const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual([THREAD, NEXT]));
+    await pressDrawerRow(user, THREAD);
     const card = shortRow(THREAD);
     const box = await within(card).findByRole("textbox", { name: "Reply" });
     await user.click(box);
@@ -827,6 +828,31 @@ test("in the drawer, a thread card the reader is typing in stays after its threa
   }
 });
 
+test("the drawer restores a thread's reply draft when its card is reopened", async () => {
+  const user = userEvent.setup();
+  const reads = threadAboveAsk();
+  const { unmount } = renderInbox("/?group=none", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([THREAD, NEXT]));
+    await pressDrawerRow(user, THREAD);
+    const box = await within(shortRow(THREAD)).findByRole("textbox", { name: "Reply" });
+    await user.type(box, "Raise it");
+
+    await pressDrawerRow(user, NEXT);
+    expect(await within(shortRow(NEXT)).findByLabelText("Your answer")).toHaveValue("");
+    expect(within(shortRow(THREAD)).queryByRole("textbox", { name: "Reply" })).toBeNull();
+
+    await pressDrawerRow(user, THREAD);
+    expect(await within(shortRow(THREAD)).findByRole("textbox", { name: "Reply" })).toHaveValue(
+      "Raise it"
+    );
+    expect(reads.createComment).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    reads.restore();
+  }
+});
+
 // A question's card in the drawer offers Snooze, which defers its row in the Inbox. Held under
 // the reader's hand after the question left the Inbox while still open - someone took it, or it
 // was snoozed elsewhere - the card draws no Snooze, and the page says it left.
@@ -843,6 +869,7 @@ test("in the drawer, an open question's card the reader is answering stays after
   const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", NEXT]));
+    await pressDrawerRow(user, "ask-a");
     const card = shortRow("ask-a");
     const answer = await within(card).findByLabelText("Your answer");
     await user.click(answer);
@@ -884,6 +911,7 @@ test("in the drawer, a question card whose own Answer is out when a read drops i
   const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", NEXT]));
+    await pressDrawerRow(user, "ask-a");
     const card = shortRow("ask-a");
     const answer = await within(card).findByLabelText("Your answer");
     await user.click(answer);

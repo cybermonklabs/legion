@@ -26,6 +26,18 @@ export function drawer(page: Page) {
   return page.getByRole("dialog", { name: "Inbox" });
 }
 
+/** Open one short row by its timestamp. An open card has no short-row header. */
+export async function openDrawerRow(page: Page, id: string): Promise<Locator> {
+  const row = drawer(page).locator(`[data-inbox-row="${id}"]`);
+  await row.waitFor({ state: "visible" });
+  const shortHead = row.locator(":scope > div > [data-inbox-row-head]");
+  if (await shortHead.isVisible()) {
+    await shortHead.locator("time").click();
+    await shortHead.waitFor({ state: "detached" });
+  }
+  return row;
+}
+
 /**
  * The button that opens the drawer. The shell draws it at one of two widths and both carry one
  * name on this surface: the navigation rail's Peek beside its Inbox entry from

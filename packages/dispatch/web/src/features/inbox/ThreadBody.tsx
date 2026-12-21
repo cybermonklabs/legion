@@ -665,6 +665,21 @@ function MessageThreadBody({
   );
 }
 
+/** Use the Reply row's issue marks in both the drawer and the reading pane. */
+export function replyAskIssueHead(
+  thread: MyReplyThreadRow
+): Pick<AskCardHead, "issue" | "priority"> {
+  if (thread.issue === undefined) return {};
+  return {
+    issue: { ...thread.issue, status: thread.issue_status, elementTiming: "inbox-content" },
+    priority: {
+      priority: thread.priority ?? null,
+      priority_from: thread.priority_from ?? null,
+      resolved_priority: thread.resolved_priority ?? null,
+    },
+  };
+}
+
 /** The thread of an ask: the ask's own card, which draws the question, its answer and its
  *  exchange, and answers or replies in place. The card draws the thread whole, so the mark
  *  watches the card itself rather than one message inside it: the newest write is in it, and
@@ -713,7 +728,7 @@ function AskThreadBody({
           )
         }
         ask={read.data.ask}
-        head={head}
+        head={head ?? replyAskIssueHead(thread)}
         initialThread={read.data}
         key={read.data.ask.id}
         owner={threadDocument(thread)}

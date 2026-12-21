@@ -409,49 +409,46 @@ function ApprovalBody({
       user === undefined ||
       latestVersion === undefined ||
       (approvedVersion !== undefined && baselineQuery.isPending);
-    // The question stands while the skeleton does: it is the pane's alone to draw, and waits
-    // on none of the document's reads. So do the replies under it, which the row carries.
-    // The floor holds the box below them at its tallest height while the reads land.
+    // The request and its summary stay above the reply exchange even when it wraps on a phone.
+    // Keep the document's own loading floor independent of the height of those replies.
     return (
-      <>
+      <div data-inbox-approval-content="">
         {question}
+        {!opening && onPhone && documents.length > 1 && !requestDocumentsApproved(documents) ? (
+          <div className="mb-3 flex flex-wrap empty:hidden">
+            <RequestAwaits documents={documents} />
+          </div>
+        ) : null}
         <ApprovalExchange ask={ask} key={ask.id} />
         <ApprovalDocumentFloor per={ask.id}>
           {opening ? (
             <LoadingSkeleton label={`Opening ${approval.name}`} />
           ) : (
-            <>
-              {onPhone && documents.length > 1 && !requestDocumentsApproved(documents) ? (
-                <div className="mb-3 flex flex-wrap empty:hidden">
-                  <RequestAwaits documents={documents} />
-                </div>
-              ) : null}
-              <VersionView
-                artifactId={artifact.id}
-                // The pane names no asker over a stored version, so it passes no ask rows. Each
-                // block's answer is the server's read of its ask (`servedAsk`).
-                asks={[]}
-                changeBaseline={changeBaseline}
-                createdAt={
-                  (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                    ?.created_at
-                }
-                definePlace={documentPlace(artifact)}
-                highlight={undefined}
-                issueKey={artifact.issue_key}
-                keyScope="inbox"
-                owner={
-                  artifact.issue_key === null
-                    ? { project: artifact.project, slug: artifact.slug }
-                    : undefined
-                }
-                servedAsk={servedAsk}
-                version={latestVersion}
-              />
-            </>
+            <VersionView
+              artifactId={artifact.id}
+              // The pane names no asker over a stored version, so it passes no ask rows. Each
+              // block's answer is the server's read of its ask (`servedAsk`).
+              asks={[]}
+              changeBaseline={changeBaseline}
+              createdAt={
+                (artifact.versions ?? []).find((version) => version.number === latestVersion)
+                  ?.created_at
+              }
+              definePlace={documentPlace(artifact)}
+              highlight={undefined}
+              issueKey={artifact.issue_key}
+              keyScope="inbox"
+              owner={
+                artifact.issue_key === null
+                  ? { project: artifact.project, slug: artifact.slug }
+                  : undefined
+              }
+              servedAsk={servedAsk}
+              version={latestVersion}
+            />
           )}
         </ApprovalDocumentFloor>
-      </>
+      </div>
     );
   };
 

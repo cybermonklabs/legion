@@ -46,7 +46,7 @@ import {
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
-import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import {
   askCard,
@@ -2064,6 +2064,7 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
       await page.keyboard.press("i");
       root = drawer(page);
       await expect(root).toBeVisible();
+      await openDrawerRow(page, withdrawn);
     }
     const card = root.getByTestId(`ask-${withdrawn}`);
     const answer = card.locator("[data-ask-answer]");

@@ -5,7 +5,7 @@
  */
 import { spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -93,9 +93,9 @@ export function RouteProbe() {
 /** One entry of the history `renderInbox` starts from: a path, or a location with its state. */
 type InitialEntry = NonNullable<ComponentProps<typeof MemoryRouter>["initialEntries"]>[number];
 
-/** The list of cards as the Peek drawer mounts it (`InboxDrawer`): a filter the host holds
- *  itself, starting from the address the test opens on and never written back to it, every
- *  narrowing reported to that host, and the keys on the dialog's scope. */
+/** The short rows and open card as the Peek drawer mounts them (`InboxDrawer`): the host holds
+ *  the filter, starts it from the test's address, and never writes it back to that address.
+ *  Narrowing goes to the host and keys go to the dialog's scope. */
 function DrawerHostedInbox(): ReactNode {
   const { search } = usePageAddress();
   const [filter, setFilter] = useState<InboxRoute>(() => parseInboxSearch(search));
@@ -111,10 +111,9 @@ function DrawerHostedInbox(): ReactNode {
  *  document: that column mounts `ProofDocument`, which wants the document runtime and the
  *  margin the app shell gives it, and every other test's column shows a card and needs
  *  neither. `commits` records each commit of the Inbox; it has no one value a host passes, so
- *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
- *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
- *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
- *  rows that drive a card in its row drive that list. `client` is the client the page draws
+ *  each commit's `host` is null. `pane: false` mounts the Inbox as the Peek drawer does
+ *  (`DrawerHostedInbox`): press a row to read its card in place among the short rows. The page
+ *  reads one row at a time in a separate view at every width. `client` is the client the page draws
  *  over, for a row whose store already holds a write (`reloadWith`), and `beside` what the shell
  *  draws beside the Inbox, such as Pending changes (`PendingWritesIndicator`). `main` draws the
  *  Inbox inside the app's own `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a
@@ -255,11 +254,27 @@ export function alertsSaying(words: string): HTMLElement[] {
   return alerts.filter((alert) => alert.textContent?.includes(words) === true);
 }
 
-/** One row by its ask id: a short row holds no card, so there is no `ask-<id>` to find it by. */
+/** One Inbox row by its id, whether or not its card is open. */
 export function shortRow(askId: string): HTMLElement {
   const row = document.querySelector<HTMLElement>(`[data-inbox-row="${askId}"]`);
   if (row === null) throw new Error(`${askId} row missing`);
   return row;
+}
+
+/** Presses a closed drawer row's time, not a link or checkbox within the row. */
+export async function pressDrawerRow(
+  user: UserEvent,
+  id: string,
+  scope: HTMLElement = document.body
+): Promise<void> {
+  const time = await waitFor(() => {
+    const found = scope.querySelector(
+      `[data-inbox-row="${CSS.escape(id)}"] [data-inbox-row-head] time`
+    );
+    if (found === null) throw new Error(`${id} short drawer row has no time`);
+    return found;
+  });
+  await user.click(time);
 }
 
 /** The ask ids of the rows marked selected: exactly one, or the test has found a second. */

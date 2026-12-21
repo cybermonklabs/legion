@@ -329,6 +329,8 @@ interface PageOptions {
   readonly treeLists: "component" | "unassigned" | "nowhere";
   /** Whether the Inbox's thread rows hold a thread on CORE-1. */
   readonly threadsHold: boolean;
+  /** Which issue the already loaded Done answer page names. */
+  readonly answerIssue?: string;
   /** The rows both Inbox reads hold, in place of the two `inboxHolds` names. */
   readonly inboxRows?: readonly Partial<InboxRow>[];
   /** The rows every issue's ask list and the project document's hold, in place of their own. */
@@ -383,6 +385,9 @@ function dataFor(name: ReadName, page: PageOptions): unknown {
       rows: [{ issue: { key, title: "Ship the release" }, kind: "comment", thread_id: "root-1" }],
       total: 1,
     };
+  }
+  if (name === "answers") {
+    return { pages: [{ rows: [{ owner: { issue: { key: page.answerIssue ?? "CORE-5" } } }] }] };
   }
   const read: { data?: unknown; key: QueryKey } = READS[name];
   return read.data ?? { loaded: name };
@@ -528,13 +533,16 @@ const rules: Record<string, Rule> = {
         "issue.updated",
         issue({ ancestors: ["CORE-0", "CORE-00"], changed: ["status"], thread_logins: [] })
       ),
-      page: { inboxHolds: false },
+      page: { answerIssue: "CORE-1", inboxHolds: false },
+      // The Inbox's ask list does not include it, but the Reply and Done rows still show its marks.
       refreshes: [
         "detail",
         "parent",
         "grandparent",
         "summary",
         "pinned",
+        "answers",
+        "inboxThreads",
         "components",
         "architecture",
         "agentsPicker",
@@ -688,7 +696,8 @@ const rules: Record<string, Rule> = {
         }),
         { notify: false }
       ),
-      refreshes: ["detail", "inbox", "inboxThreads"],
+      page: { answerIssue: "CORE-1" },
+      refreshes: ["detail", "inbox", "inboxThreads", "answers"],
       spares: ["unrelatedDetail", "otherProjectList"],
     },
   "a priority_from-only issue event refreshes the Inbox rows that name the new source": {
@@ -704,7 +713,7 @@ const rules: Record<string, Rule> = {
       { notify: false }
     ),
     refreshes: ["detail", "inbox", "inboxThreads"],
-    spares: ["unrelatedDetail", "otherProjectList"],
+    spares: ["unrelatedDetail", "otherProjectList", "answers"],
   },
   "a write of any field refreshes every ancestor's children, which show the subtree's newest activity":
     {

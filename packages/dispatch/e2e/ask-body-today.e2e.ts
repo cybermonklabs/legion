@@ -42,7 +42,7 @@ import { documentEditor, setSheet } from "./editor";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { nextFrames } from "./frames";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
   answerEntries,
   backToList,
@@ -187,7 +187,7 @@ const SURFACES: readonly Surface[] = [
       await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
-      return ask(drawer(page), seed.asks.byOption.id);
+      return ask(await openDrawerRow(page, seed.asks.byOption.id), seed.asks.byOption.id);
     },
   },
   {
@@ -688,7 +688,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
       if (!isPhone(page)) await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
-      return { card: ask(drawer(page), long), question: LONG_QUESTION };
+      return { card: ask(await openDrawerRow(page, long), long), question: LONG_QUESTION };
     },
   },
   {
@@ -721,7 +721,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
       if (!isPhone(page)) await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
-      const row = drawer(page).locator(inboxRow(page, replyRowId(seed.records.thread)));
+      const row = await openDrawerRow(page, replyRowId(seed.records.thread));
       return {
         asker: seed.plannerName,
         card: ask(row.locator("[data-inbox-thread-card]"), seed.records.thread),
@@ -1037,7 +1037,7 @@ test("the reading pane keeps its approval view and the block draws the body with
   // under the question, and displays the request's kind only in the head.
   await page.goto("/agents");
   await peekTrigger(page).click();
-  const drawerCard = ask(drawer(page), data.asks.approval.id);
+  const drawerCard = ask(await openDrawerRow(page, data.asks.approval.id), data.asks.approval.id);
   const drawerApproval = drawerCard.locator(BODY);
   await expect(drawerCard.locator("[data-ask-kind]")).toHaveCount(1);
   await expect(
@@ -1096,8 +1096,8 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   await page.keyboard.press("Enter");
   await expect(opened).toBeFocused();
 
-  // The drawer keeps a card in each row, and its keys act on the ask row that holds the focus
-  // itself: not the control that opened the drawer, nor a control inside the card.
+  // In the drawer the keys act on the row that holds focus. A closed row opens before
+  // applying the key to its card.
   await wide(page);
   await page.goto("/agents");
   await peekTrigger(page).click();
@@ -1105,7 +1105,11 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   const drawerRow = drawer(page).locator(`[data-inbox-row="${id}"]`);
   const drawerCard = ask(drawerRow, id);
   const drawerField = drawerCard.locator(ANSWER);
-  await expect(drawerField, "Enter must reach an already visible field").toBeVisible();
+  await expect(drawerRow.locator("[data-inbox-row-head]")).toBeVisible();
+  await expect(drawerField).toHaveCount(0);
+  await drawerRow.focus();
+  await page.keyboard.press("Enter");
+  await expect(drawerField).toBeFocused();
   await expectRealOptionDigits(page, drawerRow, drawerCard);
   await drawerRow.focus();
   await expect(drawerRow).toBeFocused();
@@ -1430,6 +1434,11 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const traffic = watchApiRequests(page);
       const card = await surface.open(page, data);
       await expect(card.locator(BODY), surface.name).toBeVisible();
+      if (surface === SURFACES[0] || surface.name === "ThreadBody" || surface.changing) {
+        const head = card.locator("[data-ask-card-head]");
+        await expect(head.locator("[data-status-glyph]"), surface.name).toBeVisible();
+        await expect(head.locator("[data-ask-head-priority]"), surface.name).toBeVisible();
+      }
       await expectLoadSettled(traffic);
       expectReads(traffic, data, surface.name);
     } finally {
@@ -1574,7 +1583,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   );
   const replyPaneReads = new Set([
     askRead(data.records.thread),
-    issue,
     `${issue}/comments`,
     `${issue}/messages`,
   ]);
@@ -1864,11 +1872,8 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await button(filter, "Filter by assignee").click();
   await page.getByRole("button", { name: "Clear assignee" }).click();
   for (const [part, id] of open) {
-    await capture(
-      `Inbox drawer/${part}`,
-      ask(drawer(page).locator(`[data-inbox-row="${id}"]`), id),
-      true
-    );
+    const row = await openDrawerRow(page, id);
+    await capture(`Inbox drawer/${part}`, ask(row, id), true);
   }
   await measure("Inbox drawer");
 

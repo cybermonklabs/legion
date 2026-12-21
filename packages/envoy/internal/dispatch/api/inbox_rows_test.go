@@ -48,7 +48,7 @@ func agentThread(t *testing.T, handler http.Handler, delivery, body, reply strin
 	return root, decodeBody[model.Message](t, replied)
 }
 
-// A Reply row carries everything the Inbox draws beside the reply itself: the issue's priority,
+// A Reply row carries everything the Inbox draws beside the reply itself: the issue's marks,
 // the thread's project, the caller's read mark, how many writes they have not read, the document
 // mark an anchored root carries, and that the row is unread.
 func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
@@ -56,6 +56,12 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Fields", "The quick brown fox.")
 	setIssuePriority(t, handler, issue.Key, 1)
+	moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
+		"status": "in_progress",
+	}, "alice")
+	if moved.Code != http.StatusOK {
+		t.Fatalf("move issue: status=%d body=%s", moved.Code, moved.Body.String())
+	}
 	root := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Which fox?", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
 	}, "alice")
@@ -64,6 +70,9 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 	second := sessionComment(t, handler, comments, map[string]any{"body": "And the lazy dog.", "reply_to": root.ID})
 
 	row := replyRow(t, getMyReplies(t, handler, "alice", ""), root.ID)
+	if row.IssueStatus == nil || *row.IssueStatus != "in_progress" {
+		t.Fatalf("issue status = %v, want in_progress", row.IssueStatus)
+	}
 	if row.Priority == nil || *row.Priority != 1 {
 		t.Fatalf("priority = %v, want 1", row.Priority)
 	}

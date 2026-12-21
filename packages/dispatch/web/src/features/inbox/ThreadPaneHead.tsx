@@ -49,6 +49,7 @@ export function ThreadPaneHead({
   return (
     <ThreadHead
       dismissThread={thread}
+      issueStatus={row.kind === "agent" ? undefined : row.issue_status}
       kind={threadType(thread)}
       openPage={threadPagePath({ questionDocument, sectionBlockId, thread })}
       owner={row.kind === "agent" ? { session: row.session } : threadOwner(row)}

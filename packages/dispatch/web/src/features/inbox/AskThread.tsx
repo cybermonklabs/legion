@@ -649,6 +649,7 @@ export function AskThread({
   replyBody,
   replyIds,
 }: AskThreadProps): ReactNode {
+  const tooltips = useTooltips();
   const replies = (thread.data?.replies ?? []).filter(
     (reply) => replyIds === undefined || replyIds.has(reply.id)
   );
@@ -720,7 +721,15 @@ export function AskThread({
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >
-      {/* Three slots, so a change of order moves the ends and leaves the replies where they
+      {replies.length === 0 ? null : (
+        <p
+          className={`text-xs ${tooltips ? textSecondaryOnCanvas : pageQuietText}`}
+          data-quote-skip=""
+        >
+          {replies.length} {replies.length === 1 ? "reply" : "replies"}
+        </p>
+      )}
+      {/* Three conversation slots, so a change of order moves the ends and leaves the replies where they
           are: the box the reader writes in sits next to the newest message, the fold over the
           earlier replies furthest from it. */}
       {composerFirst ? composer : fold}

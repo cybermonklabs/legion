@@ -24,7 +24,7 @@ import { itemOf, waitingOf } from "./dashboard-support";
 import { blockId, indexedBlockAsk, setSheet } from "./editor";
 import type { FakeModelRule } from "./fake-model";
 import { modelRequests } from "./fake-model-helpers";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
 
@@ -224,13 +224,12 @@ export interface Hand {
 export type SurfaceScreen = "desktop" | "phone";
 
 /** Opens `surface` on `seeded`'s question on `screen`, at 1440 px unless it is the phone's, and
- *  waits for its card. An Inbox row is a row of the Inbox's drawer, the one Inbox that draws each
- *  row as its own card: below 1280 px the Inbox page's row names the ask alone, and the reading
- *  view it opens draws the card as the reading pane does. On a phone the drawer covers the
- *  screen and keeps its cards; the reading pane and the reply thread are the reading view the
- *  address opens in place of the list; and the margin is a sheet over the document, which this
- *  opens. The thread record is the new issue page's, which this turns on for alice in the
- *  page's context before it loads. A surface that draws no card on `screen` fails here, named. */
+ *  waits for its card. An Inbox row opens its card in place inside the drawer. An Inbox page row
+ *  opens the reading pane or, on a phone, the reading view in place of the list. On a phone the
+ *  drawer covers the screen, the reading pane and the reply thread open in the reading view, and
+ *  the margin opens as a sheet over the document. The thread record is the new issue page's,
+ *  which this turns on for alice in the page's context before it loads. A surface that draws no
+ *  card on `screen` fails here, named. */
 export async function openSurface(
   page: Page,
   surface: Surface,
@@ -257,7 +256,8 @@ export async function openSurface(
     case "inbox row": {
       await page.goto("/agents");
       await peekTrigger(page).click();
-      const card = drawer(page).locator(`[data-inbox-row="${askId}"] ${cardSelector}`);
+      const row = await openDrawerRow(page, askId);
+      const card = row.locator(cardSelector);
       await drawn(card);
       return ownHand(card);
     }

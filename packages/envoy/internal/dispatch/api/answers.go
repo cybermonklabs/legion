@@ -64,7 +64,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAnswers(r, caller, limit, offset, filters)
+	response, err := s.readMyAnswers(r, caller, limit, offset, filters, true)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -91,38 +91,56 @@ var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 // through (through_token, myAnswerTokens). Every row carries the person its ask waits on now
 // (waiting_on_person), by the rule every read of that person shares (askedOfPersonExpression).
 // History filters apply before the total and page are computed.
-func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
+func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters, issueMarks bool) (displaymodel.MyAnswersResponse, error) {
 	// The reader is bound at $4 (myAnswerScopeColumns), before the filters bind theirs from $5.
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		with answered as (
-		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
+	history := `
+		with recursive answered as (
+		` + answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
 		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
 		       coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') as act`, `events e`,
 		// The canonical login on both halves: a row a build stored under a login before sign-in
 		// lower-cased it is the same person's (user_threads_login, as the replies half reads).
-		`user_threads_login(e.actor->>'id') = $1`)+`
+		`user_threads_login(e.actor->>'id') = $1`) + `
 		), mine as (
 			select * from answered
 			union all
 			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by, c.author->'act'
 			from comments c
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
-		)
+		)`
+	columns := `
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
-		       `+askItemRefExpression+` as ref,
-		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
-		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+askedOfPersonExpression+` as waiting_on_person,
-		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`,
-		       `+myAnswerScopeColumns+`
+		       ` + askItemRefExpression + ` as ref,
+		       a.question, a.kind, a.state, a.answer, ` + asks.NodeAnswerColumn("a") + `, a.edited_at,
+		       i.key as issue_key, i.title, ar.project_key, ar.slug, ar.name, ` + askedOfPersonExpression + ` as waiting_on_person,
+		       count(*) over () as total, i.project_key, ` + historyRoot("coalesce(a.issue_key, ar.issue_key)") + `,
+		       ` + myAnswerScopeColumns
+	page := `
 		from mine m
-		join asks a on a.id = m.ask_id::uuid`+askedOfPersonJoins+`
-		where true `+where+`
+		join asks a on a.id = m.ask_id::uuid` + askedOfPersonJoins + `
+		where true ` + where + `
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
-	`, args...)
+	`
+	var statement string
+	if issueMarks {
+		// Resolve inherited priority once per issue on the returned page, not for the history
+		// being counted or for the v2 read, which does not carry these marks.
+		statement = history + `, page as (` + columns + `, i.status::text, i.priority` + page + `
+		), subjects as (
+			select distinct issue_key as key from page where issue_key is not null
+		), ` + refs.IssuePriorityTerms + `
+		select page.*, ` + refs.IssuePriorityColumns + `
+		from page
+		` + refs.IssuePriorityJoinOn("page.issue_key") + `
+		order by page.at desc, page.event_id desc nulls last, page.reply_id desc nulls last`
+	} else {
+		statement = history + columns + page
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, args...)
 	if err != nil {
 		return displaymodel.MyAnswersResponse{}, err
 	}
@@ -147,7 +165,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		var total int64
 		var issueProject, root *string
 		var askScope, replyScope *string
-		if err := rows.Scan(
+		dest := []any{
 			&row.At,
 			&row.Kind,
 			&row.AskID,
@@ -177,7 +195,15 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&root,
 			&askScope,
 			&replyScope,
-		); err != nil {
+			&row.IssueStatus,
+			&row.Priority,
+			&row.ResolvedPriority,
+			&row.PriorityFrom,
+		}
+		if !issueMarks {
+			dest = dest[:len(dest)-4] // v2 does not select the four issue marks
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return displaymodel.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
 		}
 		row.EditedAt = timestampPtr(editedAt)

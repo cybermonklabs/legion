@@ -1172,10 +1172,9 @@ test("an option key's pick whose decision block draws after a live update took a
   }
 });
 
-/** The opened item's box under the request's question and its replies, which holds the request's
- *  state and the document (`FloorHeld`, `[data-approval-held]`), outside More's controls. */
+/** The request's own content, below the action controls and outside the shared card head. */
 function approvalItem(page: Page): Locator {
-  return readingView(page).locator("[data-approval-held]");
+  return readingView(page).locator("[data-inbox-approval-content]");
 }
 
 /** Reads drawn text, excluding text hidden whole. Only the strip may ellipsize a label. */

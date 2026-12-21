@@ -149,13 +149,13 @@ import {
 } from "./DoneControls";
 import { AnsweredCard } from "./DonePane";
 import {
-  DISMISSED_CARD_ROW_PX,
   DISMISSED_SHORT_ROW_PX,
   DismissedWindow,
   type DismissedWindowHandle,
 } from "./dismissed-window";
 import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
 import { DONE_WORDS } from "./done-words";
+import { useDrawerRowLanding } from "./drawer-row-landing";
 import { inboxEntryState } from "./entry-state";
 import {
   ALL_GROUP_KEY,
@@ -378,7 +378,7 @@ interface InboxRowProps {
   section: InboxSection;
 }
 
-/** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
+/** The checkbox a closed row draws for its mark (`MarkCheckbox`). */
 const MARK_SELECTOR = 'input[type="checkbox"]';
 
 /** What a short row adds to every row layout's props: on the Inbox page the row is selectable,
@@ -443,6 +443,7 @@ function shortRowMarks(
  *  follow the issue or document. */
 function AskShortRow({
   ask,
+  bulkSnoozing,
   group: groupKey,
   marked,
   onMark,
@@ -457,6 +458,7 @@ function AskShortRow({
 }: InboxRowProps &
   ShortRowProps & {
     ask: InboxRow;
+    bulkSnoozing: boolean;
     /** The signed-in person's lowercase email; "Assign to me" writes it. */
     viewer: string;
   }): ReactNode {
@@ -537,8 +539,9 @@ function AskShortRow({
           about. The row draws the Snooze too while the Inbox holds Dispatch's refusal of the
           head's own Retry of a kept snooze of this ask. The row is the one alert only when the
           hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
-          A remounted head may announce instead. Later row and head displays are plain text. */}
-      {selected || !(snooze.pending || snooze.failed || snoozeRefused !== undefined) ? null : (
+          A drawer's closed row also shows its held control while the selection bar snoozes it. */}
+      {selected ||
+      !(snooze.pending || snooze.failed || snoozeRefused !== undefined || bulkSnoozing) ? null : (
         <div className="flex max-w-full flex-wrap items-center gap-1 pl-6">
           <SnoozeControl
             askId={ask.id}
@@ -772,20 +775,41 @@ function AnsweredShortRow({
   );
 }
 
-/** The drawer's question row: all its controls and identity live in the shared card head. */
-function InboxCardRow({
-  ask,
-  group: groupKey,
-  marked,
-  onAnswered,
-  onMark,
+/** The drawer's one open row uses the card without a mark. A press outside its controls
+ *  closes it and brings back the short row's checkbox. */
+function OpenCardRow({
+  children,
+  group,
+  id,
   onRelease,
-  ordinal,
-  row,
+  onSelect,
   section,
+}: Pick<
+  ComponentProps<typeof InboxRowShell>,
+  "children" | "group" | "id" | "onRelease" | "onSelect" | "section"
+>): ReactNode {
+  return (
+    <InboxRowShell
+      group={group}
+      id={id}
+      onRelease={onRelease}
+      onSelect={onSelect}
+      section={section}
+      selected={false}
+    >
+      <div className="py-3">{children}</div>
+    </InboxRowShell>
+  );
+}
+
+function InboxDrawerAsk({
+  ask,
+  row,
+  onAnswered,
+  ordinal,
   threadUpdatedAt,
   viewer,
-}: InboxRowProps & {
+}: Pick<InboxRowProps, "ordinal" | "row"> & {
   ask: InboxRow;
   onAnswered: AskAnswered;
   /** Timestamp of the Inbox snapshot that supplied this row's initial thread. */
@@ -793,7 +817,7 @@ function InboxCardRow({
   /** The signed-in person's lowercase email; "Assign to me" writes it. */
   viewer: string;
 }): ReactNode {
-  const { name, reads } = useControlName(ask, ordinal);
+  const { reads } = useControlName(ask, ordinal);
   const approvalGate = rowApprovalGate(row);
   const author = ask.last_reply?.author;
   const agentText = useAgentText(author, ask.waiting_on);
@@ -802,14 +826,7 @@ function InboxCardRow({
       ? { agentName: agentText.label(author) }
       : undefined;
   return (
-    <InboxRowShell
-      group={groupKey}
-      id={rowId(row)}
-      onRelease={onRelease}
-      onSelect={undefined}
-      section={section}
-      selected={false}
-    >
+    <>
       {reads}
       <AskCard
         approvalState={approvalGate?.length ? <RowApprovalMark gate={approvalGate} /> : undefined}
@@ -821,79 +838,13 @@ function InboxCardRow({
             snoozes: true,
             viewer,
           },
-          hostLead: { id: ask.id, marked, name, onMark },
           replied,
         }}
         initialThread={{ ask, ...ask.thread }}
         initialThreadUpdatedAt={threadUpdatedAt}
         onAnswered={onAnswered}
       />
-    </InboxRowShell>
-  );
-}
-
-/** A Reply or an Agent row where the question rows are cards: the row's mark over the card's
- *  shell, whose thread body - and whose **Dismiss** - is written elsewhere. */
-function ThreadCardRow({
-  group: groupKey,
-  marked,
-  onMark,
-  onRelease,
-  row,
-  section,
-  thread,
-}: InboxRowProps & { thread: MyReplyRow }): ReactNode {
-  return (
-    <InboxRowShell
-      group={groupKey}
-      id={rowId(row)}
-      onRelease={onRelease}
-      onSelect={undefined}
-      section={section}
-      selected={false}
-    >
-      {/* The mark sits where a question card's does, on a line of its own above the card. */}
-      <div className="mb-1.5 flex items-center gap-2">
-        <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={thread} />
-      </div>
-      <ThreadRowCard thread={thread} />
-    </InboxRowShell>
-  );
-}
-
-/** An answered ask of Done where the rows are cards, the drawer's: who it belongs to - the issue
- *  or document itself, as the Answered by you page linked it - over the card (`AnsweredCard`),
- *  which draws the act line, the ask or its dismissed thread, the reader's record, and the card's
- *  own controls under them: Open, and Mark read and Move to Inbox while its thread is dismissed,
- *  as a thread's card draws them (`ThreadRowCard`). */
-function AnsweredCardRow({
-  answered,
-  group: groupKey,
-  marked,
-  onMark,
-  onRelease,
-  row,
-  section,
-}: InboxRowProps & { answered: AnsweredAsk }): ReactNode {
-  return (
-    <InboxRowShell
-      group={groupKey}
-      id={rowId(row)}
-      onRelease={onRelease}
-      onSelect={undefined}
-      section={section}
-      selected={false}
-    >
-      <div className="mb-1.5 flex min-w-0 items-center gap-2" data-inbox-card-identity="">
-        {answered.thread === undefined ? null : (
-          <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={answered.thread} />
-        )}
-        <RowKindIcon type={rowType(row)} />
-        <DoneActWords answered={answered} />
-        <AskOwnerLink className="grow" owner={answered.entries[0].owner} />
-      </div>
-      <AnsweredCard answered={answered} />
-    </InboxRowShell>
+    </>
   );
 }
 
@@ -1136,9 +1087,8 @@ function InboxWithoutFirstScreenContent(): ReactNode {
  * typed in its search box (either would navigate the page it sits over), and its
  * Escape/j/k/etc. must resolve under the drawer's own `dialog` scope - the modal scope a dialog
  * anywhere on the stack exclusively consults - rather than the standalone page's `inbox` scope,
- * which a dialog's keydown handling never reaches. `pane` is the third: the drawer is a peek at
- * any width, a list of cards that selects nothing. `InboxPage`'s unmodified `<Inbox/>` call keeps
- * today's URL-backed behaviour untouched.
+ * which a dialog's keydown handling never reaches. The drawer uses `pane={false}` so expansion
+ * stays inside its list and never writes `?item=` to the page's address.
  */
 export interface InboxProps {
   filter?: InboxRoute;
@@ -1150,11 +1100,8 @@ export interface InboxProps {
    *  grouping, the view, the text typed in the search box - is reported here instead of being
    *  written to the address. */
   onFilterChange?: (next: InboxRoute) => void;
-  /** Whether this Inbox reads one row at a time, which the page does at every width: its rows
-   *  are short rows, and the row the reader picks is read in the reading column beside the list
-   *  from `READING_PANE_QUERY` (1280 px), and below that width in a reading view that takes the
-   *  list's place until the reader goes back. False keeps the card in the row, no selection and
-   *  nothing written to `?item=`, at every width, which is what the drawer is. */
+  /** True uses a reading column from 1280 px or a reading view that replaces the list below
+   *  that width. False opens one card in place among the short rows without changing the URL. */
   pane?: boolean;
   /** The box the host scrolls these rows in, where that is neither the window nor the list's
    *  own column: the drawer scrolls them in its `aside`, so the viewport anchor must read and
@@ -1255,7 +1202,7 @@ function InboxBody({
   const filter = filterOverride ?? addressRoute;
   // The reading column stands beside the list from 1280 px, on the page alone (`columns`).
   // Below that width the page draws the same short rows, and a row the reader opens is read in
-  // place of the list; the drawer is the list of cards at every width.
+  // place of the list. The drawer opens one card in place among its short rows.
   const wideEnoughForPane = useMediaQuery(READING_PANE_QUERY);
   const columns = pane && wideEnoughForPane;
   // The Inbox page on a phone: its header is the one bar of `PhoneInboxBar`, a short row shows
@@ -1990,7 +1937,7 @@ function InboxBody({
   /**
    * How this Inbox reads its rows, chosen once here for every binding and the layout below:
    *
-   * - `cards`: the drawer (`pane` false), each row its own card, nothing selected;
+   * - `cards`: the drawer (`pane` false), one card at a time among short rows;
    * - `list`: the page below 1280 px with no row open - the keys act on the focused row, and the
    *   four that act inside a row's reading view open it first (`openFocused`);
    * - `reading`: the page below 1280 px, a row's reading view in the list's place;
@@ -2004,6 +1951,27 @@ function InboxBody({
         ? "list"
         : "reading";
   const phoneReading = phonePage && mode === "reading" && paneSelection.id !== undefined;
+  const [openInDrawer, setOpenInDrawer] = useState<string>();
+  const openDrawerRow = useDrawerRowLanding({
+    listRef,
+    open: setOpenInDrawer,
+    openId: openInDrawer,
+  });
+  const inDrawerCard = (
+    find: (row: HTMLElement) => HTMLElement | null,
+    actOnControl: (control: HTMLElement) => void
+  ) => {
+    const row = focusedRow();
+    const id = row?.dataset.inboxRow;
+    if (row === null || id === undefined) return;
+    const control = id === openInDrawer ? find(row) : null;
+    if (control === null) openDrawerRow(id, { act: actOnControl, find });
+    else actOnControl(control);
+  };
+  const drawerRowClosed = () => {
+    const id = focusedRow()?.dataset.inboxRow;
+    return id !== undefined && id !== openInDrawer;
+  };
   /** Whether the keys act on the row the reading column or view shows rather than on the focused
    *  row. */
   const keysOnShownRow = mode === "columns" || mode === "reading";
@@ -2065,7 +2033,9 @@ function InboxBody({
               paneRef.current
           )),
     }));
-    if (pane) openRow(rowId({ answered, kind: "answered" }));
+    const id = rowId({ answered, kind: "answered" });
+    if (pane) openRow(id);
+    else setOpenInDrawer(id);
   };
   /** What Done hands the answered asks it draws (`DoneViewContext`); nothing outside Done. */
   const doneView: DoneView | undefined = done
@@ -2874,14 +2844,24 @@ function InboxBody({
       when: arrowsMove,
     },
     {
-      // Below 1280 px with no row open, the focused row holds no answer box: Enter opens its
-      // reading view, the keyboard's way to the pick a click makes, and the box is there.
+      // A compact row has no answer box until the reader opens it.
       effect: "moves the reader",
       id: "open-row",
       keys: "Enter",
       label: "Open the focused row",
-      run: (event) => openFocused(undefined, event),
-      when: () => mode === "list" && focusedRow() !== null,
+      run: (event) => {
+        if (mode === "list") {
+          openFocused(undefined, event);
+        } else {
+          inDrawerCard(
+            (row) => askAnswerControl(row, "[data-ask-answer]"),
+            (box) => box.focus({ preventScroll: true })
+          );
+        }
+      },
+      when: () =>
+        (mode === "list" && focusedRow() !== null) ||
+        (mode === "cards" && drawerRowClosed() && handRow()?.kind === "ask"),
     },
     {
       // Below 1280 px with no row open the focused row draws no options, so the key opens the
@@ -2892,11 +2872,17 @@ function InboxBody({
       keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
       label: `Select option 1–9 of the ${acted} ask`,
       run: (event) => {
-        if (focusedAskWithOptions() !== undefined) {
-          openFocused({ index: Number(event.key) - 1, kind: "option" }, event);
-        }
+        const index = Number(event.key) - 1;
+        if (mode === "list") openFocused({ index, kind: "option" }, event);
+        else
+          inDrawerCard(
+            (row) => askAnswerControl(row, "[data-ask-option]", index),
+            (option) => option.click()
+          );
       },
-      when: () => mode === "list" && focusedAskWithOptions() !== undefined,
+      when: () =>
+        (mode === "list" || (mode === "cards" && drawerRowClosed())) &&
+        focusedAskWithOptions() !== undefined,
     },
     {
       effect: "moves the reader",
@@ -2945,11 +2931,19 @@ function InboxBody({
           openFocused({ kind: "copy-ref" }, event);
           return;
         }
+        if (mode === "cards" && inHand(COPY_REF_SELECTOR) === null) {
+          inDrawerCard(
+            (row) => row.querySelector<HTMLElement>(COPY_REF_SELECTOR),
+            (copy) => copy.click()
+          );
+          return;
+        }
         const copy = inHand(COPY_REF_SELECTOR);
         copy?.click();
       },
       when: () =>
-        inHand(COPY_REF_SELECTOR) !== null || (mode === "list" && handRow()?.kind === "ask"),
+        inHand(COPY_REF_SELECTOR) !== null ||
+        ((mode === "list" || mode === "cards") && handRow()?.kind === "ask"),
     },
     {
       // A message to one or more agents, from the page and from the drawer alike. In a text field
@@ -3167,6 +3161,13 @@ function InboxBody({
           openFocused({ kind: "snooze" }, event);
           return;
         }
+        if (mode === "cards" && drawerRowClosed()) {
+          inDrawerCard(
+            (row) => row.querySelector<HTMLElement>(ROW_SNOOZE_SELECTOR),
+            (control) => control.focus({ preventScroll: true })
+          );
+          return;
+        }
         // The selected short row carries no Snooze of its own: the reading column's head does,
         // for the row it is showing.
         const snooze = inHand(ROW_SNOOZE_SELECTOR);
@@ -3179,10 +3180,8 @@ function InboxBody({
       // Inside the column that rule covers the lone Snooze too, the card there being the
       // column's own.
       when: () =>
-        (selectedAsks.length > 0 &&
-          (outsideAskCard() ||
-            document.activeElement?.matches(`[data-ask-card-head] ${MARK_SELECTOR}`) === true)) ||
-        (mode === "list" && focusedAskToSnooze()) ||
+        (selectedAsks.length > 0 && outsideAskCard()) ||
+        ((mode === "list" || (mode === "cards" && drawerRowClosed())) && focusedAskToSnooze()) ||
         (inHand(ROW_SNOOZE_SELECTOR) !== null && (!keysOnShownRow || outsideAskCard())),
     },
     {
@@ -4623,62 +4622,73 @@ function InboxBody({
       row,
       section,
     };
-    if (mode !== "cards") {
-      // The Inbox's question controls announce a held refusal through the shared row context.
-      if (row.kind === "ask") {
-        return (
-          <InAskRowContext key={id} value>
-            <AskShortRow
-              {...shared}
+    if (mode === "cards" && openInDrawer === id) {
+      return (
+        <OpenCardRow
+          group={bandKey}
+          id={id}
+          key={id}
+          onRelease={onRelease}
+          onSelect={() => setOpenInDrawer(undefined)}
+          section={section}
+        >
+          {row.kind === "ask" ? (
+            <InboxDrawerAsk
               ask={row.ask}
-              onSelect={openRow}
-              phone={phonePage}
-              selected={id === paneSelection.id}
+              onAnswered={recordAnswered}
+              ordinal={shared.ordinal}
+              row={row}
+              threadUpdatedAt={inbox.dataUpdatedAt}
               viewer={viewer}
             />
-          </InAskRowContext>
-        );
-      }
-      if (row.kind === "answered") {
-        return (
-          <AnsweredShortRow
-            {...shared}
-            answered={row.answered}
-            key={id}
-            onSelect={openRow}
-            phone={phonePage}
-            selected={id === paneSelection.id}
-          />
-        );
-      }
-      return (
-        <ThreadShortRow
-          {...shared}
-          key={id}
-          onSelect={openRow}
-          phone={phonePage}
-          selected={id === paneSelection.id}
-          thread={row.thread}
-          titleOpensRow={mode !== "columns"}
-        />
+          ) : row.kind === "answered" ? (
+            <AnsweredCard answered={row.answered} />
+          ) : (
+            <ThreadRowCard thread={row.thread} />
+          )}
+        </OpenCardRow>
       );
     }
+    const onSelect = mode === "cards" ? setOpenInDrawer : openRow;
+    const selected = mode !== "cards" && id === paneSelection.id;
     if (row.kind === "ask") {
       return (
-        <InboxCardRow
-          {...shared}
-          ask={row.ask}
-          key={id}
-          onAnswered={recordAnswered}
-          threadUpdatedAt={inbox.dataUpdatedAt}
-          viewer={viewer}
-        />
+        <InAskRowContext key={id} value>
+          <AskShortRow
+            {...shared}
+            ask={row.ask}
+            bulkSnoozing={mode === "cards" && bulkSnoozing.has(id)}
+            onSelect={onSelect}
+            phone={phonePage}
+            selected={selected}
+            viewer={viewer}
+          />
+        </InAskRowContext>
       );
     }
     if (row.kind === "answered") {
-      return <AnsweredCardRow {...shared} answered={row.answered} key={id} />;
+      return (
+        <AnsweredShortRow
+          {...shared}
+          answered={row.answered}
+          key={id}
+          onSelect={onSelect}
+          phone={phonePage}
+          selected={selected}
+        />
+      );
     }
-    return <ThreadCardRow {...shared} key={id} thread={row.thread} />;
+    return (
+      <ThreadShortRow
+        {...shared}
+        key={id}
+        onSelect={onSelect}
+        phone={phonePage}
+        selected={selected}
+        thread={row.thread}
+        titleOpensRow={mode !== "columns"}
+      />
+    );
   };
 
   // One list, keyed by row id, with the band headings as items between the rows: a row that
@@ -4779,11 +4789,11 @@ function InboxBody({
               nextCursor={threads.nextCursor}
               onNearEnd={threads.showMore}
               renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
-              rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
+              rowHeight={DISMISSED_SHORT_ROW_PX}
               rows={drawn[0]?.rows ?? []}
             />
           ) : (
-            <ul className="space-y-3">{lines}</ul>
+            <ul className={mode === "cards" ? undefined : "space-y-3"}>{lines}</ul>
           )}
           {doneShowMore}
         </>

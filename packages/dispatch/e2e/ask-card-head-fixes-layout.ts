@@ -276,10 +276,10 @@ async function priorityAndUrgency(page: Page, scene: LayoutScene, surfaces: read
     }
 }
 
-async function contentEdges(current: Locator) {
-  return current.evaluate((frame) => {
+async function contentEdges(current: Locator, questionSelector = "[data-ask-question]") {
+  return current.evaluate((frame, selector) => {
     const body = frame.querySelector("[data-ask-body]");
-    const question = frame.querySelector("[data-ask-question]");
+    const question = frame.querySelector(selector);
     const inset = [...frame.children].find((child) => child.contains(body));
     if (!inset || !question) throw new Error("card has no padded question body");
     // The card draws the body's padding on a wrapper below the head, not on the article.
@@ -308,7 +308,7 @@ async function contentEdges(current: Locator) {
       question: Math.min(...words),
       bullet: bullet ? { left: bullet.left, right: bullet.right } : null,
     };
-  });
+  }, questionSelector);
 }
 
 async function readKindOnce(
@@ -362,7 +362,18 @@ async function readKindOnce(
     }
   }
   const first = await box(line, `${named}: byline`);
-  const question = await box(current.locator("[data-ask-question]").first(), `${named}: question`);
+  const editorQuestion = word === "Decision" && surface === "inbox";
+  const blockContent = `[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`;
+  const questionSelector = editorQuestion
+    ? `${blockContent} > p:first-child`
+    : "[data-ask-question]";
+  const questionPart = current.locator(questionSelector).first();
+  const question = await box(questionPart, `${named}: question`);
+  if (editorQuestion) {
+    await expect(questionPart, `${named}: the editor draws the decision's question`).toHaveText(
+      "Which image should the mirror use?"
+    );
+  }
   const mark = await box(kind, `${named}: kind`);
   const hbox = await box(h, `${named}: head`);
   const rightPadding = await h.evaluate(
@@ -379,9 +390,14 @@ async function readKindOnce(
   expect(first.y + first.height, `${named}: byline above question`).toBeLessThanOrEqual(
     question.y + 1
   );
+  // A live decision has no copy of its prompt beside the outer card's byline. Its text
+  // starts at the editor block's own padded content edge.
+  const left = editorQuestion
+    ? (await box(current.locator(blockContent), `${named}: editor block content`)).x
+    : first.x;
   expect(
-    Math.abs(first.x - (await contentEdges(current)).question),
-    `${named}: byline and question start together`
+    Math.abs(left - (await contentEdges(current, questionSelector)).question),
+    `${named}: question starts at its content edge`
   ).toBeLessThanOrEqual(1);
 }
 export function registerCardHeadLayoutStub(): void {

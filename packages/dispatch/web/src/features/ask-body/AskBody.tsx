@@ -273,9 +273,10 @@ function AskByline({
   );
   const named =
     agentNames === "live" ? (
+      // The name starts at the avatar's text inset; the state mark takes room after its text.
       <AgentName
         actor={author}
-        className="inline-flex max-w-full items-center"
+        className="inline-flex max-w-full items-center [overflow-wrap:normal] [&>[role=img]]:order-1 [&>a]:order-2"
         control={labelled}
         inline
         kind="control"
@@ -285,7 +286,7 @@ function AskByline({
     );
   return (
     <div
-      className={`@container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
+      className={`@container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-[8px] text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
       data-ask-byline=""
       data-quote-skip=""
     >
@@ -293,7 +294,7 @@ function AskByline({
         <span className="flex h-(--byline-box) items-center">
           <span
             aria-hidden="true"
-            className={`grid size-5 shrink-0 place-items-center text-xs font-semibold ${author.kind === "session" ? "rounded-md" : "rounded-full"} ${tooltips ? `${surfaceMutedStrongBg} ${textSecondaryOnSurface}` : pageAvatar}`}
+            className={`grid size-[20px] shrink-0 place-items-center text-xs font-semibold ${author.kind === "session" ? "rounded-md" : "rounded-full"} ${tooltips ? `${surfaceMutedStrongBg} ${textSecondaryOnSurface}` : pageAvatar}`}
             data-ask-avatar=""
           >
             {author.kind === "session" && text.label(author).startsWith("session:")

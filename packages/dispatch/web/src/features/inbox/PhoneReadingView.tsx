@@ -8,7 +8,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { StripTitle, stripTitleWidth } from "../../components/strip-text";
 import { canvasText, focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
@@ -41,19 +40,17 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   if (issue !== undefined) {
     return (
       <div
-        className="flex min-w-0 shrink-0 grow items-center overflow-hidden"
+        className="flex min-w-0 flex-1 items-center"
         data-ask-head-issue=""
         data-inbox-reading-title=""
       >
-        <StripTitle floor={issue.key}>
-          <IssueUnit
-            className={stripTitleWidth}
-            elementTiming="inbox-content"
-            issueKey={issue.key}
-            onStrip
-            title={issue.title}
-          />
-        </StripTitle>
+        <IssueUnit
+          className="min-w-0 flex-1"
+          elementTiming="inbox-content"
+          issueKey={issue.key}
+          onStrip
+          title={issue.title}
+        />
       </div>
     );
   }
@@ -187,7 +184,7 @@ export function PhoneReadingView({
       </button>
       <button
         aria-label="Next item"
-        className={readingControl}
+        className={`${readingControl} ${selectionShown ? "" : "-mr-5"}`}
         data-inbox-next=""
         disabled={next === undefined}
         onClick={next}
@@ -202,20 +199,22 @@ export function PhoneReadingView({
     // item's narrowest form, and the pane would widen it past the screen. The strip and the panel
     // are positioned over the body, so only the body takes the grid's cell.
     <div
-      className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
+      className="relative -mx-5 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
       data-inbox-reading-row={id}
       data-testid="inbox-reading-view"
       ref={viewRef}
     >
+      {/* The edge buttons use the page gutters, leaving the issue the rest of the strip.
+          The 44 px touch boxes meet at their edges; they do not need another gap. */}
       {selectionShown ? null : (
         <div
-          className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          className={`pointer-events-none absolute inset-x-5 top-0 z-10 flex h-11 min-w-0 items-center overflow-clip [overflow-clip-margin:20px] transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
           <button
             aria-label="Back to the Inbox list"
-            className={readingControl}
+            className={`${readingControl} -ml-5`}
             data-inbox-back=""
             onClick={onBack}
             type="button"
@@ -231,7 +230,7 @@ export function PhoneReadingView({
         ? createPortal(itemControls, itemControlsHost)
         : null}
       <div
-        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}
+        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-[45px]"}`}
         ref={body}
       >
         <ReadingViewSlotsContext value={true}>

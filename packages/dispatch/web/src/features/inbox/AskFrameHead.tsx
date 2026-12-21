@@ -13,7 +13,6 @@ import { UrgencyHeadWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
-import { StripText, stripTextLine } from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { dsCardHead, pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
@@ -36,7 +35,6 @@ import { isDecisionAsk } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
 import { useInboxWrites } from "./ask-writes";
 import { DismissControl } from "./DismissControl";
-import { MarkCheckbox } from "./MarkCheckbox";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
@@ -78,13 +76,6 @@ export interface AskCardHead {
     onNextChange?: () => void;
     onSkipToAnswer?: () => void;
     oneQuestion?: boolean;
-  };
-  hostLead?: {
-    id: string;
-    marked: boolean;
-    name: string;
-    onMark: (id: string, range: boolean) => void;
-    pressSquare?: boolean;
   };
   hostTrail?: { pinned: boolean; onToggle: () => void };
   replied?: { agentName: string };
@@ -129,21 +120,28 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
 export function KindLabel({
   kind,
   compact = false,
+  compactInTightHead = false,
 }: {
   kind: AskKind;
   compact?: boolean;
+  compactInTightHead?: boolean;
 }): ReactNode {
   const page = usePageWords();
   const tooltips = useTooltips();
   return (
     <span
-      className={`inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold pointer-coarse:h-9 ${pageInkText}`}
+      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap text-sm font-semibold pointer-coarse:h-9 ${pageInkText}`}
       data-ask-kind={kind}
       title={compact && tooltips ? KIND_WORDS[kind] : undefined}
       {...page?.pageChrome}
     >
       <KindMark kind={kind} />
-      <span className={compact ? "sr-only" : undefined} data-ask-kind-word="">
+      <span
+        className={
+          compact ? "sr-only" : compactInTightHead ? "@max-[22rem]/askhead:sr-only" : undefined
+        }
+        data-ask-kind-word=""
+      >
         {KIND_WORDS[kind]}
       </span>
     </span>
@@ -165,7 +163,10 @@ function IssueTitle({ title }: { title: string }): ReactNode {
     if (element === null || context === null) return;
     const measure = () => {
       const room = element.clientWidth;
-      if (room <= 0) return;
+      if (room <= 0) {
+        setShown("");
+        return;
+      }
       const style = getComputedStyle(element);
       context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
       const spacing = Number.parseFloat(style.letterSpacing) || 0;
@@ -189,7 +190,7 @@ function IssueTitle({ title }: { title: string }): ReactNode {
           high = middle - 1;
         }
       }
-      setShown(fit || "…");
+      setShown(fit || (width("…") <= room ? "…" : ""));
     };
     measure();
     const observer =
@@ -202,7 +203,10 @@ function IssueTitle({ title }: { title: string }): ReactNode {
     };
   }, [title]);
   return (
-    <span className={`w-0 min-w-0 flex-1 whitespace-nowrap font-medium ${pageInkText}`} ref={ref}>
+    <span
+      className={`w-0 min-w-0 flex-1 overflow-hidden whitespace-nowrap font-medium ${pageInkText}`}
+      ref={ref}
+    >
       {shown}
     </span>
   );
@@ -233,13 +237,7 @@ export function IssueUnit({
       title={fullName}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
-      <span
-        className={
-          onStrip
-            ? `${stripTextLine} w-full items-center`
-            : "flex min-w-0 w-full items-center overflow-hidden"
-        }
-      >
+      <span className="flex w-full min-w-0 items-center overflow-hidden">
         {status === undefined ? null : (
           <span
             className={onStrip ? "mr-2 flex min-w-0 shrink-[999] overflow-hidden" : "mr-2 shrink-0"}
@@ -248,16 +246,13 @@ export function IssueUnit({
           </span>
         )}
         <span
-          className={`shrink-0 whitespace-nowrap ${pageMutedText}`}
+          className={`shrink-0 whitespace-nowrap ${onStrip ? "max-w-full truncate" : ""} ${pageMutedText}`}
+          data-ask-issue-key=""
           {...{ elementtiming: elementTiming }}
         >
           {`${issueKey}\u00a0`}
         </span>
-        {onStrip ? (
-          <StripText className={`font-medium ${pageInkText}`}>{title}</StripText>
-        ) : (
-          <IssueTitle title={title} />
-        )}
+        <IssueTitle title={title} />
       </span>
     </Link>
   );
@@ -544,8 +539,10 @@ export function AskFrameHead({
         headElement.clientWidth -
         (Number.parseFloat(style.paddingLeft) || 0) -
         (Number.parseFloat(style.paddingRight) || 0);
-      const kindBox = headElement.querySelector("[data-ask-kind]")?.getBoundingClientRect();
-      const issueBox = headElement.querySelector("[data-ask-head-issue]")?.getBoundingClientRect();
+      const kindElement = headElement.querySelector("[data-ask-kind]");
+      const kindBox = kindElement?.getBoundingClientRect();
+      const issueElement = headElement.querySelector("[data-ask-head-issue]");
+      const issueBox = issueElement?.getBoundingClientRect();
       const lineBox = line.getBoundingClientRect();
       const sameLine =
         issueBox !== undefined && issueBox.top < lineBox.bottom && lineBox.top < issueBox.bottom;
@@ -566,8 +563,8 @@ export function AskFrameHead({
       setAssignInMenu(
         inReadingView || (assign !== undefined && base + gap + requiredAssign > available + 0.5)
       );
-      if (kind === "approval") {
-        const kindElement = headElement.querySelector("[data-ask-kind]");
+      const key = issueElement?.querySelector("[data-ask-issue-key]") ?? undefined;
+      if (kind === "approval" || key !== undefined) {
         const wordElement = kindElement?.querySelector("[data-ask-kind-word]");
         const glyph = kindElement?.querySelector("[data-ask-glyph]");
         if (
@@ -584,10 +581,20 @@ export function AskFrameHead({
             glyph.getBoundingClientRect().width +
             (Number.parseFloat(getComputedStyle(kindElement).columnGap) || 0) +
             range.getBoundingClientRect().width;
-          const room = showIssue
-            ? headElement.clientWidth / 2
-            : Math.max(0, headElement.clientWidth - base - gap);
-          setCompactKind(full > room);
+          const headGap = Number.parseFloat(style.columnGap) || 0;
+          // The key stays whole and the title gets half the head, before the kind spends
+          // anything on its word. Measure the full word even when only its mark is painted.
+          const room =
+            key !== undefined
+              ? width -
+                headElement.clientWidth / 2 -
+                key.getBoundingClientRect().width -
+                headGap -
+                (sameLine ? base + headGap : 0)
+              : showIssue
+                ? width / 2
+                : width - base - headGap;
+          setCompactKind(full > room + 0.5);
         }
       } else setCompactKind(false);
     };
@@ -609,6 +616,7 @@ export function AskFrameHead({
     head.replied?.agentName,
     inReadingView,
     issueStatus,
+    issueKey,
     kind,
     priority?.from,
     priority?.level,
@@ -621,7 +629,7 @@ export function AskFrameHead({
   return (
     <div className="@container/askhead">
       <div
-        className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 @max-[44rem]/askhead:pointer-coarse:py-0" : "grid-cols-[minmax(0,1fr)_auto]"} ${inReadingView ? "max-md:py-0" : ""} ${dsCardHead}`}
+        className={`relative grid items-start gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${showIssue ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 @max-[44rem]/askhead:pointer-coarse:py-0" : "grid-cols-[minmax(0,1fr)_auto]"} ${inReadingView ? "min-h-9 max-md:py-0" : ""} ${dsCardHead}`}
         data-ask-card-actions=""
         data-ask-card-head=""
         data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
@@ -629,7 +637,6 @@ export function AskFrameHead({
       >
         {showIssue ? (
           <span className="flex min-w-0 items-center gap-2" data-ask-head-issue="">
-            {head.hostLead === undefined ? null : <MarkCheckbox {...head.hostLead} />}
             {issueKey !== null ? (
               <IssueUnit
                 className="min-w-0 flex-1"
@@ -662,11 +669,11 @@ export function AskFrameHead({
           </span>
         ) : null}
         <span
-          className={`flex min-w-0 items-center gap-2 ${showIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""}`}
+          className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pointer-coarse:gap-y-2 ${showIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""}`}
           data-ask-head-controls=""
           ref={controls}
         >
-          {!showIssue && head.hostLead !== undefined ? <MarkCheckbox {...head.hostLead} /> : null}
+          {/* The metadata can wrap without moving or squeezing the actions at the right. */}
           {priority === undefined || issueKey === null ? null : (
             <span className="inline-flex shrink-0" data-ask-head-priority="" data-ask-priority="">
               <PriorityControl
@@ -705,58 +712,63 @@ export function AskFrameHead({
               {head.replied.agentName} replied
             </span>
           )}
-          <span className="ml-auto flex shrink-0 items-center gap-2" data-head-assign="">
+          <span
+            className="ml-auto flex shrink-0 items-center gap-2 empty:hidden"
+            data-head-assign=""
+          >
             {assign === undefined || assignInMenu ? null : <HeadAssign {...assign} />}
           </span>
-          {actions?.snoozes === true && state === "open" ? (
-            <span className="relative inline-flex shrink-0 items-center">
-              {snoozeState.state === "ready" ? (
-                <SnoozeControl
-                  askId={ask.id}
-                  label={label}
-                  look="design"
-                  snoozedUntil={snoozedUntil}
-                />
-              ) : (
-                <>
-                  <button aria-disabled="true" className={dsGhostControl} type="button">
-                    Snooze
-                  </button>
-                  {snoozeState.state === "error" ? (
-                    <div
-                      className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}
-                    >
-                      <QueryError
-                        message="Could not read this snooze."
-                        onRetry={snoozeState.retry}
-                      />
-                    </div>
-                  ) : null}
-                </>
-              )}
-            </span>
-          ) : null}
-          {actions?.dismissThread === undefined ? null : (
-            <DismissControl shown thread={actions.dismissThread} />
-          )}
-          <AskMoreMenu
-            assign={assignInMenu ? assign : undefined}
-            label={label}
-            namesQuestion={actions?.oneQuestion !== true}
-            onNextChange={actions?.onNextChange}
-            onSkipToAnswer={actions?.onSkipToAnswer}
-            openPage={actions?.openPage}
-            reference={reference}
-            sessionAuthor={sessionHandles(head.who?.author ?? ask.author)}
-          />
-          {head.hostTrail === undefined ? null : (
-            <PinButton
-              label={head.hostTrail.pinned ? "Unpin" : "Pin"}
-              onClick={head.hostTrail.onToggle}
-              pinned={head.hostTrail.pinned}
-              quiet
+          <span className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
+            {actions?.snoozes === true && state === "open" ? (
+              <span className="relative inline-flex shrink-0 items-center">
+                {snoozeState.state === "ready" ? (
+                  <SnoozeControl
+                    askId={ask.id}
+                    label={label}
+                    look="design"
+                    snoozedUntil={snoozedUntil}
+                  />
+                ) : (
+                  <>
+                    <button aria-disabled="true" className={dsGhostControl} type="button">
+                      Snooze
+                    </button>
+                    {snoozeState.state === "error" ? (
+                      <div
+                        className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}
+                      >
+                        <QueryError
+                          message="Could not read this snooze."
+                          onRetry={snoozeState.retry}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </span>
+            ) : null}
+            {actions?.dismissThread === undefined ? null : (
+              <DismissControl shown thread={actions.dismissThread} />
+            )}
+            <AskMoreMenu
+              assign={assignInMenu ? assign : undefined}
+              label={label}
+              namesQuestion={actions?.oneQuestion !== true}
+              onNextChange={actions?.onNextChange}
+              onSkipToAnswer={actions?.onSkipToAnswer}
+              openPage={actions?.openPage}
+              reference={reference}
+              sessionAuthor={sessionHandles(head.who?.author ?? ask.author)}
             />
-          )}
+            {head.hostTrail === undefined ? null : (
+              <PinButton
+                label={head.hostTrail.pinned ? "Unpin" : "Pin"}
+                onClick={head.hostTrail.onToggle}
+                pinned={head.hostTrail.pinned}
+                quiet
+              />
+            )}
+          </span>
         </span>
         <span
           className={
@@ -765,7 +777,7 @@ export function AskFrameHead({
               : "justify-self-end"
           }
         >
-          <KindLabel compact={compactKind} kind={kind} />
+          <KindLabel compact={compactKind} compactInTightHead={!showIssue} kind={kind} />
         </span>
         {assign === undefined ? null : (
           <span

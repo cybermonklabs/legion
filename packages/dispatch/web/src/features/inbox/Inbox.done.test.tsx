@@ -51,6 +51,7 @@ import { installInboxApiMocks, selectWords } from "./inbox-fixture";
 import {
   address,
   mockIssueReads,
+  pressDrawerRow,
   renderInbox,
   rowIds,
   setInboxViewport,
@@ -494,33 +495,41 @@ test("the column's Change answer keeps the list's place after a save", async () 
   }
 });
 
-// R4 in the drawer, where the row is the card: `r` on the card in hand presses the card's own
-// Change answer, its one, and a save there keeps the list's place.
-test("r on a drawer card opens that card's change form, and a save keeps the list's place", async () => {
-  const user = userEvent.setup();
-  const sent = changeReads();
-  const { unmount } = renderInbox("/?show=done", { pane: false });
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
-    await waitFor(() =>
-      expect(
-        within(row("ask-1").querySelector('[data-answer-card="ask-1"]') as HTMLElement).getByRole(
-          "button",
-          { name: "Change answer" }
-        )
-      ).toBeTruthy()
-    );
-    row("ask-1").focus();
-    await user.keyboard("r");
-    expect(await within(row("ask-1")).findByRole("button", { name: "Save answer" })).toBeTruthy();
-    await saveHold(user, row("ask-1"));
-    await waitFor(() => expect(sent).toHaveLength(1));
-    await waitFor(() => expect(ask1Answers(row("ask-1"))).toHaveLength(2));
-    expect(rowIds()).toEqual(["ask-newer", "ask-1"]);
-  } finally {
-    unmount();
+// R4 in the drawer: `r` presses the row's Change answer when closed or the card's own
+// Change answer when open. A save keeps the list's place in either case.
+test.each(["closed row", "open card"] as const)(
+  "r on a drawer's %s opens the change form, and a save keeps the list's place",
+  async (from) => {
+    const user = userEvent.setup();
+    const sent = changeReads();
+    const { unmount } = renderInbox("/?show=done", { pane: false });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
+      if (from === "open card") {
+        await pressDrawerRow(user, "ask-1");
+        await waitFor(() =>
+          expect(
+            within(
+              row("ask-1").querySelector('[data-answer-card="ask-1"]') as HTMLElement
+            ).getByRole("button", { name: "Change answer" })
+          ).toBeTruthy()
+        );
+      } else {
+        expect(row("ask-1").querySelector("[data-answer-card]")).toBeNull();
+        expect(within(row("ask-1")).getByRole("button", { name: "Change answer" })).toBeTruthy();
+      }
+      row("ask-1").focus();
+      await user.keyboard("r");
+      expect(await within(row("ask-1")).findByRole("button", { name: "Save answer" })).toBeTruthy();
+      await saveHold(user, row("ask-1"));
+      await waitFor(() => expect(sent).toHaveLength(1));
+      await waitFor(() => expect(ask1Answers(row("ask-1"))).toHaveLength(2));
+      expect(rowIds()).toEqual(["ask-newer", "ask-1"]);
+    } finally {
+      unmount();
+    }
   }
-});
+);
 
 // Review #3: a press of Change answer opens its form once. Cancelled, then left for another row,
 // the ask's card drawn again on the way back is its card, not the form the spent press opened.
@@ -1327,6 +1336,7 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
   const { unmount } = renderInbox("/?show=done", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1", "ask-plain"]));
+    await pressDrawerRow(user, "reply:ask-1");
     const threaded = row("reply:ask-1");
     await waitFor(() =>
       expect(threaded.querySelector('[data-inbox-thread="ask-1"]')).not.toBeNull()
@@ -1347,11 +1357,8 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
       "/issues/CORE-1/asks/ask-1"
     );
     expect(threaded.querySelectorAll('[data-inbox-dismiss="reply:ask-1"]')).toHaveLength(1);
-    const identity = threaded.querySelector("[data-inbox-card-identity]") as HTMLElement;
-    expect(within(identity).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
-      "href",
-      "/issues/CORE-1"
-    );
+    const issue = within(threaded).getByRole("link", { name: /^CORE-1\b/ });
+    expect(issue).toHaveAttribute("href", "/issues/CORE-1");
     await user.click(within(threaded).getByRole("button", { name: "Mark read" }));
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
     expect(reads.mock.calls[0]?.slice(0, 2)).toEqual([
@@ -1359,6 +1366,7 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
       { read_through: "2026-10-12T00:00:00Z" },
     ]);
 
+    await pressDrawerRow(user, "ask-plain");
     const plain = row("ask-plain");
     await waitFor(() =>
       expect(plain.querySelector('[data-answer-card="ask-plain"]')).not.toBeNull()
