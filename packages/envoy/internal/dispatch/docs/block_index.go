@@ -1059,7 +1059,7 @@ var wholeTextOwners = func() []wholeTextOwner {
 func (owner wholeTextOwner) owners() string {
 	return fmt.Sprintf(`
 		select distinct split_part(w.id, '#', 1) from embeddings w
-		where w.kind = '%[1]s' and split_part(w.id, '#', 1) > $1
+		where w.kind = (select '%[1]s'::text) and split_part(w.id, '#', 1) > $1
 		order by 1
 		limit $2`, owner.windowKind)
 }
