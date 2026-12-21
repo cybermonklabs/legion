@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -49,10 +50,14 @@ type planWorld struct {
 // newPlanWorld is the world of these tests, with LEGION-211 and LEGION-212 members of the tree
 // LEGION-208 at generation 1, and LEGION-209 too where recorded, before the architects' claims are
 // made (seedMember); LEGION-209 not recorded is a backlog child of LEGION-208 in Dispatch.
-func newPlanWorld(t *testing.T, recorded bool) planWorld {
+func newPlanWorld(t *testing.T, recorded bool, pairs ...ghrepo.Rename) planWorld {
 	t.Helper()
+	renames, err := ghrepo.NewRenames(pairs)
+	if err != nil {
+		t.Fatal(err)
+	}
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()})
+		Steps: config.DesignGateRootIssues.Steps(), RepositoryRenames: renames})
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	h.handoffs.documents = map[string]string{childDoc: "LEGION-209"}
 	h.handoffs.approvals = map[string]dispatch.Approval{childDoc: {State: "none", LatestVersion: 3}}

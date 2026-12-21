@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -21,7 +22,7 @@ func ReadVerificationBranches(ctx context.Context, client dispatch.Client, issue
 	var checks []plan.CheckBranches
 	for _, block := range doc.Blocks {
 		if branches := block.Attributes["branches"]; block.Type == record.CheckBlockType && branches != "" {
-			checks = append(checks, plan.CheckBranches{Check: block.ID, Branches: branches})
+			checks = append(checks, plan.CheckBranches{Check: block.ID, Branches: branches, Repo: strings.TrimSpace(block.Attributes["ci_repo"]), Version: version})
 		}
 	}
 	return checks, nil

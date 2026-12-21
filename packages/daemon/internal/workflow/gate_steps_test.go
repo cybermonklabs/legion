@@ -1291,9 +1291,9 @@ func TestVerificationApprovalsTellEachNonMergingCheckBranchOnce(t *testing.T) {
 	}
 
 	putPlan(1, "t")
-	checks := []plan.CheckBranches{{Check: "C1", Branches: "x"}, {Check: "C2", Branches: "x"}}
+	checks := []plan.CheckBranches{{Check: "C1", Branches: "SJAwHAR/legion:x"}, {Check: "C2", Branches: "x"}}
 	approve("first approval", 1, checks...)
-	noticeAfter("first approval", 1, "C1 names branch x, but task t ", "C2 names branch x, but task t ")
+	noticeAfter("first approval", 1, "C1 names branch SJAwHAR/legion:x, but task t ", "C2 names branch x, but task t ")
 
 	approve("replayed approval", 1, checks...)
 	noticeAfter("replayed approval", 1)
@@ -1311,4 +1311,12 @@ func TestVerificationApprovalsTellEachNonMergingCheckBranchOnce(t *testing.T) {
 	noticeAfter("first colliding approval", 3, "c names branch prep, but task x:t ")
 	approve("second colliding approval", 4, plan.CheckBranches{Check: "c:prep", Branches: "x"})
 	noticeAfter("second colliding approval", 4, "c:prep names branch x, but task t ")
+
+	for i, branches := range []string{"sjawhar/legion:x", "x"} {
+		before := len(noticesOf(t, pool, gatedRoot, record.VerificationBranchEntryNotice))
+		approve("later approval "+branches, 5+i, plan.CheckBranches{Check: "C1", Branches: branches})
+		if after := len(noticesOf(t, pool, gatedRoot, record.VerificationBranchEntryNotice)); after != before {
+			t.Errorf("later approval with branch %q sent %d new notices, want none", branches, after-before)
+		}
+	}
 }

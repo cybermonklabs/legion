@@ -3,6 +3,7 @@ package workflow
 import (
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -10,13 +11,14 @@ import (
 func TestPlanActivationQueuesAnApprovedVerificationRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name           string
-		wait, allMerge bool
+		name                  string
+		wait, allMerge, later bool
 	}{
 		{name: "recorded issue"},
 		{name: "first step carries a waiting plan", wait: true},
 		{name: "every task merges", allMerge: true},
 		{name: "first step carries a plan in which every task merges", wait: true, allMerge: true},
+		{name: "a later version makes another task nonmerging", later: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -56,6 +58,12 @@ func TestPlanActivationQueuesAnApprovedVerificationRead(t *testing.T) {
 			if !tc.wait {
 				mustTake(t, "give the same plan again", apply("give the same plan again", given))
 				assertReads("giving the same plan again", 1)
+			}
+			if tc.later {
+				next := laterVersion(t, root.Key, generation, 2, a, block("b", "", "a"), block("c", "", "b"))
+				next.Held = intake.HeldPlan{ArtifactID: given.Plan.ArtifactID, Version: given.Plan.Version}
+				mustTake(t, "give the later plan", apply("give the later plan", next))
+				assertReads("taking the later plan", 2)
 			}
 		})
 	}

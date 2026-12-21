@@ -2368,9 +2368,8 @@ type GateRegistered struct {
 	Verdict       *bool
 	VerdictMark   record.EventMark
 	CurrentSHA256 string
-	// VerificationBranches is the branches attribute of each check of the registered Verification
-	// version and of Dispatch's latest version (api's gateRegister), which the workflow judges
-	// against the plan in force before it records the gate; nil for any other document.
+	// VerificationBranches carries each check with its version, the requested Verification
+	// version or Dispatch's latest. A refusal must identify which version to correct.
 	VerificationBranches []plan.CheckBranches
 	// By and Generation are the architect's register_gate (api's gateRegister): its claim and the
 	// root's generation its route read, which the workflow judges again under the fact lock
@@ -2439,9 +2438,10 @@ type PlanGiven struct {
 	Held       HeldPlan
 	Adopting   string
 	Readded    map[string]PlanRefRead
-	// VerificationBranches is the branches attribute of each check of the issue's newest
-	// person-approved Verification version, or of its current version where none is approved
-	// (api's registerPlan), which the workflow judges against the version given.
+	// ResolvedRepo supplies the unrecorded child's repository without a Dispatch read under the fact lock.
+	ResolvedRepo string
+	// VerificationBranches carries checks from the issue's latest person-approved Verification
+	// version, or from the current version if nobody has approved one.
 	VerificationBranches []plan.CheckBranches
 }
 

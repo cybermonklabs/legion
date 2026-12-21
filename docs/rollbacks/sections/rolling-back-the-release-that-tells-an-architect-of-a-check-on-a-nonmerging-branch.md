@@ -14,9 +14,12 @@ select issue, payload->>'reason' from outbox where kind = 'notice' and payload->
 delete from outbox where kind = 'notice' and payload->>'kind' = 'verification-branch-entry' and split_part(issue, '-', 1) = '<PROJECT>';
 ```
 
-The earlier release also has no lane for `verification_branches_read`, the read queued when a plan comes into force. Delete those rows for the same project before the earlier release starts. Any notices those reads would have found will not be sent by those rows after a roll-forward.
+The earlier release also has no lane for `verification_branches_read`, the read queued when a plan comes into force.
+List the affected issues and delete their queued reads before the earlier release starts.
+Rolling forward does not queue those reads again. The affected issues wait for a new approval or a plan that makes a task newly nonmerging.
 
 ```sql
+select distinct issue from outbox where kind = 'verification_branches_read' and split_part(issue, '-', 1) = '<PROJECT>' order by issue;
 delete from outbox where kind = 'verification_branches_read' and split_part(issue, '-', 1) = '<PROJECT>';
 ```
 

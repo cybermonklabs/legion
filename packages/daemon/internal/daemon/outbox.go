@@ -987,6 +987,10 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Error("outbox alert finished undelivered: the daemon's alert route has no topic, and the controller is told no alert",
 				"row", row.ID, "issue", row.Issue, "kind", value.Kind, "variable", alertline.TopicVariable, "error", kept)
 		}
+	case record.VerificationBranchesRead:
+		told = func() {
+			r.log.Error("outbox Verification branch read refused by Dispatch and dropped", "row", row.ID, "issue", row.Issue, "error", kept)
+		}
 	case record.CoreOutage:
 		// Nobody is told: Dispatch refused the daemon's own write, a body it will never take or an
 		// effect's key sent with another body, which no architect can repair. permanentRefusal
@@ -1290,7 +1294,8 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return true
 	}
 	switch row.Kind {
-	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
+	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease,
+		record.OutboxKindCoreOutage, record.OutboxKindVerificationBranchesRead:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
 	case record.OutboxKindIssueBranch:

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -122,6 +123,57 @@ func TestOutboxReadsOnlyTheNewestPersonApprovedVerification(t *testing.T) {
 				assertNotices()
 			}
 		})
+	}
+}
+
+func TestVerificationBranchesReadEndsOnlyOnPermanentDispatchRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status   int
+		code     string
+		wantKept bool
+	}{
+		{status: http.StatusNotFound, code: dispatch.IssueNotFound},
+		{status: http.StatusServiceUnavailable, code: "UNAVAILABLE", wantKept: true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := taskBranchIssue
+			putOutboxIssue(t, pool, records, issue)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/"+issue.Key+"/artifacts" {
+					t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				fmt.Fprintf(w, `{"code":%q,"error":"cannot list artifacts"}`, tc.code)
+			}))
+			t.Cleanup(server.Close)
+			now := time.Now()
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.VerificationBranchesRead{}, now))
+			row := claimDueOutboxRow(t, pool, records, now)
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: dispatch.New(server.URL, nil), now: time.Now}
+			err := runner.execute(ctx, row)
+			var refusal *dispatch.Error
+			if !errors.As(err, &refusal) || refusal.Status != tc.status || refusal.Code != tc.code {
+				t.Fatalf("execute = %v, want Dispatch's %d %s", err, tc.status, tc.code)
+			}
+			runner.settle(ctx, row, err)
+			var kept bool
+			if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where id = $1)`, row.ID).Scan(&kept); err != nil || kept != tc.wantKept {
+				t.Fatalf("outbox row kept = %t (%v), want %t after %s", kept, err, tc.wantKept, tc.code)
+			}
+		})
+	}
+}
+
+func TestVerificationBranchesReadWithoutDispatchReturnsAnError(t *testing.T) {
+	t.Parallel()
+	row := mustOutboxRow(t, taskBranchIssue.Key, record.VerificationBranchesRead{}, time.Now())
+	if err := (&outbox{}).execute(t.Context(), row); err == nil || !strings.Contains(err.Error(), "no Dispatch client") {
+		t.Fatalf("execute = %v, want an error for the missing Dispatch client", err)
 	}
 }
 

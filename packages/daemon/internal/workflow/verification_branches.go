@@ -13,9 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// nonMergingBranchToldSource keys the receipt of each told check by its document, check, branch and
-// task, not by version or event, so an approval of a later version that keeps the check tells
-// nothing again.
+// The receipt uses the task's unqualified branch so a later approval cannot repeat a notice by
+// changing the qualifier's case or omitting it.
 const nonMergingBranchToldSource = "verification-branch-entry-told"
 
 // tellNonMergingBranches tells the issue's owner of each check of a person's approved Verification
@@ -41,7 +40,7 @@ func (e *Engine) tellNonMergingBranches(ctx context.Context, tx pgx.Tx, fact int
 			return err
 		}
 		if fresh {
-			reason := violation.Reason()
+			reason := violation.Reason(false)
 			told = append(told, strings.ToUpper(reason[:1])+reason[1:])
 		}
 	}
@@ -59,15 +58,12 @@ func (e *Engine) storedBranchViolations(ctx context.Context, tx pgx.Tx, issue re
 	if err != nil || stored == nil || len(stored.Tasks) < 2 {
 		return nil, err
 	}
-	return plan.NonMergingCheckBranches(issue.Key, issueRepository(&issue), stored.Blocks(), assignedBranches(issue.Key, stored), checks), nil
+	return plan.NonMergingCheckBranches(issue.Key, issueRepository(&issue), e.cfg.RepositoryRenames.Same, stored.Blocks(), assignedBranches(issue.Key, stored), checks), nil
 }
 
-// issueRepository is the repository a check's qualified entry must name to name a task of issue:
-// GitHub's spelling, else the record's, and none for an issue the record does not hold.
+// issueRepository prefers GitHub's spelling for a recorded issue. An empty name leaves
+// repository-qualified entries and scoped checks unjudged.
 func issueRepository(issue *record.Issue) string {
-	if issue == nil {
-		return ""
-	}
 	return cmp.Or(issue.GitHubRepo, issue.Repo)
 }
 
@@ -88,11 +84,11 @@ func assignedBranches(issue string, stored *record.StoredPlan) map[string]string
 	return assigned
 }
 
-func verificationBranchRefusals(violations []plan.NonMergingBranch) []plan.Refusal {
+func verificationBranchRefusals(violations []plan.NonMergingBranch, includeVersion bool) []plan.Refusal {
 	shown := min(len(violations), plan.MostReasons)
 	refusals := make([]plan.Refusal, 0, shown+1)
 	for _, violation := range violations[:shown] {
-		refusals = append(refusals, plan.Refusal{Task: violation.Task, Reason: violation.Reason()})
+		refusals = append(refusals, plan.Refusal{Task: violation.Task, Reason: violation.Reason(includeVersion)})
 	}
 	if rest := len(violations) - shown; rest > 0 {
 		refusals = append(refusals, plan.Refusal{Reason: fmt.Sprintf("There are %d more check branch entries on nonmerging tasks.", rest)})

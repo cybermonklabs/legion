@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -228,21 +229,39 @@ func TestRegisterPlanRefusesToMakeTheTesterAnImplementationRole(t *testing.T) {
 
 func TestRegisterPlanRefusesChecksOnNonMergingTaskBranches(t *testing.T) {
 	for _, tc := range []struct {
-		name, branches string
-		wantRefusal    bool
+		name, branches, ciRepo  string
+		wantRefusal, unrecorded bool
+		resolvedRepo            string
 	}{
 		{name: "nonmerging task", branches: "legion/LEGION-209.a", wantRefusal: true},
 		{name: "merging task", branches: "legion/LEGION-209.b"},
 		{name: "qualified with the issue's own repository", branches: "ACME/widgets:legion/LEGION-209.a", wantRefusal: true},
 		{name: "repository qualified", branches: "org/repo:legion/LEGION-209.a"},
-		{name: "default", branches: "default"},
+		{name: "unrecorded child with own repository qualifier", branches: "acme/widgets:legion/LEGION-209.a", wantRefusal: true, unrecorded: true, resolvedRepo: "acme/widgets"},
+		{name: "unrecorded child with another repository qualifier", branches: "other/widgets:legion/LEGION-209.a", unrecorded: true, resolvedRepo: "acme/widgets"},
+		{name: "unknown repository with qualified branch", branches: "acme/widgets:legion/LEGION-209.a", unrecorded: true},
+		{name: "unknown repository with bare branch", branches: "legion/LEGION-209.a", wantRefusal: true, unrecorded: true},
+		{name: "check scoped to the issue's repository", branches: "legion/LEGION-209.a", ciRepo: " ACME/widgets ", wantRefusal: true},
+		{name: "check scoped to another repository", branches: "legion/LEGION-209.a", ciRepo: "other/widgets"},
+		{name: "repository scoped check with unknown repository", branches: "legion/LEGION-209.a", ciRepo: "acme/widgets", unrecorded: true},
+		{name: "qualified with the renamed repository", branches: "acme/widgets-v2:legion/LEGION-209.a", wantRefusal: true},
+		{name: "check scoped to the renamed repository", branches: "legion/LEGION-209.a", ciRepo: "acme/widgets-v2", wantRefusal: true},
+		{name: "unrecorded child with old repository qualifier", branches: "acme/widgets:legion/LEGION-209.a", wantRefusal: true, unrecorded: true, resolvedRepo: "acme/widgets-v2"},
 		{name: "unknown branch", branches: "legion/LEGION-209.unknown"},
 		{name: "no branches"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newPlanWorld(t, true)
+			rename := ghrepo.Rename{From: ghrepo.MustParse("acme/widgets"), To: ghrepo.MustParse("acme/widgets-v2")}
+			w := newPlanWorld(t, !tc.unrecorded, rename)
 			board := w.h.handoffs
 			const issue = "LEGION-209"
+			generation := uint64(1)
+			if tc.unrecorded {
+				generation = 0
+				child := board.issues[issue]
+				child.ResolvedRepo = tc.resolvedRepo
+				board.issues[issue] = child
+			}
 			board.documents[verificationDoc] = issue
 			board.reviews = map[string][]dispatch.Review{
 				verificationDoc: {{Version: 1, State: "approved", Actor: dispatch.Actor{Kind: "user", ID: "reviewer@example.com"}}},
@@ -250,9 +269,9 @@ func TestRegisterPlanRefusesChecksOnNonMergingTaskBranches(t *testing.T) {
 			board.artifacts = map[string][]dispatch.Artifact{
 				issue: {{ID: verificationDoc, Role: dispatch.ArtifactRoleVerification, Kind: "doc", LatestVersion: 2}},
 			}
-			block := dispatch.DocumentBlock{ID: "working-check", Type: "check"}
-			if tc.branches != "" {
-				block.Attributes = map[string]string{"branches": tc.branches}
+			block := dispatch.DocumentBlock{ID: "working-check", Type: "check", Attributes: map[string]string{"branches": tc.branches}}
+			if tc.ciRepo != "" {
+				block.Attributes["ci_repo"] = tc.ciRepo
 			}
 			board.givePlan(verificationDoc, 1, block)
 			draft := block
@@ -266,7 +285,7 @@ func TestRegisterPlanRefusesChecksOnNonMergingTaskBranches(t *testing.T) {
 				needing(taskBlock("b", "reviewer acceptance:owner"), "a"))
 
 			answer := registerPlan(w.h, w.root.grant(t), issue, childDoc, 1)
-			versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1)
+			versions, tasks := w.versionsOf(t, generation), w.tasksOf(t, generation)
 			if tc.wantRefusal {
 				if answer.Code != http.StatusConflict {
 					t.Fatalf("status = %d, want 409; body %s; recorded versions %+v and tasks %v", answer.Code, answer.Body, versions, tasks)
@@ -274,8 +293,8 @@ func TestRegisterPlanRefusesChecksOnNonMergingTaskBranches(t *testing.T) {
 				var refusal PlanRefusal
 				decodeInto(t, answer, &refusal)
 				if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "a" ||
-					!strings.Contains(refusal.Reasons[0].Reason, "working-check") {
-					t.Errorf("refusal = %+v; want one reason naming check working-check and task a", refusal)
+					!strings.Contains(refusal.Reasons[0].Reason, "working-check") || !strings.Contains(refusal.Reasons[0].Reason, tc.branches) {
+					t.Errorf("refusal = %+v; want one reason naming check working-check, branch %s and task a", refusal, tc.branches)
 				}
 				if len(versions) != 0 || len(tasks) != 0 {
 					t.Errorf("refused plan wrote versions %+v and tasks %v", versions, tasks)
@@ -293,15 +312,16 @@ func TestRegisterPlanRefusesChecksOnNonMergingTaskBranches(t *testing.T) {
 func TestRegisterGateRefusesTheRequestedVerificationVersion(t *testing.T) {
 	for _, tc := range []struct {
 		name, requestedBranch, latestBranch string
+		refusedVersion                      string
 		registerLatest                      bool
 	}{
 		{
 			name: "invalid requested version", requestedBranch: "legion/LEGION-208.a",
-			latestBranch: "legion/LEGION-208.b", registerLatest: true,
+			latestBranch: "legion/LEGION-208.b", refusedVersion: "version 1:", registerLatest: true,
 		},
 		{
 			name: "invalid Dispatch latest version", requestedBranch: "legion/LEGION-208.b",
-			latestBranch: "legion/LEGION-208.a",
+			latestBranch: "legion/LEGION-208.a", refusedVersion: "version 2:",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -331,8 +351,8 @@ func TestRegisterGateRefusesTheRequestedVerificationVersion(t *testing.T) {
 			answer := register(1)
 			body := answer.Body.String()
 			if answer.Code != http.StatusConflict || !strings.Contains(body, "GATE_NON_MERGING_CHECK_BRANCH") ||
-				!strings.Contains(body, "working-check") || !strings.Contains(body, "task a") {
-				t.Errorf("register Verification version 1: %d %s; want 409 GATE_NON_MERGING_CHECK_BRANCH naming check working-check and task a", answer.Code, body)
+				!strings.Contains(body, "working-check") || !strings.Contains(body, "task a") || !strings.Contains(body, tc.refusedVersion) {
+				t.Errorf("register Verification version 1: %d %s; want 409 GATE_NON_MERGING_CHECK_BRANCH naming %s check working-check and task a", answer.Code, body, tc.refusedVersion)
 			}
 			var count int
 			if err := w.h.store.Pool().QueryRow(t.Context(),

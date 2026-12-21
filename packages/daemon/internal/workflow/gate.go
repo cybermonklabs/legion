@@ -122,7 +122,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 			return intake.Result{}, err
 		}
 		if len(violations) != 0 {
-			return intake.Result{Refusal: intake.GateBranchEntryRefused(verificationBranchRefusals(violations)), Unspent: true}, nil
+			return intake.Result{Refusal: intake.GateBranchEntryRefused(verificationBranchRefusals(violations, true)), Unspent: true}, nil
 		}
 	}
 	if fact.Basis != nil && record.Stopped(*issue) {

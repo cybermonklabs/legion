@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -13,6 +14,9 @@ import (
 // the issue's newest person-approved Verification version as intake.VerificationBranchesRead, and
 // applies nothing where the issue has no such document or no person approved one.
 func (r *outbox) readVerificationBranches(ctx context.Context, row record.OutboxRow) error {
+	if r.dispatch == nil {
+		return errors.New("verification branches read executor has no Dispatch client")
+	}
 	artifacts, err := r.dispatch.Artifacts(ctx, row.Issue)
 	if err != nil {
 		return fmt.Errorf("list the documents of %s for its approved Verification checks: %w", row.Issue, err)

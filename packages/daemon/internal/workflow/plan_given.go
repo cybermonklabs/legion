@@ -270,8 +270,12 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	} else if len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
-	if violations := plan.NonMergingCheckBranches(fact.Issue, issueRepository(issue), fact.Plan.Tasks, assignedBranches(fact.Issue, given.stored), fact.VerificationBranches); len(violations) != 0 {
-		return givenVersion{}, intake.PlanRefused(verificationBranchRefusals(violations)), nil
+	repo := fact.ResolvedRepo
+	if issue != nil {
+		repo = issueRepository(issue)
+	}
+	if violations := plan.NonMergingCheckBranches(fact.Issue, repo, e.cfg.RepositoryRenames.Same, fact.Plan.Tasks, assignedBranches(fact.Issue, given.stored), fact.VerificationBranches); len(violations) != 0 {
+		return givenVersion{}, intake.PlanRefused(verificationBranchRefusals(violations, false)), nil
 	}
 	if refused, err := e.readdedTaskRefusals(ctx, tx, fact, given); err != nil {
 		return givenVersion{}, nil, err

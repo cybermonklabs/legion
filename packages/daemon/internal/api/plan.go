@@ -184,7 +184,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	artifactID := strings.ToLower(req.ArtifactID)
-	grant, generation, adopting, ok := s.planOwner(w, r, req.GrantID, req.Issue)
+	grant, generation, adopting, resolvedRepo, ok := s.planOwner(w, r, req.GrantID, req.Issue)
 	if !ok {
 		return
 	}
@@ -233,7 +233,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
 		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting,
-			Readded: reused, VerificationBranches: checks}) {
+			Readded: reused, ResolvedRepo: resolvedRepo, VerificationBranches: checks}) {
 		return
 	}
 	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
@@ -337,15 +337,15 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 // release, whose first step could start at once on a plan of the tree it left. These reads come
 // before the fact lock, so each refusal here is an early one: the workflow judges the giver and
 // the generation again on the record its fact reads (workflow's planGiven).
-func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, string, bool) {
+func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, string, string, bool) {
 	grant, ok := s.architectGrant(w, r, grantID)
 	if !ok {
-		return credential.Grant{}, 0, "", false
+		return credential.Grant{}, 0, "", "", false
 	}
 	recorded, owned, err := s.ownedIssue(r.Context(), issue, grant.Claim)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
-		return credential.Grant{}, 0, "", false
+		return credential.Grant{}, 0, "", "", false
 	}
 	if recorded != nil && owned {
 		// A child parked at done runs again at a first step at its next todo, a new generation whose
@@ -362,39 +362,39 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read whether a child parked at done runs again at a first step", "issue", issue)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read whether %s runs again at a first step", issue))
-			return credential.Grant{}, 0, "", false
+			return credential.Grant{}, 0, "", "", false
 		}
 		if reenters {
-			return grant, 0, "", true
+			return grant, 0, "", "", true
 		}
-		return grant, recorded.Generation, "", true
+		return grant, recorded.Generation, "", "", true
 	}
 	if recorded != nil {
 		if s.releaseWouldTake(w, r, grant, issue) {
-			return grant, 0, grant.Tree, true
+			return grant, 0, grant.Tree, "", true
 		}
-		return credential.Grant{}, 0, "", false
+		return credential.Grant{}, 0, "", "", false
 	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return credential.Grant{}, 0, "", false
+		return credential.Grant{}, 0, "", "", false
 	}
 	read := s.cachedIssueReader(registerPlanRoute)
 	shown, found := read(w, r, issue)
 	if !found {
-		return credential.Grant{}, 0, "", false
+		return credential.Grant{}, 0, "", "", false
 	}
 	if _, ok := s.treeChain(w, r, issue, shown, grant.Tree, read); !ok {
-		return credential.Grant{}, 0, "", false
+		return credential.Grant{}, 0, "", "", false
 	}
 	switch shown.Status {
 	case "triage", "backlog", "icebox", "todo":
-		return grant, 0, "", true
+		return grant, 0, "", shown.ResolvedRepo, true
 	}
 	s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
 		"%s is %s in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo",
 		issue, shown.Status))
-	return credential.Grant{}, 0, "", false
+	return credential.Grant{}, 0, "", "", false
 }
 
 // releaseWouldTake says whether grant's architect may give a plan for issue, which the record holds
