@@ -97,6 +97,7 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 		Reason: "the store refused the write of the implementer's claim"}
 	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, clock))
 	id := noticeRowID(t, runner.pool)
+	createdAt := rowCreatedAt(t, runner.pool, id)
 
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
@@ -120,7 +121,8 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 		t.Fatalf("the topic took %v, want the alert once", messages)
 	}
 	want := map[string]string{"origin": "agent-infra", "program": "Legion daemon of LEGION",
-		"key": "legion/LEGION/outbox/" + strconv.FormatInt(id, 10), "state": "firing",
+		"key":     "legion/LEGION/outbox/" + strconv.FormatInt(id, 10) + "/" + strconv.FormatInt(createdAt.UnixMicro(), 10),
+		"state":   "firing",
 		"summary": "claim-write-refused on LEGION-208, role implementer"}
 	for key, value := range want {
 		if messages[0][key] != value {

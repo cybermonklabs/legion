@@ -25,8 +25,8 @@ go_test(
     deps = ["//packages/envoy/testcheckout"],
 )
 
-# The receiver's and the listener's sources and those of every package of this repository they
-# import, which importtest_test's go list -deps reads (bazel/go:srcs.bzl).
+# The sources of the two commands imports_test.go lists the imports of, and of every package of
+# this repository they import (bazel/go/srcs.bzl).
 # keep
 go_srcs(
     name = "commands_go_srcs",
