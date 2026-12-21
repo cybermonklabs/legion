@@ -1901,13 +1901,8 @@ func (w *workflowRuntime) unreadReasons() []string {
 	return reasons
 }
 
-// awaitRecovery is api.Options.AwaitRecovery: child, released in tree under parent, is left
-// unrecorded while repo is unread, and the recovery of repo tells an architect if it is still
-// unrecorded then (tellReleaseWaits). It answers whether it held the wait, which is whether repo is
-// unread now: no entry records issues on it (lookup), and GitHub's reads for it went unanswered
-// (the marker). A repository a pass has stopped waiting on since release_children read it unread
-// (settleRecovery) is no longer, and a wait held on it would be read by no recovery and told to no
-// architect, so it is refused and the route falls back to the child-release retry.
+// A repository recovery and an incoming child Todo can meet while the GitHub read changes
+// state. Register the child's wait under the same lock that takes the recovery's work.
 //
 // Both readings, the entry's and the marker, are made under recoveringMu, the lock a pass takes
 // its set and its waits under (recoverRepositories) and settleRecovery drops the marker under, so
@@ -1945,14 +1940,14 @@ func (w *workflowRuntime) awaitRecovery(repo, tree, child, parent string) bool {
 // releases the parent's children; a parent the record does not hold, or holds in another tree, has
 // no architect of this tree, so the child is the tree's architect's to release.
 func (w *workflowRuntime) tellReleaseWaits(ctx context.Context, repos []string, waits map[string]releaseWait) error {
-	why := fmt.Sprintf("GitHub answered for %s again, or GitHub's answer for another name answers for it, and the daemon recovered its issues from Dispatch's listing, but these children a release_children released while it was unread are still not recorded",
+	why := fmt.Sprintf("GitHub answered for %s, and the daemon recovered its issues from Dispatch's listing, but these Todo children are still not recorded",
 		strings.Join(repos, ", "))
 	return w.tellWaitingArchitects(ctx, why, waits,
 		func(child string, wait releaseWait, parentRecorded bool) string {
 			if !parentRecorded {
 				return fmt.Sprintf("%s (%s)", child, releaseParentFirst(child, wait))
 			}
-			return fmt.Sprintf("%s (its parent %s is recorded now: release %s again)", child, wait.parent, child)
+			return fmt.Sprintf("%s (its parent %s is recorded; read the child in Dispatch for its current wait)", child, wait.parent)
 		})
 }
 
@@ -1994,7 +1989,7 @@ func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, l
 	for _, summary := range listing {
 		listed[summary.Key] = summary.Status
 	}
-	why := fmt.Sprintf("the daemon no longer waits for GitHub to answer for %s, because no todo issue labelled for Legion or under a parent of its own project names it now; these children a release_children released while it was unread were never recorded",
+	why := fmt.Sprintf("the daemon no longer waits for GitHub to answer for %s, because no todo issue labelled for Legion or under a parent of its own project names it now; these children were never recorded",
 		strings.Join(repos, ", "))
 	return w.tellWaitingArchitects(ctx, why, waits, func(child string, wait releaseWait, parentRecorded bool) string {
 		status := listed[child]
@@ -2004,7 +1999,7 @@ func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, l
 		if !parentRecorded {
 			return fmt.Sprintf("%s (%s in Dispatch now, and %s)", child, status, releaseParentFirst(child, wait))
 		}
-		return fmt.Sprintf("%s (%s in Dispatch now: release it again once it is todo)", child, status)
+		return fmt.Sprintf("%s (%s in Dispatch now; it must be Todo before it can start)", child, status)
 	})
 }
 
@@ -2012,7 +2007,7 @@ func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, l
 // tellReleaseWaits and tellLetGoWaits both name it with: the daemon records a child only under a
 // recorded parent.
 func releaseParentFirst(child string, wait releaseWait) string {
-	return fmt.Sprintf("its parent %s is not recorded: release %s first, then %s", wait.parent, wait.parent, child)
+	return fmt.Sprintf("its parent %s is not recorded; Legion cannot start %s before its parent is recorded", wait.parent, child)
 }
 
 // tellWaitingArchitects is the body tellReleaseWaits and tellLetGoWaits share: one
@@ -2737,6 +2732,13 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
+		if observe && issue.Parent != "" && issue.Status == "todo" && issue.StatusRights {
+			current, err := w.dispatch.IssueRow(ctx, issue.Key)
+			if err != nil {
+				return issue, fmt.Errorf("read %s before applying its Todo at sequence %d: %w", issue.Key, issue.Seq, err)
+			}
+			issue.SupersededTodo = current.LastSeq > issue.Seq && current.Status != "todo"
+		}
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
@@ -2764,6 +2766,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		event := issue
 		issue = intake.ObservedIssue(now)
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
+		issue.ParentChanged = now.LastSeq == event.Seq && event.ParentChanged
 		// The view may show the root back in triage with the label, a person's move after the
 		// event: it is then the labelled triage root an event of that move would be, so it carries
 		// who set the label as such an event does, and a person's label queues the handover from the
@@ -2774,12 +2777,48 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 				return issue, err
 			}
 		}
+		if issue.Status == "todo" && issue.Parent != "" {
+			if event.Status == "todo" && (event.StatusChanged || event.Type == "issue.created") && event.Seq == now.LastSeq {
+				issue.ActorSession, issue.PersonActor = event.ActorSession, event.PersonActor
+				issue.StatusRights, issue.DaemonActor = event.StatusRights, event.DaemonActor
+				issue.Requester = event.Requester
+			} else if err := w.readChildTodoSource(ctx, &issue, now.LastSeq); err != nil {
+				return issue, err
+			}
+		}
+	}
+	if issue.UnprovenChildTodo() {
+		return issue, nil
 	}
 	prepared, err := w.prepareUnrecorded(ctx, issue, false)
 	if err != nil {
 		return prepared, err
 	}
+	if observe && prepared.Status == "todo" && prepared.Parent != "" && prepared.ResolvedRepo != "" && w.repositoryUnread(prepared.ResolvedRepo) {
+		parent, err := w.recordOf(ctx, prepared.Parent)
+		if err != nil {
+			return prepared, err
+		}
+		if parent != nil {
+			w.awaitRecovery(prepared.ResolvedRepo, parent.Tree, prepared.Key, parent.Key)
+		}
+	}
 	return w.withAncestry(ctx, prepared, nil, observe)
+}
+
+func (w *workflowRuntime) readChildTodoSource(ctx context.Context, fact *intake.DispatchIssue, at int64) error {
+	events, err := w.dispatch.EventsAfter(ctx, fact.Key, 0)
+	if err != nil {
+		return fmt.Errorf("read the status history of %s from Dispatch: %w", fact.Key, err)
+	}
+	source, err := intake.NewestStatusSource(events, at)
+	if err != nil {
+		return fmt.Errorf("read the status source of %s at sequence %d: %w", fact.Key, at, err)
+	}
+	if source != nil {
+		fact.TakeStatusSource(*source)
+	}
+	return nil
 }
 
 // labelSetter is the kind of the Dispatch actor that added the label to key, by

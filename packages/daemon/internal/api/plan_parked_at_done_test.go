@@ -15,16 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A record of the architect's own tree parked at done takes the plan its architect gives before
-// the request that runs it again, and the first step of that run runs it. Such a record is what an
-// adoption leaves of each record it moves beneath a released member, and what a person's move to
-// the backlog leaves of a child. Its next todo, from release_children or rerun_child, runs it again
-// at a first step where a request for new work on it runs as today (record.RequestRunsToday), so
-// register_plan takes the plan at generation 0, where it waits for that step. Before, the plan was
-// refused PLAN_REFUSED, "started its work before Legion took plans", and the todo then started the
-// first step at once on an older plan or the default steps. The control is a record at done whose
-// pull request merged: its todo starts a next change, whose first step takes no earlier
-// generation's plan, so the plan keeps its refusal and nothing waits at generation 0.
+// A child of the architect's own tree can take a plan before a person's separate todo starts
+// its first step. A merged child's next change cannot take a plan for its earlier work.
 func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T) {
 	const key = "LEGION-802"
 	const doc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d83"
@@ -61,26 +53,15 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 		}
 	}
 
-	t.Run("a record an adoption parked at done takes the plan, and its release runs it", func(t *testing.T) {
-		a := newAdoptionHarness(t, 2)
-		parkedAtDone(t, a, "in_progress")
-		waits(t, a)
-		if release := a.release(key); release.Code != http.StatusOK {
-			t.Fatalf("release of %s = %d %s, want released", key, release.Code, release.Body)
-		}
-		runs(t, a)
-	})
-
-	t.Run("a child a person parked in the backlog takes the plan, and rerun_child runs it", func(t *testing.T) {
-		a := newAdoptionHarness(t, 2)
-		parkedAtDone(t, a, "backlog")
-		waits(t, a)
-		if rerun := a.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": a.architect.grant(t), "issue": key}, nil); rerun.Code != http.StatusOK {
-			t.Fatalf("rerun_child of %s = %d %s, want it run again", key, rerun.Code, rerun.Body)
-		}
-		settleOwedPasses(t, a.store.Pool(), a.rankHandlers...)
-		runs(t, a)
-	})
+	for _, status := range []string{"in_progress", "backlog"} {
+		t.Run(status, func(t *testing.T) {
+			a := newAdoptionHarness(t, 2)
+			parkedAtDone(t, a, status)
+			waits(t, a)
+			a.observeTodo(key, 3)
+			runs(t, a)
+		})
+	}
 
 	t.Run("a record at done whose pull request merged keeps its refusal", func(t *testing.T) {
 		a := newAdoptionHarness(t, 2)

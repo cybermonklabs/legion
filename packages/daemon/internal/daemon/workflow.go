@@ -988,16 +988,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
 				if change != nil {
-					fact.DaemonActor = change.DaemonActor
-					if change.Actor.Person() {
-						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
+					fact.TakeStatusSource(*change)
+				}
+			} else if fact.Status == "todo" && fact.Parent != "" {
+				if err := w.readChildTodoSource(ctx, &fact, fact.Seq); err != nil {
+					if w.leftOutOfListing(summary.Key, err) {
+						continue
 					}
-					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession = change.Actor.ID
-					}
-					if change.WriteID != "" {
-						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
-					}
+					return nil, nil, err
 				}
 			}
 		case labelledTriageRoot:

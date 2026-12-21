@@ -609,7 +609,7 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		}
 		want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "LEGION-208 passed its last step, and Legion holds it before its merge and its retro " +
 			"while these issues beneath it are still in the workflow: LEGION-209. " +
-			"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
+			"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each child to completion. " + retroHeldStarts + " " +
 			record.StatusNotTakenYet + " " + record.EndChildRule}}
 		if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the retro-held notices = %+v, want %+v", got, want)

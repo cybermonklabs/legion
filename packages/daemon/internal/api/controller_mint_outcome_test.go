@@ -26,18 +26,17 @@ import (
 // mintRig is the architect harness and a second server over its database and grants, through the
 // fault proxy.
 type mintRig struct {
-	h        *harness
-	grants   *credential.Grants
-	statuses *statusRecorder
-	fault    *testdb.CommitFault
-	faulted  http.Handler
-	log      *lockedLog
+	h       *harness
+	grants  *credential.Grants
+	fault   *testdb.CommitFault
+	faulted http.Handler
+	log     *lockedLog
 }
 
 func newMintRig(t *testing.T) *mintRig {
 	t.Helper()
 	grants := credential.New(nil)
-	h, _, statuses := newArchitectHarness(t, grants, nil)
+	h, _, _ := newArchitectHarness(t, grants, nil)
 	dsn, fault := testdb.CommitFaults(t, h.store.Pool().Config().ConnString())
 	faulted, err := store.Open(context.Background(), dsn)
 	if err != nil {
@@ -54,10 +53,9 @@ func newMintRig(t *testing.T) *mintRig {
 		Grants:        grants,
 		Pool:          faulted.Pool(),
 		Record:        record.NewStore(),
-		Dispatch:      statuses,
 		Log:           slog.New(slog.NewTextHandler(log, nil)),
 	}).Handler
-	return &mintRig{h: h, grants: grants, statuses: statuses, fault: fault, faulted: handler, log: log}
+	return &mintRig{h: h, grants: grants, fault: fault, faulted: handler, log: log}
 }
 
 // secretVia posts the request mintedSecret posts, through handler.
@@ -121,12 +119,8 @@ func TestAControllerMintWhoseOutcomeWasUnknownRevokesTheOldGrantOnceTheStoreAnsw
 			_, err := rig.grants.Redeem(earlier.GrantID)
 			return errors.Is(err, credential.ErrUnavailable)
 		})
-	status := rig.h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: earlier.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7}, nil)
-	refused(t, status, http.StatusForbidden, "GRANT_UNAVAILABLE")
-	if len(rig.statuses.writes) != 0 {
-		t.Fatalf("Dispatch writes = %+v, want none from a revoked controller grant", rig.statuses.writes)
-	}
+	refused(t, rig.h.request(http.MethodPost, "/legion/v1/issues/pod-update",
+		PodUpdateRequest{GrantID: earlier.GrantID, Issue: "LEGION-208"}, nil), http.StatusForbidden, "GRANT_UNAVAILABLE")
 	if got := rig.generation(t); got != 2 {
 		t.Fatalf("the controller generation = %d, want 2: no second mint ran", got)
 	}
@@ -164,9 +158,6 @@ func TestADelayedOlderMintConfirmationLeavesANewerMintsGrantsStanding(t *testing
 			t.Errorf("%s after mint A's late hook = %v, want it to stand", held.name, err)
 		}
 	}
-	status := rig.h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: current.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7}, nil)
-	if status.Code != http.StatusOK {
-		t.Fatalf("issue status with the newer session's grant = %d; body %s", status.Code, status.Body)
-	}
+	refused(t, rig.h.request(http.MethodPost, "/legion/v1/issues/pod-update",
+		PodUpdateRequest{GrantID: current.GrantID, Issue: "LEGION-208"}, nil), http.StatusNotFound, "NO_POD")
 }

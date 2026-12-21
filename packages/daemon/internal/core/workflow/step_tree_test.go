@@ -29,7 +29,7 @@ func TestStepTree(t *testing.T) {
 				if !reflect.DeepEqual(got, st.state) {
 					t.Errorf("after event %d (%s) the state is\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(got), encoded(st.state), c.control)
 				}
-				if !reflect.DeepEqual(effects, st.effects) {
+				if !sameTreeEffects(effects, st.effects) {
 					t.Errorf("event %d (%s) emitted\n%s\nwant\n%s\nthis case catches: %s", i+1, st.event.Kind, encoded(effects), encoded(st.effects), c.control)
 				}
 				s = st.state
@@ -60,26 +60,41 @@ func openChildren(children ...OpenChild) func(*State) {
 	return func(s *State) { s.OpenChildren = children }
 }
 
-// awaitingWords is the awaiting-children notice of LEG-7 holding the start of held for cause, with
-// its open children named, the cycles among them, and where the return takes the start.
-func awaitingWords(held, cause, children, cycles, back string) string {
-	return "LEG-7 is in awaiting_children, holding the start of " + held + ": " + cause +
-		". No phase of LEG-7 starts while Dispatch shows an open child under it: " + children + "." + cycles +
-		" The wait ends when no child under LEG-7 is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under LEG-7 to an issue outside its tree or to no parent." +
-		" Then LEG-7 goes back to the start it held by itself" + back + ", on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of LEG-7 runs on its head merged with the tip of the pull request's base branch." +
-		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (WAITING_ON_CHILDREN)." +
-		" A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it." +
-		" A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
+// The effect's fields are the contract. Why uses independent fragments for the facts and
+// instructions a reader needs, rather than copying complete sentences from the formatter.
+func sameTreeEffects(got, want []Effect) bool {
+	return (got == nil) == (want == nil) && slices.EqualFunc(got, want, func(actual, expected Effect) bool {
+		if expected.Kind == EffectNotice && (expected.Notice.Kind == NoticeAwaitingChildren || expected.Notice.Kind == NoticeRetroHeld) {
+			for part := range strings.SplitSeq(expected.Notice.Why, "\n") {
+				if part != "" && !strings.Contains(actual.Notice.Why, part) {
+					return false
+				}
+			}
+			for _, retired := range []string{"release_children", "rerun_child", "move out from under", "moved out from under", "to no parent"} {
+				if strings.Contains(strings.ToLower(actual.Notice.Why), retired) {
+					return false
+				}
+			}
+			actual.Notice.Why = expected.Notice.Why
+		}
+		return reflect.DeepEqual(actual, expected)
+	})
 }
 
-// heldNoticeWords is the retro-held notice of LEG-7 held while holding, with what the owner does
-// about it, and the rules for ending a child where they follow.
-func heldNoticeWords(holding, todo string, childRules bool) string {
-	words := "LEG-7 passed its last step, and Legion holds it before its retro while " + holding + ". " + todo + " " + intake.HeldParentRetroStarts
+const childStatusInstructions = "dispatch issue-update --issue <KEY> --status todo\nperson or the project's controller"
+
+func awaitingWords(held, cause, children, cycles, back string) string {
+	return strings.Join([]string{"LEG-7", "holding the start of " + held, cause, children, cycles, back,
+		"no child under LEG-7 is open", "merged during the wait", "no forward merge",
+		"no admission slot", "request_backward_move", "sign_off", "stop_task", "WAITING_ON_CHILDREN", childStatusInstructions}, "\n")
+}
+
+func heldNoticeWords(before, holding string, childRules bool) string {
+	words := "LEG-7\nbefore " + before + "\n" + holding + "\nonce nothing holds it"
 	if childRules {
-		words += " " + record.StatusNotTakenYet + " " + record.EndChildRule
+		return words + "\n" + childStatusInstructions
 	}
-	return words
+	return words + "\nits own architect, or a person"
 }
 
 // waited is s once its wait on LEG-7's open children began at at: every run it holds started before.
@@ -130,7 +145,7 @@ func treeSequences() []sequence {
 		return Effect{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 4, Role: Architect,
 			Phase: Testing, Summary: "tests pass", Verdict: VerdictPass, Why: why}}
 	}
-	const backAsTesting = ", as testing unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)"
+	const backAsTesting = "as testing\npull request merged\nanother issue's branch"
 
 	merged := with(testingOpen, func(s *State) { s.PullRequest.State = PullRequestMerged })
 	intoBase := with(merged, func(s *State) { s.PullRequest.MergedIntoIssueBase = true })
@@ -259,7 +274,7 @@ func treeSequences() []sequence {
 				{NewReport(200, testerPass()), reviewerWaits(testingCycled,
 					"the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo), LEG-9 (backlog)", "LEG-8", "LEG-9"),
 					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords("reviewing", "the tester completed testing", "LEG-8 (todo), LEG-9 (backlog)",
-						" LEG-9 is blocked_by LEG-1, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off.",
+						"LEG-9 is blocked_by LEG-1\nuntil a person takes that link off",
 						backAsTesting)), testerEnd(3, 1, ResultPassed, 0)}},
 			},
 		},
@@ -319,8 +334,7 @@ func treeSequences() []sequence {
 			start:   approvedBeneath,
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(approvedBeneath, signOffChildInWorkflow, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
-						"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)),
+					retroHeld(heldNoticeWords("its retro", "LEG-9", true)),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},
@@ -339,8 +353,7 @@ func treeSequences() []sequence {
 			}), signOffChildInWorkflow, 3), func(s *State) {
 				s.RunningAgents = []AgentOccupant{{Task: "a", Place: 5, Agent: "builder", ClaimAgent: "impl"}}
 			}), []Effect{reviewFinished,
-				retroHeld(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
-					"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)),
+				retroHeld(heldNoticeWords("its retro", "LEG-9", true)),
 				reviewerEnd(3, ResultPassed, 0)}}},
 		},
 		{
@@ -350,9 +363,7 @@ func treeSequences() []sequence {
 			start:   besideMerge,
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(besideMerge, signOffChildInWorkflow, 3), []Effect{reviewFinished,
-					retroHeld(strings.Replace(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
-						"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true),
-						"before its retro", "before its merge and its retro", 1)),
+					retroHeld(heldNoticeWords("its merge and its retro", "LEG-9", true)),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},
@@ -369,8 +380,7 @@ func treeSequences() []sequence {
 			start:   restingAndOpen,
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(restingAndOpen, signOffRestingRoot, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords("these roots that rest on its approval are still in the workflow: LEG-20 (its spec step, in implementing), LEG-21 (its criteria and spec steps, in planning)",
-						"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)),
+					retroHeld(heldNoticeWords("its retro", "LEG-20 (its spec step, in implementing)\nLEG-21 (its criteria and spec steps, in planning)", false)),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},
@@ -380,8 +390,7 @@ func treeSequences() []sequence {
 			start:   restingNoSteps,
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(restingNoSteps, signOffRestingRoot, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords("these roots that rest on its approval are still in the workflow: LEG-20 (in implementing)",
-						"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it.", false)),
+					retroHeld(heldNoticeWords("its retro", "LEG-20 (in implementing)", false)),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},
@@ -391,10 +400,7 @@ func treeSequences() []sequence {
 			start:   approvedOpen,
 			steps: []step{
 				{NewReport(200, reviewerReport()), heldBefore(approvedOpen, signOffChildOpen, 3), []Effect{reviewFinished,
-					retroHeld(heldNoticeWords("these Dispatch children of it are open: LEG-8 (todo)",
-						"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. "+
-							"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. "+
-							"A child that runs as a tree of its own is moved by its own architect or a person.", true)),
+					retroHeld(heldNoticeWords("its retro", "LEG-8 (todo)\nits own architect, controller or a person", true)),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},

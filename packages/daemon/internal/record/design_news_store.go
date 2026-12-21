@@ -33,6 +33,23 @@ func scanTold(row scanner) (DesignTold, error) {
 	return told, nil
 }
 
+// ResetDesignNewsPlacement leaves approvals and deliveries intact, but a delivery in the old
+// placement can neither count as credit nor fold a new told row.
+func (s *Postgres) ResetDesignNewsPlacement(ctx context.Context, tx pgx.Tx, issues []string) error {
+	// Take the same issue locks, in the same order, as the claim store's credit fold.
+	if _, err := tx.Exec(ctx, `
+		with locked as materialized (
+			select key from issues where key = any($1) order by key for no key update
+		), moved as (
+			update issues set design_news_placement = design_news_placement + 1
+			where key in (select key from locked) returning key
+		)
+		delete from design_news_told where issue in (select key from moved)`, issues); err != nil {
+		return fmt.Errorf("reset design-news credit for a moved set of issues: %w", err)
+	}
+	return nil
+}
+
 // TreeTold is every told row of the issues of tree, by issue, audience and agent, as each audience
 // took it: what OwedNews weighs the tree's gate against, in one read. It reads the rows through
 // the SQL function design_news_told_in, which counts beside each row's own versions the credit of
@@ -203,7 +220,8 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 			select 'openings', each.value from jsonb_array_elements(coalesce(standing.carried -> 'openings', '[]'::jsonb)) each) said
 		where said.value ->> 'issue' = $1::text and said.value ->> 'audience' = 'holder'
 			and design_news_recipient($1::text, 'holder', coalesce(said.value ->> 'agent', '')) = $3::text
-			and design_news_current($1::text, 'holder', (said.value ->> 'generation')::bigint, (said.value ->> 'tree_generation')::bigint)
+			and design_news_current($1::text, 'holder', (said.value ->> 'generation')::bigint,
+				(said.value ->> 'tree_generation')::bigint, (said.value ->> 'placement')::bigint)
 		group by standing.claim_token, standing.confirmed_at`,
 		issue, string(agent.Name), *source); err != nil {
 		return fmt.Errorf("copy the standing credits of %q's record onto the record of %s's fresh agent %s: %w", *source, issue, agent.Name, err)

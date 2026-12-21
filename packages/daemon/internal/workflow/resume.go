@@ -571,7 +571,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, listed := range issues {
-		if !awaitsMerge(listed) {
+		if !awaitsMerge(listed) && !stoppedChildMergeCandidate(listed) {
 			continue
 		}
 		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, listed.Key)
@@ -582,7 +582,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) {
+		if err != nil || issue == nil || (!awaitsMerge(*issue) && !stoppedChildMergeCandidate(*issue)) {
 			if err != nil {
 				return err
 			}

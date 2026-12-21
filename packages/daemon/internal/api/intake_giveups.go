@@ -22,12 +22,11 @@ type GiveUps interface {
 
 // operatorCaller is who the record keeps as having closed a give-up through the operator's door,
 // or through the controller's door with a controller grant the operator's bearer minted, which
-// names no controller session. A status write made with such a grant names it too (callerOf).
+// names no controller session.
 const operatorCaller = "operator"
 
 // controllerSessionCaller is who the record keeps as having closed a give-up through the
-// controller's door with a controller grant the controller's registered session minted, and who a
-// status write made with such a grant names (callerOf): `controller session <session>`.
+// controller's door with a grant minted by its registered session.
 func controllerSessionCaller(session string) string {
 	return "controller session " + session
 }

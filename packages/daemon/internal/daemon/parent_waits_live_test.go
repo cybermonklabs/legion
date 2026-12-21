@@ -26,8 +26,8 @@
 // message among them. Facts enter only as production's do: Dispatch's issue envelopes on the
 // ENVOY_NOTIFICATIONS stream for the child's moves, and GitHub's pull-request envelopes on the
 // same stream for the opening and the merge of the child's pull request; the daemon's own HTTP
-// routes for each role's registration, readiness, grants, the architect's release_children and the
-// implementer's completion; and the daemon's worker stream for the implementer's turns.
+// routes for role registration, readiness, grants, and completion; and the worker stream for
+// the implementer's turns.
 // The second run also applies controller observations through the supervising hook, with the
 // daemon's own mirror, workflow and admission handlers.
 // Each step reads the state API, the Dispatch and listener stand-ins and the implementer's
@@ -36,8 +36,8 @@
 //
 // What the proof stands in for lies outside the change. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. Dispatch is the board the package's whole-daemon
-// live proofs share (liveDispatch), which lists no issue at boot, so the child is in no mirror row
-// until its release's own event. Envoy's listener is the package's noticeListener. GitHub is the
+// live proofs share (liveDispatch), which lists no issue at boot, so the child's todo event is
+// the daemon's first view of it. Envoy's listener is the package's noticeListener. GitHub is the
 // harness's REST stand-in for the root's one pull request (liveGitHub), which answers the default
 // branch's ref and the create of the issue branch the child's first phase makes. The two Apps'
 // tokens are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the
@@ -51,7 +51,6 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -109,17 +108,15 @@ func TestParentWaitsLive(t *testing.T) {
 
 // newParentWaitsLive boots the daemon over the script's broker once seed has recorded the root as
 // seedGatedRoot records it, with its design gate approved and its architect's claim mid-launch too.
-// Before the boot it files the child on the Dispatch stand-in alone, unlabelled in backlog under
-// the root, as an architect files a child it has not released: the board lists nothing at boot,
-// so the daemon has neither a record nor a mirror row of the child until its release.
+// The child is unlabelled, in triage on the Dispatch stand-in alone until the architect's todo.
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	t.Helper()
 	r := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}
 	r.child, r.childPR, r.seq = r.cfg.Project+"-2", r.number+1, 1
 	r.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	r.seed()
-	r.board.place(r.child, "backlog", r.key, false)
-	r.note("seeded: %s on the Dispatch stand-in alone, backlog under %s, unlabelled", r.child, r.key)
+	r.board.place(r.child, "triage", r.key, false)
+	r.note("seeded: %s on the Dispatch stand-in alone, triage under %s, unlabelled", r.child, r.key)
 	r.boot(nil)
 	return r
 }
@@ -136,26 +133,31 @@ func (r *parentWaitsLive) seed() {
 		r.key, r.number, parentWaitsHead, parentWaitsBase)
 }
 
-// publishIssue publishes Dispatch's own issue.updated event of key at status under parent, which
-// the daemon's consumer reads as it reads any issue event: the echo of the daemon's own write
-// (daemon true, the daemon's session its actor) or a person's move (daemon false). The board moves
-// with it, as Dispatch's board moves, and stores the event (publishDispatch), and each event
-// carries the next sequence.
 func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) {
 	r.t.Helper()
-	r.board.place(key, status, parent, false)
-	r.seq++
 	actor := map[string]string{"kind": "user", "id": "operator"}
 	if daemon {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
+	r.publishIssueBy(key, status, parent, actor)
+}
+
+func (r *parentWaitsLive) publishIssueBy(key, status, parent string, actor map[string]string) {
+	r.t.Helper()
+	r.board.place(key, status, parent, false)
+	r.seq++
+	payload := map[string]any{
+		"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
+		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+		"changed": []string{"status"},
+	}
+	if parent != "" && actor["id"] != dispatch.DaemonSession(key) {
+		payload["status_rights"] = true
+	}
 	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
-			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
+		"payload": payload,
 	})
 	r.note("drove Dispatch's issue.updated envelope of %s: %s under %s, actor %s %s, sequence %d", key, status, parent, actor["kind"], actor["id"], r.seq)
 }
@@ -252,31 +254,15 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 		root.Architect.State, r.arch.session)
 }
 
-// Step 2. The architect releases the child with release_children: the release writes todo to
-// Dispatch, and Dispatch's echo of that write records the child in the root's tree. The admission
-// pass of that event finds the child open under the root, whose implementer is in the middle of
-// its phase, so the root stands in awaiting_children: in admission.blocked naming the child, in
-// neither admission.active nor admission.waiting, with no slot. Its implementer gets one message
-// on its own role topic naming the child and saying its phase ended, and keeps its turn; its
-// architect gets one awaiting-children notice. The role topic is read first: with no open child,
-// nothing reaches it, and that is where a daemon that never moves the root fails this step.
+// Starting the child requires the parent's in-flight worker and its architect to hear the hold
+// once, while the worker's current turn remains connected.
 func (r *parentWaitsLive) releaseMovesTheRoot() {
 	t := r.t
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.arch.grant(), Issues: []string{r.child}}, false)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d %s, want 200", r.child, status, body)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d %s", r.child, r.key, status, bytes.TrimSpace(body))
-	if !r.board.wrote(r.child, "todo") {
-		t.Fatalf("the Dispatch stand-in took writes %+v, want the release's todo for %s", r.board.writes(), r.child)
-	}
-	r.note("read back: the Dispatch stand-in took the release's status write of %s to todo", r.child)
-	r.publishIssue(r.child, "todo", r.key, true)
+	r.publishIssueBy(r.child, "todo", r.key, map[string]string{"kind": "session", "id": r.arch.session})
 
 	topic := r.implementerTopic()
 	var told []listenerPublish
-	testwait.Eventually(t, fmt.Sprintf("a message on %s's implementer's role topic %s after the release of %s", r.key, topic, r.child), func() bool {
+	testwait.Eventually(t, fmt.Sprintf("a message on %s's implementer's role topic %s after Dispatch todo for %s", r.key, topic, r.child), func() bool {
 		told = r.notices.acceptedOn(topic)
 		return len(told) > 0
 	})

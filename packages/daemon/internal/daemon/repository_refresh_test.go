@@ -1969,7 +1969,7 @@ func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 	if waited < h.w.reads().holdBound {
 		t.Fatalf("the let-go was told after %s, want it put back while the hold lasted less than %s", waited, h.w.reads().holdBound)
 	}
-	if notices := letGo(); len(notices) != 1 || !strings.Contains(notices[0], let+" (backlog in Dispatch now: release it again once it is todo)") {
+	if notices := letGo(); len(notices) != 1 || !strings.Contains(notices[0], let+" (backlog in Dispatch now; it must be Todo before it can start)") {
 		t.Fatalf("let-go notices = %q, want one naming %s", notices, let)
 	}
 	h.w.recoveringMu.Lock()

@@ -1306,6 +1306,7 @@ type Store interface {
 	// as each audience took it, the credit of every confirmed delivery not yet final counted on the
 	// record of the agent it names (Postgres.TreeTold).
 	TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error)
+	ResetDesignNewsPlacement(ctx context.Context, tx pgx.Tx, issues []string) error
 	// BaselineTold writes the record the architect's entry starts from: the architect's row at the
 	// approved versions root's gate rows hold in this transaction, when issue holds no such row
 	// (Postgres.BaselineTold).

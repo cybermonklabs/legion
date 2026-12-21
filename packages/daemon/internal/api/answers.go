@@ -86,7 +86,7 @@ const (
 	AnswerFreshSession       AnswerID = "fresh-session"
 	AnswerCompact            AnswerID = "compact"
 	AnswerTurnOutcome        AnswerID = "turn-outcome"
-	AnswerWaveRelease        AnswerID = "wave-release"
+	answerWaveRelease        AnswerID = "wave-release"
 	AnswerRefusal            AnswerID = "refusal"
 	AnswerProjectPause       AnswerID = "project-pause"
 	AnswerProjectResume      AnswerID = "project-resume"
@@ -161,6 +161,29 @@ var frozenTypedSettings = []TypedSetting{
 // controller's secret and credential answers are no rows: no plugin parses them.
 func Answers() []Answer { return registry().answers }
 
+// An answer with no route of its own, such as a refusal, survives a route removal.
+func withoutRemovedAnswerRoutes(answers []Answer, removed func(string) bool) []Answer {
+	var active []Answer
+	for i, answer := range answers {
+		if slices.ContainsFunc(answer.Routes, removed) {
+			if active == nil {
+				active = append(make([]Answer, 0, len(answers)), answers[:i]...)
+			}
+			answer.Routes = slices.DeleteFunc(slices.Clone(answer.Routes), removed)
+			if len(answer.Routes) == 0 {
+				continue
+			}
+		}
+		if active != nil {
+			active = append(active, answer)
+		}
+	}
+	if active == nil {
+		return answers
+	}
+	return active
+}
+
 // frozenAnswers is the rows of Answers that the numbered entries wrote. Its state's row types the
 // numbered entries' settings alone (frozenTypedSettings), which the registry's copy replaces with
 // typedSettings.
@@ -195,11 +218,7 @@ var frozenAnswers = []Answer{
 	// Older than the floor: the handoff completion's answer, which version.go's 19 gave its
 	// `note` and which 46 is the floor for here.
 	{ID: AnswerHandoffComplete, Routes: []string{"POST /legion/v1/handoff/complete"}, Since: ServingFloor},
-	// Older than the floor: the empty object the fact routes answer. `tasks/stop` is
-	// OwnerPlanContract's, and the answer it shares is older than it, as the no-content answer is
-	// older than two of its routes. The child route that childRouteRemovedContract removed
-	// answered it too: that route now answers every call with the refusal (removedChildRoute), and
-	// no plugin at that contract calls it.
+	// The one answer shared by fact routes that return an empty object.
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",
@@ -221,7 +240,7 @@ var frozenAnswers = []Answer{
 	{ID: AnswerTurnOutcome, Routes: []string{"POST /legion/v1/claims/turn-outcome"}, Since: stateMachineContract},
 	// Older than the floor: the wave release's answer, which version.go's 38 gave its `started`
 	// and `held` and which 46 is the floor for here.
-	{ID: AnswerWaveRelease, Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
+	{ID: answerWaveRelease, Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
 	// Older than the floor: one sentence under `error`, which every route refuses with and which
 	// a client parses on every answer that is not a success. It has no route of its own.
 	{ID: AnswerRefusal, Routes: []string{}, Since: ServingFloor},

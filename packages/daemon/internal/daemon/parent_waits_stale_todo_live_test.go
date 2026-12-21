@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -61,10 +60,8 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 
 	// A person then moves away and back. The newest source is now fresh, even though the todo
 	// endpoint equals the record's DispatchStatus. No same-status shortcut may hide that reopen.
-	r.board.retainStatusChange(r.child, comment.seq+1, "in_progress", r.key, false)
-	away := r.retainedStatus("in_progress", false)
-	r.board.retainStatusChange(r.child, comment.seq+2, "todo", r.key, false)
-	back := r.retainedStatus("todo", false)
+	away := r.retainPersonChildStatus("in_progress")
+	back := r.retainPersonChildStatus("todo")
 	r.readControllerTurn()
 	r.assertTodoHolds("the person's newer same-endpoint todo did not hold its parent before native apply", comment.seq, back.seq)
 	r.publishRetained(away)
@@ -86,18 +83,15 @@ func TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive(t *testing.T)
 	})
 	r.board.trackStatusWrites(r.child, r.seq)
 	r.board.listing()
-	r.board.retainStatusChange(r.child, r.seq+1, "todo", r.key, false)
-	reopen := r.retainedStatus("todo", false)
+	reopen := r.retainPersonChildStatus("todo")
 	r.readControllerTurn()
 	r.assertTodoHolds("the unmarked newer todo reading did not hold its parent before native apply", r.seq, reopen.seq)
 	r.publishRetained(reopen)
 	r.assertAppliedTodoHolds(reopen.seq)
 }
 
-// The architect's rerun is an actual route write, held after Dispatch records its unmarked todo
-// and before the route can apply its answer. The issue still has its earlier change's identity,
-// but neither that unrelated identity nor the route's daemon actor proves this new todo stale.
-func TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive(t *testing.T) {
+// An unmatched identity from an earlier daemon write must not hide a person's later reopen.
+func TestAPersonsTodoWithAnUnmatchedWriteHoldsBeforeItsEventLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, _, _, marked := closedAfterRealNextChange(t)
 	r.releaseClose()
@@ -108,40 +102,40 @@ func TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive(t *testin
 	r.publishRetained(done)
 	child, _ := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.DispatchStatus != record.DoneStatus || child.LastDispatchSeq != done.seq {
-		t.Fatalf("the real close echo did not establish the rerun's closed reading: %+v", child)
+		t.Fatalf("the real close echo did not establish the child's closed reading: %+v", child)
 	}
 	var kept bool
 	if err := r.st.Pool().QueryRow(t.Context(), "select exists(select 1 from status_write_ids where issue = $1 and matched_seq is null)", r.child).Scan(&kept); err != nil {
 		t.Fatal(err)
 	}
 	if !kept {
-		t.Fatal("the rerun control has no kept unmatched identity of the actual earlier marked write")
+		t.Fatal("the earlier marked write left no unmatched identity")
 	}
-	written, release := r.board.holdStatusReply(r.child, "todo")
-	grant := r.arch.grant()
-	type response struct {
-		status int
-		body   []byte
+	reopen := r.retainPersonChildStatus("todo")
+	source, err := intake.StatusChangeOf(reopen.raw)
+	if err != nil || source.WriteID != "" || source.Person() != "operator" || !source.Changed || !source.StatusRights || reopen.seq <= done.seq || reopen.seq <= marked.seq {
+		t.Fatalf("expected a newer authorized Dispatch move by a person, without a daemon write identity: %+v, %v", source, err)
 	}
-	answered := make(chan response, 1)
-	go func() {
-		status, body := r.d.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": grant, "issue": r.child}, false)
-		answered <- response{status, body}
-	}()
-	rerun := testwait.Receive(t, "rerun_child's actual unmarked todo request to land before its response", written)
-	source, err := intake.StatusChangeOf(rerun.raw)
-	if err != nil || source.WriteID != "" || !source.DaemonActor || !source.Changed || rerun.seq <= marked.seq {
-		t.Fatalf("the route did not make a genuine daemon-authored unmarked status change after the marked write: %+v, %v", source, err)
-	}
-	r.note("rerun_child's actual unmarked todo landed at %d after marked source %d; the HTTP answer, route apply and native event are withheld", rerun.seq, marked.seq)
 	r.readControllerTurn()
-	r.assertTodoHolds("the real rerun_child todo did not hold its parent before route apply", done.seq, rerun.seq)
-	release()
-	answer := testwait.Receive(t, "rerun_child's response after its own status fact applies", answered)
-	if answer.status != http.StatusOK {
-		t.Fatalf("rerun_child = %d %s, want 200", answer.status, answer.body)
+	r.assertTodoHolds("the person's reopen with an unrelated write identity did not hold the parent before native apply", done.seq, reopen.seq)
+	r.publishRetained(reopen)
+	r.assertAppliedTodoHolds(reopen.seq)
+}
+
+func (r *parentWaitsCloseLive) retainPersonChildStatus(status string) liveDispatchEvent {
+	b := r.board
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue := b.issues[r.child]
+	if issue.status == status {
+		r.t.Fatalf("%s is already %s; the control requires a status change", r.child, status)
 	}
-	r.assertAppliedTodoHolds(rerun.seq)
+	issue.status, issue.listedSeq = status, b.lastSeq(r.child)+1
+	b.issues[r.child] = issue
+	payload := b.issueBody(r.child)
+	payload["changed"] = []string{"status"}
+	payload["status_rights"] = true
+	return b.keepEvent(r.child, issue.listedSeq, "issue.updated", map[string]string{"kind": "user", "id": "operator"}, payload)
 }
 
 const staleMarkedTodoLine = "workflow: a controller turn's todo of a closed member is its own next change's stale todo write; the record keeps its close"

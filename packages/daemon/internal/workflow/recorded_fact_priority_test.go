@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -42,10 +41,11 @@ func TestAnAdoptedTodoMemberKeepsItsOwnPriority(t *testing.T) {
 	seedAt(t, pool, root, phase.Implementing)
 	queued := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION",
 		Title: "queued", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W", LastDispatchSeq: 1, Priority: record.P2}
+	queued.Parent = record.ParentOf(root.Key)
 	seedIssue(t, pool, queued)
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.Adopt(ctx, tx, queued, root, intake.AdoptedChild{Issue: queued.Key, Parent: root.Key})
+		return engine.Adopt(ctx, tx, queued, root)
 	})
 	if got := issueRecord(t, pool, "LEGION-300"); got == nil || got.Tree != root.Tree || got.Generation != 3 || got.Priority != record.P2 {
 		t.Fatalf("the adopted member = %+v, want it in %s at generation 3 at P2, the priority its record held", got, root.Tree)
@@ -87,10 +87,11 @@ func TestTheDaemonBuiltFactsKeepAnInheritedPriority(t *testing.T) {
 		seedAt(t, pool, root, phase.Implementing)
 		queued := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION",
 			Title: "queued", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W", LastDispatchSeq: 1, Resolved: inherited}
+		queued.Parent = record.ParentOf(root.Key)
 		seedIssue(t, pool, queued)
 		engine := stepEngine(nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.Adopt(ctx, tx, queued, root, intake.AdoptedChild{Issue: queued.Key, Parent: root.Key})
+			return engine.Adopt(ctx, tx, queued, root)
 		})
 		if got := issueRecord(t, pool, "LEGION-300"); got == nil || got.Tree != root.Tree || got.Resolved != inherited {
 			t.Fatalf("the adopted member = %+v, want it in %s with the inherited %+v its record held", got, root.Tree, inherited)

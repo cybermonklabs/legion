@@ -191,7 +191,7 @@ export function createControllerSession(
    * own). The registration's claim token is compared once more after it, the daemon's own answer.
    * Once the registration is in, the session is the controller to the `legion` tool: its grants
    * are minted with the registration's secret from then on, before the role claim, so the start
-   * turn's `read_state` and `set_status` work while the rest of the claim runs, and after it fails.
+   * turn's grant-bearing operations work while the rest of the claim runs, and after it fails.
    *
    * The operator-launched controller (`operatorLaunchedController`) reads its
    * LEGION_CONTROLLER_START_MESSAGE before any of that — a missing value refuses here, before
@@ -796,8 +796,8 @@ export function createControllerSession(
     } catch (error) {
       notify(
         progress.registered
-          ? `legion: re-claiming the controller for this session failed (${messageFor(error)}). The session keeps its controller registration, so the \`legion\` tool's set_status still works, but until a re-claim succeeds controller wakes and merges will not reach this session.`
-          : `legion: re-claiming the controller for this session failed (${messageFor(error)}). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the \`legion\` tool's set_status and its other operations that call the daemon have no controller grant to mint and fail.`,
+          ? `legion: re-claiming the controller for this session failed (${messageFor(error)}). The session keeps its controller registration and can still mint daemon grants, but controller wakes and merges will not reach it until re-claim succeeds.`
+          : `legion: re-claiming the controller for this session failed (${messageFor(error)}). Until re-claim succeeds, controller wakes and merges will not reach this session, and operations that need a controller grant will fail.`,
         "warning"
       );
     } finally {

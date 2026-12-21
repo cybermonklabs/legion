@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -53,10 +52,9 @@ func (c *pauseClock) advance(d time.Duration) {
 // with a clock of its own, the service's JSON log, and the Dispatch the status route writes to.
 type pauseHarness struct {
 	*harness
-	svc      *pause.Service
-	clock    *pauseClock
-	logs     *testlog.Buffer
-	statuses *statusRecorder
+	svc   *pause.Service
+	clock *pauseClock
+	logs  *testlog.Buffer
 }
 
 // pauseCapable is a configuration that can hold a pause: runtime: kubernetes with the idle release
@@ -71,8 +69,7 @@ func pauseCapable() config.Config {
 // the pod holds and the outbox lanes they drive are the daemon's, and this test is the routes'.
 func newPauseHarness(t *testing.T, cfg config.Config) *pauseHarness {
 	t.Helper()
-	h := &pauseHarness{harness: newHarness(t), clock: &pauseClock{at: pauseStartsAt}, logs: &testlog.Buffer{},
-		statuses: &statusRecorder{issues: map[string]dispatch.Issue{}}}
+	h := &pauseHarness{harness: newHarness(t), clock: &pauseClock{at: pauseStartsAt}, logs: &testlog.Buffer{}}
 	svc, err := pause.New(pause.Options{Store: h.store, Records: record.NewStore(), Project: testDispatchProject, Config: cfg,
 		Log: slog.New(slog.NewJSONHandler(h.logs, nil)), Now: h.clock.Now})
 	if err != nil {
@@ -99,7 +96,7 @@ func (h *pauseHarness) pauseOptions(svc PauseService) Options {
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Log: quiet,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{&factRecorder{}}, Dispatch: h.statuses, Pause: svc,
+		Handlers: []intake.Handler{&factRecorder{}}, Pause: svc,
 	}
 }
 
@@ -425,9 +422,7 @@ func TestPauseRoutes(t *testing.T) {
 		h.wantActs(1, 1, "controller", "ses_controller")
 	})
 
-	// While the project is paused, every request that would start a turn of a role but the
-	// controller's answers PROJECT_PAUSED and changes nothing, and a stop, a suspension, an issue's
-	// status and the daemon's own status still work.
+	// A pause blocks worker turns without blocking the controller, stops, suspensions or health reads.
 	t.Run("while paused no turn starts but the controller's, and the rest still works", func(t *testing.T) {
 		h := newPauseHarness(t, pauseCapable())
 		grant := h.controllerSession()
@@ -512,19 +507,6 @@ func TestPauseRoutes(t *testing.T) {
 			if got.State != string(step.want) {
 				t.Fatalf("%s while paused left %s %s, want %s", step.action, step.token, got.State, step.want)
 			}
-		}
-		// set_status, through the controller's grant and through the one `legion issue status`
-		// mints with the operator's token, and `legion status <team>`'s health read.
-		h.statuses.issues["LEGION-213"] = dispatch.Issue{Key: "LEGION-213", LastSeq: 5}
-		for _, grantID := range []string{grant, controllerGrant(t, h.harness).GrantID} {
-			reading := h.statuses.issues["LEGION-213"]
-			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grantID, Issue: "LEGION-213", Status: "backlog", ExpectedSequence: reading.LastSeq}, nil)
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("set_status while paused = %d, want 200; body %s", recorder.Code, recorder.Body)
-			}
-		}
-		if len(h.statuses.writes) != 2 {
-			t.Fatalf("Dispatch took %d status writes while paused, want 2: %+v", len(h.statuses.writes), h.statuses.writes)
 		}
 		if recorder := h.request(http.MethodGet, "/healthz", nil, nil); recorder.Code != http.StatusOK {
 			t.Fatalf("healthz while paused = %d; body %s", recorder.Code, recorder.Body)

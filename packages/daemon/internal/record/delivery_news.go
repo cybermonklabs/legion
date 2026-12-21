@@ -69,18 +69,11 @@ type DeliveryNewsItem struct {
 	Artifact string      `json:"artifact"`
 	From     *int        `json:"from"`
 	To       int         `json:"to"`
-	// Generation is the generation of Issue, and TreeGeneration the generation of the root of the
-	// tree Issue stood in, when the item was rendered (Issue.Generation of each): the run the news
-	// was told to. A clear of a generation (Postgres.ClearGeneration, ClearTreeGeneration) deletes
-	// what the holders of each issue it covers took, and the write beside it raises one of the two:
-	// a child set back to todo (workflow's ReenterChild) and an issue moved into another tree
-	// (workflow's moveIntoTree) raise the issue's own, and a root set back to todo (admit's
-	// readmit) raises the root's, which every member of its tree reads as its tree's. So an item
-	// counts as a credit, and folds into a told row, only while both still equal the record's (the
-	// SQL function design_news_current): news told to a run that is over tells the next run
-	// nothing, and stays owed to it.
+	// Two trees can have equal run numbers. Placement distinguishes deliveries across a move
+	// that left the issue's generation unchanged.
 	Generation     uint64 `json:"generation"`
 	TreeGeneration uint64 `json:"tree_generation"`
+	Placement      int64  `json:"placement,omitempty"`
 	// HistoryUnread is the unread review history the item was attached with (DesignHistoryUnread):
 	// a start attaches an item whose told row knows no version only while the record holds that
 	// history unread and no reconcile of its tree is pending, and attaches it with this. Every later
@@ -137,4 +130,5 @@ type DeliveryOpening struct {
 	Closed         bool           `json:"closed,omitempty"`
 	Generation     uint64         `json:"generation"`
 	TreeGeneration uint64         `json:"tree_generation"`
+	Placement      int64          `json:"placement,omitempty"`
 }

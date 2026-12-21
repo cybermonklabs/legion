@@ -32,8 +32,7 @@ const (
 	// failureRetryRoot is the running root whose architect answers the holds of its two held
 	// children, one retry naming a reason and one naming none.
 	failureRetryRoot = "LEGION-222"
-	// failureStatusRoot is the held root of a tree of its own whose hold a todo written through
-	// the status route releases.
+	// A Dispatch todo releases the hold on this root.
 	failureStatusRoot = "LEGION-225"
 )
 
@@ -395,15 +394,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 		}
 	})
 
-	// The status route releases a held root too: a todo the daemon writes for the controller's
-	// set_status or an operator's `legion issue status` ends the hold and starts the phase's worker
-	// again, which is the effect of the retry above. No caller of this route names a reason, so
-	// the release carries the daemon's own, which names the status write that made it (R7).
-	//
-	// Like the retry's row this one drives the route against the daemon's own workflow: the task
-	// it reads is the one the release wrote (workflow's releaseHeldRoot), not a fake's record of
-	// a fact.
-	t.Run("POST /legion/v1/issues/status", func(t *testing.T) {
+	t.Run("a Dispatch todo releases a held root", func(t *testing.T) {
 		statuses, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps()})
 		statuses.recordIssue(record.Issue{Key: failureStatusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -412,16 +403,10 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 			Rank: "U", HandedOver: true, LastDispatchSeq: 4})
 		statuses.handoffs.issues = map[string]dispatch.Issue{failureStatusRoot: {Key: failureStatusRoot, ResolvedRepo: "acme/widgets",
 			Title: failureStatusRoot, Status: "in_progress", Rank: "U", HandedOver: true, LastSeq: 4}}
-		grant := controllerGrant(t, statuses)
-
-		got := statuses.request(http.MethodPost, "/legion/v1/issues/status",
-			IssueStatusRequest{GrantID: grant.GrantID, Issue: failureStatusRoot, Status: "todo", ExpectedSequence: 4}, nil)
-		if got.Code != http.StatusOK {
-			t.Fatalf("set %s to todo = %d, want 200; body %s", failureStatusRoot, got.Code, got.Body)
-		}
+		dispatchStatusMove(t, statuses, statuses.rankHandlers, statuses.handoffs, failureStatusRoot, "todo")
 		released := recordedChild(t, statuses, failureStatusRoot)
 		if released == nil || released.Phase != phase.Implementing || released.Hold != nil {
-			t.Fatalf("the held root once the status route answered = %#v, want it back in implementing with its hold cleared", released)
+			t.Fatalf("the held root after its Dispatch event = %#v, want it back in implementing with its hold cleared", released)
 		}
 		task := startedTask(t, statuses, failureStatusRoot, claim.RoleImplementer)
 		if task == "" {

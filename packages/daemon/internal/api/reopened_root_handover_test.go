@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -12,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -65,18 +63,7 @@ func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder
 	return h, handlers, statuses, logs
 }
 
-// A root that closes while it is accepted leaves nothing behind on the child it was holding at
-// admitted, so the architect's rerun of that child, after the root comes back, runs it.
-//
-// The close used to record the hand-over it would make at its linger's end as the linger began,
-// and the root's re-admission only marked that row cancelled: with no Dispatch write of its own
-// behind it, nothing ever deleted it. The next daemon-authored todo on the child — the one
-// rerun_child writes in the new run — found the cancelled row and was read as a hand-over event
-// of the closed tree arriving late (the workflow's rejectStaleHandover): the route answered 200,
-// the child stayed parked, and a write putting Dispatch back to backlog was queued. Nothing is
-// written at the linger's start now, and the hand-over is decided at its end from the member's
-// own state (the workflow's unfinishedHandOvers).
-func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
+func TestAChildTodoUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 	h, handlers, statuses, logs := heldChildHarness(t)
 	ctx := context.Background()
 	apply := func(id string, fact intake.Fact) {
@@ -93,8 +80,6 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 	if root := recordedChild(t, h, statusRoot); root == nil || !root.Lingers() {
 		t.Fatalf("the hand-closed root = %#v, want its tree lingering", root)
 	}
-	// Reported rather than fatal: what a fence left here costs is what the rest of this proof
-	// drives, and that is the finding.
 	if got := handoverRows(t, h, statusChild); got != 0 {
 		t.Errorf("hand-over rows on %s while its tree lingers = %d, want none: the close writes no fence of its own, and a row left here outlives the tree that wrote it",
 			statusChild, got)
@@ -115,12 +100,8 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2, no longer lingering", root)
 	}
 
-	// In the new run its architect starts the child over: backlog, then rerun_child.
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
-	if recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil); recorder.Code != http.StatusOK {
-		t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
-	}
+	dispatchStatusMove(t, h, handlers, statuses, statusChild, "backlog")
+	dispatchStatusMove(t, h, handlers, statuses, statusChild, "todo")
 
 	child := recordedChild(t, h, statusChild)
 	if child == nil || child.Status != "todo" || child.Phase != phase.Admitted || child.Tree != statusRoot {

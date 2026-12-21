@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -22,6 +23,10 @@ type StatusChange struct {
 	// moved no field (its IssueEventPayload carries the list with omitzero), so a write of the
 	// status the issue already shows is false too.
 	Changed bool
+	Created bool
+	// StatusRights belongs to the same event as Actor, never to a subsequent read of the issue.
+	StatusRights bool
+	StatusRole   string
 	// Actor is who Dispatch names as the author of the event.
 	Actor dispatch.Actor
 	// DaemonActor is true when the daemon made the event, by the rule the decoder applies to the
@@ -60,13 +65,15 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
-	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
+	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor(), Created: event.Type == "issue.created"}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}
 	var issue struct {
-		Changed []string `json:"changed"`
-		WriteID string   `json:"write_id"`
+		Changed      []string `json:"changed"`
+		WriteID      string   `json:"write_id"`
+		StatusRights bool     `json:"status_rights"`
+		StatusRole   string   `json:"status_role"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
@@ -74,6 +81,8 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		}
 	}
 	change.WriteID = issue.WriteID
+	change.StatusRights = issue.StatusRights
+	change.StatusRole = issue.StatusRole
 	change.Changed = statusChanged(event.Type, issue.Changed)
 	return change, nil
 }
@@ -126,6 +135,15 @@ func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, 
 // and wraps StatusChangeOf's error. Such an event's sequence is read alone to place it against
 // upTo.
 func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, error) {
+	return newestStatusSource(events, upTo, false)
+}
+
+// NewestStatusSource includes issue creation because an unrecorded child may already be Todo.
+func NewestStatusSource(events []json.RawMessage, upTo int64) (*StatusChange, error) {
+	return newestStatusSource(events, upTo, true)
+}
+
+func newestStatusSource(events []json.RawMessage, upTo int64, includeCreation bool) (*StatusChange, error) {
 	var newest *StatusChange
 	for i, raw := range events {
 		change, err := StatusChangeOf(raw)
@@ -144,11 +162,38 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 		if change.Seq > upTo {
 			break
 		}
-		if change.Changed {
+		if change.Changed || (includeCreation && change.Created) {
 			newest = &change
 		}
 	}
 	return newest, nil
+}
+
+func (f *DispatchIssue) TakeStatusSource(source StatusChange) {
+	f.StatusRights, f.DaemonActor = source.StatusRights, source.DaemonActor
+	f.ActorSession, f.PersonActor = "", source.Person()
+	if source.Actor.Kind == "session" && !source.DaemonActor {
+		f.ActorSession = source.Actor.ID
+	}
+	f.Requester = statusRequester(f.ActorSession, source.StatusRole)
+	if source.Changed && (source.Actor.Person() || source.StatusRights || f.Requester != "") {
+		f.StatusMoveSeq = source.Seq
+	}
+	if source.WriteID != "" {
+		f.WriteID, f.WriteSeq = source.WriteID, source.Seq
+	}
+}
+
+func statusRequester(session, role string) claim.Role {
+	if session != "" && role == string(claim.RoleController) {
+		return claim.RoleController
+	}
+	return ""
+}
+
+// UnprovenChildTodo is not a start signal, even if the same observation also carries legion.
+func (f DispatchIssue) UnprovenChildTodo() bool {
+	return f.Parent != "" && f.Status == "todo" && f.ActorSession != "" && !f.StatusRights
 }
 
 // StatusChangeTo is a status change of an issue's Dispatch event log (StatusChange) with the status

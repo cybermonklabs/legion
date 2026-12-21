@@ -783,6 +783,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	MergeUnreadNotice:              ClassWake,
 	"held":                         ClassEscalation,
 	ArchitectEscalationNotice:      ClassEscalation,
+	TreeMemberMovedNotice:          ClassEscalation,
 	ClaimWriteRefusedNotice:        ClassAlert,
 	"session-store-fault":          ClassAlert,
 	"worker-stalled":               ClassAlert,

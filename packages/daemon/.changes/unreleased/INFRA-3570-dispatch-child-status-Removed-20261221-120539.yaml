@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  The daemon no longer serves the issue status, wave release, child rerun, or child park routes
+  (contract entry 20261221115134, dispatch-child-status). Change lifecycle status in Dispatch
+  using the caller's own credentials. The daemon still writes statuses when it completes work.
+  A managing architect can start an unpaused, unstarted child by moving it to Todo in Dispatch.
+  Replay or restart does not start another copy. Moving a parked member under a live tree
+  carries its existing records and does not resume its work.
+time: 2026-12-21T12:05:39Z
+custom:
+    Issue: INFRA-3570

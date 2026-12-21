@@ -14,7 +14,7 @@ import (
 // recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission
 // records only roots and orphans because this runs first in intake.ApplyFact.
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
-	if fact.Status != "todo" || fact.Parent == "" {
+	if fact.Status != "todo" || fact.Parent == "" || fact.UnprovenChildTodo() {
 		return intake.Result{}, nil
 	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
@@ -148,12 +148,8 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
 	}
-	// The new run is the child's re-admission where a person or the controller moved it back to
-	// todo, or admission promotes a child such a move stranded: its first phase's starts name it, so
-	// each claim of the child starts the hour of its failed launches over once
-	// (record.Issue.Readmitted). An architect's rerun_child is no such
-	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
-	// controller alone, as the architect's retry of a held phase resets nothing.
+	// An operator's re-admission resets each claim's launch failures once. A replay of an
+	// architect's request recorded by an older daemon did not authorize that reset.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
@@ -173,21 +169,10 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // the sequence of fact, the move (record.Issue.ReadmittedGeneration, ReadmittedSeq); a child
 // entered for the first time or adopted is none.
 //
-// It is the one door every child enters its tree through — the architect's release_children, a
-// person's move of a child to todo, and a rerun or reopen through ReenterChild — and it starts
-// nothing. A child is an issue the admission cap counts now, so what starts its first phase is
-// its slot: it waits at phase.Admitted in the waiting line (record.Waiting), behind its tree's
-// design gate and behind whatever unfinished Dispatch issue it names, and admission's promotion
-// starts it (gateOpened) when the line reaches it. The gate and the blockers are therefore read
-// where the line is read, once for the whole project, rather than here once per child.
+// A child takes a slot and starts its first step only in the admission pass. That pass reads the
+// tree's approval and the blockers together so a Todo event alone cannot bypass either wait.
 //
-// A child entering beneath an ancestor the daemon has already accepted waits while that ancestor
-// stands in retro or merging before anything starts it (record.AcceptedAncestor, which the
-// waiting line reads),
-// and the architect above the child is told so here. The two doors an agent uses refuse such a
-// child outright (api's CHILD_UNDER_ACCEPTED_PARENT), so what reaches this is a person's own move
-// to todo, which the daemon records rather than undoes: the record is the honest one, and the
-// notice says what the daemon will and will not do with it.
+// A child of an accepted ancestor is recorded before the admission pass reports its hold.
 //
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // recordChild's, which draws that child's issue-unit experiments in this same transaction once

@@ -12,22 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// endChildrenFirst is what the refusals over children, sign_off's and close_root's while an issue
-// beneath is still in the workflow (one that waits in verifying refuses close_root's alone) or a
-// Dispatch child is open (acceptanceHolds), tell the architect to do: wait for its status write to
-// be taken, end a child by that write (record.EndChildRule), and ask the person about a child that
-// no move fits. hold is what the architect holds until the person answers.
+// A blocked sign-off or close needs the person's decision when none of the permitted child moves fits.
 func endChildrenFirst(hold string) string {
 	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
 }
 
-// endChildWords is the sentence on a status the daemon has not taken yet, then the rules for
-// ending a child (record.StatusNotTakenYet, record.EndChildRule), which the architect's refusals
-// over children still in the workflow and the retro-held notice carry. endChildrenFirst puts it
-// before its sentence on asking the person (sign_off's and close_root's refusals,
-// acceptanceHolds); the architect's WAITING_ON_CHILDREN refusal (waitingRefusal) and
-// retroHeldNotice end with it. The notices over open children end a child by childrenLeave
-// instead.
+// Keep child instructions the same in acceptance refusals and wait notices.
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
 // endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
@@ -35,21 +25,9 @@ const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 // (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
 
-// childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
-// children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is
-// not the architect's to release or end (otherProjectChild), and a released child and an
-// unreleased one leave by the architect's own status write, by the rules for ending a child
-// (record.EndChildRule).
-const childrenLeave = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
+const childrenLeave = otherProjectChild + " " + record.EndChildRule
 
-// otherProjectChild is what each text that tells a parent's architect to release and run each
-// open Dispatch child says of a child of another project, which counts as an open child of the
-// parent though no act of the parent's tree moves it: the children-first and the awaiting-children
-// notices (childrenLeave), the sign-off's and the close's refusals over an open Dispatch child and
-// the retro-held notice of a parent such a child holds (childrenAcceptedAfter, acceptanceHolds),
-// the WAITING_ON_CHILDREN refusal (waitingRefusal).
-const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-	"once it has the legion label, and its own architect or a person moves it."
+const otherProjectChild = "A child of another project runs in that project. Ask its own architect, controller or a person to act on it."
 
 // The three holds on an issue's acceptance (signOff) and on a root's close (closeRoot) after the
 // work under it, by their refusal codes, in the order the daemon answers them when more than one
@@ -89,15 +67,13 @@ func (h acceptanceHold) holding() string {
 // restingAfter, a format of the issue's key, the start of why a resting root holds the issue,
 // which restingAcceptedAfter (the sign-off's refusal and the retro-held notice) and the close's
 // refusal end each in its own words; restingTreeMover, who moves a resting root; and
-// childrenAcceptedAfter and ownTreeChildMover, what the sign-off's refusal over an open Dispatch
-// child and the retro-held notice of a parent such a child holds tell the owner.
+// childrenAcceptedAfter, what an open Dispatch child means for the parent's acceptance.
 const (
 	beneathAccepted       = "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying"
 	restingAfter          = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
 	restingTreeMover      = "Each is a tree of its own: its own architect, or a person, moves it."
 	restingAcceptedAfter  = restingAfter + " is accepted after them. " + restingTreeMover
-	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " + otherProjectChild
-	ownTreeChildMover     = "A child that runs as a tree of its own is moved by its own architect or a person."
+	childrenAcceptedAfter = "A parent is accepted after its children, including those that run in another tree. " + otherProjectChild
 )
 
 // architectAct is an act a hold on an issue refuses, named as the request that makes it names it:
@@ -200,19 +176,9 @@ func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record
 	return acceptanceHold{code: signOffChildOpen, names: openChildNames(children)}, nil
 }
 
-// childrenOpen is each Dispatch child of issue that is still open (record.ChildOpen), with the
-// status Dispatch shows it in, whether the daemon released it, and the issue above it its own
-// blocked_by link names, in key order: what the daemon's mirror of Dispatch's issues shows under
-// issue (Store.DispatchChildren), judged with the daemon's own record of each child, so a child
-// that runs as a tree of its own is open while it is in the workflow there, and a child filed and
-// never released is open until it is closed or in icebox. The judgement is the admission pass's
-// own of every started parent (record.OpenChildWaits), which leaves out a child of issue's own
-// tree that the daemon itself holds at admitted under an accepted ancestor, as OpenBeneath leaves
-// it out: otherwise the sign-off's hold would wait on a child that the daemon's own hold keeps
-// from starting while that ancestor stands in retro or merging (record.HeldUnderAccepted,
-// record.AcceptedPhase). members is issue's tree where the caller has read it already
-// (acceptanceHeld), and nil for one to read it only when Dispatch shows a child under issue at
-// all, which is what the guard on every phase start reads (childrenHolding).
+// Use admission's same open-child decision here: an accepted ancestor must not wait for a
+// child that its own accepted state prevents from starting. A child with no daemon record
+// can still hold acceptance because Dispatch records the parent link.
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {

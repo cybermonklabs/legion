@@ -617,12 +617,8 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 		root.Key, parent.Key, root.Key, root.Key, root.Key, ownApproval)
 }
 
-// callHold holds one call of the daemon's at a seam of its own until the test, which acts on
-// Dispatch meanwhile, releases it: a register_gate call between its Dispatch reads and its fact
-// (overrides.gateRegistrationRead, through hook, keyed by the issue), or a status write of
-// set_status, release_children or rerun_child between the route's reading and its write
-// (overrides.statusWriteRead, through statusWriteHook, keyed by statusWriteKey). It holds the next
-// call of the key armed, and every other call passes at once.
+// Hold one gate registration after its Dispatch reads so the test can change Dispatch
+// before the daemon applies the registration.
 type callHold struct {
 	mu      sync.Mutex
 	key     string
@@ -660,14 +656,6 @@ func (h *callHold) hook(ctx context.Context, key string) {
 	case <-ctx.Done():
 	}
 }
-
-// statusWriteHook is hook for the status write of route on issue, keyed by statusWriteKey.
-func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
-	h.hook(ctx, statusWriteKey(route, issue))
-}
-
-// statusWriteKey is the key callHold holds the status write of route on issue by.
-func statusWriteKey(route, issue string) string { return route + " " + issue }
 
 // outboxHold defers selected kinds of an issue's outbox rows without keeping a lease.
 // release clears an issue's holds; releaseKind clears only one kind.

@@ -119,18 +119,13 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	}
 	assertWaiting(t, pool, nil)
 
-	// The one act that moves any of them: the live tree's architect takes the closed tree's
-	// member. The two a person stopped stand where they stood.
-	if refusal := releaseInto(t, pool, admission, "release", liveTree,
-		intake.AdoptedChild{Issue: closedMember, Parent: liveTree}); refusal != nil {
-		t.Fatalf("the release of %s = %#v, want it accepted", closedMember, refusal)
-	}
-	if got := issue(t, pool, closedMember); got.Tree != liveTree || got.Phase != phase.Admitted || got.Generation != before[closedMember].Generation+1 {
-		t.Fatalf("%s = %#v, want it admitted in the tree of %s at generation %d", closedMember, got, liveTree, before[closedMember].Generation+1)
+	observeParent(t, pool, admission, closedMember, liveTree, labelOffMember)
+	if got := issue(t, pool, closedMember); got.Tree != liveTree || got.Phase != phase.Admitted || got.Generation != before[closedMember].Generation {
+		t.Fatalf("%s = %#v, want it admitted in the tree of %s at its original generation %d", closedMember, got, liveTree, before[closedMember].Generation)
 	}
 	for _, key := range []string{parkedMember, labelOffRoot, labelOffMember} {
 		if got := issue(t, pool, key); !reflect.DeepEqual(got, before[key]) {
-			t.Fatalf("%s after the release = %#v, want it as it stood, %#v", key, got, before[key])
+			t.Fatalf("%s after the link = %#v, want it as it stood, %#v", key, got, before[key])
 		}
 	}
 	assertHeld(t, pool, admission, record.HeldTreeParked, parkedMember)

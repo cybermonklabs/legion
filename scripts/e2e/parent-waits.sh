@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# The live proof that a parent starts no phase while a Dispatch child of it is open
-# (dispatch://INFRA-3320's check k14, R9 to R12): a root implementing in its slot, whose architect
-# releases a child under it with release_children, stands in awaiting_children at the next
-# admission pass, in admission.blocked naming the child and not in admission.active; its
-# implementer, in the middle of the phase, gets one message on its own Envoy role topic naming the
+# An implementing root whose architect moves its child to todo in Dispatch stands in
+# awaiting_children at the next admission pass, in admission.blocked naming the child and not
+# in admission.active. Its implementer gets one message on its own Envoy role topic naming the
 # child and saying the phase ended, and its architect one awaiting-children notice; the
 # implementer's completion of the ended phase is refused HANDOFF_NOT_CURRENT_PHASE and the root
 # stays where it is; and once the child's pull request has merged and the child is done, the root
@@ -61,8 +59,8 @@
 # The marked todo keeps the close and parent's work before and after native delivery and across
 # later admission passes with no reading. After the native identity sweep, a non-status comment
 # raises the reading sequence but its consumed status source still keeps that work.
-# A person's subsequent away-and-back todo, a fresh unmarked todo after a real close, and the
-# architect's actual rerun_child todo before its route applies must each hold the parent.
+# A person's fresh todo must hold the parent before the event arrives: after an away-and-back
+# move, after a real close alone, and after a close with an unrelated unmatched daemon write.
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
@@ -90,13 +88,13 @@
 # restart-late-testing-echo/, restart-caught-up-listing/, restart-person-move/,
 # restart-person-roundtrip/, equal-sequence-todo/, held-boot-listing/, held-retry-listing/,
 # held-listing-person/, retry-after-close-person/, retry-after-close-echo/, stale-marked-todo/,
-# unmarked-mirror-todo/ and rerun-before-apply/. It needs no kube context, no tmux, no agent and no
-# GitHub, so it runs in a Legion pod, in CI and on a devbox alike. Ten negative controls each change
+# unmarked-mirror-todo/ and person-todo-with-unmatched-write/. It needs no kube context, tmux,
+# agents or GitHub. Ten negative controls each change
 # the daemon and run the whole script; the separate retry, held-person, retry keep-rule,
 # applied-reopen and todo source controls are in docs/parent-waits.md.
 # With record.ChildOpen (packages/daemon/internal/record/children_first.go)
 # made to answer false for every child, the run fails at the driver's second step, since no
-# message reaches the implementer's role topic after the release. With the ChildOpen branch whose
+# message reaches the implementer's role topic after Dispatch todo. With the ChildOpen branch whose
 # condition tests `recorded.Status == DoneStatus && child.Seq > 0` removed, the testing-echo run
 # fails, because the mirrored testing, newer than the record's retro, reads as a reopen of the
 # committed close. The close-before-echo run passes under that mutation: its mirror shows testing
@@ -310,11 +308,11 @@ begin unmarked-mirror-todo
 )
 pass
 
-begin rerun-before-apply
+begin person-todo-with-unmatched-write
 (
-  live_daemon_proof 'parent waits rerun before apply' parent-waits-rerun-todo \
-    TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive \
-    "$parent_waits_evidence/rerun-before-apply" '' "$parent_waits_driver"
+  live_daemon_proof 'parent waits person todo with unmatched write' parent-waits-person-todo \
+    TestAPersonsTodoWithAnUnmatchedWriteHoldsBeforeItsEventLive \
+    "$parent_waits_evidence/person-todo-with-unmatched-write" '' "$parent_waits_driver"
 )
 pass
 run_end

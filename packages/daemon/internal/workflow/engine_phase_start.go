@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -319,11 +320,9 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // here.
 //
 // It is the one place a child's first phase starts the child's architect (a later phase start
-// starts a failed one again, reviveArchitect), because every door into a child's run — an
-// architect's release_children or rerun_child, a person's todo under a live tree, the close of the
-// last issue a child waited on — reaches the child's first phase only here. A start in each door
-// would start an architect for a child that then waits at admitted for a slot, and build a pod
-// for it. The start is the plain one (gateOpened's), with no task: the architect's catch-up at
+// starts a failed one again, reviveArchitect). An architect's claim starts with its child's work,
+// not with Todo: the child may still have to wait on approval, dependencies or capacity.
+// The start carries no task: the architect's catch-up at
 // its launch's ready tells it the child and every issue under it (claimReady). Starting a claim
 // that already exists resumes its session, so a child that comes back — a rerun, a person's move
 // back to todo — gets the architect that worked it before (in a new session once supervise's
@@ -367,6 +366,9 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // architect, which the gate's opening queues before the move (gateOpened), stays: that architect
 // owns the stopped child, and its next version of the plan starts the task again.
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) && !coreworkflow.ChildFirstStartPending(coreworkflow.Phase(issue.Phase), issue.Status) {
+		return nil
+	}
 	if err := e.gateOpened(ctx, tx, issue); err != nil {
 		return err
 	}

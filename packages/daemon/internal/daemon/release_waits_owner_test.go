@@ -72,13 +72,13 @@ func TestARecoveryTellsEachChildItDidNotRecordOnItsRecordedParent(t *testing.T) 
 		names, not []string
 	}{
 		{[]string{
-			"LEGION-5 (its parent LEGION-9 is not recorded: release LEGION-9 first, then LEGION-5)",
-			"LEGION-6 (its parent LEGION-1 is recorded now: release LEGION-6 again)",
-			"LEGION-7 (its parent LEGION-50 is recorded now: release LEGION-7 again)",
+			"LEGION-5 (its parent LEGION-9 is not recorded; Legion cannot start LEGION-5 before its parent is recorded)",
+			"LEGION-6 (its parent LEGION-1 is recorded; read the child in Dispatch for its current wait)",
+			"LEGION-7 (its parent LEGION-50 is recorded; read the child in Dispatch for its current wait)",
 		}, []string{"LEGION-3", "LEGION-4"}},
 		{[]string{
-			"LEGION-3 (its parent LEGION-2 is recorded now: release LEGION-3 again)",
-			"LEGION-4 (its parent LEGION-2 is recorded now: release LEGION-4 again)",
+			"LEGION-3 (its parent LEGION-2 is recorded; read the child in Dispatch for its current wait)",
+			"LEGION-4 (its parent LEGION-2 is recorded; read the child in Dispatch for its current wait)",
 		}, []string{"LEGION-5", "LEGION-6", "LEGION-7"}},
 	} {
 		notice := got[i]

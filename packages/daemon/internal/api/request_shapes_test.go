@@ -62,18 +62,15 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/claims/release-records":  reflect.TypeFor[ReleaseRecordsRequest](),
 	"POST /legion/v1/grants":                  reflect.TypeFor[GrantRequest](),
 	"POST /legion/v1/handoff/complete":        reflect.TypeFor[HandoffCompleteRequest](),
-	"POST /legion/v1/issues/status":           reflect.TypeFor[IssueStatusRequest](),
 	"POST /legion/v1/claims/fresh-session":    reflect.TypeFor[ClaimRequest](),
 	"POST /legion/v1/claims/compact":          reflect.TypeFor[ClaimRequest](),
 	"POST /legion/v1/gates/register":          reflect.TypeFor[GateRegisterRequest](),
 	"POST /legion/v1/plans/register":          reflect.TypeFor[PlanRegisterRequest](),
 	"POST /legion/v1/tasks/stop":              reflect.TypeFor[TaskStopRequest](),
-	"POST /legion/v1/waves/release":           reflect.TypeFor[WaveReleaseRequest](),
 	"POST /legion/v1/phase/backward":          reflect.TypeFor[PhaseBackwardRequest](),
 	"POST /legion/v1/phase/retry":             reflect.TypeFor[PhaseRetryRequest](),
 	"POST /legion/v1/signoff":                 reflect.TypeFor[SignOffRequest](),
 	"POST /legion/v1/roots/close":             reflect.TypeFor[RootCloseRequest](),
-	"POST /legion/v1/children/rerun":          reflect.TypeFor[ChildRequest](),
 	"POST /legion/v1/project/pause":           reflect.TypeFor[ProjectPauseRequest](),
 	"POST /legion/v1/project/resume":          reflect.TypeFor[ProjectResumeRequest](),
 	"POST /legion/v1/intake/replay":           reflect.TypeFor[IntakeReplayRequest](),
@@ -82,9 +79,7 @@ var frozenPluginRequests = map[string]reflect.Type{
 
 // pluginRequests is every route that decodes a body a plugin sends, with the type its handler
 // decodes that body into: the frozen rows, then each entry's rows in the build's order, less every
-// route an entry retires (RemovedRoutes). A retired route answers every call with its refusal and
-// reads no body, and the record of the retiring entry's number holds no request of it, so a revert
-// that retires a route an earlier entry or a numbered one added leaves the frozen rows as they are.
+// route an entry retires (RemovedRoutes). Historical request records keep their shapes.
 func pluginRequests() map[string]reflect.Type {
 	requests := maps.Clone(frozenPluginRequests)
 	for _, rows := range entriesTestRows() {
@@ -131,8 +126,6 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/compact":       true,
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
-	// The route park_child called, which answers every call with its refusal (RemovedRoutes).
-	"POST /legion/v1/children/park": true,
 }
 
 // requestFieldPaths is every field path typ declares, read from its json tags as an answer's key

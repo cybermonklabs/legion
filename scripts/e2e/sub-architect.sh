@@ -1,18 +1,7 @@
 #!/usr/bin/env bash
-# The live proof that every child that starts runs under an architect of its own (INFRA-3915):
-# a child's first phase start starts that architect beside its planner, whether the child came in
-# by the release_children of the architect above it, by a person's todo under a live tree or by
-# the close of the issue it waited on; at its ready the child's architect is told its own issue and
-# every issue under it, in a catch-up on its own topic alone, which the daemon logs as it publishes
-# it; it files and releases its own children, whose child-status and child-closed notices then
-# reach it rather than the root's architect; it reruns only issues under its own and is answered
-# 403 ISSUE_NOT_OWNED for its sibling and for the root, and its own backlog in Dispatch stands on
-# an issue under its own and is set back on its sibling and on the root; when its claim fails
-# because its launches ran out, the root's architect is told and hears the child's next notice too.
-# The driver requires no early relaunch. It advances the daemon's clock by one hour before the
-# next phase start retries the claim in the same session with fresh budgets. A child's architect
-# is suspended when the root's architect writes backlog on the child, and resumed in its session
-# by the child's rerun.
+# This proof checks child architect starts, notice routing, failure recovery and session reuse.
+# An architect or a person starts a new child with Dispatch todo. A person parks and restarts a
+# running child through Dispatch; it must resume its own architect, not launch a new session.
 # The whole daemon is booted by the function `legion start` calls, over a real PostgreSQL and a
 # real nats-server, and driven only through the Dispatch envelopes of the ENVOY_NOTIFICATIONS
 # stream, its own HTTP routes, its worker stream and the fake runtime's report of a process.

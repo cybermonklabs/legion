@@ -697,26 +697,23 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 			t.Fatalf("the rerun's first review task = %q, want it to end naming no reviewed commit, `none`: the rerun cleared the generation", after.Entry.Task)
 		}
 	})
-	t.Run("an adoption into another tree", func(t *testing.T) {
+	t.Run("the queued tree generation reset", func(t *testing.T) {
 		pool, engine, _ := reviewedChild(t)
-		before := reviewerEntry(t, pool)
-		root := liveRootOf(t, pool, "LEGION-300", 1)
 		member := issueRecord(t, pool, "LEGION-208")
-		member.Status = "todo"
+		root := liveRootOf(t, pool, "LEGION-300", 1)
+		member.Status, member.Parent = "todo", record.ParentOf(root.Key)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.AdoptMember(ctx, tx, *member, root, intake.AdoptedChild{Issue: "LEGION-208", Parent: "LEGION-300", Status: "todo"})
+			return engine.moveIntoTree(ctx, tx, *member, root)
 		})
-		if got := issueRecord(t, pool, "LEGION-208").Tree; got != "LEGION-300" {
-			t.Fatalf("the adopted issue stands in tree %s, want LEGION-300", got)
+		got := issueRecord(t, pool, "LEGION-208")
+		if got.Tree != root.Key || got.Generation != member.Generation+1 {
+			t.Fatalf("generation-reset placement wrote %+v, want a new generation in %s", got, root.Key)
 		}
 		testsIntoReviewing(t, pool, engine)
 		after := reviewerEntry(t, pool)
-		if after.Entry.Entry <= before.Entry.Entry {
-			t.Fatalf("the adopted reviewer is on entry %d, want one above %d: its first round started", after.Entry.Entry, before.Entry.Entry)
-		}
-		readsReviewingTask(t, "the adoption's first round", after.Entry.Task, 9)
+		readsReviewingTask(t, "the new generation's first review", after.Entry.Task, 9)
 		if !endsNamingNoCommit(after.Entry.Task, after.Entry.Entry) {
-			t.Fatalf("the adoption's first review task = %q, want it to end naming no reviewed commit, `none`: the adoption cleared the generation", after.Entry.Task)
+			t.Fatalf("the new generation's first review task = %q, want no reviewed commit", after.Entry.Task)
 		}
 	})
 }

@@ -101,7 +101,8 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
-	if !record.InWorkflow(recorded) && !decides {
+	startingChild := listed.Parent != "" && listed.Status == "todo" && listed.Status != recorded.Status
+	if !startingChild && !record.InWorkflow(recorded) && !decides {
 		if listed.Status == recorded.Status {
 			return nil, nil
 		}

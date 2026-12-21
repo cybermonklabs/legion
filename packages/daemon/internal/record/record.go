@@ -254,6 +254,8 @@ type Issue struct {
 	// a copy of the root read before a rerun never writes the tree's run back. On a child's row it
 	// is the generation the child entered its tree at, and nothing reads it.
 	TreeGeneration uint64
+	// DesignNewsPlacement changes when an issue joins another tree without opening a new run.
+	DesignNewsPlacement int64
 	// ReadmittedGeneration is the generation of the issue its newest re-admission opened — a
 	// person's move of it back to todo: admission's re-admission of a root or an orphan (admit's
 	// readmit), the workflow's re-entry of a child under its live tree (workflow's ReenterChild) —
@@ -623,11 +625,7 @@ func (i Issue) Lingers() bool { return i.LingerUntil != nil }
 // (admit's readmit and continueChange, the latter after the request's merge read where it waits
 // for one), so a tree whose linger expired long ago, and a root a person parked, each still answer
 // Lingers.
-// Where a rule asks whether the tree is being torn down now, rather than whether it ever left
-// the workflow, it asks this: the held list's tree_closed word (HeldReasonOf), which reads a
-// parked root's member as tree_parked once that root's linger has run out, and the route that
-// takes a closed or a parked tree's member into a live tree (workflow's AdoptionRefusal), which
-// opens only once no linger is left to run.
+// The held list and member placement both use this deadline to avoid moving a tree still closing.
 //
 // The zero moment reads every armed linger as still running, which is the conservative answer: a
 // reader with no clock of its own leaves the member where it stands rather than reading its tree
@@ -636,15 +634,9 @@ func Lingering(issue Issue, now time.Time) bool {
 	return issue.LingerUntil != nil && now.Before(*issue.LingerUntil)
 }
 
-// ParkedPastLinger says whether root, the record of a tree's root, has its tree parked at now: the
-// root stands in backlog or icebox, the two statuses of OutOfWorkflowStatuses that stop work
-// without finishing it, and its linger has run out (Lingering), so nothing of the tree runs and
-// nothing will before the root is re-admitted. The held list reads a member of such a tree
-// tree_parked (HeldReasonOf), and a release takes such a member, with every record of its tree
-// beneath it, into the tree whose architect releases it (workflow's AdoptionRefusal): both read
-// this, so the word and the release agree about one root. Status is the daemon's own status field,
-// which OutOfWorkflow reads, never DispatchStatus. It is not ParkedTree, the parked-decision
-// relay's rule, which reads a root in done as parked too and a root still in its linger as well.
+// ParkedPastLinger identifies a tree stopped without finishing its work. Member placement and
+// the held list both use the daemon's recorded status. ParkedTree is broader because it also
+// serves decisions for trees in their linger or already done.
 func ParkedPastLinger(root Issue, now time.Time) bool {
 	return (root.Status == "backlog" || root.Status == "icebox") && !Lingering(root, now)
 }

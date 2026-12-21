@@ -29,10 +29,10 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, Clock: func() time.Time { return now }}, nil, testCore)
 	parent := closedRoot
 	seedAt(t, pool, record.Issue{Key: closedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: closedRoot,
-		Project: "LEGION", Title: "closed root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "S", LastDispatchSeq: 1}, phase.Done)
+		Project: "LEGION", Title: "parked root", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "S", LastDispatchSeq: 1}, phase.Done)
 	seedAt(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: closedRoot,
 		Parent: &parent, Project: "LEGION", Title: "member", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
-	root := liveRootOf(t, pool, liveRoot, 0)
+	liveRootOf(t, pool, liveRoot, 0)
 	for _, seeded := range []struct {
 		role        claim.Role
 		tree, state string
@@ -56,10 +56,11 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 
 	stored := issueRecord(t, pool, member)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.AdoptMember(ctx, tx, *stored, root, intake.AdoptedChild{Issue: member, Parent: liveRoot, Status: "done"})
+		_, err := engine.AdoptMember(ctx, tx, stored, intake.DispatchIssue{Key: member, Parent: liveRoot, Seq: 2, ParentChanged: true})
+		return err
 	})
-	if got := issueRecord(t, pool, member); got.Tree != liveRoot || got.Generation != 4 {
-		t.Fatalf("the adopted member stands in tree %s at generation %d, want %s at generation 4", got.Tree, got.Generation, liveRoot)
+	if got := issueRecord(t, pool, member); got.Tree != liveRoot || got.Generation != 3 {
+		t.Fatalf("the adopted member stands in tree %s at generation %d, want %s at generation 3", got.Tree, got.Generation, liveRoot)
 	}
 
 	rows := issueOutboxOf(t, pool, member, "supervise")

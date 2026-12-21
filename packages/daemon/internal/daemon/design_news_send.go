@@ -311,6 +311,15 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 		if issue == nil {
 			continue
 		}
+		if listener.opening != nil && listener.opening.Placement != issue.DesignNewsPlacement {
+			listener.opening = nil
+		}
+		listener.items = slices.DeleteFunc(listener.items, func(index int) bool {
+			return carried.Items[index].Placement != issue.DesignNewsPlacement
+		})
+		if listener.opening == nil && len(listener.items) == 0 {
+			continue
+		}
 		tree, err := readNewsTree(ctx, tx, records, steps, trees, issue.Tree)
 		if err != nil {
 			return newsAtSend{}, err
@@ -442,7 +451,7 @@ func (heard *newsListened) openingAtSend() *record.DeliveryOpening {
 	switch {
 	case open && heard.told.OpeningOwed:
 		return &record.DeliveryOpening{Issue: listener.issue, Audience: listener.audience, Agent: listener.agent, Seq: heard.told.Opening,
-			Generation: generation, TreeGeneration: treeGeneration}
+			Generation: generation, TreeGeneration: treeGeneration, Placement: heard.issue.DesignNewsPlacement}
 	case !open && listener.opening != nil:
 		closed := *listener.opening
 		closed.Closed, closed.Generation, closed.TreeGeneration = true, generation, treeGeneration

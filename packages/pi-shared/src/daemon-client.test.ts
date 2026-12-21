@@ -616,7 +616,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
   type WorkflowClient = {
     readonly grant: (body: object) => Promise<unknown>;
     readonly handoffComplete: (body: object) => Promise<unknown>;
-    readonly issueStatus: (body: object) => Promise<unknown>;
     readonly freshSession: (body: object) => Promise<unknown>;
     readonly compact: (body: object) => Promise<unknown>;
     readonly stopAgent: (body: object) => Promise<unknown>;
@@ -630,11 +629,9 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly intakeReplay: (body: object) => Promise<unknown>;
     readonly intakeDiscard: (body: object) => Promise<unknown>;
     readonly gateRegister: (body: object) => Promise<unknown>;
-    readonly waveRelease: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
-    readonly childRerun: (body: object) => Promise<unknown>;
     readonly reviewAssign: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
     readonly taskStop: (body: object) => Promise<unknown>;
@@ -673,14 +670,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         returnTo: 1,
       },
       "handoff-complete.json",
-    ],
-    // The controller's status write names the Dispatch last_seq of the reading it was decided
-    // on (entry 20261129202346 (status-writes-name-their-reading)).
-    [
-      "issueStatus",
-      "/legion/v1/issues/status",
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
-      "issue-status.json",
     ],
     [
       "freshSession",
@@ -806,12 +795,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "gate-register.json",
     ],
     [
-      "waveRelease",
-      "/legion/v1/waves/release",
-      { grantId: "grant-208", issues: ["LEGION-209"] },
-      "wave-release.json",
-    ],
-    [
       "phaseBackward",
       "/legion/v1/phase/backward",
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
@@ -828,12 +811,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/signoff",
       { grantId: "grant-208", issue: "LEGION-208" },
       "signoff.json",
-    ],
-    [
-      "childRerun",
-      "/legion/v1/children/rerun",
-      { grantId: "grant-208", issue: "LEGION-209" },
-      "child-rerun.json",
     ],
     // The architect's assign_review (entry 20261213110235, review-assignment): the pull request
     // and head the reviewer of an issue of its tree reviews. The daemon answers the empty object.
@@ -1123,21 +1100,6 @@ test("a give-up selection of both forms or neither, and a discard with no reason
   expect(() => client.intakeReplay(both as never)).toThrow();
   expect(() => client.intakeReplay({ grantId: "grant-208" } as never)).toThrow();
   expect(() => client.intakeDiscard({ grantId: "grant-208", giveUp: 41, reason: "" })).toThrow();
-  expect(requests).toEqual([]);
-});
-
-// A status write that names no expectedSequence, or one below 1, is refused before it leaves the
-// pane, as every request the schema does not describe is; the daemon would refuse it
-// (`400 MISSING_FIELD`).
-test("a status write with no expectedSequence, or one below 1, is refused before any request", () => {
-  const { fetch, requests } = daemon(() => Response.json(daemonFixture("issue-status.json")));
-  const client = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch,
-  });
-  const write = { grantId: "grant-208", issue: "LEGION-208", status: "todo" } as const;
-  expect(() => client.issueStatus(write as never)).toThrow();
-  expect(() => client.issueStatus({ ...write, expectedSequence: 0 })).toThrow();
   expect(requests).toEqual([]);
 });
 

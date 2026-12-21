@@ -129,10 +129,8 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 // The architect of a tree is the claim of its root's key at every generation
 // (record.ArchitectOfTree), so the root's architect, which the change's promotion resumes, still
 // owns both plans. The change's first phase waits on the open child (awaiting_children, D10), and
-// the architect's release of the child starts the child at implementing, the first step of the
-// plan given for it, carried to the child's generation from its start; no planner of the child
-// runs. The control: the same release of a child its owner gave no plan starts planning, the first
-// of the project's default steps, and runs no implementer.
+// when the person moves the child from backlog to todo, its first step comes from the plan
+// preserved at generation 0. Without a plan, the same Dispatch move starts planning.
 func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -141,7 +139,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 		first        phase.Phase
 		starts, none claim.Role
 	}{
-		{"the plan given at generation 0 starts the released child at implementing", true, phase.Implementing, claim.RoleImplementer, claim.RolePlanner},
+		{"the plan given at generation 0 starts the child at implementing", true, phase.Implementing, claim.RoleImplementer, claim.RolePlanner},
 		{"control: a child its owner gave no plan starts planning", false, phase.Planning, claim.RolePlanner, claim.RoleImplementer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,7 +191,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 				t.Fatalf("the plan of %s at generation 1 after its next change started = %+v, want %+v as it ran", root, got, ran)
 			}
 			if _, recorded := r.d.state().Issues[child]; recorded {
-				t.Fatalf("%s is recorded before its release, want it unrecorded", child)
+				t.Fatalf("%s is recorded while in backlog, want it unrecorded", child)
 			}
 
 			// The linger's close of the tree suspended the architect, and the change's promotion resumes
@@ -203,15 +201,11 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			})
 			r.reattach(r.worker(claim.RoleArchitect))
 
-			status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-				api.WaveReleaseRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issues: []string{child}}, false)
-			if status != http.StatusOK {
-				t.Fatalf("release_children of %s = %d %s, want 200", child, status, body)
-			}
+			r.personSetsChildTodo(child)
 			r.waitPhaseOf(child, tc.first)
 			r.awaitLaunch(r.tokenOf(child, tc.starts))
 			if launches := r.issueLaunches(child); slices.Contains(launches, "Spawn "+string(tc.none)) || slices.Contains(launches, "Resume "+string(tc.none)) {
-				t.Fatalf("the release of %s launched %v, want no %s", child, launches, tc.none)
+				t.Fatalf("moving %s to todo launched %v, want no %s", child, launches, tc.none)
 			}
 			generation := r.d.state().Issues[child].Generation
 			taken := r.storedPlan(child, generation)
@@ -231,7 +225,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 					child, generation, taken, given.Version.ArtifactID, architect)
 			}
 			if got := r.storedPlan(child, 0); !reflect.DeepEqual(got, given) {
-				t.Fatalf("the plan of %s at generation 0 after its release = %+v, want %+v as given", child, got, given)
+				t.Fatalf("the plan of %s at generation 0 after the Dispatch move = %+v, want %+v as given", child, got, given)
 			}
 		})
 	}
@@ -269,16 +263,20 @@ func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation 
 	}
 }
 
-// childInBacklog creates a child of the walk's issue in Dispatch, as a person, and moves it to
-// backlog, where an architect's release_children takes it from. The daemon records nothing of it
-// until that release. It answers the child's key.
 func (r *ownerStepsRig) childInBacklog() string {
 	r.t.Helper()
 	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "A child released after its root runs again",
+	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "A child that starts after its root runs again",
 		"parent": r.key}, http.StatusCreated, &created)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 	return created.Key
+}
+
+func (r *ownerStepsRig) personSetsChildTodo(child string) {
+	r.t.Helper()
+	var moved createdIssue
+	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, &moved)
+	r.relayIssueEvent(child, "todo", "issue.updated", moved)
 }
 
 // storedPlan is the plan of issue at generation as the daemon's store holds it, nil for none.

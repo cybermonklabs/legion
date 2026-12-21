@@ -24,14 +24,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The tree of the test below (dispatch://INFRA-3178, the plan's list L2): a root and one child. The
-// root's architect owns the child, and the child's implementer is a phase worker of it. A write in
-// Dispatch names its session, and the daemon finds the writer's claim by that session alone.
+// The daemon must not overwrite a newer authorized Dispatch move with a queued status write.
 const (
-	ownerMoveRoot      = "LEGION-1"
-	ownerMoveChild     = "LEGION-2"
-	ownerMoveArchitect = "ses-root-architect"
-	ownerMoveWorker    = "ses-child-implementer"
+	ownerMoveRoot       = "LEGION-1"
+	ownerMoveChild      = "LEGION-2"
+	ownerMoveArchitect  = "ses-root-architect"
+	ownerMoveController = "ses-controller"
+	ownerMoveWorker     = "ses-child-implementer"
 )
 
 // setBackYieldedLine is the line the outbox logs when a set-back finishes without writing, because
@@ -47,6 +46,7 @@ type issueLogEntry struct {
 	typ     string
 	actor   dispatch.Actor
 	status  string
+	title   string
 	changed []string
 }
 
@@ -56,7 +56,7 @@ type issueLogEntry struct {
 // EventsAfter serves the log after a sequence in Dispatch's own shape, and IssueEvent an event of it
 // by its id. Each write the daemon makes is an event of its own session. onRead runs once, before
 // the first IssueRow answers, and onWrite once, before the first SetStatusAt reads its sequence. A
-// row sets one of them to add the owner's events while a set-back is in flight, its lease taken:
+// row sets one of them to add the controller's events while a set-back is in flight, its lease taken:
 // before its read, or between its read and its write.
 type issueLogDispatch struct {
 	outboxDispatch
@@ -88,18 +88,24 @@ func (d *issueLogDispatch) append(actor dispatch.Actor, status string) issueLogE
 // raw is entry as Dispatch's event log serves it, the shape its durable stream carries.
 func (d *issueLogDispatch) raw(entry issueLogEntry) json.RawMessage {
 	parent := ownerMoveRoot
+	title := entry.title
+	if title == "" {
+		title = ownerMoveChild
+	}
 	event := map[string]any{
 		"id": entry.seq, "issue_key": ownerMoveChild, "project": "LEGION", "seq": entry.seq, "type": entry.typ,
 		"actor": map[string]string{"kind": entry.actor.Kind, "id": entry.actor.ID}, "notify": false,
 		"created_at": time.Date(2026, 11, 20, 0, 0, int(entry.seq), 0, time.UTC),
 		"payload": map[string]any{
-			"key": ownerMoveChild, "status": entry.status, "title": ownerMoveChild, "parent": parent, "rank": "B",
+			"key": ownerMoveChild, "status": entry.status, "title": title, "parent": parent, "rank": "B",
 			"labels": []string{}, "resolved_repo": "acme/widgets", "blocked_by": []string{}, "claim": nil,
 			"last_seq": entry.seq, "changed": entry.changed,
 		},
 	}
 	if entry.changed == nil {
 		delete(event["payload"].(map[string]any), "changed")
+	} else if entry.actor.ID == ownerMoveController && slices.Contains(entry.changed, "status") {
+		event["payload"].(map[string]any)["status_rights"] = true
 	}
 	raw, err := json.Marshal(event)
 	if err != nil {
@@ -223,12 +229,31 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 }
 
-// write is session's write of status on the child: its event joins the log, and every event the
-// handlers have not taken goes through them. It answers the event's sequence.
-func (r *ownerMoveRig) write(session, status string) int64 {
+func (r *ownerMoveRig) controller(status string) int64 {
 	r.t.Helper()
-	entry := r.dispatch.append(dispatch.Actor{Kind: "session", ID: session}, status)
+	entry := r.dispatch.append(dispatch.Actor{Kind: "session", ID: ownerMoveController}, status)
 	r.catchUp()
+	return entry.seq
+}
+
+// Keep a queued child set-back in the fixture without requiring the new daemon to create one.
+func (r *ownerMoveRig) legacySetBack() int64 {
+	r.t.Helper()
+	entry := r.dispatch.append(dispatch.Actor{Kind: "session", ID: ownerMoveWorker}, "backlog")
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set dispatch_status = $1, last_dispatch_seq = $2 where key = $3`,
+			entry.status, entry.seq, ownerMoveChild); err != nil {
+			return err
+		}
+		row, err := record.NewOutboxRow(ownerMoveChild, record.ReassertStatusWrite("in_progress", entry.status, entry.seq), time.Now())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		r.t.Fatalf("seed the queued child set-back: %v", err)
+	}
+	r.applied = entry.seq
 	return entry.seq
 }
 
@@ -253,24 +278,22 @@ func (r *ownerMoveRig) catchUp() {
 	}
 }
 
-// inFlight makes the child's next status row take its lease and then meet the owner's moves:
-// before its first read when beforeRead holds, else between its read and its first write. When the
-// moves run, first takes the sequence of the owner's first move.
+// Place the controller's writes on either side of the first read to exercise both outbox fences.
 func (r *ownerMoveRig) inFlight(beforeRead bool, first *int64, moves ...string) {
 	r.t.Helper()
-	owner := func() {
+	move := func() {
 		for i, status := range moves {
-			seq := r.write(ownerMoveArchitect, status)
+			seq := r.controller(status)
 			if i == 0 {
 				*first = seq
 			}
 		}
 	}
 	if beforeRead {
-		r.dispatch.onRead = owner
+		r.dispatch.onRead = move
 		return
 	}
-	r.dispatch.onWrite = owner
+	r.dispatch.onWrite = move
 }
 
 // run drains the child's status lane as the outbox runs it, then lets the handlers take the events
@@ -282,7 +305,7 @@ func (r *ownerMoveRig) run() {
 		r.t.Fatalf("the child's status lane did not drain: %s", r.logs.String())
 	}
 	if r.dispatch.onRead != nil || r.dispatch.onWrite != nil {
-		r.t.Fatalf("no status row of the child made the read or the write this row's order needs the owner's moves at")
+		r.t.Fatalf("no status row reached the read or write at which the controller moves the child")
 	}
 	r.catchUp()
 }
@@ -322,26 +345,21 @@ func (r *ownerMoveRig) daemonWritesAfter(seq int64) []string {
 	return writes
 }
 
-// holds is the owner's status standing over its move at seq: the daemon wrote no status on the
-// child after the move, Dispatch ends at the owner's status, the record reads it at phase done, and
-// the outbox holds no status row that writes another status. Dispatch is read first, so a write
-// over the move is named as the write, before the record that took its event back.
+// Read Dispatch before the record so a late outbox overwrite fails even if its echo has not applied.
 func (r *ownerMoveRig) holds(status string, move int64) {
 	r.t.Helper()
 	r.holdsRecorded(status, status, move)
 }
 
-// holdsRecorded is holds where the record reads recorded at phase done, not the owner's status:
-// an owner's move out of done on a closed child whose record holds no merge keeps the record's
-// status done, since only a person's backlog confirms that the work never merged (D17).
+// The board's status and the daemon's phase can diverge when only a person may confirm no merge.
 func (r *ownerMoveRig) holdsRecorded(status, recorded string, move int64) {
 	r.t.Helper()
 	if writes := r.daemonWritesAfter(move); len(writes) != 0 {
-		r.t.Fatalf("the daemon wrote %v on the child after the owner's move, want nothing: Dispatch ends at %s, and the owner's moves end at %s",
+		r.t.Fatalf("the daemon wrote %v on the child after the controller's move, want nothing: Dispatch ends at %s, and the controller's moves end at %s",
 			writes, r.dispatch.last().status, status)
 	}
 	if shown := r.dispatch.last().status; shown != status {
-		r.t.Fatalf("Dispatch ends with the child at %s, want the owner's %s", shown, status)
+		r.t.Fatalf("Dispatch ends with the child at %s, want the controller's %s", shown, status)
 	}
 	child := storedIssueOf(r.t, context.Background(), r.pool, r.records, ownerMoveChild)
 	if child.Phase != phase.Done || child.Status != recorded {
@@ -349,18 +367,17 @@ func (r *ownerMoveRig) holdsRecorded(status, recorded string, move int64) {
 	}
 	for _, write := range r.statusWritesLeft() {
 		if write.Status != status {
-			r.t.Fatalf("the outbox still holds %+v for the child, a write over the owner's %s", write, status)
+			r.t.Fatalf("the outbox still holds %+v for the child, a write over the controller's %s", write, status)
 		}
 	}
 }
 
-// yielded is the set-back's one log line that it finished without writing, naming the owner's
-// first move by its sequence and its session.
+// The first later change must be the one that cancelled the write, even if the final status is unchanged.
 func (r *ownerMoveRig) yielded(move int64) {
 	r.t.Helper()
 	lines := loggedMessages(r.t, r.logs.String(), setBackYieldedLine)
-	if len(lines) != 1 || lines[0]["issue"] != ownerMoveChild || lines[0]["seq"] != float64(move) || lines[0]["actor"] != "session:"+ownerMoveArchitect {
-		r.t.Fatalf("the set-back logged %v, want one %q naming %s, the owner's move at %d and its session", lines, setBackYieldedLine, ownerMoveChild, move)
+	if len(lines) != 1 || lines[0]["issue"] != ownerMoveChild || lines[0]["seq"] != float64(move) || lines[0]["actor"] != "session:"+ownerMoveController {
+		r.t.Fatalf("the set-back logged %v, want one %q naming %s, the controller's move at %d and its session", lines, setBackYieldedLine, ownerMoveChild, move)
 	}
 }
 
@@ -384,24 +401,15 @@ func (r *ownerMoveRig) restored(after int64) {
 	}
 }
 
-// The owning architect's move of a child stands over every status write of the child that the
-// daemon queued or has in flight when the move arrives (dispatch://INFRA-3178 R3, the plan's list
-// L2). Each row puts the writes in its order through the daemon's two handlers, as the consumer
-// applies Dispatch's events, and runs the outbox's status executor against a Dispatch that answers
-// from one event log. "In flight" is a set-back whose lease the lane took before the owner's
-// events reached the log: its read is taken before them (rows 3, 4, 6 and 9) or after them (row
-// 5). Rows 1 to 3 hold through the drop of the child's status writes and the executor's own stop at
-// a third status. Rows 4 to 6 end with Dispatch back at the status the set-back observed, so only
-// the set-back's read of the events after its write stops it. Rows 7 to 9 hold that read to its
-// narrow meaning: only a status change after the set-back's write cancels it, so a worker's own
-// writes are still set back.
-func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlight(t *testing.T) {
+// A queued set-back must yield to a later status change, even when a second change restores the
+// board status it first read. An edit or no-op at that same status does not cancel the write.
+func TestAnAuthorizedChildStatusStandsOverAStatusWriteTheDaemonQueuedOrHasInFlight(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
 		run  func(r *ownerMoveRig)
 	}{
-		{"row 1: a phase status row queued, then the owner's done", func(r *ownerMoveRig) {
+		{"queued phase status, then controller done", func(r *ownerMoveRig) {
 			// The workflow moved the child to testing and queued the write, which no lane has taken.
 			if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				child, err := r.records.Issue(ctx, tx, ownerMoveChild)
@@ -420,69 +428,70 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 			}); err != nil {
 				r.t.Fatalf("queue the child's move to testing: %v", err)
 			}
-			move := r.write(ownerMoveArchitect, record.DoneStatus)
+			move := r.controller(record.DoneStatus)
 			r.run()
 			r.holds(record.DoneStatus, move)
 		}},
-		{"row 2: a worker's backlog with its set-back queued, then the owner's done", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			move := r.write(ownerMoveArchitect, record.DoneStatus)
+		{"queued set-back, then controller done", func(r *ownerMoveRig) {
+			r.legacySetBack()
+			move := r.controller(record.DoneStatus)
 			r.run()
 			r.holds(record.DoneStatus, move)
 		}},
-		{"row 3: a worker's backlog with its set-back leased and its read taken, then the owner's done", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"set-back read, then controller done", func(r *ownerMoveRig) {
+			r.legacySetBack()
 			var move int64
 			r.inFlight(false, &move, record.DoneStatus)
 			r.run()
 			r.holds(record.DoneStatus, move)
 		}},
-		{"row 4: a worker's backlog with its set-back leased and its read taken, then the owner's icebox and backlog", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"set-back read, then controller icebox and backlog", func(r *ownerMoveRig) {
+			r.legacySetBack()
 			var move int64
 			r.inFlight(false, &move, "icebox", "backlog")
 			r.run()
 			r.holds("backlog", move)
 			r.yielded(move)
 		}},
-		{"row 5: a worker's backlog with its set-back leased, the owner's icebox and backlog, then its first read", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"set-back leased, then controller icebox and backlog before the first read", func(r *ownerMoveRig) {
+			r.legacySetBack()
 			var move int64
 			r.inFlight(true, &move, "icebox", "backlog")
 			r.run()
 			r.holds("backlog", move)
 			r.yielded(move)
 		}},
-		{"row 6: a worker's backlog with its set-back leased and its read taken, then the owner's done and backlog", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"set-back read, then controller done and backlog", func(r *ownerMoveRig) {
+			r.legacySetBack()
 			var move int64
 			r.inFlight(false, &move, record.DoneStatus, "backlog")
 			r.run()
-			// The owner's done closed the child, and its record holds no merge: the owner's backlog
-			// after it keeps the record closed at done (D17: a non-person's backlog cannot bypass the
-			// next closed-history decision), while Dispatch shows the owner's backlog.
+			// An authorized controller can change Dispatch's status but cannot confirm that work never merged.
 			r.holdsRecorded("backlog", record.DoneStatus, move)
 			r.yielded(move)
 		}},
-		{"row 7: a worker's backlog, then the worker's done", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
-			r.write(ownerMoveWorker, record.DoneStatus)
+		{"queued set-back, then a title edit", func(r *ownerMoveRig) {
+			first := r.legacySetBack()
+			edit := r.dispatch.append(dispatch.Actor{Kind: "session", ID: ownerMoveController}, "backlog")
+			edit.changed, edit.title = []string{"title"}, "Updated title"
+			r.dispatch.log[len(r.dispatch.log)-1] = edit
+			r.catchUp()
 			r.run()
 			r.restored(first)
 		}},
-		{"row 8: a worker's backlog, then the worker's backlog again", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
-			r.write(ownerMoveWorker, "backlog")
+		{"queued set-back, then a same-status event", func(r *ownerMoveRig) {
+			first := r.legacySetBack()
+			r.controller("backlog")
 			r.run()
 			r.restored(first)
 		}},
-		{"row 9: a worker's backlog with its set-back in flight, the owner's backlog, then the owner's done", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
+		{"set-back read, then a same-status event, then controller done after the set-back", func(r *ownerMoveRig) {
+			first := r.legacySetBack()
 			var same int64
 			r.inFlight(false, &same, "backlog")
 			r.run()
 			r.restored(first)
-			move := r.write(ownerMoveArchitect, record.DoneStatus)
+			move := r.controller(record.DoneStatus)
 			r.run()
 			r.holds(record.DoneStatus, move)
 		}},

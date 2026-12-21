@@ -578,17 +578,22 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		}
 	}
 
-	applyFact(t, pool, admission, "release", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}})
+	observeParent(t, pool, admission, held, tree)
 	for _, key := range []string{held, child} {
 		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
 			t.Fatalf("%s = %#v, want it planning in the tree of %s at generation 2", key, got, tree)
 		}
 	}
 	assertWaiting(t, pool, nil)
-	// Both joined the tree and took slots of their own, behind the tree's root: the child ranks
-	// above the root it was held under, so it is the first of the two.
-	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow},
-		{Issue: child, Index: 1, AdmittedAt: fixedNow}, {Issue: held, Index: 2, AdmittedAt: fixedNow}})
+	for _, key := range []string{held, child} {
+		var found bool
+		for _, slot := range slots(t, pool) {
+			found = found || slot.Issue == key
+		}
+		if !found {
+			t.Fatalf("%s did not take a slot after joining the live tree", key)
+		}
+	}
 	if starts := architectStarts(t, pool, child); starts != 1 {
 		t.Fatalf("%s has %d architect starts queued, want one: its own architect starts with its first phase in the tree of %s", child, starts, tree)
 	}

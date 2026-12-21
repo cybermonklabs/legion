@@ -52,10 +52,7 @@ func NewMirror(store record.Store, project string) *Mirror {
 	return &Mirror{store: store, project: project}
 }
 
-// Apply writes the row of a Dispatch issue fact, of every child a release of children adopts, as
-// that release's own read showed it, and of every row the periodic turn's re-read observed, the
-// claim of a claim event, and does nothing for every other kind of fact — a tick that observed
-// nothing, which is almost every turn, included.
+// Apply keeps the Dispatch copy at the newest observation of each field.
 func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
@@ -69,28 +66,6 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.DispatchClaim:
 		if err := m.store.PutDispatchClaim(ctx, tx, fact.Key, fact.ClaimedBy, fact.Seq); err != nil {
 			return intake.Result{}, err
-		}
-	case intake.ChildAdoption:
-		// An adopted root is recorded already, so no observation of it reaches a handler
-		// (intake's settleObserved) and nothing else would bring the release's read here. Without
-		// it the adoption's own promotion, judging by a row written before the person's edit,
-		// starts a root that edit blocked (dispatch://INFRA-714/spec R3).
-		for _, child := range fact.Children {
-			if child.Seq == 0 {
-				continue
-			}
-			// The release's read carries the child's status, blockers and parent, so its reading
-			// carries those and leaves every other value as the copy holds it. The parent is among
-			// them because the children-first rule (record.ChildWaitsOf) reads the child under the
-			// parent that read showed. The project is this daemon's, since the release adopts only
-			// issues of its own project (api's releasableChild ends a chain before an ancestor of
-			// another project); a row written under no project would drop out of every project's
-			// read of its children.
-			reading := record.DispatchReading{Key: child.Issue, Project: m.project, Seq: child.Seq,
-				Status: record.Carry(child.Status), Parent: record.Carry(child.Parent), Blockers: record.Carry(child.BlockedBy)}
-			if err := m.put(ctx, tx, reading); err != nil {
-				return intake.Result{}, fmt.Errorf("mirror the release's read of %s: %w", child.Issue, err)
-			}
 		}
 	case intake.ControllerTick:
 		for _, observed := range fact.Observed {

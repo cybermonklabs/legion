@@ -407,7 +407,7 @@ func TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst(t *testin
 	t.Parallel()
 	const tree, parent, child = "LEGION-985", "LEGION-986", "LEGION-987"
 	noTodo := "the daemon no longer waits for GitHub to answer for " + strangerRepo + ", because no todo issue labelled for Legion or under a parent of its own project names it now"
-	backlog := child + " (backlog in Dispatch now: release it again once it is todo)"
+	backlog := child + " (backlog in Dispatch now; it must be Todo before it can start)"
 	for _, tc := range []struct {
 		name string
 		// shown is what Dispatch shows of the child, and of its parent where the wait names one
@@ -422,8 +422,8 @@ func TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst(t *testin
 			opening: noTodo, line: backlog, never: "is not recorded: release"},
 		{name: "a todo child filed under its unrecorded parent's repository", parent: parent,
 			shown:   []dispatch.Issue{issue(parent, strangerRepo, "backlog", false, tree, 1), issue(child, "acme/widgets", "todo", false, parent, 1)},
-			opening: noTodo, line: child + " (todo in Dispatch now, and its parent " + parent + " is not recorded: release " + parent + " first, then " + child + ")",
-			never: "release it again once it is todo"},
+			opening: noTodo, line: child + " (todo in Dispatch now, and its parent " + parent + " is not recorded; Legion cannot start " + child + " before its parent is recorded)",
+			never: "it must be Todo before it can start"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

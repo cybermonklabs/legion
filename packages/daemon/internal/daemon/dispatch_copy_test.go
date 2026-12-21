@@ -179,7 +179,7 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 				slotted, waiter, blocker, blocker, other)
 		}
 	})
-	t.Run("the release's read", func(t *testing.T) {
+	t.Run("the queued root's parent link", func(t *testing.T) {
 		const tree = "CAPTURE-1"
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{}, 2)
@@ -187,8 +187,8 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		seedWaitingRoot(t, pool, waiter, "B")
 		seedTickMirror(t, pool, blocker, "in_progress", 1)
 
-		applyCopyFact(t, w, "api", "waves/adopt", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{
-			{Issue: waiter, Parent: tree, Status: "todo", BlockedBy: []string{blocker}, Seq: 4}}})
+		applyCopyFact(t, w, "dispatch", "parent-link", intake.DispatchIssue{Key: waiter, Parent: tree, Status: "todo",
+			Title: waiter, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets", ParentChanged: true, Blockers: []string{blocker}, Seq: 4})
 
 		if got := copied(t, pool, waiter); !slices.Equal(got.blockers, []string{blocker}) || got.blockersSeq != 4 {
 			t.Fatalf("the copy holds %s waiting on %q at %d, want %s at the read's 4", waiter, got.blockers, got.blockersSeq, blocker)

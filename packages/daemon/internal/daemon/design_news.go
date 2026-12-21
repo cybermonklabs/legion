@@ -671,14 +671,14 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 	open := record.TreeGate{Steps: facts.Steps, Rows: facts.Gates}.Open()
 	var items []record.DeliveryNewsItem
 	var openings []record.DeliveryOpening
-	tell := func(key record.ToldKey, news []record.NewsItem) {
+	tell := func(key record.ToldKey, placement int64, news []record.NewsItem) {
 		told := record.ToldRow(facts.Told, key.Issue, key.Audience, key.Agent)
 		for _, item := range news {
 			items = append(items, record.DeliveryNewsItem{Issue: key.Issue, Audience: key.Audience, Agent: told.Agent, Step: item.Step,
-				Artifact: item.ArtifactID, From: item.From, To: item.To})
+				Artifact: item.ArtifactID, From: item.From, To: item.To, Placement: placement})
 		}
 		if open && told.OpeningOwed {
-			openings = append(openings, record.DeliveryOpening{Issue: key.Issue, Audience: key.Audience, Agent: told.Agent, Seq: told.Opening})
+			openings = append(openings, record.DeliveryOpening{Issue: key.Issue, Audience: key.Audience, Agent: told.Agent, Seq: told.Opening, Placement: placement})
 		}
 	}
 	rootAt := slices.IndexFunc(facts.Members, func(member record.Issue) bool { return claim.IsTreeRoot(member.Key, member.Tree) })
@@ -688,7 +688,7 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 	root := facts.Members[rootAt]
 	claims := record.NewNewsClaims(root, &facts).WithLiveView(r.holdsItsRole)
 	if holder, held := claims.RootArchitect(); held && holder.Token == token && owed.ArchitectOwed() {
-		tell(record.ToldKey{Issue: root.Key, Audience: record.AudienceArchitect}, owed.Architect)
+		tell(record.ToldKey{Issue: root.Key, Audience: record.AudienceArchitect}, root.DesignNewsPlacement, owed.Architect)
 	}
 	for _, news := range owed.Members {
 		// A worker's claim holds steps of its own issue alone, so no other member's holder is read
@@ -705,7 +705,7 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 			return nil, nil, err
 		}
 		if held && holder.Token == token {
-			tell(record.ToldKey{Issue: news.Issue, Audience: record.AudienceHolder, Agent: news.Agent}, news.Items)
+			tell(record.ToldKey{Issue: news.Issue, Audience: record.AudienceHolder, Agent: news.Agent}, member.DesignNewsPlacement, news.Items)
 		}
 	}
 	return items, openings, nil

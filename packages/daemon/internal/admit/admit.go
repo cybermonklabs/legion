@@ -665,15 +665,11 @@ func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// applyFact is Apply's work, and reports the issues whose slots it released and the refusal of a
-// release's adoption.
+// applyFact is Apply's work and reports the issues whose slots it released.
 func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, *intake.Refusal, error) {
 	if owed, ok := fact.(intake.OwedPass); ok {
 		released, err := a.applyOwedPass(ctx, tx, owed)
 		return released, nil, err
-	}
-	if adoption, ok := fact.(intake.ChildAdoption); ok {
-		return a.adoptChildren(ctx, tx, adoption)
 	}
 	if position, ok := fact.(intake.DispatchConsumerPosition); ok {
 		released, err := a.release(ctx, tx, position)
@@ -779,6 +775,10 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	// (applyObservation): it records no root, queues no handover, wakes nobody and refreshes no held
 	// summary. Its pass follows the pass rule as any observation's does.
 	if observation.OutdatedBy != 0 {
+		return a.issuePass(ctx, tx, reparents)
+	}
+	if observation.UnprovenChildTodo() {
+		a.refreshHeldSummary(observation)
 		return a.issuePass(ctx, tx, reparents)
 	}
 	handed := observation.HandedOver
@@ -1892,7 +1892,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
-		if summary.Status != "todo" {
+		if summary.Status != "todo" || summary.UnprovenChildTodo() {
 			return nil
 		}
 		// An unrecorded todo child of a live tree is the workflow's to record, as its own todo event
@@ -1941,8 +1941,18 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	// carries the repository the record held at that preparation
 	// (intake.DispatchIssue.PreparedAgainst), so a summary whose record a correction moved since, a
 	// held one's among them, writes nothing and owes the issue a follow.
+	adopted, err := a.engine.AdoptMember(ctx, tx, stored, summary)
+	if err != nil {
+		return err
+	}
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
+	}
+	if adopted && summary.StatusMoveSeq == 0 {
+		return a.recordObservation(ctx, tx, *stored, observed{
+			Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
+			Status: stored.Status, Shown: summary.Status, HandedOver: handed, Seq: max(stored.LastDispatchSeq, summary.Seq),
+		})
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
