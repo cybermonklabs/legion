@@ -197,11 +197,12 @@ func meaningCatalogBound(t *testing.T, s *server) time.Duration {
 	return bound
 }
 
-// meaningCatalogUtility reports whether statement is one EXPLAIN cannot plan, so that it has no
-// query id the catalog can give it on the catalog's own database: a setting, or a statement of the
-// progress read's savepoint.
+// meaningCatalogUtility reports whether statement is one the catalog gives no query id: a `set
+// local` setting or a statement of the progress read's savepoint, which EXPLAIN cannot plan, or a
+// setting of the transaction's bound that a select makes (meaningCatalogBoundSetting), which every
+// search transaction sends, keyword ones too, so a sample of it ties no transaction to a search.
 func meaningCatalogUtility(statement string) bool {
-	return strings.HasPrefix(statement, "set local ") || meaningCatalogSavepoint[statement]
+	return strings.HasPrefix(statement, "set local ") || meaningCatalogBoundSetting(statement) || meaningCatalogSavepoint[statement]
 }
 
 // meaningCatalogStatements is text, one Exec a transaction sent, as the statements Postgres runs
@@ -219,14 +220,13 @@ func meaningCatalogStatements(text string) []string {
 // statement: neither a setting, a savepoint, a statement of the bm25 read nor the read of the
 // embeddings project_key fill's progress (embeddingProjectKeysFilled).
 func meaningCatalogMeaning(statement string) bool {
-	return !meaningCatalogUtility(statement) && !meaningCatalogBoundSetting(statement) && !meaningCatalogBM25Read(statement) &&
+	return !meaningCatalogUtility(statement) && !meaningCatalogBM25Read(statement) &&
 		statement != embeddingProjectKeysFilledQuery
 }
 
-// meaningCatalogBoundSetting reports whether statement is a setting EXPLAIN plans, as it plans
-// any select: the record of the end of the transaction's bound (searchDeadlineSetting) or the
-// bound of what is left of it (searchStatementLeft, searchReadLeft), which every search
-// transaction sends, keyword ones too.
+// meaningCatalogBoundSetting reports whether statement is a setting of the transaction's bound
+// that a select makes: the record of the end of the bound (searchDeadlineSetting) or what is left
+// of it (searchStatementLeft, searchReadLeft).
 func meaningCatalogBoundSetting(statement string) bool {
 	return statement == searchStatementLeft || statement == searchReadLeft ||
 		strings.HasPrefix(statement, "select set_config('"+searchDeadlineParameter+"', ")
@@ -1103,7 +1103,7 @@ type meaningCatalogDatabase struct {
 // transaction sends it: a caller of beginMeaningRead or beginMeaningScan, or for the keyword
 // fallback the search's runMeaningSearchWithFallback or runHedgedMeaningSearch, whose transaction
 // runKeywordSearch opens. Statement is one of meaningCatalogKinds. QueryID is its query id on the catalog's
-// database as decimal text, and null for a `set local` setting or a savepoint, which EXPLAIN cannot plan.
+// database as decimal text, and null for a setting or a savepoint (meaningCatalogUtility).
 // KeywordOnlyShared says the keyword-only negative control sends the same query id.
 // OutsideExclusionShared says a transaction outside the exclusion of a search by meaning may send
 // it, so a sample of it ties no transaction alone: true for every statement but a meaning
@@ -1185,10 +1185,10 @@ func meaningCatalogEntries(
 				TextSHA256: hex.EncodeToString(sum[:]), Text: text, Statement: "other", OutsideExclusionShared: true,
 			}
 			switch {
-			case meaningCatalogUtility(text):
-				entry.SharingEvidence = "a setting or a savepoint: EXPLAIN plans none, and transactions outside a search by meaning send the same ones"
 			case meaningCatalogBoundSetting(text):
 				entry.SharingEvidence = "a setting of the bound on the transaction's statements, which every search transaction sends"
+			case meaningCatalogUtility(text):
+				entry.SharingEvidence = "a setting or a savepoint: EXPLAIN plans none, and transactions outside a search by meaning send the same ones"
 			case text == embeddingProjectKeysFilledQuery:
 				entry.SharingEvidence = "the background embeddings project_key fill's completion read sends the same statement"
 			case meaningCatalogBM25Read(text):
@@ -1707,7 +1707,7 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 				continue
 			}
 			for _, statement := range recorded.statements {
-				if meaningCatalogUtility(statement) || meaningCatalogBoundSetting(statement) || meaningCatalogBM25Read(statement) {
+				if meaningCatalogUtility(statement) || meaningCatalogBM25Read(statement) {
 					continue
 				}
 				id := strconv.FormatInt(plan.ids[statement], 10)
