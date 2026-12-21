@@ -100,6 +100,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/model/answercases",
+		reason: "The answer table's row schema and decoder that the tests of model and of every reader of an answer's line share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},
@@ -254,6 +259,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/pmdoc/heavybodies",
 	"internal/dispatch/legionfacts/independent",
 	"internal/dispatch/text/fencecases",
+	"internal/dispatch/model/answercases",
 }
 
 // testSupportConfig configures analyzeTestSupport for either the real Envoy module or a fixture.
