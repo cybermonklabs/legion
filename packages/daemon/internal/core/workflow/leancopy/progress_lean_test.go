@@ -345,7 +345,8 @@ func TestLean_Progress_Close_Cx_readHead_control(t *testing.T) {
 var progressModProgressCloseLacking = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseLacking",
 	"Workflow.Progress.Close.returnLacking_tasks",
 	"Workflow.Progress.Close.settleInput_contract",
-	"Workflow.Progress.Close.closeFact_eq")
+	"Workflow.Progress.Close.closeFact_eq",
+	"Workflow.Progress.Close.settleFix_fixpoint")
 
 func TestLean_Progress_Close_returnLacking_tasks(t *testing.T) {
 	progressModProgressCloseLacking.Check(t, "Workflow.Progress.Close.returnLacking_tasks")
@@ -357,6 +358,10 @@ func TestLean_Progress_Close_settleInput_contract(t *testing.T) {
 
 func TestLean_Progress_Close_closeFact_eq(t *testing.T) {
 	progressModProgressCloseLacking.Check(t, "Workflow.Progress.Close.closeFact_eq")
+}
+
+func TestLean_Progress_Close_settleFix_fixpoint(t *testing.T) {
+	progressModProgressCloseLacking.Check(t, "Workflow.Progress.Close.settleFix_fixpoint")
 }
 
 var progressModProgressCloseRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseRead",
@@ -1453,7 +1458,7 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.workNotStanding_stalls",
 	"Workflow.Progress.Stalls.mainGate_stalls",
 	"Workflow.Progress.Stalls.reviewRound_stalls",
-	"Workflow.Progress.Stalls.settleFixpoint_stalls",
+	"Workflow.Progress.Stalls.settleFixpoint_onePass",
 	"Workflow.Progress.Stalls.readmit_stalls",
 	"Workflow.Progress.Stalls.readmit_start_stalls",
 	"Workflow.Progress.Stalls.readmit_agent_stalls",
@@ -1503,8 +1508,8 @@ func TestLean_Progress_Stalls_reviewRound_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.reviewRound_stalls")
 }
 
-func TestLean_Progress_Stalls_settleFixpoint_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.settleFixpoint_stalls")
+func TestLean_Progress_Stalls_settleFixpoint_onePass(t *testing.T) {
+	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.settleFixpoint_onePass")
 }
 
 func TestLean_Progress_Stalls_readmit_stalls(t *testing.T) {
@@ -1728,7 +1733,7 @@ func TestLean_Witnesses_ReachMergeMissing_control_own_head_only(t *testing.T) {
 var progressModWitnessesMergeOwnPullRoutes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
 	"Workflow.Witnesses.MergeOwnPullRoutes.misnamed_stalls",
 	"Workflow.Witnesses.MergeOwnPullRoutes.ownRun_names_own",
-	"Workflow.Witnesses.MergeOwnPullRoutes.ownRun_stalls",
+	"Workflow.Witnesses.MergeOwnPullRoutes.ownRun_refused",
 	"Workflow.Witnesses.MergeOwnPullRoutes.ownRun_premise",
 	"Workflow.Witnesses.MergeOwnPullRoutes.ownRun_control",
 	"Workflow.Witnesses.MergeOwnPullRoutes.ownRunLeft_stalls",
@@ -1745,8 +1750,8 @@ func TestLean_Witnesses_MergeOwnPullRoutes_ownRun_names_own(t *testing.T) {
 	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_names_own")
 }
 
-func TestLean_Witnesses_MergeOwnPullRoutes_ownRun_stalls(t *testing.T) {
-	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_stalls")
+func TestLean_Witnesses_MergeOwnPullRoutes_ownRun_refused(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_refused")
 }
 
 func TestLean_Witnesses_MergeOwnPullRoutes_ownRun_premise(t *testing.T) {

@@ -34,8 +34,12 @@ theorem joinedTask_state (t : Task) : (joinedTask t).state = t.state := by
 theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   intro h
   obtain ⟨A, B, C, D, E, hA, hB, hC, hD, hE, hS⟩ := h completeCase.s 0 (by decide)
-  obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
-  have hA0 := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
+  have hK := hA.kept
+  have hid := hA.ids
+  have hAc := hA.is_the_copy (by decide)
+  have hA0 : A.s.tasks.getD 0 default = { completeCase.s.tasks.getD 0 default with state := TaskDone, wait := "" } := by
+    rw [hAc]
+    decide +kernel
   have hlen : A.s.tasks.length = 1 := by
     have := congrArg List.length hid
     simp only [List.length_map] at this
@@ -117,7 +121,9 @@ theorem noSecond_rejected : ¬ AttestationsSettled twoCase noSecondOut := by
   have h3 := (((hr rfl rfl).1 1 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
   exact absurd h3 (by decide +kernel)
 
-theorem two_copy_accepted : AttestationsSettled twoCase (settleAttestations twoCase) :=
+/-- The copy's pass from `twoCase` is accepted. The settle repeats it, and its next pass finishes both tasks, each
+passed at no commit, so the relation of one pass is read on the first pass alone. -/
+theorem two_copy_accepted : AttestationsSettled twoCase (settlePass twoCase) :=
   copy_settled twoCase (by decide)
 
 /-! ## (e) A move with no effect; a rejoin with no join -/

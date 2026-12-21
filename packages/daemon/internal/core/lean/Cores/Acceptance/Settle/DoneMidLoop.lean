@@ -9,10 +9,11 @@ attestation is then complete. `AttestRule`'s last clause states that bound for e
 (`SettleAttest.DoneOrigin`): a task done at the end and not in the input was made done in one of those three ways.
 
 `midCase`: `x` passed, its own head not proved by a read, so its attestation is not complete; `y` waits for
-attestation at its last place, its row completed, on a line with no merge, so it moves on and no gate is read. The
-copy moves `y` and leaves `x` passed (`mid_facts`, the control). `midOut` is the copy's output with `x` made done, as if
-`y`'s move had made it done. `midOut_is_not_a_settle` refutes it by `AttestRule`'s last clause alone: `x`'s attestation
-is not complete by the rounds' reading, `x` does not move, and the one other task's move reads no gate.
+attestation at its last place, its row completed at no commit, on a line with no merge, so it moves on and no gate is
+read. The copy moves `y`, which passed at no commit, so the settle's next pass finishes it, and leaves `x` passed
+(`mid_facts`, the control). `midOut` is the copy's output with `x` made done, as if `y`'s move had made it done.
+`midOut_is_not_a_settle` refutes it by `AttestRule`'s last clause alone: `x`'s attestation is not complete by the
+rounds' reading, `x` does not move, and the one other task's move reads no gate.
 -/
 
 namespace Workflow.Acceptance.Settle.DoneMidLoop
@@ -35,14 +36,15 @@ def midOut : Stepping :=
     s.tasks := [{ midCase.s.tasks.getD 0 default with state := TaskDone, wait := "" },
                 (settleAttestations midCase).s.tasks.getD 1 default] }
 
-/-- `x`'s attestation is not complete, `y` moves on and reads no gate, and the copy leaves `x` passed. -/
+/-- `x`'s attestation is not complete, `y` moves on and reads no gate, and the copy leaves `x` passed and `y`, passed at
+no commit, done. -/
 theorem mid_facts :
     ¬ AttestationComplete midCase.s (midCase.s.tasks.getD 0 default) ∧
     ((finishedTasks midCase.s).getD 0 default).state = TaskPassed ∧
     SettleAttest.MovesOn midCase.s (midCase.s.tasks.getD 1 default) ∧
     ¬ GateRead (midCase.s.tasks.getD 1 default) ∧
     ((settleAttestations midCase).s.tasks.getD 0 default).state = TaskPassed ∧
-    ((settleAttestations midCase).s.tasks.getD 1 default).state = TaskPassed ∧
+    ((settleAttestations midCase).s.tasks.getD 1 default).state = TaskDone ∧
     (midOut.s.tasks.getD 0 default).state = TaskDone := by
   decide +kernel
 

@@ -15,9 +15,10 @@ chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 In `enterCase` task `x` waits for attestation at its implementing place, its row there completed, before a testing
 place; the copy moves it to place 2 and emits owe_task, open, the phase-finished notice and end_step. `stayOut` leaves
 `x` where it stood and `stopOut` holds it at place 9 (no task stops since NoStop, so the planted output that put `x`
-out of the way stopped now holds it). In `twoCase` both tasks wait at their last place with
-their rows completed and both move; `firstOnlyOut` leaves the second waiting. `junkOut` makes `completeCase`'s task
-done, as the rule says, and adds an open the copy never emits. The `*_facts` theorems are the controls.
+out of the way stopped now holds it). In `twoCase` both tasks wait at their last place with their rows completed at no
+commit, both move, and the settle's next pass finishes both, as each passed at no commit; `firstOnlyOut` leaves the
+second waiting. `junkOut` makes `completeCase`'s task done, as the rule says, and adds an open the copy never emits.
+The `*_facts` theorems are the controls.
 -/
 
 namespace Workflow.Acceptance.Settle.MoveOnUnconstrained
@@ -100,7 +101,7 @@ def firstOnlyOut : Stepping :=
 theorem firstOnly_facts :
     SettleAttest.MovesOn twoCase.s (twoCase.s.tasks.getD 1 default) ∧
     ¬ GateRead (twoCase.s.tasks.getD 1 default) ∧
-    ((settleAttestations twoCase).s.tasks.getD 1 default).state = TaskPassed ∧
+    ((settleAttestations twoCase).s.tasks.getD 1 default).state = TaskDone ∧
     (firstOnlyOut.s.tasks.getD 1 default).wait = WaitAttestation ∧
     firstOnlyOut.effects.map (·.kind) = [EffectNotice, EffectEndStep, EffectEndStep] ∧
     (firstOnlyOut.effects.getD 0 default).notice.task = "x" := by

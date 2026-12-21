@@ -39,7 +39,7 @@ theorem notReady_facts :
     ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD 0 default) ∧
     (settleAttestations notReadyCase).s.tasks = notReadyCase.s.tasks ∧
     (settleAttestations notReadyCase).effects = [] ∧
-    ((settleAttestations soloCase).s.tasks.getD 0 default).state = TaskPassed := by
+    ((settleAttestations soloCase).s.tasks.getD 0 default).state = TaskDone := by
   decide +kernel
 
 def reviewStep : LineStep := { (default : LineStep) with phase := Reviewing, role := Reviewer }

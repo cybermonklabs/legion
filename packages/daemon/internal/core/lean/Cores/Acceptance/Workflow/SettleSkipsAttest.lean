@@ -5,14 +5,14 @@ import Cores.Workflow.SettlePasses
 
 At `e6eeae09` `AttestationsSettled st A` held for `A = st` for every stepping, so `skipAttest`, a `Settle` that runs no
 attestation settle at all, satisfied the shape `settle_passes` states for `settle`. `AttestationsSettled` now carries
-the chain of the pass's steps (`SettleAttest.SettleChain`), which is the copy's settle (`chain_is_the_copy`). On the
-attesting `soloCase` its one task waits for attestation at its last place, its row completed, so the rule moves it
-past its last place and it waits for nothing; the later passes keep its wait. `skipAttest` leaves it waiting
-(`skip_differs`, the control), so `skip_fails_settle_passes` states that it fails the statement. `soloCase` holds no
-run of the task, so once it passed the settle's return pass returns it to its implementation step, as a passed task no
-run of which stands in the current generation (LEGION's decision of 2026-12-17 06:33Z). The statement is
-`settle_passes`' six passes word for word: every pass after the first is fixed by its input, so a `Settle` that meets
-it is the copy's.
+the chain of the pass's steps (`SettleAttest.SettleChain`), which is the copy's pass (`chain_is_the_copy`), and the
+settle repeats its pass until a pass changes nothing (`AttestationsRepeated`, which is the copy's settle,
+`AttestationsRepeated.is_the_copy`). On the attesting `soloCase` its one task waits for attestation at its last place,
+its row completed, so the rule moves it past its last place and it waits for nothing; its row holds no commit, so it
+passed at no commit and the next pass finishes it with no read of its head (`finishPass`): it is done, and the later
+passes keep it. `skipAttest` leaves it waiting (`skip_differs`, the control), so `skip_fails_settle_passes` states that
+it fails the statement. The statement is `settle_passes`' six passes word for word: every pass after the first is fixed
+by its input, so a `Settle` that meets it is the copy's.
 -/
 
 namespace AccWf.SettleSkipsAttest
@@ -25,14 +25,12 @@ def skipAttest (s : State) (at_ : Core.Time) : State × List Effect :=
   let st := settleMergeFinishes (returnLacking (joinCarried (releaseHeldRetro (endOverRuns st none))))
   (st.s, st.effects)
 
-/-- On the attesting `soloCase` (one task waiting for its attestation, its row completed), the copy's `settle` moves
-the task on (its `end_step`), and, as no run of it stands, returns it to its implementation step, running, its count of
-returns raised, waiting for nothing (LEGION's decision of 2026-12-17 06:33Z); `skipAttest` leaves it waiting and emits
-nothing. -/
+/-- On the attesting `soloCase` (one task waiting for its attestation, its row completed at no commit), the copy's
+`settle` moves the task on (its `end_step`) and, as it passed at no commit, finishes it: done, waiting for nothing;
+`skipAttest` leaves it waiting and emits nothing. -/
 theorem skip_differs :
     SettleFrame.soloCase.s.attests = true ∧
-    ((settle SettleFrame.soloCase.s 300).1.tasks.getD 0 default).state = TaskRunning ∧
-    ((settle SettleFrame.soloCase.s 300).1.tasks.getD 0 default).pass = 1 ∧
+    ((settle SettleFrame.soloCase.s 300).1.tasks.getD 0 default).state = TaskDone ∧
     ((settle SettleFrame.soloCase.s 300).1.tasks.getD 0 default).wait = "" ∧
     (settle SettleFrame.soloCase.s 300).2.any (fun f => f.kind == EffectEndStep) = true ∧
     ((skipAttest SettleFrame.soloCase.s 300).1.tasks.getD 0 default).wait = WaitAttestation ∧
@@ -48,13 +46,14 @@ the copy's, which leaves the task waiting for nothing. -/
 theorem skip_fails_settle_passes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
       ∃ A B C D E : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+        AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
           JoinedAgain C D ∧ MergesFinished (returnLacking D) E ∧ skipAttest s t = (E.s, E.effects) := by
   intro h
   obtain ⟨A, B, C, D, E, hA, hB, hC, hD, hE, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
-  obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
+  have hK := hA.kept
+  have hid := hA.ids
   have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
-    chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
+    hA.is_the_copy (by decide)
   have hAs : (A.s.tasks.getD 0 default).state ≠ TaskHeldForChildren := by
     rw [hAc]
     decide +kernel
@@ -90,8 +89,8 @@ theorem skip_fails_settle_passes :
   have hfin : (skipAttest SettleFrame.soloCase.s 300).1 = (settle SettleFrame.soloCase.s 300).1 := by
     rw [hS, hE', hDc]
     rfl
-  have hT := skip_differs.2.2.2.2.2.1
-  rw [hfin, skip_differs.2.2.2.1] at hT
+  have hT := skip_differs.2.2.2.2.1
+  rw [hfin, skip_differs.2.2.1] at hT
   exact absurd hT (by decide)
 
 /--

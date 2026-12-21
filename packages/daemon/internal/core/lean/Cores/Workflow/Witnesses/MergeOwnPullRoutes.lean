@@ -6,10 +6,11 @@ import Cores.Workflow.ProgressStalls
 `Close.MergeAtClosedPull` (`ProgressClose.lean`): a task idle at its merge whose run's report is taken
 (`ReportTaken`), its own pull request neither open, merged nor closed. The merger's current report of a merge whose
 task holds nothing to merge, its branch read clear, finishes it (`Stalls.mergeAtClosedPull_finished`); before the
-finish it reached it (`Faults.MergeFinishStalls.today_stalls`). Each route below reaches it
+finish it reached it (`Faults.MergeFinishStalls.today_stalls`). Each route below but `ownRun_refused` reaches it
 another way: it starts from a state that keeps `Inv` and `Kept`, holds no completed row and no `MergeAtClosedPull`,
-and its fact meets the fact's contract (`FactActs`) and leaves `MergeAtClosedPull` with no next move (`Stalls`). Each
-item names what excludes the route in Go, or that nothing does yet. Where a route's `m` holds no pull request of its
+and its fact meets the fact's contract (`FactActs`) and leaves `MergeAtClosedPull` with no next move (`Stalls`).
+`ownRun_refused` records a route that rule 9a (`StalePlace`) now closes. Each item names what excludes the route in
+Go, or that nothing does yet. Where a route's `m` holds no pull request of its
 own and its merger's row stands completed, the settle's last pass (`settleMergeFinishes`) finishes its merge only on a
 clear read of its branch (`branchClear`); each `m` here has none, so that pass asks the read (`read_branch`) and
 finishes nothing.
@@ -22,18 +23,19 @@ finishes nothing.
   completion's task as the task of its claim's own run (`api/handoff.go:576-577`, `api/handoff_position.go:290,
   298-302, 333-338`); where keyed agents share a claim across tasks, rule 9a (HANDOFF_NOT_CURRENT_STEP, pending on
   branch `infra-6532/report-place`) keeps it.
-- `ownRun_stalls`: one core event, under that premise (`OwnRunNamed`: the run the report names is of its task and
+- `ownRun_refused`: one core event, under that premise (`OwnRunNamed`: the run the report names is of its task and
   records a step's phase; `ownRun_premise`). The task `t` the report names holds an earlier merger run under the claim
   `c` and no merger step, so `rolePlace` is 0 and the report reads the role's newest run (`roleEntryRun`), `m`'s merger
-  run, which holds no claim: no worker check refuses it, the report names no entry, so no entry check does, and it is
-  current for `t`, not for `m`, whose merge row it completes under `m`'s open merger run.
-  `ownRun_control`: where `m`'s run holds the claim `c`, `reportedRun` names `m`'s run and the premise excludes the
-  report. `ownRunLeft_stalls`: the same report where `t`'s run recorded another step's phase, so it is not current and
-  rule 9a does not read it; `leftItsPhase` takes it. Both need `m`'s run to hold no claim. In Go every run holds one
-  (`step_starts_claim_check`, `store/migrations/20261207052831_step_runs.up.sql:572`): where it is `c`, the route
-  names `m` (`ownRun_control`), and where it is another, the worker check refuses the report
-  (HANDOFF_NOT_THE_STEPS_WORKER). The copy's own read is fixed by plan task t-g1-p0, `infra-6532/place-zero-own-run`
-  (a place-0 report reads and writes its own run's row).
+  run, which holds no claim: no worker check refuses it and the report names no entry, so no entry check does. The
+  report is of its worker, current for `t`'s run's phase, and of a role `t`'s line gives no place, so rule 9a
+  (`StalePlace`, HANDOFF_NOT_CURRENT_STEP, `Proofs.clause3a`) refuses it: no row is written and `m` does not stall.
+  Before rule 9a reached the copy this route completed `m`'s merge row under `m`'s open merger run and left `m` in
+  `MergeAtClosedPull`. `ownRun_control`: where `m`'s run holds the claim `c`, `reportedRun` names `m`'s run and the
+  premise excludes the report. `ownRunLeft_stalls`, the control of the refusal: the same report where `t`'s run
+  recorded another step's phase, so it is not current, rule 9a does not read it (`StalePlace` fails) and
+  `leftItsPhase` takes it. It needs `m`'s run to hold no claim. In Go every run holds one (`step_starts_claim_check`,
+  `store/migrations/20261207052831_step_runs.up.sql:572`): where it is `c`, the route names `m` (`ownRun_control`),
+  and where it is another, the worker check refuses the report (HANDOFF_NOT_THE_STEPS_WORKER).
 - `otherRole_stalls`: one core event. A merge step whose role is not the merger (no part of `Contract` ties a merge
   step to the merger): its role's report is taken. Excluded by: Go's plan
   validation refuses a merger step anywhere else and the loader gives the merger to merge places alone
@@ -168,22 +170,15 @@ theorem ownRun_names_own :
       (reportedRun ownRun lateReport).1.phase = Implementing ∧ rolePlace tTask Merger = 0 := by
   refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-/-- **A report of its own run completes another task's merge row.** `t`'s line has no merger step, so the report reads
-the row of the role's newest run (`roleEntryRun`), `m`'s; that run has no claim, so no worker check refuses it; the
-report has no entry, so no entry check does; it is current for `t` (its run's phase is `t`'s), not for `m`.
-`m` is left idle at its merge, its merger's report taken, with no pull request of its own and no next move. In Go
-`m`'s run holds a claim (`step_starts_claim_check`), so the route names `m` or the worker check refuses the report;
-the copy's place-0 read is fixed by t-g1-p0 (`infra-6532/place-zero-own-run`). -/
-theorem ownRun_stalls :
-    ownRun.rows = [] ∧ NoMergeAtClosedPull ownRun ∧ Stalls ownRun ownRunActs 300 [] [] (ownRunEnd.tasks.getD 0 default) ∧
-      MergeAtClosedPull ownRunEnd (ownRunEnd.tasks.getD 0 default) ∧
-      (rowAt ownRunEnd.rows "m" 1 Merger).completed = 200 ∧ ownRunEnd.evidence = [] := by
-  refine ⟨rfl, by decide +kernel, ⟨by inv_dec rank, by decide +kernel, ?_, by decide +kernel, by decide +kernel,
-    by decide +kernel, fun _ => idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
-    by decide +kernel, by decide +kernel, by decide +kernel⟩
-  simp only [ownRunActs, FactActs, ActsOK, Progress.CloseOK]
-  decide +kernel
+/-- **Rule 9a refuses a report of its own run at a role its task's line gives no place.** `t`'s line has no merger step;
+the report is of its worker (`OfTheWorker`), names no stale entry either way, and is of another place (`OtherPlace`),
+so `StalePlace` holds and the report is refused 409 HANDOFF_NOT_CURRENT_STEP (`clause3a`, R9's clause of rule 9a). No
+row is written: after the fact `m`'s merger row holds no completion and no task stands in `MergeAtClosedPull`. -/
+theorem ownRun_refused :
+    StalePlace ownRun lateReport ∧ Refused ownRun 409 "HANDOFF_NOT_CURRENT_STEP" (report ownRun 200 lateReport) ∧
+      (rowAt ownRunEnd.rows "m" 1 Merger).completed = 0 ∧ NoMergeAtClosedPull ownRunEnd := by
+  have h : StalePlace ownRun lateReport := by decide +kernel
+  exact ⟨h, clause3a h, by decide +kernel, by decide +kernel⟩
 
 /-- The report premise as Main states it (pending R2, rule 9a): the run the report names (`reportedRun`) is found, is
 a run of the report's task, and records a step's phase; a merger's report of a verifying task while the merger's
@@ -220,15 +215,17 @@ def ownRunLeft : State :=
 
 def ownRunLeftEnd : State := factOf step ownRunLeft ownRunActs 300 [] []
 
-/-- **The same report, not current**: `t`'s run recorded a phase `t` does not stand at, so the report is not current
-for `t` (rule 9a, HANDOFF_NOT_CURRENT_STEP on `infra-6532/report-place`, reads only a current report), and
-`leftItsPhase` takes it (`t`'s phase works no merger; `m`'s run ran unreported). It completes `m`'s merge row under
-`m`'s open merger run. As for `ownRun_stalls`, Go's runs hold a claim; t-g1-p0 fixes the copy's read. -/
+/-- **The same report, not current**, the control of `ownRun_refused`: `t`'s run recorded a phase `t` does not stand
+at, so the report is not current for `t` and rule 9a, which reads only a current report, does not refuse it
+(`StalePlace` fails); `leftItsPhase` takes it (`t`'s phase works no merger; `m`'s run ran unreported). It completes
+`m`'s merge row under `m`'s open merger run. Go's runs hold a claim; t-g1-p0 fixes the copy's read. -/
 theorem ownRunLeft_stalls :
-    OwnRunNamed ownRunLeft lateReport ∧ ownRunLeft.rows = [] ∧ NoMergeAtClosedPull ownRunLeft ∧
+    ¬ StalePlace ownRunLeft lateReport ∧ OwnRunNamed ownRunLeft lateReport ∧ ownRunLeft.rows = [] ∧
+      NoMergeAtClosedPull ownRunLeft ∧
       Stalls ownRunLeft ownRunActs 300 [] [] (ownRunLeftEnd.tasks.getD 0 default) ∧
       MergeAtClosedPull ownRunLeftEnd (ownRunLeftEnd.tasks.getD 0 default) ∧ ownRunLeftEnd.evidence = [] := by
-  refine ⟨?_, rfl, by decide +kernel, ⟨by inv_dec rank, by decide +kernel, ?_, by decide +kernel, by decide +kernel,
+  refine ⟨by decide +kernel, ?_, rfl, by decide +kernel, ⟨by inv_dec rank, by decide +kernel, ?_, by decide +kernel,
+    by decide +kernel,
     by decide +kernel, fun _ => idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
     by decide +kernel, by decide +kernel⟩
@@ -405,8 +402,8 @@ end Workflow.Witnesses.MergeOwnPullRoutes
 #guard_msgs in #print axioms Workflow.Witnesses.MergeOwnPullRoutes.readmit_stalls
 /-- info: 'Workflow.Witnesses.MergeOwnPullRoutes.ownRun_names_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Witnesses.MergeOwnPullRoutes.ownRun_names_own
-/-- info: 'Workflow.Witnesses.MergeOwnPullRoutes.ownRun_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Witnesses.MergeOwnPullRoutes.ownRun_stalls
+/-- info: 'Workflow.Witnesses.MergeOwnPullRoutes.ownRun_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Witnesses.MergeOwnPullRoutes.ownRun_refused
 /-- info: 'Workflow.Witnesses.MergeOwnPullRoutes.ownRun_premise' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Witnesses.MergeOwnPullRoutes.ownRun_premise
 /-- info: 'Workflow.Witnesses.MergeOwnPullRoutes.ownRun_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/

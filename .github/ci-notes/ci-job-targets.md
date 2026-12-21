@@ -172,15 +172,23 @@ Class selection precedes partitioning, which changes where a test runs, never wh
 One placement precedes the packing: where the selection holds a reader of the listener image, every reader goes to `test-x86_64`'s last leg, the image leg, which builds the image for them, and the class's other tests pack into the legs before it; with no reader there is no image leg ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 The selector estimates uncached time from `.github/ci/test-times.json`.
 A selected test without a row uses the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements; the selector names it in a notice.
-For packing, a test outside a known impacted set costs one cache check; an external test or a reached exclusive test costs its full estimate; other reached tests cost a quarter of their estimate for the runner's four CPUs.
+For packing, a test outside a known impacted set costs one cache check; an external test or a reached exclusive test costs its full estimate, and so does a reached test that reserves CPUs or memory (a `cpu:`, `resources:cpu:` or `resources:memory:` tag), since it holds what several ordinary tests would; other reached tests cost a quarter of their estimate for the runner's four CPUs.
 If a CI execution input changes a runtime Bazel-option or identity writer, the selector prices every selected test as reached: that change can alter cache keys beyond bazel-diff's answer.
 Comment-only changes to execution scripts do not trigger this pricing; a change to a runtime identity producer is treated conservatively.
 Where reach is unknown, execution rates measured for slow tests and browser shards are proxies for cacheable tests; the event is a proxy for the size of the change.
 A fresh or daily-pair run counts every test as uncached.
 The selector places a test whose uncached estimate exceeds its time budget first on a leg alone where possible.
-It then places exclusive work, other external work and ordinary work, longest first within each group.
+It then places exclusive work, other serial work (external or resource-tagged) and ordinary work, longest first within each group.
+It keeps two reached, non-exclusive tests whose `resources:memory` tags together exceed the leg's memory budget on different legs where a leg without such a test exists, since Bazel would run them one after the other on one leg.
+It reads the budget as `bazel test --config=ci` does: `--local_resources=memory=<MB>` or `--local_resources memory=<MB>` (or `--local_ram_resources`) anywhere on a line of `.bazelrc` or a file it imports, with Bazel's order of plain lines before `ci` ones and `common`, `build`, then `test` lines within each.
+It refuses a line that names the memory resource in a form it cannot read, or a value that is no whole number of MB; with no such line the rule is off.
 It preserves the full uncached sum separately for time limits.
-The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`), and refuses a run whose `ci-targets/selection.json` is missing, incomplete or of another run, or that lacks a leg of a job the manifest's `started` names, or that leg's invocation (or, for a leg of no test, its empty-part record): its samples would be partial. It is committed deliberately; there is no scheduled writer.
+The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows.
+Each run's directory holds its leg artifacts and `ci-targets` (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`) beside its API object (`gh api repos/{owner}/{repo}/actions/runs/<run> > <artifacts>/<run>/run.json`).
+`bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from such runs, and refuses a run whose `ci-targets/selection.json` is missing, incomplete or of another run, or that lacks a leg of a job the manifest's `started` names, or that leg's invocation (or, for a leg of no test, its empty-part record), or a whole result for a label of its part (one result at least, and beside an attempt it ran no attempt Bazel announced and did not run, as an interrupted leg leaves, and no shard the cache served): its samples would be partial.
+`bazel run //tools/bazelci/cmd/test-times -- supplement --runs <ids> --artifacts <dir>` folds later runs of any event and head into the committed table: each test they executed whole gets the largest time they measured, a leg that lost its evidence or ran a test in part costs only those tests' samples and a warning, and rows they did not measure keep their old measurement.
+Both give no sample for a test whose last attempt did not pass (a failure, a timeout, a stop in its setup), since it did not run its whole work, and name it in a warning.
+It is committed deliberately; there is no scheduled writer.
 Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
@@ -208,6 +216,7 @@ Each test job's matrix is the leg numbers `targets` writes for it, 1 to the coun
 The selector sizes each class using 600 seconds of expected work per leg, or its longest expected item where that is longer.
 It reserves room for serial tests estimated at 200 seconds or more and spreads serial work up to the greater of 200 seconds or the longest serial test per leg, within the job's maximum of 12, 15 and 7 legs respectively.
 It also spreads uncached work where possible so the existing family and hosted-runner time limits can cover it.
+It takes a leg more, within the same maximum, where the packing would still leave two such clashing tests on one leg.
 A class that selected nothing still takes one leg: GitHub fails a job whose matrix has no row ("Matrix vector 'leg' does not contain any values", `actions/runner`'s `WorkflowTemplateConverter.cs`), and no job's `if:` may read a selection, so the job cannot skip itself.
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
@@ -256,11 +265,12 @@ A local caller runs the same command with no list of its own.
 Both workflow placements read `ci-executed.json`, which `targets` wrote before its selection and keeps in the `ci-targets` artifact.
 `.github/scripts/ci-route.test.sh` reuses every route and refusal fixture and the shared workflow-expression evaluator to check job admission, actual matrix rows and exactly one invocation in the correct job and leg.
 Its controls remove or duplicate either placement, remove job and leg gates, omit merge-group admission, duplicate the `targets` gate only on release, and gate the checks on a leg a one-leg selection does not start; each changes the observed invocation list.
-The command runs three checks, each to its end and each under its own ceiling, and fails when any fails:
+The command runs four checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;
 - the test inventory, `bazel/test-inventory.sh`, 360 seconds: every test file in a target, each wrapper's inner, and the lock inputs of the Bun tests;
-- the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`.
+- the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`;
+- the planted file modes, `.github/scripts/check-planted-modes.sh`, 60 seconds: every file the plant keeps under `tools/quality/internal/plant/testdata` is stored 100644 (`git ls-files -s`). The check reads git's index on the checkout, because a remote executor gives every input of a Bazel test mode 0555, so no Bazel test can read a stored mode. `//.github/scripts:check_planted_modes_test` tests the check on a scratch repository.
 
 `graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the pull-request selection widens on, never from a catalog.
 Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, and each pin an executed file names is an input of some test; some CI unit runs each test target; and the tree aggregates are whole.

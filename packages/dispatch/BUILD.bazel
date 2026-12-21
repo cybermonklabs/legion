@@ -67,11 +67,16 @@ _WEB_DATA = _LANE_DATA + glob([
 ]
 
 # Job test-arm64: the web lane (`bun run test:web web/src --path-ignore-patterns
-# web/src/app-sign-out.test.tsx`), eight workers in random order (bunfig.toml). Its
+# web/src/app-sign-out.test.tsx`), four workers in random order (bunfig.toml), one for each CPU of a
+# test leg's runner, so the target asks for those four (cpu:4). Bazel 8.9.0 counts a CPU request at
+# 0.6 to admit it (ResourceManager.java), so cpu:4 starts beside at most one running one-CPU action;
+# cpu:8 asked for 4.8 of the leg's 4 and waited until the leg ran nothing else (INFRA-6469). Its
 # web/src/features/refs/surface-lists.test.ts reads the contract's stored texts out of
 # packages/contracts/src/dispatch-api.generated.ts, which the root postinstall writes; the install
 # of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so the lane writes it in its
 # copy (API_GENERATED).
+# resources:memory: its processes held 2,458 MB at once (run 50592398535's test-arm64 (8), its
+# leg's `ci-leg: machine` line at 07:12:30Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -91,7 +96,10 @@ bun_test(
     data = _WEB_DATA,
     overlay = API_GENERATED,
     script = "test:web",
-    tags = ["cpu:8"],
+    tags = [
+        "cpu:4",
+        "resources:memory:2800",
+    ],
 )
 
 # Job test-arm64: the sign-out lane (`bun run test:web --timeout 410000
@@ -112,14 +120,16 @@ bun_test(
     script = "test:web",
 )
 
-# Job test-arm64: the harness lane (`bun run test:harness e2e/__tests__`), eight workers in random
-# order. e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
+# Job test-arm64: the harness lane (`bun run test:harness e2e/__tests__`), four workers in random
+# order, one for each CPU of a test leg's runner (cpu:4, as the web lane's comment says).
+# e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
 # contracts' built dist/, so the lane builds contracts in its copy first (`bun run build:contracts`,
 # the first command of the test script). Two files run a row under zsh, which skips where zsh is
 # missing from PATH; the database cases of psql-session.test.ts, harness-stacks.test.ts,
 # replace-blocks-guard.test.ts and migration-tables.test.ts run on the Postgres its postgres_bun
 # service starts, skip where psql is missing from PATH, and fail under GITHUB_ACTIONS where
-# LEGION_TEST_PG_DSN names no server (hostGate).
+# LEGION_TEST_PG_DSN names no server (hostGate). preview-postgres.test.ts starts its own server
+# and runs in bun_test_preview_postgres below, not here.
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
 # surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds
@@ -133,6 +143,13 @@ _BLACKHOLE_TESTS = [
     "e2e/__tests__/outside-path-reach-blackhole.test.ts",
 ]
 
+# e2e/__tests__/preview-postgres.test.ts starts the preview's PostgreSQL (e2e/preview/postgres.sh)
+# from initdb and holds that a TCP connection without the pod's password is refused. Its server is
+# the pinned PostgreSQL 18 tree of //bazel/postgres (the postgresql_server tool: its bin/ first on
+# PATH and in PGBIN), so the test runs wherever the target does, whatever the runner has installed.
+# DISPATCH_REQUIRE_PREVIEW_POSTGRES makes a missing server fail this target rather than skip it.
+_PREVIEW_POSTGRES_TESTS = ["e2e/__tests__/preview-postgres.test.ts"]
+
 # The population index's test reads the index this package builds, which only its own target
 # declares, so the harness lane leaves it out rather than running it over a file that is not there.
 _POPULATION_TEST = "e2e/__tests__/population.test.ts"
@@ -144,11 +161,13 @@ _POPULATION_TEST = "e2e/__tests__/population.test.ts"
 # `tailnetLeg` bound, about 1 070 s, which `long` (900 s) does not. deadline.sh stops the run at
 # it, naming it, and targets.py raises the leg's limit to cover it. The module's header holds the
 # same reading.
+# resources:memory: its processes held 2,731 MB at once (run 50601219288's test-arm64 (2), its
+# leg's `ci-leg: machine` line at 08:46:20Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test_harness_cached",
     srcs = glob(
         ["e2e/**/*.test.ts"],
-        exclude = _BLACKHOLE_TESTS + [_POPULATION_TEST],
+        exclude = _BLACKHOLE_TESTS + _PREVIEW_POSTGRES_TESTS + [_POPULATION_TEST],
     ),
     before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
@@ -184,7 +203,10 @@ bun_test(
     overlay = API_GENERATED,
     script = "test:harness",
     services = ["postgres_bun"],
-    tags = ["cpu:8"],
+    tags = [
+        "cpu:4",
+        "resources:memory:3100",
+    ],
 )
 
 # These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
@@ -204,6 +226,17 @@ bun_test(
     tags = ["requires-network"],
 )
 
+bun_test(
+    name = "bun_test_preview_postgres",
+    srcs = _PREVIEW_POSTGRES_TESTS,
+    before = _SAME_TEST_SCRIPT,
+    bun_args = ["e2e/__tests__/preview-postgres.test.ts"],
+    data = _LANE_DATA,
+    env = {"DISPATCH_REQUIRE_PREVIEW_POSTGRES": "1"},
+    script = "test:harness",
+    tools = ["postgresql_server"],
+)
+
 # The population index's own test (e2e/population.bzl writes the index; the macro call is at the
 # end of this file): every spec file of this package is in the index with a target or a reason,
 # the index's targets and specs agree both ways, each target carries one identity, and each
@@ -221,13 +254,14 @@ bun_test(
     script = "test:harness",
 )
 
-# The harness lane's one label: Bazel's tests() expands it to both tests, leaving the rest of the
-# harness sandboxed and cacheable.
+# The harness lane's one label: Bazel's tests() expands it to its three tests, leaving the rest of
+# the harness sandboxed and cacheable.
 test_suite(
     name = "bun_test_harness",
     tests = [
         ":bun_test_harness_blackhole",
         ":bun_test_harness_cached",
+        ":bun_test_preview_postgres",
     ],
 )
 
@@ -278,9 +312,12 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# memory: its tsc held 2,033 MB (run 50592398535's test-arm64 (10), its leg's `ci-leg: machine`
+# line at 06:49:53Z, while the progress line named this build), with a tenth more (INFRA-6469).
 bun_build(
     name = "typecheck_declarations",
     srcs = _TYPECHECK_WEB_DATA,
+    memory = 2300,
     out_dir = ".tsbuild",
     script = "typecheck:declarations",
 )
@@ -297,6 +334,8 @@ chmod -R u+w .tsbuild
 """
 
 # Job test-arm64: the app program, which references none.
+# resources:memory: its processes held 2,412 MB at once (run 50601219288's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 08:30:04Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_app",
     command = [
@@ -310,6 +349,7 @@ bun_script_test(
     ],
     data = _TYPECHECK_WEB_DATA,
     overlay = API_GENERATED,
+    tags = ["resources:memory:2700"],
 )
 
 # Job test-arm64: every planted fault of this package applies to a copy of the tree and leaves a
@@ -326,6 +366,9 @@ bun_script_test(
 # arm64 machine of the build cluster such a fault took 21 to 25 s, as long as the first check of
 # the whole program, and merge group 1's 21 faults took 165 s in one run; on CI's loaded arm64
 # leg that run passed its 300 s timeout (run 50613743207).
+# resources:memory: a fault's tsc held 2,294 MB (run 50601219288's test-arm64 (5), its leg's
+# `ci-leg: machine` line at 08:29:29Z, when one action ran every fault); each shard runs its faults
+# one at a time, so each reserves that with a tenth more (INFRA-6469).
 bun_script_test(
     name = "e2e_planted_faults_apply",
     command = [
@@ -347,6 +390,7 @@ bun_script_test(
     directory = ".",
     overlay = API_GENERATED,
     shard_count = 4,
+    tags = ["resources:memory:2600"],
 )
 
 # Job test-arm64: the scripts program.
@@ -367,6 +411,8 @@ bun_script_test(
 )
 
 # Job test-arm64: the unit tests' program.
+# resources:memory: its processes held 3,928 MB at once (run 50592398535's test-arm64 (3), its
+# leg's `ci-leg: machine` line at 06:53:10Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_test",
     before = _WITH_DECLARATIONS,
@@ -381,9 +427,12 @@ bun_script_test(
     ],
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
+    tags = ["resources:memory:4400"],
 )
 
 # Job test-arm64: the browser tests' program.
+# resources:memory: its processes held 2,839 MB at once (run 50592398535's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 06:52:55Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck_e2e",
     before = _WITH_DECLARATIONS,
@@ -398,6 +447,7 @@ bun_script_test(
     ],
     data = _TYPECHECK_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
+    tags = ["resources:memory:3200"],
 )
 
 # Job test-arm64: the census of the programs CI typechecks (`bun run check:programs`,
@@ -457,6 +507,8 @@ bun_script_test(
 # source of web/src and packages/proof-editor/src, compiled against web/src/styles.css with the
 # install's Tailwind: a finding outside the pending list fails. Its data is what the run reads, so
 # a change elsewhere reuses its result.
+# resources:memory: its processes held 1,038 MB at once (run 50601219288's test-arm64 (12), its
+# leg's `ci-leg: machine` line at 08:27:26Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "census_design",
     data = glob([
@@ -469,6 +521,7 @@ bun_script_test(
     ],
     git_index = True,
     script = "census:ui",
+    tags = ["resources:memory:1200"],
 )
 
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
@@ -519,6 +572,8 @@ _BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + glo
 
 # Job test-arm64: the dashboard's build, its chunk-rule check, its route budgets, its CSS class
 # check and its asset-size check, in that order (scripts/build-checks.sh).
+# resources:memory: its processes held 3,074 MB at once (run 50601219288's test-arm64 (9), its
+# leg's `ci-leg: machine` line at 08:29:46Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "build",
     command = [
@@ -526,22 +581,29 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+    tags = ["resources:memory:3400"],
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
-# hands it to them as DISPATCH_E2E_WEB_DIST): `bun run build:web` on the pinned Bun
+# hands it to them as DISPATCH_E2E_WEB_DIST) and this tree's own build carries as its web/
+# (//packages/envoy/cmd/dispatch:dispatch_current_build): `bun run build:web` on the pinned Bun
 # (bazel/bun/defs.bzl, bun_build), from what the build reads. The stamp of its entry chunk
 # (web/vite.config.ts#__DISPATCH_BUILD__) is a constant: Vite reads DISPATCH_BUILD before GITHUB_SHA
 # and the clock, so one tree builds the same bytes in every run and under every commit that holds
 # it, and the targets that read it keep their keys. A deployment's entry chunk stays distinct:
 # build-dispatch-build.sh stamps the commit it builds, and the image build
 # (packages/envoy/docker/Dockerfile) sets no DISPATCH_BUILD, so its stamp is the clock.
+# memory: its Vite build held 5,016 MB (run 50601219288's test-browser (2), its leg's
+# `ci-leg: machine` line at 08:25:36Z, the only build then running), with a tenth more
+# (INFRA-6469).
 bun_build(
     name = "web_dist",
     srcs = _BUILD_DATA,
     env = {"DISPATCH_BUILD": "bazel"},
+    memory = 5600,
     out_dir = "web/dist",
     script = "build:web",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # The historical web app the full lane's live-socket rows serve beside this tree's
@@ -996,7 +1058,9 @@ _NIGHTLY_LEG = browser_legs(
 
 # The command every group target runs from this directory of the checkout, after the tool wrapper:
 # the run identity reader, then the group runner (.github/scripts/dispatch-browser-shard-suite.sh
-# --target), which starts a real-stack group's own file store and servers.
+# --target), which starts a real-stack group's own file store and servers. Its data also holds the
+# nightly's leg script (dispatch-browser-shard-by-name.sh), which names the group targets a leg
+# runs, so a change to it selects them.
 sh_binary(
     name = "e2e_group_command",
     testonly = True,
@@ -1007,6 +1071,7 @@ sh_binary(
         "//:bazel_pins",
         "//:dispatch_browser_runtime_inputs",
         "//.github/scripts:dispatch-browser-samples.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
         "//scripts/e2e/lib:process-tree.sh",
@@ -1594,17 +1659,6 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
-)
-
-# File the Dispatch census script's test imports (//scripts/dispatch):
-# scripts/dispatch/__tests__/ask-census-window.test.ts imports shellQuote from
-# scripts/shell-quote.ts.
-# keep
-exports_files(
-    [
-        "scripts/shell-quote.ts",
-    ],
-    visibility = ["//scripts/dispatch:__pkg__"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
