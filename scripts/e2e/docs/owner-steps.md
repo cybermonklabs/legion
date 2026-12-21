@@ -4,7 +4,9 @@
 
   the plan the owner of an issue gives picks which of today's steps run and in which order, and one call finishes a step, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, with seven issues of one project:
   the owner writes `plan.md` with one task `a` whose steps are `implementer reviewer acceptance:owner` and registers it before the gate opens.
-  The issue implements, reviews, and accepts before the retro and merge start. No planner or tester runs. `dispatch steps --issue <KEY>` prints those three steps, then the retro and merge;
+  The issue implements, reviews, and accepts before the retro and merge start.
+  No planner or tester runs.
+  `dispatch steps --issue <KEY>` prints those three steps, then the retro and merge;
   an issue given no plan walks the project's default steps and holds their rows;
   an issue given `implementer reviewer tester acceptance:owner` runs its reviewer before its tester, then the owner accepts;
   One control finishes the default walk, checks its rows, deletes those rows, and requires the same check to fail.

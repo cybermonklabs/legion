@@ -663,10 +663,10 @@ func (l *tasksLive) laterVersion() {
 // needing a.
 var cycleReason = api.PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
 
-// cyclePlan is the plan of cycle-refused: a needs b, and b needs a. Each task's reviewer attests its
-// work. The control cuts a's need and gives b the final owner acceptance because b now merges.
+// cyclePlan is the plan of cycle-refused: a needs b, and b needs a.
+// The control cuts a's need, so b needs a final acceptance to merge.
 var cyclePlan = tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"a": {"b"}, "b": {"a"}},
-	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer"}}
+	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer acceptance:owner"}}
 
 // cycleRefused is the check cycle-refused: register_plan of a plan whose a needs b and b needs a,
 // on an issue at admitted, is refused 409 PLAN_REFUSED, among its reasons the one that names the
@@ -674,8 +674,7 @@ var cyclePlan = tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{
 func (l *tasksLive) cycleRefused() {
 	l.t.Helper()
 	form := l.controlled("cycle-cut", l.planText(cyclePlan),
-		`{#a needs="`+l.blockRef("b")+`" `, `{#a `,
-		`{#b needs="`+l.blockRef("a")+`" steps="implementer reviewer"}`, `{#b needs="`+l.blockRef("a")+`" steps="implementer reviewer acceptance:owner"}`)
+		`{#a needs="`+l.blockRef("b")+`" `, `{#a `)
 	status, body := l.registerPlan(l.document("plan.md", form), 1)
 	l.note("register_plan of the plan given: %d %s", status, strings.TrimSpace(body))
 	if status != http.StatusConflict {
