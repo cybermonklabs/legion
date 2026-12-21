@@ -16,11 +16,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"An empty tasks array clears it. Each state is waiting, running, held, passed, done, stopped or left. " +
 			"A replay acknowledges the same revision. An older write acknowledges the stored revision with superseded=true. No issue event is appended. " +
 			"Only a proven Legion daemon writes it, including one that runs a claim across projects. Other writers get 403 STEP_WRITER. " +
-			"An invalid snapshot gets 400 INVALID_BODY. An unknown issue gets 404 ISSUE_NOT_FOUND.",
+			"An invalid snapshot gets 400 INVALID_BODY. A key outside the credential's project access or of no known project gets 403 PROJECT_SCOPE.",
 		Handler: s.putTaskStates,
 		Body:    requestBody{Kind: bodyJSON, Type: workflowstore.TaskStatesWrite{}},
 		Shape:   routeShape{Status: http.StatusOK, Response: workflowstore.TaskStatesAck{}},
-		Scope:   scopeProject, ProjectOf: projectPathIssue,
+		Scope:   scopeProject, ProjectOf: projectPathIssue, ProjectScopedCallers: true,
 		NoCommand: "The Legion daemon publishes task states from its outbox.",
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepWriterRefusal,
 			{Condition: apicode.TaskStatesInvalid, Code: apicode.InvalidBody}},

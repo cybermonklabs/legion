@@ -42,9 +42,9 @@
 #     its broker token. Only the current controller's proven token can set P0. Replacements,
 #     revocation and boot use the outbox. A daemon using dispatch_token_file publishes nothing.
 #     LEGION_E2E_CONTROLLER=1 runs only this test, overriding the other selectors.
-#   - TestTaskStateOutboxToRealDispatch: the daemon queues its recorded states at boot and
-#     publishes subsequent changes through its board lane, including a write for a claim
-#     on another project's issue.
+#   - TestTaskStateOutboxToRealDispatch: `dispatch items` reads the daemon's states after boot,
+#     each transition and an attestation with no new run. The scenario also checks replay and
+#     the credentials that can write. LEGION_TEST_ITEMS_CLI can name the CLI in another checkout.
 # When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
 # to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
 # lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,

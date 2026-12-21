@@ -135,4 +135,19 @@ func TestTaskStatesUseOnlyTheProvenDaemonAndAcknowledgeOldWrites(t *testing.T) {
 	if err != nil || len(states) != 0 || revision != 3 {
 		t.Fatalf("after clearing: snapshot=%v revision=%d error=%v", states, revision, err)
 	}
+
+	// A real issue in a private project that the daemon cannot access is
+	// indistinguishable from a key that names no issue.
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'OTH'`); err != nil {
+		t.Fatal(err)
+	}
+	denied := func(issue string) string {
+		t.Helper()
+		response := rig.serve(caller.presenting(t, http.MethodPut, path(issue), daemon, write(2, 2, "stopped")))
+		requireRefused(t, response, http.StatusForbidden, "PROJECT_SCOPE")
+		return response.Body.String()
+	}
+	if private, missing := denied(other), denied("OTH-999"); private != missing {
+		t.Fatalf("forbidden private issue replied %s, want the same reply as a missing issue: %s", private, missing)
+	}
 }

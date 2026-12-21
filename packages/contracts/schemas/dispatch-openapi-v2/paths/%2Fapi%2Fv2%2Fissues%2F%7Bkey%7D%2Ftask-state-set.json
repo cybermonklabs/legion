@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Replace the issue's task-state snapshot with a newer (plan_generation, seq). An empty tasks array clears it. Each state is waiting, running, held, passed, done, stopped or left. A replay acknowledges the same revision. An older write acknowledges the stored revision with superseded=true. No issue event is appended. Only a proven Legion daemon writes it, including one that runs a claim across projects. Other writers get 403 STEP_WRITER. An invalid snapshot gets 400 INVALID_BODY. An unknown issue gets 404 ISSUE_NOT_FOUND.",
+    "description": "Replace the issue's task-state snapshot with a newer (plan_generation, seq). An empty tasks array clears it. Each state is waiting, running, held, passed, done, stopped or left. A replay acknowledges the same revision. An older write acknowledges the stored revision with superseded=true. No issue event is appended. Only a proven Legion daemon writes it, including one that runs a claim across projects. Other writers get 403 STEP_WRITER. An invalid snapshot gets 400 INVALID_BODY. A key outside the credential's project access or of no known project gets 403 PROJECT_SCOPE.",
     "operationId": "putApiV2IssuesByKeyTaskStateSet",
     "parameters": [
       {

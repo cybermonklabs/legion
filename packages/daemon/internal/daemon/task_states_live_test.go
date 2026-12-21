@@ -5,18 +5,27 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherclient"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -32,12 +41,46 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 	client, transport := rig.daemonClient(subject)
 	pool := isolatedOutboxPool(t)
 	oldRecords := record.NewStore()
+	rig.call(http.MethodPatch, "/api/v1/issues/"+issue, true, map[string]any{"labels_add": []string{"legion"}}, http.StatusOK, nil)
 	if err := client.PutPlan(ctx, issue, "6569c6db-c4c0-54f8-a2a5-b8e4054ba539", dispatch.PlanWrite{
 		Generation: 1, Source: "default", Tasks: []dispatch.PlanTask{
 			{ID: "default", Steps: []string{"implementer"}}, {ID: "side", Steps: []string{"reviewer"}},
 		},
 	}); err != nil {
 		t.Fatal(err)
+	}
+	reader := rig.registeredRole("architect")
+	cli := os.Getenv("LEGION_TEST_ITEMS_CLI")
+	if cli == "" {
+		cli = filepath.Join(rig.root, "packages", "envoy-client", "bin", "dispatch.ts")
+	}
+	readItem := func(id, want string, revision int) {
+		t.Helper()
+		command := exec.CommandContext(ctx, rig.bun, cli, "items", "--issue", issue)
+		command.Dir, command.Env = reader.home, rig.environment(reader, "")
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("dispatch items --issue %s: %v\n%s", issue, err, output)
+		}
+		var view struct {
+			Items []struct {
+				ID       string `json:"item_id"`
+				Kind     string `json:"kind"`
+				State    string `json:"task_state"`
+				Revision int    `json:"revision"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(output, &view); err != nil {
+			t.Fatalf("decode dispatch items: %v\n%s", err, output)
+		}
+		itemID := "6569c6db-c4c0-54f8-a2a5-b8e4054ba539/" + id
+		for _, item := range view.Items {
+			if item.ID == itemID && item.Kind == "legion" && item.State == want && item.Revision == revision {
+				t.Logf("dispatch items --issue %s: task %s state=%s revision=%d", issue, id, item.State, item.Revision)
+				return
+			}
+		}
+		t.Fatalf("dispatch items --issue %s: want %s with state=%s revision=%d, got %s", issue, itemID, want, revision, output)
 	}
 	readRevision := func(key string, want int, await bool) {
 		t.Helper()
@@ -76,8 +119,11 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		v := record.PlanVersion{Issue: issue, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()}
 		if err := oldRecords.PutPlan(ctx, tx, v, []record.PlanTask{
 			{Issue: issue, Generation: 1, Task: "default", State: record.TaskWaiting},
-			{Issue: issue, Generation: 1, Task: "side", State: record.TaskWaiting},
-		}, nil); err != nil {
+			{Issue: issue, Generation: 1, Task: "side", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		}, []record.PlanStep{
+			{Issue: issue, Generation: 1, Task: "default", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: issue, Generation: 1, Task: "side", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"},
+		}); err != nil {
 			return err
 		}
 		plan, err := oldRecords.Plan(ctx, tx, issue, 1)
@@ -87,7 +133,7 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		a, _ := plan.TaskOf("default")
 		b, _ := plan.TaskOf("side")
 		main, side = a.ID, b.ID
-		return nil
+		return oldRecords.MarkRunStarted(ctx, tx, issue, 1, issue, time.Now(), true)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -133,21 +179,82 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 	readRevision(issue, 1, true)
-	for i, state := range []record.TaskState{record.TaskRunning, record.TaskPassed, record.TaskDone} {
-		write(func(ctx context.Context, tx pgx.Tx) error {
-			return w.records.MoveTask(ctx, tx, main, record.TaskPlace{}, state)
-		}, i+2)
+	readItem("default", "waiting", 1)
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	worker, err := claim.NewToken(project, issue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run record.Run
+	write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := w.records.MoveTask(ctx, tx, main, place, record.TaskRunning); err != nil {
+			return err
+		}
+		at := time.Now()
+		var err error
+		run, err = w.records.StartRun(ctx, tx, main, place, record.RunStart{
+			Claim: worker, StartedAt: at, Entry: record.RunEntry{Entry: 1, Task: "Implement the task"},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: "f4095ca2-4381-5dad-81e0-6d89192a4a57", Task: ref.Task().String(),
+					Step: 1, Kind: record.PlaceStep, Role: "implementer", Agent: string(worker), Generation: 1, StartedAt: &at}
+			},
+		})
+		return err
+	}, 2)
+	readItem("default", "running", 2)
+	head := strings.Repeat("a", 40)
+	write(func(ctx context.Context, tx pgx.Tx) error {
+		if _, _, err := w.records.EndRun(ctx, tx, run.Ref, head); err != nil {
+			return err
+		}
+		if err := w.records.SetPassedHead(ctx, tx, issue, 1, "default", head); err != nil {
+			return err
+		}
+		if err := w.records.SetJoinedHeads(ctx, tx, issue, 1, "default", head, nil); err != nil {
+			return err
+		}
+		return w.records.MoveTask(ctx, tx, main, place, record.TaskPassed)
+	}, 3)
+	readItem("default", "passed", 3)
+	stepCount := func() int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `select count(*) from step_starts where issue = $1 and task = 'default'`, issue).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if count := stepCount(); count != 1 {
+		t.Fatalf("durable step runs before attestation = %d, want 1", count)
+	}
+	// Drive the workflow's real attestation handler with the ancestry read
+	// result for the completed run. The workflow, not this fixture, moves it to done.
+	result, err := intake.ApplyFact(ctx, w.pool, "outbox", "verify-selected-head", intake.TaskJoined{
+		Issue: issue, Generation: 1, Task: "default", Branch: claim.IssueBranch(issue),
+		Head: head, Inputs: map[string]string{record.HeadReadKey("default"): head},
+		ReadAttestations: true, AttestationPosition: 1, AttestationEntry: run.Entry.Entry,
+	}, w.handlers...)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the stored run's attestation: %+v, %v", result.Refusal, err)
+	}
+	readRevision(issue, 4, true)
+	readItem("default", "done", 4)
+	if count := stepCount(); count != 1 {
+		t.Fatalf("durable step runs after attestation = %d, want 1", count)
 	}
 	write(func(ctx context.Context, tx pgx.Tx) error {
 		return w.records.StopTask(ctx, tx, side, "work stopped by its owner")
 	}, 5)
+	readItem("side", "stopped", 5)
 	old := json.RawMessage(`[{"task_id":"default","state":"running"}]`)
 	if err := client.PutTaskStates(ctx, issue, 1, 1, old); err != nil {
 		t.Fatalf("replay an older snapshot: %v", err)
 	}
 	readRevision(issue, 5, false)
+	readItem("default", "done", 5)
+	readItem("side", "stopped", 5)
 	readRevision(rig.qIssue, 0, false)
-	architect := rig.registeredRole("architect")
+	architect := rig.registeredRole("cross-project-architect")
 	token, err := claim.NewToken(project, rig.qIssue, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
@@ -159,4 +266,25 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		t.Fatalf("publish to a different project's issue: %v", err)
 	}
 	readRevision(rig.qIssue, 1, false)
+	source, err := cipherclient.MachineIdentity(getenvOf(map[string]string{
+		cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: reader.subject,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roleCredential, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(rig.broker.URL), Key: reader.key, Subject: source, Session: reader.session,
+		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roleClient := dispatch.New(rig.url, cipherclient.NewTokenTransport(roleCredential, http.DefaultTransport))
+	err = roleClient.PutTaskStates(ctx, issue, 1, 100, old)
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusForbidden || refusal.Code != "STEP_WRITER" {
+		t.Fatalf("architect task-state write = %v, want 403 STEP_WRITER", err)
+	}
+	t.Logf("architect task-state write: %d %s", refusal.Status, refusal.Code)
+	readItem("default", "done", 5)
 }

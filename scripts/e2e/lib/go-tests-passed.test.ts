@@ -252,6 +252,7 @@ describe("dispatch-broker.sh", () => {
   const k3 = "TestEveryClientRenewsAndStopsOnARefusal";
   const c2 = "TestTheProxyServesAToolRunWithOneTradeForEachRenewal";
   const controller = "TestBrokerDaemonPublishesProjectController";
+  const taskStates = "TestTaskStateOutboxToRealDispatch";
   const modeNames = ["LEGION_E2E_TOKEN_RENEWAL", "LEGION_E2E_PROXY", "LEGION_E2E_CONTROLLER"];
   const goTestNoneRan = [
     ...noTestsRan,
@@ -291,7 +292,7 @@ describe("dispatch-broker.sh", () => {
   }
 
   const modes: { mode: string; env: Record<string, string>; tests: string[] }[] = [
-    { mode: "the default mode", env: {}, tests: [k2, k4, controller] },
+    { mode: "the default mode", env: {}, tests: [k2, k4, controller, taskStates] },
     { mode: "LEGION_E2E_TOKEN_RENEWAL=1", env: { LEGION_E2E_TOKEN_RENEWAL: "1" }, tests: [k3] },
     {
       mode: "LEGION_E2E_PROXY=1, which wins over LEGION_E2E_TOKEN_RENEWAL=1",
@@ -322,16 +323,17 @@ describe("dispatch-broker.sh", () => {
   }
 
   test("fails a default run whose second test printed no PASS line, naming it alone", () => {
-    const run = broker(goTestPassed(k2, controller), 0);
+    const run = broker(goTestPassed(k2, controller, taskStates), 0);
     expect(run.code).toBe(1);
     const failed = lineStarting(run.err, "FAIL tests: ");
     expect(failed).toContain(k4);
     expect(failed).not.toContain(k2);
     expect(failed).not.toContain(controller);
+    expect(failed).not.toContain(taskStates);
   });
 
   test("ends with go test's own status when go test fails, though it printed each PASS line", () => {
-    const run = broker(goTestPassed(k2, k4, controller), 3);
+    const run = broker(goTestPassed(k2, k4, controller, taskStates), 3);
     expect(run.code).toBe(3);
   });
 });
