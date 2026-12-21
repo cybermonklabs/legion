@@ -287,7 +287,7 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 		}
 		if s.Workspace != nil {
 			operator := creator.Kind == event.ActorPerson && slices.Contains(l.operators, creator.ID)
-			if err := claimDirectory(ctx, tx, *s.Workspace, owner, operator, uuid.Nil); err != nil {
+			if err := claimDirectory(ctx, tx, *s.Workspace, owner, root, operator, uuid.Nil); err != nil {
 				return err
 			}
 		}

@@ -41,7 +41,7 @@ type keyData struct {
 // NamespaceLeader is the first half of the leader epoch's two-key lock.
 const NamespaceLeader int32 = 1208002
 
-// keyTable is the complete advisory lock inventory.
+// keyTable is the complete inventory. New keys add a two-key namespace here.
 var keyTable = []Key{
 	{&keyData{id: 1, name: "apply_fact", label: "apply_fact", form: oneFixed, namespace: `hashtext('legion.apply_fact')`, scope: transaction, mode: exclusive, sql: takeApplyFact}},
 	{&keyData{id: 2, name: "intake_give_up_notice", label: "give_up_notice", form: oneText, namespace: "legion.intake_give_up_notice:", scope: transaction, mode: exclusive, sql: takeGiveUp}},
@@ -59,7 +59,7 @@ var keyTable = []Key{
 	// another still builds. It is "CLAIMIDX" as a 64-bit key (0x434C41494D494458): past every key
 	// hashtext gives, and distinct from the migration lock.
 	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
-	{&keyData{id: 12, name: "agentsession-workspace", label: "agentsession_workspace", form: oneText, namespace: "agentsession-workspace:", scope: transaction, mode: exclusive, sql: takeAgentSessionWorkspace}},
+	{&keyData{id: 12, name: "agentsession.workspace", label: "agentsession_workspace", form: twoKey, namespace: `hashtext('legion.agentsession.workspace')`, scope: transaction, mode: exclusive, sql: takeAgentSessionWorkspace}},
 }
 
 var (

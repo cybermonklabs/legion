@@ -92,7 +92,8 @@ type rig struct {
 }
 
 type rigOptions struct {
-	lease time.Duration
+	lease     time.Duration
+	operators []string
 	// poll is how often the executor reads a running call's record.
 	poll time.Duration
 }
@@ -100,7 +101,7 @@ type rigOptions struct {
 func newRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	ctx := testwait.Context(t)
-	l, err := sessionlog.Open(ctx, testdb.Database(t, "legion_driver"), sessionlog.Config{Lease: opts.lease})
+	l, err := sessionlog.Open(ctx, testdb.Database(t, "legion_driver"), sessionlog.Config{Lease: opts.lease, Operators: opts.operators})
 	if err != nil {
 		t.Fatal(err)
 	}

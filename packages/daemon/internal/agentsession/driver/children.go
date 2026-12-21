@@ -50,7 +50,11 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
 	})
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("create the child: %w", err)
+		err = fmt.Errorf("create the child: %w", err)
+		if errors.Is(err, sessionlog.ErrForbidden) {
+			return uuid.Nil, &refusal{err}
+		}
+		return uuid.Nil, err
 	}
 	task, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
 		DeliveryID: "task:" + child.String(), Source: event.SourceParent, Wake: true,

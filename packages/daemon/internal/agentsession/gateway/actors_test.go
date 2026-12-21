@@ -335,12 +335,18 @@ func TestStdioActor(t *testing.T) {
 	if got := actorExtension[legionacp.StateResult](c, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()}).Owner; got != aliceActor {
 		t.Fatalf("owner = %q, want %s", got, aliceActor)
 	}
-	for _, actor := range []event.Actor{{}, event.SessionActor(sid)} {
-		g := &Gateway{opts: Options{StdioActor: actor}}
+	for _, tc := range []struct {
+		actor  event.Actor
+		detail string
+	}{
+		{event.Actor{}, "harness.stdio_actor"},
+		{event.SessionActor(sid), "session:"},
+	} {
+		g := &Gateway{opts: Options{StdioActor: tc.actor}}
 		var out bytes.Buffer
 		err := g.ServeStdio(r.ctx, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`+"\n"), &out)
-		if err == nil || !strings.Contains(err.Error(), actor.String()) || out.Len() != 0 {
-			t.Fatalf("ServeStdio with actor %+v: error %v, wrote %q, want an error before serving", actor, err, out.String())
+		if err == nil || !strings.Contains(err.Error(), tc.detail) || out.Len() != 0 {
+			t.Fatalf("ServeStdio with actor %+v: error %v, wrote %q, want an error naming %s before serving", tc.actor, err, out.String(), tc.detail)
 		}
 	}
 }

@@ -251,7 +251,7 @@ func TestAgentSessionWorkspaceLock(t *testing.T) {
 	t.Parallel()
 	pool := classPool(t, 2)
 	ctx := t.Context()
-	const probe = `select pg_try_advisory_xact_lock(hashtextextended('agentsession-workspace:' || $1::text, 0))`
+	const probe = `select pg_try_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
 	try := func(ctx context.Context, executor string, want bool) error {
 		var took bool
 		if err := pool.pool.QueryRow(ctx, probe, executor).Scan(&took); err != nil {

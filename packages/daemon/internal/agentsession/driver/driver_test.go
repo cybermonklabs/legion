@@ -1204,6 +1204,42 @@ func TestChildAuthority(t *testing.T) {
 	}
 }
 
+func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
+	t.Parallel()
+	const operator = "op@example.com"
+	r := newRig(t, rigOptions{lease: 2 * time.Second, operators: []string{operator}})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) == 0 {
+			return calls(toolCall{"child", "task", `{"agent":"worker","task":"inspect the workspace"}`}), nil
+		}
+		return say("done"), nil
+	}
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}, Depth: 1, Workspace: r.ws})
+	ctx := testwait.Context(t)
+	overlap, err := r.log.Create(ctx, event.Person(operator), sessionlog.SessionSpec{Agent: "lead", Workspace: r.ws})
+	if err != nil {
+		t.Fatalf("open the operator's overlapping workspace: %v", err)
+	}
+	r.start("driver", nil)
+	r.send(parent, "task", "start a child")
+	started := r.await(parent, "the task call to start", kind(event.KindToolStarted))
+	answer := r.await(parent, "the task call's result", kind(event.KindToolResult))
+	result := decode[event.ToolResult](t, answer)
+	if result.Status != event.StatusError || !result.Result.IsError || len(result.Result.Content) == 0 ||
+		!strings.Contains(result.Result.Content[0].Text, overlap.String()) || !strings.Contains(result.Result.Content[0].Text, "of another owner") {
+		t.Fatalf("the task answered %+v, want an error naming the workspace conflict with %s", result, overlap)
+	}
+	ended := r.await(parent, "the parent's turn to end after the refusal", turnEnded(1))
+	if end := decode[event.TurnEnded](t, ended); end.Code != event.CodeDone || answer.Epoch != started.Epoch || ended.Epoch != started.Epoch {
+		t.Fatalf("the parent ended %s under epochs %d, %d, %d; want done without losing the lease", end.Code, started.Epoch, answer.Epoch, ended.Epoch)
+	}
+	if children, err := r.log.Children(ctx, parent); err != nil || len(children) != 0 {
+		t.Fatalf("the refused task created children %v (%v), want none", children, err)
+	}
+}
+
 func onlyChild(t *testing.T, r *rig, parent uuid.UUID) uuid.UUID {
 	t.Helper()
 	children, err := r.log.Children(testwait.Context(t), parent)

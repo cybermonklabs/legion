@@ -198,6 +198,7 @@ func admit(through door, ev event.Event) error {
 // appended events change.
 type lockedHead struct {
 	sid               uuid.UUID
+	root              uuid.UUID
 	owner             event.Actor
 	ancestors         []uuid.UUID
 	seq               int64
@@ -227,10 +228,10 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 	h := &lockedHead{sid: sid}
 	var state, owner string
 	err := tx.QueryRow(ctx, pg.Write(`select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state,
-			checkpoint_seq, child_end_published, compact_pending, close_pending, owner, ancestors
+			checkpoint_seq, child_end_published, compact_pending, close_pending, owner, ancestors, root_id
 		from sessions where `+where+` for no key update`, args...)).Scan(
 		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
-		&h.compactPending, &h.closePending, &owner, &h.ancestors)
+		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return nil, ErrNoSession
@@ -379,7 +380,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 	}
 	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
-		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, relation == access.Operator, h.sid); err != nil {
+		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
 			return 0, false, err
 		}
 	}
@@ -583,6 +584,7 @@ func storeChunk(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string, n int
 	return err
 }
 
+// deliverySeq returns the first event and its actor for id, or a zero seq if id has not been used.
 func deliverySeq(ctx context.Context, tx pg.Tx, sid uuid.UUID, id string) (seq int64, actor, via string, err error) {
 	err = tx.QueryRow(ctx, pg.Read(`select seq, actor, coalesce(actor_via, '') from events
 		where session_id = $1 and delivery_id = $2`, sid, id)).Scan(&seq, &actor, &via)

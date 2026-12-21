@@ -22,6 +22,7 @@ import (
 // call's span reaches the collector they name, from service legion-harness-<command>, once the
 // command stops. Control: with no provider installed the span goes nowhere, and the test fails.
 func TestAModelCallsSpanReachesTheCollector(t *testing.T) {
+	// Not parallel: it sets the process's OTLP environment and global tracer provider.
 	var mu sync.Mutex
 	var services, spans []string
 	collectorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

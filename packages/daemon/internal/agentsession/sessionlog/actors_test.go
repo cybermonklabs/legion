@@ -442,7 +442,7 @@ func testConcurrentWorkspaceClaims(t *testing.T, l *PG) {
 	}
 }
 
-func migratedLegacyLog(t *testing.T) (*PG, uuid.UUID, uuid.UUID) {
+func migratedLegacyLog(t *testing.T) (*PG, uuid.UUID, uuid.UUID, uuid.UUID) {
 	t.Helper()
 	l := openActorLog(t, []string{"op@example.com"})
 	ctx := testwait.Context(t)
@@ -453,10 +453,11 @@ func migratedLegacyLog(t *testing.T) (*PG, uuid.UUID, uuid.UUID) {
 	if n, err := l.migrate(ctx, all[:1]); err != nil || n != 1 {
 		t.Fatalf("apply the original migration: %d, %v", n, err)
 	}
-	root, child := uuid.New(), uuid.New()
+	root, child, other := uuid.New(), uuid.New(), uuid.New()
 	err = l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		if _, err := tx.Exec(ctx, pg.Write(`insert into sessions (id, parent_id, root_id, depth, agent, agent_digest, head_seq, workspace, create_key)
-			values ($1, null, $1, 0, 'a', 'd', 1, '{"executor_id":"E1","dir":"/w/legacy"}', 'legacy-root'), ($2, $1, $1, 1, 'a', 'd', 0, null, null)`, root, child)); err != nil {
+			values ($1, null, $1, 0, 'a', 'd', 1, '{"executor_id":"E1","dir":"/w/legacy"}', 'legacy-root'),
+			       ($2, $1, $1, 1, 'a', 'd', 0, null, null), ($3, null, $3, 0, 'a', 'd', 0, null, null)`, root, child, other)); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, pg.Write(`insert into events (session_id, seq, kind, author, epoch, body)
@@ -469,12 +470,12 @@ func migratedLegacyLog(t *testing.T) (*PG, uuid.UUID, uuid.UUID) {
 	if n, err := l.Migrate(ctx); err != nil || n != len(all)-1 || n == 0 {
 		t.Fatalf("migrate past the original schema: %d, %v", n, err)
 	}
-	return l, root, child
+	return l, root, child, other
 }
 
 func TestActorsMigration(t *testing.T) {
 	t.Parallel()
-	l, root, child := migratedLegacyLog(t)
+	l, root, child, other := migratedLegacyLog(t)
 	ctx := testwait.Context(t)
 	for _, row := range []struct {
 		sid       uuid.UUID
@@ -488,6 +489,23 @@ func TestActorsMigration(t *testing.T) {
 	legacyWorkspace := &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/legacy"}
 	if _, err := l.Create(ctx, event.Service("dispatch"), SessionSpec{Workspace: legacyWorkspace}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), root.String()) {
 		t.Fatalf("service claiming the migrated root's directory: %v; want ErrForbidden naming %s", err, root)
+	}
+	if _, err := l.Create(ctx, event.SessionActor(root), SessionSpec{Parent: &root, Workspace: legacyWorkspace}); err != nil {
+		t.Errorf("the migrated root's child could not share its workspace: %v", err)
+	}
+	fork, err := l.Create(ctx, event.SessionActor(root), SessionSpec{Workspace: legacyWorkspace})
+	if err != nil {
+		t.Errorf("the migrated root's session-owned fork could not share its workspace: %v", err)
+	} else {
+		set := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+			DeliveryID: "fork-workspace", Workspace: legacyWorkspace, Reason: event.WorkspacePause,
+		})
+		if _, _, err := l.AppendInput(ctx, fork, event.SessionActor(root), set, AppendOpts{}); err != nil {
+			t.Errorf("setting the migrated root's workspace on its session-owned fork: %v", err)
+		}
+	}
+	if _, err := l.Create(ctx, event.SessionActor(other), SessionSpec{Workspace: legacyWorkspace}); !errors.Is(err, ErrForbidden) {
+		t.Errorf("another migrated root's fork claiming the workspace: %v; want ErrForbidden", err)
 	}
 	evs, err := l.Range(ctx, root, 1, 1)
 	if err != nil || len(evs) != 1 || evs[0].Actor.String() != "service:unrecorded" || evs[0].Actor.Via != "" {
@@ -513,7 +531,7 @@ func TestActorsMigration(t *testing.T) {
 
 func TestReservedActorRefused(t *testing.T) {
 	t.Parallel()
-	l, root, _ := migratedLegacyLog(t)
+	l, root, _, _ := migratedLegacyLog(t)
 	ctx := testwait.Context(t)
 	marker := event.Service("unrecorded")
 	if sid, err := l.Create(ctx, marker, SessionSpec{Key: "legacy-root"}); sid != uuid.Nil || !errors.Is(err, ErrWriter) || !strings.Contains(err.Error(), marker.String()) {
