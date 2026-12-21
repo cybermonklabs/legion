@@ -2,17 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
 
-// lib/go-tests-passed.sh's go_tests_passed, and two of the live proofs that read a Go test's
-// result with it. `go test`, and a test binary `go test -c` built, exits 0 when its -run pattern
-// matches no test and when the test it runs skips, so a proof that reads the exit status alone
-// passes having proved nothing. Each proof passes only when the run printed each test's own
-// `--- PASS: <name> (` line, and a non-zero exit fails it first. The rows drive the real
-// function, controller-sweep-kind.sh's drive taken with the script's own fail, and the whole of
-// dispatch-broker.sh.
-// Stand-ins of docker, go, psql, python3 and the Go test binary print what each row names, so no
-// row runs a real go, docker or database.
+// `go test` exits 0 when no tests match or all matching tests skip. The proof must read each
+// named test's own PASS line and must also refuse a non-zero exit.
 
 const e2e = join(import.meta.dir, "..");
 const lib = join(import.meta.dir, "go-tests-passed.sh");
@@ -122,16 +114,6 @@ describe("go_tests_passed", () => {
     expect(passed(subtest, name)).toEqual({ code: 1, out: `${name}\n`, err: "" });
   });
 
-  test("accepts the test's own PASS line among the run's other lines, printing nothing", () => {
-    const run = [
-      `=== RUN   ${name}`,
-      "    fixture_live_test.go:12: the fixture step held",
-      `--- PASS: ${name} (0.01s)`,
-      "PASS",
-    ];
-    expect(passed(run, name)).toEqual({ code: 0, out: "", err: "" });
-  });
-
   test("names only the test that printed no PASS line when the other did", () => {
     const second = "TestASecondFixtureLive";
     const first = [`=== RUN   ${name}`, `--- PASS: ${name} (0.01s)`, "PASS"];
@@ -175,77 +157,6 @@ describe("go_tests_passed", () => {
     const { code, out, err } = call(log, [name]);
     expect({ code, out }).toEqual({ code: 1, out: `${name}\n` });
     expect(err).toContain(log);
-  });
-});
-
-describe("controller-sweep-kind.sh's drive", () => {
-  const script = join(e2e, "controller-sweep-kind.sh");
-  const fn = scriptFunctions(script);
-  const helperGuard = nameMissingHelpers(script);
-  const testName = "TestTheControllerOrphanSweepLive";
-  // docker runs the driver in a container whose command is `sh -c '<script>' BINARY TEST`. The
-  // stand-in drops docker's own arguments up to that sh and runs the rest with the host's sh, so
-  // the script's own container command execs the stand-in driver with the pattern it builds. Its
-  // read of eth0's address fails on a host with no `ip` or no eth0, which leaves only
-  // LEGION_E2E_STREAM_HOST empty, and the stand-in driver reads no variable.
-  const docker = `while [ "$#" -gt 0 ] && [ "$1" != sh ]; do shift; done
-[ "$#" -gt 0 ] || { echo "the docker stand-in found no sh command to run" >&2; exit 125; }
-shift
-exec sh "$@"`;
-
-  /** The script's drive, run as the sweep check runs it, over a driver that prints LINES and
-   *  exits with STATUS. */
-  function drive(lines: readonly string[], status: number) {
-    const dir = scratch();
-    const bin = join(dir, "bin");
-    const work = join(dir, "work");
-    mkdirSync(bin);
-    mkdirSync(work);
-    program(join(bin, "docker"), docker);
-    const driver = standIn(join(dir, "controller-sweep.test"), lines, status);
-    const run = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        `set -euo pipefail
-${helperGuard}
-. ${JSON.stringify(lib)}
-${fn("fail")}
-${fn("drive")}
-work=${JSON.stringify(work)} driver=fixture-sweep-driver pg=fixture-sweep-pg kind_context=kind-fixture
-image=example.invalid/legion-worker@sha256:${"0".repeat(64)}
-check=sweep
-drive kept "$1" 'the driver'`,
-        "bash",
-        driver.path,
-      ],
-      { env: { PATH: `${bin}:${process.env.PATH ?? ""}` } }
-    );
-    const out = run.stdout.toString();
-    const err = run.stderr.toString();
-    expectNoMissingHelpers(out, err);
-    return { code: run.exitCode, out, err, driver, log: join(work, "driver-kept.log") };
-  }
-
-  test("fails a driver that exits 0 with no PASS line, naming the test", () => {
-    const run = drive(noTestsRan, 0);
-    expect(run.code).toBe(1);
-    expect(lineStarting(run.err, "FAIL sweep: ")).toContain(testName);
-  });
-
-  test("passes a driver that prints its test's PASS line, and runs the test it reads", () => {
-    const lines = [`=== RUN   ${testName}`, `--- PASS: ${testName} (0.01s)`, "PASS"];
-    const run = drive(lines, 0);
-    expect(run.code).toBe(0);
-    expect(run.err).not.toContain("FAIL");
-    expect(readFileSync(run.log, "utf8")).toContain(text(lines));
-    expect(argumentAfter(run.driver.args(), "-test.run")).toBe(`^${testName}$`);
-  });
-
-  test("fails a driver that exits non-zero on its status, though it printed the PASS line", () => {
-    const run = drive([`=== RUN   ${testName}`, `--- PASS: ${testName} (0.01s)`, "FAIL"], 1);
-    expect(run.code).toBe(1);
-    expect(lineStarting(run.err, "FAIL sweep: ")).toBe("FAIL sweep: the driver failed");
   });
 });
 

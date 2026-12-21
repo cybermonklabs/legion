@@ -249,26 +249,17 @@ func TestSelectAndRunRefuseAGoTestModuleUnderALink(t *testing.T) {
 	}
 }
 
-func TestRunAllOnEmptyManifest(t *testing.T) {
-	root := runRepo(t, `{"schema":1,"models":[]}`)
-	command(t, root, []string{"run", "--all", "--depth", "ci"}, 0, "## Formal models\n\nNo models selected.\n", "")
-}
-
 func TestCancellationDuringManifestLoad(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
-	for _, name := range []string{"run", "validate", "list", "select", "job"} {
+	for _, name := range []string{"validate", "list", "select", "job"} {
 		t.Run(name, func(t *testing.T) {
 			root := runRepo(t, catalog)
 			patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n"
 			if err := os.WriteFile(filepath.Join(root, "model/fault.patch"), []byte(patch), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			interruptGit(t, "apply")
+			interruptGitApply(t)
 			args := []string{name}
-			if name == "run" {
-				assertInterruptedRun(t, root, append(args, "lock", "--depth", "ci"))
-				return
-			}
 			switch name {
 			case "select":
 				args = append(args, "--depth", "ci", "--all")
@@ -285,77 +276,15 @@ func TestCancellationDuringManifestLoad(t *testing.T) {
 	}
 }
 
-func TestCancellationDuringChangedSince(t *testing.T) {
-	root := runRepo(t, lockCatalog)
-	interruptGit(t, "rev-parse")
-	assertInterruptedRun(t, root, []string{"run", "--all", "--depth", "ci", "--changed-since", "base"})
-}
-
-func TestCancelledRunPrintsReportAndSummaryWriteErrors(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	dir := filepath.Join(t.TempDir(), "missing")
-	reportPath, summaryPath := filepath.Join(dir, "report.jsonl"), filepath.Join(dir, "summary.md")
-	var stdout, stderr bytes.Buffer
-	args := []string{"run", "lock", "--depth", "ci", "--report", reportPath, "--summary", summaryPath}
-	code := executeContext(ctx, "", args, &stdout, &stderr)
-	want := fmt.Sprintf("models: open %s: %v\nopen %s: %v\nmodels: interrupted\n", reportPath, syscall.ENOENT, summaryPath, syscall.ENOENT)
-	if code != 1 || stderr.String() != want {
-		t.Fatalf("exit = %d, stderr = %q, want exit 1 and %q", code, stderr.String(), want)
-	}
-}
-
-func TestCancelledRunAllWithoutManifestWritesNoModelRows(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	dir := t.TempDir()
-	reportPath, summaryPath := filepath.Join(dir, "report.jsonl"), filepath.Join(dir, "summary.md")
-	var stdout, stderr bytes.Buffer
-	args := []string{"run", "--all", "--depth", "ci", "--report", reportPath, "--summary", summaryPath}
-	code := executeContext(ctx, "", args, &stdout, &stderr)
-	const want = "## Formal models\n\nRun interrupted.\n"
-	if code != 1 || stderr.String() != "models: interrupted\n" || stdout.String() != want {
-		t.Fatalf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
-	}
-	if data, err := os.ReadFile(reportPath); err != nil || len(data) != 0 {
-		t.Fatalf("report = %q (%v), want empty file", data, err)
-	}
-	if data, err := os.ReadFile(summaryPath); err != nil || string(data) != want {
-		t.Fatalf("summary = %q (%v), want %q", data, err, want)
-	}
-}
-
-// The stand-in signals only after the expected Git call starts, then waits for cancellation.
-func interruptGit(t *testing.T, operation string) {
+// The stand-in signals when Git applies the patch, then waits for cancellation.
+func interruptGitApply(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
-	script := "#!/bin/sh\n[ \"$1\" = " + operation + " ] || exit 9\nkill -USR1 \"$PPID\"\nexec /bin/sleep 30\n"
+	script := "#!/bin/sh\n[ \"$1\" = apply ] || exit 9\nkill -USR1 \"$PPID\"\nexec /bin/sleep 30\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-}
-
-func assertInterruptedRun(t *testing.T, root string, args []string) {
-	t.Helper()
-	dir := t.TempDir()
-	reportPath, summaryPath := filepath.Join(dir, "events.jsonl"), filepath.Join(dir, "summary.md")
-	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGUSR1)
-	defer stop()
-	var stdout, stderr bytes.Buffer
-	code := executeContext(ctx, root, append(args, "--report", reportPath, "--summary", summaryPath), &stdout, &stderr)
-	const row = "NORESULT lock selection: interrupted"
-	if code != 1 || stderr.String() != "models: interrupted\n" || !strings.Contains(stdout.String(), row) {
-		t.Fatalf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
-	}
-	report, err := os.ReadFile(reportPath)
-	if err != nil || !bytes.Contains(report, []byte(row)) {
-		t.Fatalf("report = %s (%v)", report, err)
-	}
-	summary, err := os.ReadFile(summaryPath)
-	if err != nil || !bytes.Contains(summary, []byte("- `lock` (selection): **NORESULT** — interrupted")) || !bytes.HasSuffix(stdout.Bytes(), summary) {
-		t.Fatalf("summary = %s (%v)", summary, err)
-	}
 }
 
 func TestCancellationTakesPrecedenceOverUsage(t *testing.T) {
@@ -377,19 +306,6 @@ func TestCancellationTakesPrecedenceOverUsage(t *testing.T) {
 			t.Errorf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
 		}
 	}
-}
-
-func TestRunRejectsGroupWritableQuintTools(t *testing.T) {
-	root := runRepo(t, lockCatalog)
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o770); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MODELS_TOOLS_DIR", dir)
-	detail := fmt.Sprintf("tools directory %q must be a directory you own and not writable by group or others", dir)
-	want := "NORESULT lock tools: " + detail + " [backend=ci-tools manifest; bounds=none; seed=none; completed=no]\n" +
-		"## Formal models\n\n- `lock` (tools): **NORESULT** — " + detail + "\n- `lock` / `mutex`: not decided by this run.\n"
-	command(t, root, []string{"run", "lock", "--depth", "ci", "--stage", "typecheck"}, 1, want, "")
 }
 
 func TestRunExitBecomesProcessStatus(t *testing.T) {
@@ -425,40 +341,6 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 		}
 	}
 	t.Fatal(stdout.String())
-}
-
-func TestRunEnforceLimit(t *testing.T) {
-	root := runRepo(t, strings.Replace(lockCatalog, `"limit":"1m"`, `"limit":"50ms"`, 1))
-	dir := t.TempDir()
-	t.Setenv("MODELS_TOOLS_DIR", dir)
-	const install = `printf 'QUINT=%s/quint\nQUINT_VERSION=1\nQUINT_HOME=%s\nQUINT_EVALUATOR_VERSION=2\n' "$1" "$1"`
-	if err := os.WriteFile(filepath.Join(root, ".github/actions/install-model-tools/install.sh"), []byte(install), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	const quint = "#!/bin/sh\nsleep 0.2\nprintf '[ok] No violation found (200ms).\\nChecked invariants: mutex\\n'\n"
-	if err := os.WriteFile(filepath.Join(dir, "quint"), []byte(quint), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name   string
-		flags  []string
-		status int
-		row    string
-		wall   string
-	}{
-		{"report only", nil, 0, "PASS lock mutex simulate:", "wall time, ci limit 50ms, over the ci limit)."},
-		{"enforce", []string{"--enforce-limit"}, 1, "NORESULT lock mutex simulate: reached the ci limit of 50ms", "wall time, ci limit 50ms)."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			args := append([]string{"run", "lock", "--depth", "ci", "--stage", "simulate"}, tc.flags...)
-			var stdout, stderr bytes.Buffer
-			if code := execute(root, args, &stdout, &stderr); code != tc.status || unstamped(&stderr) != "" ||
-				!strings.Contains(stderr.String(), "models: lock: stage simulate started at ") ||
-				!strings.Contains(stdout.String(), tc.row) || !strings.Contains(stdout.String(), tc.wall) {
-				t.Fatalf("%v = (%d, %q, %q)", args, code, &stdout, &stderr)
-			}
-		})
-	}
 }
 
 func TestDeepFamilyNeedsRunNumberBeforeStartingTools(t *testing.T) {

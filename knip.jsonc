@@ -73,10 +73,10 @@
         "e2e/lib/dispatch-live-events.ts",
         // packages/envoy/scripts/e2e-local.sh imports it, and e2e/envoy-session-delivery.sh runs it.
         "e2e/lib/nats-stream.ts",
-        // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
-        // dispatch-thread-pages.test.ts and h2-settings.test.ts.
+        // The tests run these scripts in their own process.
         "e2e/lib/dispatch-keyed-comment.ts",
         "e2e/lib/dispatch-thread-pages.ts",
+        // scripts/e2e/docs/lib/h2-settings.md gives its command.
         "e2e/lib/h2-settings.ts",
         // docs/site/src/content/docs/legion/running-legion.md gives its command.
         "github-apps/create.ts",
