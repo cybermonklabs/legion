@@ -517,11 +517,8 @@ export function registerCardHeadDetailStubTests(): void {
         readings.push(await readNames(card(pane, id), id, name, turn));
       }
       await page.goto(`/issues/${scene.issue}?issue_page=new`);
-      await page.getByRole("button", { exact: true, name: "Open navigation" }).click();
-      await page
-        .getByRole("dialog", { name: "Navigation" })
-        .getByRole("button", { name: "Peek at the inbox without leaving this page" })
-        .click();
+      // The new issue frame's phone navigation does not expose Peek in its header.
+      await page.keyboard.press("i");
       const drawerRow = drawer(page).locator(`[data-inbox-row="${scene.askedBack}"]`).first();
       await drawerRow.locator("time").first().click();
       readings.push(

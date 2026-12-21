@@ -174,7 +174,7 @@ export function PhoneReadingView({
     <>
       <button
         aria-label="Previous item"
-        className={readingControl}
+        className={`${readingControl}${selectionShown ? "" : " col-start-4"}`}
         data-inbox-previous=""
         disabled={previous === undefined}
         onClick={previous}
@@ -184,7 +184,7 @@ export function PhoneReadingView({
       </button>
       <button
         aria-label="Next item"
-        className={`${readingControl}${selectionShown ? "" : " absolute! right-1"}`}
+        className={`${readingControl}${selectionShown ? "" : " col-start-5 justify-self-center"}`}
         data-inbox-next=""
         disabled={next === undefined}
         onClick={next}
@@ -208,13 +208,13 @@ export function PhoneReadingView({
           The 44 px touch boxes meet at their edges; they do not need another gap. */}
       {selectionShown ? null : (
         <div
-          className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center px-9 transition-transform duration-200 pointer-coarse:px-10 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          className={`pointer-events-none absolute inset-x-0 top-0 z-10 grid h-11 min-w-0 grid-cols-[2.25rem_minmax(0,1fr)_auto_auto_2.25rem] items-center transition-transform duration-200 pointer-coarse:grid-cols-[2.75rem_minmax(0,1fr)_auto_auto_2.75rem] [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
           <button
             aria-label="Back to the Inbox list"
-            className={`${readingControl} absolute! left-1`}
+            className={`${readingControl} col-start-1 justify-self-center`}
             data-inbox-back=""
             onClick={onBack}
             type="button"
@@ -222,7 +222,7 @@ export function PhoneReadingView({
             <PhoneShape shape="back" />
           </button>
           <ReadingViewTitle row={row} />
-          <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
+          <span className="col-start-3 flex items-center gap-1" ref={setMark} />
           {itemControls}
         </div>
       )}
