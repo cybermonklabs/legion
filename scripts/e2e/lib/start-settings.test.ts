@@ -2210,6 +2210,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // the words named after `from` match in any order, each as many times as it is named
   // (withOriginsSorted).
   test("every start's settings can be read, but for the words named here", () => {
+    const answerIssuerOutputs = [
+      '"answer-proof-broker=$account=$work/broker-dispatch"',
+      '"answer-proof-broker=$daemon=$work/broker-registrar-$key"',
+      '"answer-proof-broker=$worker=$work/broker-worker-$key"',
+      '"answer-proof-exchange=$daemon=$work/broker-daemon-$key"',
+    ].join(" ");
+    const issuerOutputReason = "an array whose words come at run time, from";
     const exceptions: { why: string; refused: string[] }[] = [
       {
         why: "process-tree.sh:822-839 assigns local batch fixed single-quoted shell text. The sh -c at :908 takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds the fixed local snap awk program (:844-852), or the literal BEGIN { exit } (:859), and NAMING_MOVED holds the fixed local moved awk program (:853-854). No caller text is interpolated into shell or awk source; these settings hold programs, not credentials.",
@@ -2413,12 +2420,17 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the output token-file path (dispatch-identity.sh:25-26, :33). start_process hands these command words on by position to start_grouped (rig.sh:468), which runs them (:481).",
+        why: "The dev OIDC issuer's --token takes an audience, a service-account name and the path where it writes a newly issued token, not a credential value. Both dispatch-identity.sh and answer-loop-broker.sh pass only those three fields through the rig's service helpers.",
         refused: [
           'scripts/e2e/envoy-session-delivery.sh:909: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/rig.sh:438: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
-          'scripts/e2e/lib/rig.sh:468: "${@:2}": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
+          `scripts/e2e/lib/answer-loop-broker.sh:30: "\${identity_args[@]}": ${issuerOutputReason} ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:439: "$1": ${issuerOutputReason} ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:442: "$@": ${issuerOutputReason} "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:481: "$@": ${issuerOutputReason} ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:199: "$_name": ${issuerOutputReason} ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:468: "\${1}": ${issuerOutputReason} ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:468: "\${@:2}": ${issuerOutputReason} "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" ${answerIssuerOutputs}`,
         ],
       },
       {
