@@ -1838,7 +1838,7 @@ type dispatchProcess struct {
 	budget int
 	// printed is the length of the output a failure last printed whole (printOutput), so a pair's
 	// dump at the row's end (dispatchPair.logOutputsOnFailure) prints only what came after it. It
-	// is a pointer, set where the process is started, so a copy of a dispatchProcess (a row that
+	// is a pointer, set where a dispatchProcess is built, so a copy of a dispatchProcess (a row that
 	// reads the same process under another port copies it) shares the count of the output it
 	// shares, and the struct holds no lock value that a copy would split.
 	printed *atomic.Int64
