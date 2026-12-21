@@ -4,9 +4,8 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -102,12 +101,10 @@ type famLegacySeeded struct {
 	resultIssue    string
 	resultID       string
 	resultShot     string
-	preBootDigests map[string]string
+	preBootImage   r4NotRemovableKeyImage
 }
 
-var famLegacyState = &famLegacySeeded{
-	preBootDigests: map[string]string{},
-}
+var famLegacyState = &famLegacySeeded{}
 
 var famLegacyStateMu sync.Mutex
 
@@ -123,65 +120,77 @@ func init() {
 	})
 }
 
-func famLegacyDigestRow(t *testing.T, stack *identifierRoleStack, query string, args ...any) string {
+// famLegacyReadImage is every row of the stack's database each legacy read names, whole, by the
+// read's name: each column of each row its query answers, in the query's order, as
+// "<table>[<index>].<column>" with its JSON value, and the migrations the database has applied, so
+// a column the head's migrations add or rewrite is judged by the migration that writes it
+// (r4NotRemovableMigrationEffects).
+func famLegacyReadImage(t *testing.T, stack *identifierRoleStack, st *famLegacySeeded) r4NotRemovableKeyImage {
 	t.Helper()
-	rows, err := stack.Pool.Query(context.Background(), query, args...)
-	if err != nil {
-		t.Fatalf("%s legacy digest query (%s): %v", stack.Role, query, err)
-	}
-	defer rows.Close()
-	h := sha256.New()
-	count := 0
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatalf("%s scan legacy digest row: %v", stack.Role, err)
+	ctx := context.Background()
+	image := r4NotRemovableKeyImage{rows: map[string]map[string]string{}}
+	read := func(name, table, where string, args ...any) {
+		rows, err := stack.Pool.Query(ctx, `SELECT to_jsonb(r)::text FROM `+table+` r WHERE `+where, args...)
+		if err != nil {
+			t.Fatalf("%s legacy read %s (%s): %v", stack.Role, name, table, err)
 		}
-		_, _ = h.Write([]byte(line))
-		_, _ = h.Write([]byte{'\n'})
-		count++
+		defer rows.Close()
+		if image.rows[name] == nil {
+			image.rows[name] = map[string]string{}
+		}
+		index := 0
+		for rows.Next() {
+			var row string
+			if err := rows.Scan(&row); err != nil {
+				t.Fatalf("%s scan legacy read %s: %v", stack.Role, name, err)
+			}
+			var columns map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(row), &columns); err != nil {
+				t.Fatalf("%s decode legacy read %s: %v", stack.Role, name, err)
+			}
+			for column, value := range columns {
+				image.rows[name][fmt.Sprintf("%s[%d].%s", table, index, column)] = string(value)
+			}
+			index++
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("%s iterate legacy read %s: %v", stack.Role, name, err)
+		}
+		if index == 0 {
+			t.Fatalf("%s legacy read %s returned no %s row", stack.Role, name, table)
+		}
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("%s iterate legacy digest rows: %v", stack.Role, err)
+	read("labels", "issues", "key = $1", st.labelIssue)
+	read("external-links", "issue_external_links", "issue_key = $1 ORDER BY url", st.linkIssue)
+	read("fix-check", "workflow_nodes", "id = $1", st.stepID)
+	read("issue-artifact", "artifacts", "id = $1::uuid", st.issueDocID)
+	read("project-artifact", "artifacts", "id = $1::uuid", st.projDocID)
+	read("agent-artifact", "artifacts", "id = $1::uuid", st.agentFileID)
+	read("session-group", "delivery_session_groups", "id = $1::uuid", st.groupID)
+	read("session-group", "delivery_session_group_members", "group_id = $1::uuid ORDER BY session_id", st.groupID)
+	read("deploy", "deploys", "repo = $1 AND program = $2", idRefGitHubFullRepo, st.deployProgram)
+	read("dismissed", "user_issue_state", "issue_key = $1 ORDER BY to_jsonb(r)::text", st.dismIssue)
+	read("design-gate", "design_gates", "issue = $1 ORDER BY step", st.gateIssue)
+	read("project-controller", "project_controllers", "project_key = $1", st.ctrlProject)
+	read("ask-follower", "ask_followers", "ask_id = $1::uuid AND session_id = $2", st.askID, famLegacyFoll)
+	read("comment-follower", "comment_thread_follows", "comment_id = $1::uuid AND session_id = $2", st.commentID, famLegacyFoll)
+	read("result-screenshot", "check_results", "id = $1::uuid", st.resultID)
+	versions, err := stack.Pool.Query(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		t.Fatalf("%s read the applied migrations: %v", stack.Role, err)
 	}
-	if count == 0 {
-		t.Fatalf("%s legacy digest query returned 0 rows: %s", stack.Role, query)
+	defer versions.Close()
+	for versions.Next() {
+		var version int64
+		if err := versions.Scan(&version); err != nil {
+			t.Fatalf("%s scan an applied migration: %v", stack.Role, err)
+		}
+		image.versions = append(image.versions, version)
 	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func famLegacyCaptureDigests(t *testing.T, stack *identifierRoleStack, st *famLegacySeeded) map[string]string {
-	t.Helper()
-	return map[string]string{
-		"labels": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT key, labels FROM issues WHERE key = $1) r`, st.labelIssue),
-		"external-links": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT issue_key, url FROM issue_external_links WHERE issue_key = $1 ORDER BY url) r`, st.linkIssue),
-		"fix-check": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT id, attributes->>'fix_check' AS fix_check FROM workflow_nodes WHERE id = $1) r`, st.stepID),
-		"issue-artifact": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT id, name, slug FROM artifacts WHERE id = $1::uuid) r`, st.issueDocID),
-		"project-artifact": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT id, name, slug FROM artifacts WHERE id = $1::uuid) r`, st.projDocID),
-		"agent-artifact": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT id, name, slug FROM artifacts WHERE id = $1::uuid) r`, st.agentFileID),
-		"session-group": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT g.id, g.name, m.session_id FROM delivery_session_groups g JOIN delivery_session_group_members m ON m.group_id = g.id WHERE g.id = $1::uuid ORDER BY m.session_id) r`, st.groupID),
-		"deploy": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT repo, program, url, config_fingerprint FROM deploys WHERE repo = $1 AND program = $2) r`, idRefGitHubFullRepo, st.deployProgram),
-		"dismissed": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT issue_key, dismissed FROM user_issue_state WHERE issue_key = $1) r`, st.dismIssue),
-		"design-gate": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT issue, step, artifact_id FROM design_gates WHERE issue = $1 ORDER BY step) r`, st.gateIssue),
-		"project-controller": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT project_key, session, published_session FROM project_controllers WHERE project_key = $1) r`, st.ctrlProject),
-		"ask-follower": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT ask_id, session_id FROM ask_followers WHERE ask_id = $1::uuid AND session_id = $2) r`, st.askID, famLegacyFoll),
-		"comment-follower": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT comment_id, session_id, follows FROM comment_thread_follows WHERE comment_id = $1::uuid AND session_id = $2) r`, st.commentID, famLegacyFoll),
-		"result-screenshot": famLegacyDigestRow(t, stack,
-			`SELECT row_to_json(r)::text FROM (SELECT id, screenshots FROM check_results WHERE id = $1::uuid) r`, st.resultID),
+	if err := versions.Err(); err != nil {
+		t.Fatalf("%s read the applied migrations: %v", stack.Role, err)
 	}
+	return image
 }
 
 func famLegacySeedOnWarning(t *testing.T, w *identifierRoleStack) {
@@ -341,8 +350,8 @@ func famLegacySeedOnWarning(t *testing.T, w *identifierRoleStack) {
 		resultID:       recOut.Result.ID,
 		resultShot:     resultShot,
 	}
-	// Capture pre-head-boot digests on W's database before W stops and H migrates/boots on it.
-	st.preBootDigests = famLegacyCaptureDigests(t, w, st)
+	// W's rows as W left them, before W stops and H migrates and boots on its database.
+	st.preBootImage = famLegacyReadImage(t, w, st)
 
 	famLegacyStateMu.Lock()
 	*famLegacyState = *st
@@ -353,10 +362,6 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	stack := h.ensureUpgradedFromWarning(t)
 	famLegacyStateMu.Lock()
 	st := *famLegacyState
-	preDigests := map[string]string{}
-	for k, v := range famLegacyState.preBootDigests {
-		preDigests[k] = v
-	}
 	famLegacyStateMu.Unlock()
 	if !st.seeded {
 		t.Fatalf("legacy fixtures were not seeded before running")
@@ -797,21 +802,15 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	})
 
 	t.Run("unchanged", func(t *testing.T) {
-		afterDigests := famLegacyCaptureDigests(t, stack, &st)
-		keys := make([]string, 0, len(preDigests))
-		for k := range preDigests {
-			keys = append(keys, k)
+		effects, failures := r4NotRemovableMigrationEffects(st.preBootImage, famLegacyReadImage(t, stack, &st), r4NotRemovableEmbeddedMigration)
+		for _, effect := range effects {
+			t.Logf("legacy row %s", effect)
 		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			beforeSHA := preDigests[k]
-			afterSHA := afterDigests[k]
-			if beforeSHA != afterSHA {
-				t.Errorf("legacy row %s changed across upgrade/reads: before=%s after=%s",
-					k, beforeSHA[:12], afterSHA[:min(12, len(afterSHA))])
-			}
+		for _, failure := range failures {
+			t.Errorf("legacy row %s", failure)
 		}
-		t.Logf("verified %d legacy row digests unchanged between pre-head-boot and post-read", len(keys))
+		t.Logf("verified the whole rows of %d legacy reads between pre-head-boot and post-read: %d columns a migration wrote, %d unexplained differences",
+			len(st.preBootImage.rows), len(effects), len(failures))
 	})
 }
 
