@@ -22,7 +22,7 @@ func TestAnUnstartedGrandchildIsHandedOverAfterItsMergedRootCloses(t *testing.T)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
 		Clock: func() time.Time { return now }}, nil, testCore)
-	root, child, held := "LEGION-208", "LEGION-209", "LEGION-210"
+	root, child, grandchild := "LEGION-208", "LEGION-209", "LEGION-210"
 	rootKey, childKey := root, child
 	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro",
@@ -32,8 +32,8 @@ func TestAnUnstartedGrandchildIsHandedOverAfterItsMergedRootCloses(t *testing.T)
 		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Done, Generation: 7,
 		Status: "done", Rank: "V1", LastDispatchSeq: 1}, phase.Done)
 	// A person set the grandchild to todo while the root was merging.
-	seedIssue(t, pool, record.Issue{Key: held, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: root, Parent: &childKey, Project: "LEGION", Title: "held", Phase: phase.Admitted, Generation: 7,
+	seedIssue(t, pool, record.Issue{Key: grandchild, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: root, Parent: &childKey, Project: "LEGION", Title: "unstarted grandchild", Phase: phase.Admitted, Generation: 7,
 		Status: "todo", Rank: "V2", LastDispatchSeq: 1})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root, Repo: "sjawhar/legion", Number: 43,
 		Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
@@ -49,8 +49,8 @@ func TestAnUnstartedGrandchildIsHandedOverAfterItsMergedRootCloses(t *testing.T)
 		stored, err = record.NewStore().Issue(t.Context(), tx, root)
 		return err
 	})
-	if wait, err := storedWaitOf(*stored); err != nil || len(wait.Beneath) != 1 || wait.Beneath[0].Key != held {
-		t.Fatalf("%s's stored wait = %+v, %v; want it to wait for %s beneath it", root, wait, err, held)
+	if wait, err := storedWaitOf(*stored); err != nil || len(wait.Beneath) != 1 || wait.Beneath[0].Key != grandchild {
+		t.Fatalf("%s's stored wait = %+v, %v; want it to wait for %s beneath it", root, wait, err, grandchild)
 	}
 	apply("root-closed", intake.DispatchIssue{Key: root, Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 	if at := issueAt(t, pool, root); at != phase.Done {
@@ -63,7 +63,7 @@ func TestAnUnstartedGrandchildIsHandedOverAfterItsMergedRootCloses(t *testing.T)
 	}
 	apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
 
-	assertHandedOver(t, pool, held, root, 7)
+	assertHandedOver(t, pool, grandchild, root, 7)
 }
 
 // The hand-over also applies when a person closes the root before it merges, in retro or held
@@ -84,14 +84,14 @@ func TestAnUnstartedChildIsHandedOverAfterItsRootClosesByHand(t *testing.T) {
 			now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
 				Clock: func() time.Time { return now }}, nil, testCore)
-			root, held := "LEGION-208", "LEGION-210"
+			root, child := "LEGION-208", "LEGION-210"
 			rootKey := root
 			seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Project: "LEGION", Title: "root", Phase: standing.Phase, Hold: standing.Hold, Generation: 7,
 				Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1}, standing.Phase)
 			// A person set the child to todo before closing the root; it has not started.
-			seedIssue(t, pool, record.Issue{Key: held, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: root, Parent: &rootKey, Project: "LEGION", Title: "held", Phase: phase.Admitted, Generation: 7,
+			seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: root, Parent: &rootKey, Project: "LEGION", Title: "unstarted child", Phase: phase.Admitted, Generation: 7,
 				Status: "todo", Rank: "V2", LastDispatchSeq: 1})
 			// The root's own head was approved and accepted, and never merged: nothing of its pull
 			// request says it was accepted.
@@ -113,7 +113,7 @@ func TestAnUnstartedChildIsHandedOverAfterItsRootClosesByHand(t *testing.T) {
 
 			apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
 
-			assertHandedOver(t, pool, held, root, 7)
+			assertHandedOver(t, pool, child, root, 7)
 		})
 	}
 }

@@ -1779,7 +1779,6 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err != nil {
 		return nil, err
 	}
-	// A read from before this merge does not count toward the close.
 	chosen, err := e.closeWaitFrom(ctx, tx, s.issue, now)
 	if err != nil {
 		return nil, err

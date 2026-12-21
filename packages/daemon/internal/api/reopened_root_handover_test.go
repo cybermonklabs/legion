@@ -24,9 +24,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// heldChildHarness builds the daemon's handler chain with a root in retro and a child that has
+// unstartedChildHarness builds the daemon's handler chain with a root in retro and a child that has
 // not started. It keeps the engine's log so the test can see if a stale hand-over was rejected.
-func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder, *bytes.Buffer) {
+func unstartedChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder, *bytes.Buffer) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
@@ -73,7 +73,7 @@ func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder
 // written at the linger's start now, and the hand-over is decided at its end from the member's
 // own state (the workflow's unfinishedHandOvers).
 func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
-	h, handlers, statuses, logs := heldChildHarness(t)
+	h, handlers, statuses, logs := unstartedChildHarness(t)
 	ctx := context.Background()
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()

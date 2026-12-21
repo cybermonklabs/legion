@@ -22,9 +22,9 @@ import (
 
 // Linger expiry hands over an unstarted grandchild even if its parent leaves during the
 // linger. If the parent merges first, its close still waits for that grandchild.
-func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *testing.T) {
+func TestLingerExpiryHandsOverAnUnstartedGrandchildWhetherItsParentLeavesOrStays(t *testing.T) {
 	t.Parallel()
-	root, child, held := "LEGION-208", "LEGION-209", "LEGION-210"
+	root, child, grandchild := "LEGION-208", "LEGION-209", "LEGION-210"
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	for _, during := range []struct {
 		name  string
@@ -44,11 +44,11 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 				if at := issueAt(t, pool, child); at != phase.Verifying {
 					t.Fatalf("%s stands at %s after its merge inside the linger, want verifying: a member of a lingering tree still takes its merge", child, at)
 				}
-				if wait, err := storedWaitOf(*issueRecord(t, pool, child)); err != nil || len(wait.Beneath) != 1 || wait.Beneath[0].Key != held {
-					t.Fatalf("%s's stored wait = %+v, %v; want it to wait for %s beneath it alone", child, wait, err, held)
+				if wait, err := storedWaitOf(*issueRecord(t, pool, child)); err != nil || len(wait.Beneath) != 1 || wait.Beneath[0].Key != grandchild {
+					t.Fatalf("%s's stored wait = %+v, %v; want it to wait for %s beneath it alone", child, wait, err, grandchild)
 				}
 				if writes := statusWrites(t, pool, child); slices.ContainsFunc(writes, func(write record.StatusWrite) bool { return write.Status == "done" }) {
-					t.Fatalf("%s's status writes = %+v, want no done: its close waits for %s", child, writes, held)
+					t.Fatalf("%s's status writes = %+v, want no done: its close waits for %s", child, writes, grandchild)
 				}
 			},
 		},
@@ -83,8 +83,8 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 			seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Merging, Generation: 7,
 				Status: "retro", DispatchStatus: "retro", Rank: "V1", LastDispatchSeq: 1}, phase.Merging)
-			seedIssue(t, pool, record.Issue{Key: held, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: root, Parent: &childKey, Project: "LEGION", Title: "held", Phase: phase.Admitted, Generation: 7,
+			seedIssue(t, pool, record.Issue{Key: grandchild, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: root, Parent: &childKey, Project: "LEGION", Title: "unstarted grandchild", Phase: phase.Admitted, Generation: 7,
 				Status: "todo", DispatchStatus: "todo", Rank: "V2", LastDispatchSeq: 1})
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: "sjawhar/legion", Number: 44,
 				Branch: "legion/LEGION-209", HeadSHA: "head", Failing: []string{}})
@@ -104,7 +104,7 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 
 			apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
 
-			assertHandedOver(t, pool, held, root, 7)
+			assertHandedOver(t, pool, grandchild, root, 7)
 		})
 	}
 }

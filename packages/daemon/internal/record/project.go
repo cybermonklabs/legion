@@ -288,7 +288,7 @@ func AcceptedPhase(p phase.Phase) bool {
 // Accepted says whether the daemon has already accepted issue's head, the head the last step of
 // its task passed, and the issue has not closed: it stands in its retro or in its merge, or is
 // held from one of them (StandsAt, AcceptedPhase). The head is the reviewed one only where the
-// task has a reviewer step. A hold before retro for the parent's children is not acceptance.
+// task has a reviewer step.
 func Accepted(issue Issue) bool {
 	return AcceptedPhase(StandsAt(issue)) && !HeldForChildren(issue)
 }
@@ -577,10 +577,9 @@ func chainOf(byKey, above map[string]Issue) map[string]Issue {
 
 // passChain is the one chain of an admission pass (ReadLineFacts, and the engine's judgement of
 // one parent's children, OpenChildWaits): the pass's own records, issues, by key (own) and the
-// records it walks its parent chains over (chain, chainOf with above, LineFacts.Parents). Each is
-// built on first use. The cycle check (childWaits) and the retro holds (retroHoldsOf) share the
-// chain, and admission's line and held list share the map of live records. The maps are built
-// lazily, once per pass on a single goroutine; callers must not write to them.
+// records it walks its parent chains over (chain, chainOf with above, LineFacts.Parents).
+// The cycle check (childWaits) and the retro holds (retroHoldsOf) share the chain. The maps are
+// built lazily, once per pass, on a single goroutine; callers must not write to them.
 type passChain struct {
 	issues         []Issue
 	above          map[string]Issue
