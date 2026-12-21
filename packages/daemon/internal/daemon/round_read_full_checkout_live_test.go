@@ -16,7 +16,7 @@
 //
 // The setting also bounds the working-copy adoption before the implementer's phase task, which
 // snapshots the same checkout, at every commit, and a failed adoption is charged to the claim. So
-// the daemon first boots with the setting at its default, 300 s, the adoption passes, and the
+// the daemon first boots with the setting at an hour (fullCheckoutLargeBudget), the adoption passes, and the
 // run's model stand-in holds the implementer's first turn open from its start to the end of the
 // run (fullCheckoutModel). The run then measures the snapshot as the shim runs it, stops the daemon
 // and boots it again with the small setting on the same held API and worker-stream sockets, so the
@@ -98,9 +98,10 @@ const (
 	// fullCheckoutRoundBudget is the least budget the round's read has where it has a budget of its
 	// own, whatever slow_command_timeout_seconds is.
 	fullCheckoutRoundBudget = 30 * time.Minute
-	// fullCheckoutLargeBudget is slow_command_timeout_seconds at the first boot, its default, under
-	// which the adoption's two snapshots of the checkout pass.
-	fullCheckoutLargeBudget = 300 * time.Second
+	// fullCheckoutLargeBudget is slow_command_timeout_seconds at the first boot, under which the
+	// adoption's two snapshots of the checkout pass: a warm snapshot of a tree this size can take
+	// minutes in a pod, so two can pass the default of 300 s.
+	fullCheckoutLargeBudget = time.Hour
 	// fullCheckoutSweep is how often the daemon sweeps its claims and walks its pods
 	// (overrides.orphanSweep), and so how soon after the plan's change the round opens and after
 	// its bound it reads.

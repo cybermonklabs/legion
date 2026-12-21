@@ -11,7 +11,7 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 
 1. `origin`: the driver imports the checkout into its origin with `git fast-import`, reads the counts back with `git ls-tree -r -l`, and points the issue's branch at that commit.
 
-2. `boot-large-budget`: the daemon boots with `slow_command_timeout_seconds` at its default, 300 s, `pod_update_grace_minutes` at 1, the idle release off, and a sweep every 10 s.
+2. `boot-large-budget`: the daemon boots with `slow_command_timeout_seconds` at 3600 s, so the adoption's two snapshots of the checkout pass, `pod_update_grace_minutes` at 1, the idle release off, and a sweep every 10 s.
    The store holds the issue in implementing, the owner's plan at version 1 (task a: the implementer; task b, waiting on a: the reviewer), and the implementer's start.
 
 3. `the-pod-holds-the-full-checkout`: within 30 minutes the implementer runs in its pod, the daemon logs its adoption of the working copy, and the model stand-in holds its first turn.
