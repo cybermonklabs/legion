@@ -1,12 +1,20 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "pmdoctest",
     srcs = [
+        "crafted_documents.go",
         "lone_cr.go",
         "pmdoctest.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+)
+
+go_test(
+    name = "pmdoctest_test",
+    srcs = ["crafted_documents_test.go"],
+    embed = [":pmdoctest"],
     deps = ["//packages/envoy/internal/dispatch/pmdoc"],
 )
