@@ -79,3 +79,16 @@ func TestConsumerDrillGrantNamesOnlyTheDrillDurableAndNotificationStream(t *test
 		Subscribe: []string{"_INBOX_envoy._consumer_drill.>"},
 	}, natsgrant.ConsumerDrill())
 }
+
+func TestCaptureReadGrantNamesOnlyTheNotificationReadsAndItsInbox(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "_INBOX_envoy._capture_read", natsgrant.CaptureReadInbox)
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+		},
+		Subscribe: []string{"_INBOX_envoy._capture_read.>"},
+	}, natsgrant.CaptureRead())
+}

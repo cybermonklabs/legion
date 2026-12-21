@@ -1,5 +1,6 @@
 {
   "kinds": {
+    "capture-read": false,
     "consumer-age": false,
     "consumer-drill": false,
     "daemon": false,

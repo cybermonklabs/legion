@@ -24,7 +24,7 @@
 -- issue — an eviction's, an update round's, a park and unpark's — took it and ran
 -- `jj bookmark set --allow-backwards` and `jj edit` over the branch that newer work was pushed to.
 -- The bytes stay for a person to recover (store.WorkspaceBundleSize, the operator's procedure in
--- docs/kubernetes.md) and the row goes on holding the issue's pod
+-- docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md) and the row goes on holding the issue's pod
 -- (workflow.IdleHoldBundleUnrestored) until the issue's work is over.
 --
 -- A row written before these columns names no source pod, so its released pod could spend the
