@@ -44,8 +44,13 @@ type Store struct {
 	// once its statement has returned and before its version is recorded, and its error fails
 	// that migration. Only a test sets it: the runner closes that connection before Migrate
 	// returns, so this is the one place the session that applied the statement can be asked
-	// whether it held a transaction around it. Nil, as Open leaves it, runs nothing.
+	// whether it held a transaction around it. A marked build the step records as owed runs no
+	// statement, and no hook. Nil, as Open leaves it, runs nothing.
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
+	// afterRunKey runs once a migration run holds MigrationRunLockKey, before any of its
+	// migrations applies, and its error fails the run. Only a test sets it, to hold two runs
+	// until each holds the key; nil, as Open leaves it, runs nothing.
+	afterRunKey func(ctx context.Context) error
 	// retirementHooks are the test hooks RetireIndexes runs (retirementHooks says when). Only a test
 	// sets them; the zero value, as Open leaves it, runs nothing.
 	retirementHooks retirementHooks
@@ -55,7 +60,8 @@ type Store struct {
 	// index build and drop lock waits. RetryBudget bounds time spent in timed-out attempts and
 	// pauses. Deadline bounds holder diagnosis and the restore of build or drop session settings.
 	// Clock drives the runner's timers, watch, diagnosis and build settings restore, the
-	// advisory-key polling, the search index watch's pool wait and the fill timers. closeAndDrop
+	// advisory-key polling, the search index watch's pool wait, the step's index build budget and
+	// its timer, and the fill timers. closeAndDrop
 	// instead uses the wall clock. A store returned by Open uses pgmigrate's zero Locking:
 	// LockTimeout, IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the real clock.
 	// Only a test changes the bounds or runs the
@@ -79,15 +85,22 @@ type Store struct {
 	// (embeddedMigrations). Nothing writes to the slice or to its elements' fields, as
 	// embeddedMigrations says of that set.
 	migrations []pgmigrate.Migration
+	// owable is the store's owable set (OwableIndexes), read from its set once.
+	owable struct {
+		once    sync.Once
+		indexes []OwableIndex
+		err     error
+	}
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
 // index build's lock watch's wait for a connection of the shared pool (searchIndexWatchConn), of
 // the held time a search items fill batch answers (fillSearchItemsBatch) and of the issue_sessions
-// fill's retry pause after a batch's nowait lock failed (fillIssueSessionsBatch), and of no other
-// timer of the store: the Clock of locking, the clock a test set, or clock.Real where none is set,
-// as in every Store Open returns. pgmigrate reads the same field itself for the runner's own
-// timers, a nil Clock as clock.Real() too (locking's doc lists them).
+// fill's retry pause after a batch's nowait lock failed (fillIssueSessionsBatch), of the step's
+// index build budget, its spending and its timer (buildUnderBudget), and of no other timer of the
+// store: the Clock of locking, the clock a test set, or clock.Real where none is set, as in every
+// Store Open returns. pgmigrate reads the same field itself for the runner's own timers, a nil
+// Clock as clock.Real() too (locking's doc lists them).
 func (s *Store) clk() clock.Clock {
 	if s.locking.Clock == nil {
 		return clock.Real()
@@ -98,10 +111,11 @@ func (s *Store) clk() clock.Clock {
 // lockTimeout is the bound the store gives each wait of its own that pgmigrate's lock discipline
 // bounds for the runner: the close of a connection whose session state is unknown (closeAndDrop),
 // the search index build's wait for a connection of the shared pool for its lock watch
-// (searchIndexWatchConn), and the read and the close that end an outlived build
-// (logOutlivedBuildEnd, buildOutlivingContext). It is the Timeout of locking, the one a test set,
-// or pgmigrate.LockTimeout where none is set, as in every Store Open returns, which is every
-// deployment.
+// (searchIndexWatchConn), the read and the close that end an outlived build
+// (logOutlivedBuildEnd, buildOutlivingContext), and the unlock and the close of the migration run
+// key's connection and the budget's cancel on it (freeRunKey, closeRunKey, armBudgetTimer). It is
+// the Timeout of locking, the one a test set, or pgmigrate.LockTimeout where none is set, as in
+// every Store Open returns, which is every deployment.
 func (s *Store) lockTimeout() time.Duration {
 	return cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout)
 }
@@ -588,7 +602,17 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 // migrateSet applies the set load answers through version, or the whole set where version is
 // math.MaxInt. It refuses a store without a pool before it calls load, whatever the set, and a set
 // load refuses before it touches the database.
-func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) error {
+//
+// The run's Locking (pgmigrate.Locking.ForRun) gives way to the background index build's session
+// (GiveWayTo, IndexBuildApplication): its lock watch cancels that session where a migration of the
+// run waits for a relation lock it holds, and a marked build's or drop's deadlock with it is tried
+// again. The search build, the retirement and the job itself keep the store's Locking, which gives
+// way to nobody. Where the prepare leaves a version through version pending, the run holds
+// MigrationRunLockKey from before any migration applies until after its last, or its failure
+// (takeRunKey, freeRunKey), and its marked builds share the step's budget where the store has one
+// (indexBuildStep); a run with nothing pending, as every start of a migrated database, opens no
+// connection for the key.
+func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) (err error) {
 	if s == nil || s.Pool == nil {
 		return fmt.Errorf("migrate: store pool required")
 	}
@@ -600,10 +624,30 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
 	run := s.locking.ForRun()
+	run.GiveWayTo = IndexBuildApplication
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err
 	}
+	if !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version <= version && !recorded[m.Version] }) {
+		return nil
+	}
+	runKey, err := s.takeRunKey(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if keyErr := s.freeRunKey(ctx, runKey); keyErr != nil {
+			err = errors.Join(err, keyErr)
+		}
+	}()
+	if s.afterRunKey != nil {
+		if err := s.afterRunKey(ctx); err != nil {
+			return err
+		}
+	}
+	// The guard reads the run's pending migrations here, on runKey, before any of them applies.
+	ctx = withIndexBuildStep(ctx, &indexBuildStep{runKey: runKey, budget: s.budget})
 	for _, migration := range migrations {
 		if migration.Version > version {
 			break
@@ -885,6 +929,11 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 // keep their result types when the columns are added, and a release before this one rolls beside
 // it, its rows recording no name until this runner's next boot fills them.
 //
+// Beside it, in the same transaction, it creates index_build_declarations
+// (indexBuildDeclarations), where the step declares each marked build it records, so every run
+// can write that table whichever runner created schema_migrations; pgmigrate's version tables,
+// and so the broker's, stay as they are.
+//
 // The column is a bigint because a migration added since the set stopped being numbered is named
 // for the UTC moment it was created, 14 digits, which is past the 2147483647 an integer column
 // holds. A database created before that change has the integer the statement used to create.
@@ -939,6 +988,9 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 				)
 			`); err != nil {
 				return fmt.Errorf("create schema migrations table: %w", err)
+			}
+			if _, err := tx.Exec(ctx, indexBuildDeclarations); err != nil {
+				return fmt.Errorf("create the index build declarations table: %w", err)
 			}
 			if err := pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, func(columns map[string]string) []string {
 				if widen && columns["version"] == "integer" {
@@ -1070,6 +1122,11 @@ func (e executeError) Unwrap() error { return e.err }
 //
 // The key is taken by polling here too (lockMigrations), and this is the site whose build the
 // polling exists for: it holds the key while CREATE INDEX CONCURRENTLY runs.
+//
+// A marked build goes through the step's decision (applyMarkedBuild): it is built, or recorded as
+// owed with no statement run, and declared in the transaction that records it. A marked drop, and
+// a marked migration the statement reader does not read as one index build, runs as it stands,
+// and ExecNonTransactional refuses what it refuses.
 func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
@@ -1108,13 +1165,22 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if applied {
 		return nil
 	}
+	if index, ok := indexBuildOf(migration); ok {
+		return s.applyMarkedBuild(ctx, locking, conn, migrations, migration, index)
+	}
 	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
 	}
-	if s.afterNonTransactionalStatement != nil {
-		if err := s.afterNonTransactionalStatement(ctx, conn); err != nil {
-			return err
-		}
+	if err := s.afterStatement(ctx, conn); err != nil {
+		return err
 	}
 	return pgmigrate.Record(ctx, conn, versionTable, migration)
+}
+
+// afterStatement runs afterNonTransactionalStatement on conn, where a test set it.
+func (s *Store) afterStatement(ctx context.Context, conn *pgx.Conn) error {
+	if s.afterNonTransactionalStatement == nil {
+		return nil
+	}
+	return s.afterNonTransactionalStatement(ctx, conn)
 }

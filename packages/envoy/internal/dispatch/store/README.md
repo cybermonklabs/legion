@@ -118,6 +118,7 @@ With it, a failure rolls the whole file back.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
 Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.
+An index the release owes (`Store.OwableIndexes`, the index of a marked build) is the exception: the background job builds it again once a down file has dropped it, so the way back from such an index is its retirement ([Retired indexes](#retired-indexes)), after a release that lists it as no longer owed, not its down file.
 
 **A cold migration of the whole set stays under 20 s.**
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` times `Store.Migrate` of an empty database through the whole set in the race-built test binary of `cmd/coldmigration`, on a PostgreSQL 18 of its own, and fails above 20 s; the delivery target is at most 12 s.
@@ -152,6 +153,16 @@ order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode;
 The concurrent mode avoids holding off the table's ordinary writes during a build.
 Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
 The loader also admits one `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, the default, in a marked migration.
+At a marked build's turn the runner reads the size of its table on the migration's own connection, `pg_total_relation_size`, summed over `pg_partition_tree` for a partitioned table.
+At or below `store.LargeTableBytes`, 64 MiB, it builds the index in the step and logs `dispatch: built an index in the step`.
+Above it, it records the version without building and logs `dispatch: recorded an index build on a large table as owed; the background job builds it`, with the table's size and the bound, and the background job builds the index once the process serves.
+A store opened with `store.WithIndexBuildBudget()`, as the server's start, `envoy-dispatch migrate` and the operator's commands open theirs, gives the small builds of one run one budget, `store.SmallIndexBuildBudget` (30 s), which each build's whole statement spends, its waits and its work alike.
+A small build still running at the budget's end is cancelled and recorded as owed, and each later small build of the run is recorded as owed at once, each with `dispatch: the step's index build budget is spent; recorded the index build as owed`; the run does not fail, and the background job drops the INVALID index a cancelled build leaves before it builds.
+Under the budget, a small build whose INVALID index of its own name stands on its own table is recorded as owed at once, spending nothing of the budget, with `dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it`: the drop of that index could wait past the budget, and the budget's timer cannot cut a drop.
+Every other open, and a `Store` literal, builds each small build in the step with no budget, as before the budget.
+The marked builds of `20261118011208` and `20261118011258` are built in the step, whatever the size of `embeddings` and with no budget, while `20261124011837` or `20261124011838` is pending, since those drop the two indexes with no `if exists`.
+The step writes the build's row of `index_build_declarations` (its version, schema, table and index, owed since the version's `applied_at`) in the transaction that records each marked build, built or owed, unless the set it runs retires the index, lists it as no longer owed or drops it in a later migration.
+A run that has a migration pending holds `store.MigrationRunLockKey` in shared mode, on one idle connection it dials outside every pool, from before its first migration until after its last, so the background job starts no build while a run goes on; a session that holds that key exclusively, which no runner does, fails the run, naming that session.
 `graph_tuples` and `graph_nodes` are unpartitioned; an index on either can use this mode without a table-size exemption.
 The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql), [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql), [`20261217112820`](migrations/20261217112820_issues_rank_order.up.sql) and [`20261217112821`](migrations/20261217112821_issues_project_rank_order.up.sql) describe their targets, and each migration has a `.down.sql` beside it.
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
@@ -162,6 +173,9 @@ Nothing depends on those indexes, so rolling back past one needs only an image r
 Beyond what any build can fail on, a unique build checks the rows against its key: where two rows share a key, Postgres fails the build with a unique violation (SQLSTATE 23505, `could not create unique index` where the rows were there before the build), the runner's error adds the key from Postgres's detail, the migration's version is not recorded, and the boot fails.
 The failed build leaves an INVALID index of the migration's name, which no read uses and which the next attempt drops before it builds again, so each later boot fails the same way until the rows no longer share the key.
 Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so such a migration ships a `.down.sql` that drops its index with `DROP INDEX CONCURRENTLY IF EXISTS`, and when a release that failed so is rolled back, an operator runs it.
+Whatever its table's size, a marked unique build can be recorded as owed, by its size or by the budget, so two rules hold for every one.
+The release before the one that declares it writes no duplicate of its key: that release serves during the roll, and the build refuses a duplicate write from its second scan on (the same documentation).
+Code that relies on the index, such as an `on conflict` whose target is its key, keeps its earlier path until the catalog reads the index valid, and ships after the release that declares it, since an INVALID unique index is neither a conflict arbiter nor a foreign key's target.
 
 ## Rolling releases
 
@@ -261,7 +275,7 @@ The predicate of each partial index that serves a shadow matches the shadow's li
 `asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list.
 `events_created_at` has no predicate, and the predicates of `events_artifact_renamed` and `events_repo_project` each name one type.
 `asof.TestTheShadowsUseTheirIndexes` checks that each of the thirteen indexes appears in the plan of the read it serves.
-A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
+A build that fails leaves an invalid index, which the planner does not use, and the background job drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
 
 - `20261120004315_events_issue_state`, `(issue_key, seq desc) include (created_at)` over `asof.IssueStateTypes`: the newest state of each issue at the cut (the `issues` shadow).

@@ -260,7 +260,9 @@ func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
 // runs on a fake clock, which the test moves past each pause, under shortLockTimeout and
 // threeAttempts' budget, since no verdict reads how long an attempt waited. Its builds wait under
 // shortLockTimeout too (IndexBuildTimeout), so each attempt times out behind the writer within this
-// test, where pgmigrate.IndexBuildLockTimeout's five minutes would wait the writer out.
+// test, where pgmigrate.IndexBuildLockTimeout's five minutes would wait the writer out. Each row
+// that fails also finds MigrationRunLockKey free the moment migrate returns: the run frees it
+// before it returns, whatever step failed (freeRunKey).
 func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	const build = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);"
@@ -303,11 +305,11 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 				return nil
 			}
 			watcher := connectForTest(t, ctx, store)
-			keyFree := func(when string) {
+			keyFree := func(when string, key int64) {
 				t.Helper()
 				// One round trip, with no statement to prepare first, so the reading lands as soon
 				// after migrate's return as the test can send it.
-				rows, err := watcher.Query(ctx, "select pid "+migrationKeyRows+" and granted order by pid", pgx.QueryExecModeExec, migrationLockKey)
+				rows, err := watcher.Query(ctx, "select pid "+migrationKeyRows+" and granted order by pid", pgx.QueryExecModeExec, key)
 				if err != nil {
 					t.Fatalf("read the sessions holding the migration key: %v", err)
 				}
@@ -319,7 +321,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 					buildsMu.Lock()
 					ran := slices.Clone(builds)
 					buildsMu.Unlock()
-					t.Errorf("%s, sessions %v still held the migration key %d (the row's concurrent builds ran on %v): the runner left the key held after the step that took it had returned", when, holders, migrationLockKey, ran)
+					t.Errorf("%s, sessions %v still held the key %d (the row's concurrent builds ran on %v): the runner left the key held after the step that took it had returned", when, holders, key, ran)
 				}
 			}
 			var fake *clocktest.Fake
@@ -337,12 +339,15 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			if row.giveUp {
 				for attempt := 1; attempt < threeAttemptCount; attempt++ {
 					awaitThePause(t, fake, attempt)
-					keyFree(fmt.Sprintf("once attempt %d had given up and the runner had armed its pause", attempt))
+					keyFree(fmt.Sprintf("once attempt %d had given up and the runner had armed its pause", attempt), migrationLockKey)
 					fake.Advance(retryPause(attempt))
 				}
 			}
 			err := testwait.Receive(t, "migrate to return", migrated)
-			keyFree(fmt.Sprintf("the moment migrate returned %v", err))
+			keyFree(fmt.Sprintf("the moment migrate returned %v", err), migrationLockKey)
+			if row.wantErr != "" {
+				keyFree(fmt.Sprintf("the moment the failed migrate returned %v", err), MigrationRunLockKey)
+			}
 			switch {
 			case row.wantErr == "" && err != nil:
 				t.Errorf("migrate = %v, want nil", err)

@@ -685,6 +685,10 @@ const HNSWFreezeConnections = 1
 // pool (processes.Register) and the event horizon's (Horizon) - plus the direct HNSW freeze
 // connection and one per listener it may hold at once. The listener pool dials and hands off
 // those connections rather than holding them. A budgeted test process opens at most its budget.
+// It leaves out the two connections a process holds only while it migrates a pending version, each
+// dialed outside every pool: the migration run key's, on which the run holds MigrationRunLockKey
+// (Store.Migrate), and the lock watch's, which pgmigrate dials beside a migration's statement. A
+// process migrates before it serves, far below the ceiling of its pools.
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections + HNSWFreezeConnections
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
