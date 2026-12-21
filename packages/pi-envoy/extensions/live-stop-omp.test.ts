@@ -759,7 +759,8 @@ test.skipIf(skip)(
     const timerDirectory = extensionDirectory();
     const blocksFile = join(timerDirectory, "loop-blocks.jsonl");
     const loopTimer = join(timerDirectory, "loop-timer.ts");
-    // Each block of the host's event loop, with the wall time it began, and a line each second.
+    // Each block of the host's event loop, timed from the tick before it so that none reads short,
+    // and a line each second.
     // A block is written only when it ends, so the case reads the log once a later line shows the
     // loop ran past the window: every block that began in it has then ended and been written.
     await writeFile(
@@ -774,8 +775,8 @@ export default function loopTimer() {
   let beat = last;
   setInterval(() => {
     const now = Date.now();
-    const ms = now - last - tick;
-    if (ms >= 250) write(last + tick, ms);
+    const ms = now - last;
+    if (ms >= 300) write(last, ms);
     if (now - beat >= 1000) {
       write(now, 0);
       beat = now;

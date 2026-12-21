@@ -1,8 +1,10 @@
 // A long stored session: a long run of tool turns, with Envoy cards, background-job results, a
 // person's typed turns, the records pi-envoy appends beside them, Stop withdrawals with the replies
 // they aborted, and the people's-answers records it rebuilds each request from, cut by compactions.
-// Every card's body and details, an aborted reply's content and a typed turn's tag are past the 320
-// bytes Oh My Pi keeps in memory for an older entry, so each read of one goes back to the file.
+// Every card's body and details are past the 320 bytes Oh My Pi keeps in memory for an older
+// entry's value, and a cold message keeps as data only its role and the fields it keeps while
+// small, so a typed turn's tag and an aborted reply's content are read back too: each read of one
+// goes back to the file.
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
