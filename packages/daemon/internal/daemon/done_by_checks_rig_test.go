@@ -393,8 +393,7 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 
 // childFiled files child in Dispatch under the walk's issue, as a person files one: a todo issue
 // of the project with the legion label and its documents. The daemon takes it in, admits it under
-// the root — a root in verifying is not accepted, so no child of it is held (D10) — and starts its
-// first phase, which the gate of root issues does not hold (config.DesignGateRootIssues). Once it
+// the root and starts its first phase. The rig's design gate applies only to roots. Once it
 // stands in planning, GitHub opens its pull request on its own branch at its head and the rig
 // publishes the opened event. It adds the child to the run's issues and answers its key.
 func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
