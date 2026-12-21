@@ -57,10 +57,16 @@
 #                    the two legs instead. A query that writes no operator matches an item holding
 #                    any of its words, so the keyword leg finds the issue holding both words of the
 #                    two-word query and the issue holding one of them, each with its spec. The
-#                    third issue holds the word only inside the file name quasar.go, which
-#                    Postgres's parser keeps as one token, so its vector holds no word of the
-#                    query and only the meaning leg reaches it: the dev embedder splits a text at
-#                    every character that is neither a letter nor a digit. Measured against these
+#                    third issue holds the word only inside the tag <quasar>, which Postgres's
+#                    parser reads as a `tag` token that the `english` configuration indexes nothing
+#                    for, and which the search table adds no words for (it adds words only for a
+#                    slash-joined token, a URL or a run joined by a dot or a colon), so its vector
+#                    holds no word of the query and only the meaning leg reaches it: the dev
+#                    embedder splits a text at every character that is neither a letter nor a
+#                    digit. A file name does not serve as that third issue: the search table adds
+#                    the words of a dotted run (`quasar go`), so the keyword leg finds one, and
+#                    the case then reads no difference between the two legs.
+#                    Measured against these
 #                    binaries, the full search answers all three issues and keywords_only=true the
 #                    first two alone. This is the signal because it is the one thing the answer
 #                    exposes that the member changes: the member leaves the answer's own filters
@@ -86,7 +92,7 @@
 # The keywords_only case has a control of its own, since the control above stops the run before
 # it: with this build reading keywords_only as false (search's `keywordsOnly = parsed`, in
 # packages/envoy/internal/dispatch/api/search.go, made `keywordsOnly = false && parsed`), the run
-# fails at `keywords_only` case 3, with this build answering the file-name issue as well. An
+# fails at `keywords_only` case 3, with this build answering the tag issue as well. An
 # expectation that the keyword leg needs every word of the query (the first issue and its spec
 # alone) fails at the same case, with this build answering the one-word issue and its spec too.
 set -euo pipefail
@@ -327,19 +333,20 @@ call PATCH "/api/v1/issues/$ring_key" "{\"status\":\"in_progress\",\"actor\":{\"
   fail "this build refused the status of $ring_key"
 # Three issues holding the word "quasar". The first holds both words of the two-word query and the
 # second that word alone: a query that writes no operator matches an item holding any of its
-# words, so the keyword leg reaches both. The third holds the word only inside the file name
-# quasar.go, which Postgres's parser keeps as one token, so its vector holds `quasar.go` and not
-# `quasar`, and only the meaning leg reaches it: the dev embedder splits a text at every character
+# words, so the keyword leg reaches both. The third holds the word only inside the tag <quasar>,
+# which Postgres's parser reads as a `tag` token that the `english` configuration maps to no
+# dictionary, and the search table's trigger adds no words for it, so its vector holds `renam`
+# alone and only the meaning leg reaches it: the dev embedder splits a text at every character
 # that is neither a letter nor a digit, so its vector holds the word. A short text is what puts it
-# there: the dev embedder's vector is the text's own words, so three words (rename, quasar, go)
-# against a two-word query score about 0.41, well above searchMeaningFloor, where a long text
-# scores far lower.
+# there: the dev embedder's vector is the text's own words, so two words (rename, quasar) against a
+# two-word query score about 0.5, well above searchMeaningFloor, where a long text scores far
+# lower.
 both_words_key=$(new_issue SRCH "Quasar drift survey" "The quasar drift survey." alpha) ||
   fail "this build refused the quasar drift survey"
 one_word_key=$(new_issue SRCH "Quasar" "Quasar." alpha) ||
   fail "this build refused the one-word quasar issue"
-file_name_key=$(new_issue SRCH "Rename quasar.go" "Rename quasar.go." alpha) ||
-  fail "this build refused the quasar.go issue"
+tag_key=$(new_issue SRCH "Rename <quasar>" "Rename <quasar>." alpha) ||
+  fail "this build refused the <quasar> issue"
 # The mark every item written so far is older than, and every item written after it is newer
 # than. The seconds either side of it are the margin the filter needs: `date` truncates to the
 # second, so a mark taken in the same second as the last write names a moment before that write,
@@ -350,7 +357,7 @@ sleep 2
 vane_key=$(new_issue SRCH "Astrolabe sight vane" "The astrolabe sight vane." beta) ||
   fail "this build refused the astrolabe sight vane"
 note "the twins $twin_key and $other_twin_key, the astrolabe issues $plate_key (alpha), $ring_key (beta, in_progress) and $vane_key (written after $since_mark)"
-note "the quasar issues $both_words_key (both words), $one_word_key (one word) and $file_name_key (the word inside quasar.go)"
+note "the quasar issues $both_words_key (both words), $one_word_key (one word) and $tag_key (the word inside the tag <quasar>)"
 pass
 
 begin embedded
@@ -388,8 +395,8 @@ pass
 begin keywords_only
 # The keyword leg matches an item holding any word of the query, so it reaches the issue holding
 # both words and the issue holding one, each with its spec, and not the issue holding the word only
-# inside quasar.go, which the meaning leg reaches. keywords_only=true therefore takes the file-name
-# issue out of the answer, which is what this reads.
+# inside the tag <quasar>, which the meaning leg reaches. keywords_only=true therefore takes the
+# tag issue out of the answer, which is what this reads.
 prove_member keywords_only "q=quasar%20drift&keywords_only=true" "q=quasar%20drift" \
   "issue $both_words_key; document $both_words_key; issue $one_word_key; document $one_word_key"
 pass
