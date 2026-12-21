@@ -67,6 +67,7 @@ Its `patches` list pins [the C-only backport](../../.github/actions/install-stra
 Only `EINVAL` identifies a group stop.
 `ESRCH` selects `TE_NEXT` so strace waits for the next event instead of issuing `PTRACE_LISTEN` for the stale stop.
 Other errors fail with the upstream diagnostic.
+The manifest also pins [the upstream compatibility fix](https://github.com/strace/strace/commit/3b6f69aa273f67403b4f02487cc16d549b3c7717) for glibc 2.41 and newer, whose headers already provide `struct sched_attr`.
 No upstream build-system or regression-test changes are imported.
 
 The checked-in installer verifies the archive before extraction, applies each listed patch with zero fuzz, builds without debug info so the binary does not depend on its build directory, and publishes the complete installation by a same-parent staging rename.

@@ -313,25 +313,33 @@ go_binary(
     x_defs = {key: value for key, value in _ABSENCE_CENSUS_DEFS},
 )
 
-def _listener_test_binaries(defs_by_name):
-    return json.encode({
-        "command": "envoy-listener",
-        "binaries": [
-            {
-                "flags": [
-                    "-ldflags",
-                    " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
-                ] if defs else [],
-                "path": "$(rlocationpath :listener_test_%s)" % name,
-            }
-            for name, defs in defs_by_name.items()
-        ],
-    })
+_LISTENER_BINARIES = [
+    {
+        "flags": [
+            "-ldflags",
+            " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
+        ] if defs else [],
+        "path": "$(rlocationpath :listener_test_%s)" % name,
+    }
+    for name, defs in _LISTENER_DEFS.items()
+]
 
 # ENVOY_TEST_BINARIES (internal/cmdtest): each build of the listener its tests ask for.
-_ENVOY_TEST_BINARIES = _listener_test_binaries(_LISTENER_DEFS)
+_ENVOY_TEST_BINARIES = json.encode({
+    "command": "envoy-listener",
+    "binaries": _LISTENER_BINARIES,
+})
 
-_NATSLIVE_DEFS = dict(_LISTENER_DEFS, absence_census = _ABSENCE_CENSUS_DEFS)
+_NATSLIVE_BINARIES = json.encode({
+    "command": "envoy-listener",
+    "binaries": _LISTENER_BINARIES + [{
+        "flags": [
+            "-ldflags",
+            " ".join(["-X %s=%s" % (key, value) for key, value in _ABSENCE_CENSUS_DEFS]),
+        ],
+        "path": "$(rlocationpath :listener_test_absence_census)",
+    }],
+})
 
 # listener_test's data, which event_store_containers_test takes too, beside the store image
 # helper: a part given data takes none of its base's (go_test_part).
@@ -880,7 +888,7 @@ go_tagged_test(
     of = "listener_test",
     data = _LISTENER_TEST_DATA + [":listener_test_absence_census"],
     deadline = 600,
-    env = {"ENVOY_TEST_BINARIES": _listener_test_binaries(_NATSLIVE_DEFS)},
+    env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     services = [],
     tag = "natslive",
