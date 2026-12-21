@@ -269,7 +269,10 @@ type heldMessage struct {
 // of the role's next launch sends it again (the workflow's askAgainAtLaunch and
 // conflictNoticesAtLaunch).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
-	held := r.supervisedClaim(m.token)
+	held, err := r.heldClaim(ctx, nil, m.token)
+	if err != nil {
+		return err
+	}
 	if supervise.FailedOrRetired(held.State) {
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
@@ -316,7 +319,10 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if reviewWait != nil {
 		return reviewWait
 	}
-	launch := r.supervisedClaim(m.token)
+	launch, err := r.heldClaim(ctx, nil, m.token)
+	if err != nil {
+		return err
+	}
 	if launch.Generation == 0 {
 		return wait.Errorf("%s waits for its %s's claim's first launch to register its session: no launch of that claim holds the role yet",
 			m.what, m.role)
@@ -338,7 +344,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		}
 	}
 	topic := notify.RoleTopicPrefix + string(m.token)
-	holder, published := r.publishTo(ctx, row, topic, m.message, m.message, record.OutboxKey(row.ID))
+	holder, published := r.publishTo(ctx, row, topic, m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
 	refusal := classifyRoleRefusal(published)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):

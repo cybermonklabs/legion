@@ -88,6 +88,7 @@ func runKeptRoleSendFloorEnds(t *testing.T) {
 				t.Cleanup(server.Close)
 				rig, issue, payload := flow.rig(t, notify.NewWithTransport(server.URL, server.Client().Transport), quietLogger())
 				id := enqueueRoleAnswerRowCreatedAt(t, rig, issue, payload, base, base)
+				key := rig.keyOf(t, id)
 				drainAtTime(t, rig.runner, base, "the first 429")
 				floor, bound := base.Add(2*time.Hour), base.Add(time.Hour)
 				assertSchedule := func(want time.Time) {
@@ -108,7 +109,7 @@ func runKeptRoleSendFloorEnds(t *testing.T) {
 				if state == "last-ready-extends-current-bound" {
 					// The current supervised claim changes between evaluations, as a newly read ready
 					// does. Scheduling must use that state, not repeatedly reuse the now-inapplicable hour.
-					if _, _, err := rig.runner.supervisor.Create(t.Context(), supervise.Claim{
+					if _, _, err := createPinnedForTest(t, rig.runner.supervisor, t.Context(), supervise.Claim{
 						Token: mustClaimToken(t, issue, role), Project: "legion", Tree: issue, Issue: issue, Role: role,
 						State: supervise.StateWorking, Session: "ses-" + string(role), LastReady: base.Add(30 * time.Minute),
 					}, ""); err != nil {
@@ -145,7 +146,7 @@ func runKeptRoleSendFloorEnds(t *testing.T) {
 					}
 					first := testwait.Receive(t, "the original request key", keys)
 					second := testwait.Receive(t, "the ready retry's key", keys)
-					if first != record.OutboxKey(id) || second != first {
+					if first != key || second != first {
 						t.Fatalf("ready retry keys = %q, %q", first, second)
 					}
 					return
@@ -160,8 +161,9 @@ func runKeptRoleSendFloorEnds(t *testing.T) {
 				}
 				if flow.kind == record.OutboxKindHookPrompt {
 					var followUp int64
+					var followUpAt time.Time
 					var inherited *time.Time
-					if err := rig.pool.QueryRow(t.Context(), `select id,retry_after_at from outbox where kind='notice' and payload->>'kind'=$1`, string(record.HookPromptUndeliveredNotice)).Scan(&followUp, &inherited); err != nil {
+					if err := rig.pool.QueryRow(t.Context(), `select id,created_at,retry_after_at from outbox where kind='notice' and payload->>'kind'=$1`, string(record.HookPromptUndeliveredNotice)).Scan(&followUp, &followUpAt, &inherited); err != nil {
 						t.Fatal(err)
 					}
 					if inherited != nil || followUp == id {
@@ -173,7 +175,7 @@ func runKeptRoleSendFloorEnds(t *testing.T) {
 					}
 					first := testwait.Receive(t, "the prompt request's key", keys)
 					second := testwait.Receive(t, "the hook follow-up's key", keys)
-					if first != record.OutboxKey(id) || second != record.OutboxKey(followUp) || first == second {
+					if first != key || second != record.OutboxPublishKey(followUp, followUpAt) || first == second {
 						t.Fatalf("hook/follow-up keys = %q, %q", first, second)
 					}
 					if len(issueMessages(t, rig.pool)) != 1 {
@@ -215,6 +217,7 @@ func runDroppedInFlightNoticeFloor(t *testing.T) {
 	t.Cleanup(server.Close)
 	rig, issue, payload := noticeFlowRig(t, notify.NewWithTransport(server.URL, server.Client().Transport), quietLogger())
 	id := enqueueRoleAnswerRow(t, rig, issue, payload, base)
+	key := rig.keyOf(t, id)
 	rig.runner.now = func() time.Time { return base }
 	done := make(chan error, 1)
 	joined := make(chan struct{})
@@ -236,7 +239,7 @@ func runDroppedInFlightNoticeFloor(t *testing.T) {
 	if outboxRowStands(t, rig.pool, id) {
 		t.Fatal("a delayed response revived the deleted row")
 	}
-	notice, key := payload.(record.Notice).Published(id)
+	notice, _ := payload.(record.Notice).Published(id)
 	if err := rig.runner.reholdNotice(t.Context(), reportedNotice{issue: issue, notice: notice, row: id, architect: mustClaimToken(t, "LEGION-1", claim.RoleArchitect)}, "delivery_failed", "ses_live"); err != nil {
 		t.Fatal(err)
 	}
@@ -248,13 +251,14 @@ func runDroppedInFlightNoticeFloor(t *testing.T) {
 		t.Fatalf("the ended logical key %s queued %d delayed exception copies", key, copies)
 	}
 	fresh := enqueueRoleAnswerRow(t, rig, issue, payload, base.Add(time.Second))
+	freshKey := rig.keyOf(t, fresh)
 	drainAtTime(t, rig.runner, base.Add(time.Second), "a genuinely new key before the old floor")
 	mu.Lock()
 	defer mu.Unlock()
-	if len(keys) != 2 || keys[0] != key || keys[1] != record.OutboxKey(fresh) || outboxRowStands(t, rig.pool, fresh) {
+	if len(keys) != 2 || keys[0] != key || keys[1] != freshKey || outboxRowStands(t, rig.pool, fresh) {
 		t.Fatalf("logical end leaked into the new key's delivery: %v", keys)
 	}
-	fmt.Printf("dropped in-flight notice %s stayed ended; new key %s delivered\n", key, record.OutboxKey(fresh))
+	fmt.Printf("dropped in-flight notice %s stayed ended; new key %s delivered\n", key, freshKey)
 }
 
 // Both a previously floored StoppedBy/route transition and a ClearGeneration deleting
@@ -296,7 +300,7 @@ func runFlooredTerminalNoticeCases(t *testing.T) {
 		rootArch := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
 		notice := record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing, StoppedBy: rootArch, Reason: "stopped by root"}
 		id := enqueueRoleAnswerRow(t, roleRig{runner: runner, pool: pool}, "LEGION-2", notice, base)
-		key := record.OutboxKey(id)
+		key := rowKey(t, pool, id)
 		// First attempt routes to sub-architect LEGION-2 (not StoppedBy), gets 429 with 10m floor.
 		drainAtTime(t, runner, base, "first 429 to sub-architect")
 		if !outboxRowStands(t, pool, id) {
@@ -321,11 +325,12 @@ func runFlooredTerminalNoticeCases(t *testing.T) {
 			t.Fatalf("delayed exception after StoppedBy terminal end queued %d rows, want 0", n)
 		}
 		fresh := enqueueRoleAnswerRow(t, roleRig{runner: runner, pool: pool}, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "new"}, base.Add(10*time.Minute+time.Second))
+		freshKey := rowKey(t, pool, fresh)
 		drainAtTime(t, runner, base.Add(10*time.Minute+time.Second), "new key after StoppedBy end")
 		mu.Lock()
 		defer mu.Unlock()
-		if len(keys) != 2 || keys[0] != key || keys[1] != record.OutboxKey(fresh) {
-			t.Fatalf("keys = %v, want [%s %s]", keys, key, record.OutboxKey(fresh))
+		if len(keys) != 2 || keys[0] != key || keys[1] != freshKey {
+			t.Fatalf("keys = %v, want [%s %s]", keys, key, freshKey)
 		}
 	})
 	t.Run("clear-generation-while-429-in-flight", func(t *testing.T) {
@@ -382,7 +387,7 @@ func runFlooredTerminalNoticeCases(t *testing.T) {
 		if err := json.Unmarshal(rawPayload, &notice); err != nil {
 			t.Fatal(err)
 		}
-		key := record.OutboxKey(id)
+		key := rowKey(t, pool, id)
 		done := make(chan error, 1)
 		joined := make(chan struct{})
 		go func() { defer close(joined); done <- runner.RunOnce(t.Context()) }()
@@ -424,6 +429,7 @@ func runFlooredTerminalNoticeCases(t *testing.T) {
 			t.Fatalf("ClearGeneration-dropped key %s revived with %d rows", key, remaining)
 		}
 		fresh := enqueueRoleAnswerRow(t, roleRig{runner: runner, pool: pool}, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "fresh"}, base.Add(time.Second))
+		freshKey := rowKey(t, pool, fresh)
 		drainAtTime(t, runner, base.Add(time.Second), "new key after ClearGeneration")
 		mu.Lock()
 		defer mu.Unlock()
@@ -432,13 +438,13 @@ func runFlooredTerminalNoticeCases(t *testing.T) {
 			if k == key {
 				oldCount++
 			}
-			if k == record.OutboxKey(fresh) {
+			if k == freshKey {
 				freshSeen = true
 			}
 		}
 		if oldCount != 1 || !freshSeen || outboxRowStands(t, pool, fresh) {
 			t.Fatalf("keys = %v (oldCount=%d, freshSeen=%t, freshQueued=%t), want old key %s once and fresh key %s delivered",
-				keys, oldCount, freshSeen, outboxRowStands(t, pool, fresh), key, record.OutboxKey(fresh))
+				keys, oldCount, freshSeen, outboxRowStands(t, pool, fresh), key, freshKey)
 		}
 	})
 }
@@ -527,9 +533,9 @@ func runSurvivingKeptClaimsSibling(t *testing.T) {
 	}
 	mu.Lock()
 	for _, k := range keys {
-		if k == record.OutboxKey(sourceID) {
+		if row, _, ok := record.ParseOutboxKey(k); ok && row == sourceID {
 			mu.Unlock()
-			t.Fatalf("ended key %s was published by surviving sibling: %v", record.OutboxKey(sourceID), keys)
+			t.Fatalf("ended key %s was published by surviving sibling: %v", k, keys)
 		}
 	}
 	mu.Unlock()
@@ -546,22 +552,25 @@ func runSurvivingKeptClaimsSibling(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	for _, k := range keys {
-		if k == record.OutboxKey(sourceID) {
-			t.Fatalf("ended key %s was published after floor: %v", record.OutboxKey(sourceID), keys)
+		if row, _, ok := record.ParseOutboxKey(k); ok && row == sourceID {
+			t.Fatalf("ended key %s was published after floor: %v", k, keys)
 		}
 	}
 }
 
 // keptSettlementState is every kept decision and readmitted approval with its claim and its hold,
 // every outbox row but its lease, every processed-event mark, and every step run with the marks of
-// its owner-steps, one line each: what an ended notice's finish may change.
+// its owner-steps, one line each: what an ended notice's finish may change. It leaves out the keys
+// a notice's publish goes out under (store.KeepPublishedNoticeKey), which each attempt keeps before
+// its publish, whatever the answer and the finish.
 func keptSettlementState(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var state string
 	if err := pool.QueryRow(t.Context(), `select concat_ws(E'\n',
 		(select string_agg(concat_ws(' ', issue, ref, coalesce(claimed_by, 0), held_by_claim, held_by_delivery), E'\n' order by issue, ref) from parked_decisions),
 		(select string_agg(concat_ws(' ', id, kind, attempts, next_at, retry_after_at, last_error, payload), E'\n' order by id) from outbox),
-		(select string_agg(concat_ws(' ', source, event_id), E'\n' order by source, event_id) from processed_events),
+		(select string_agg(concat_ws(' ', source, event_id), E'\n' order by source, event_id) from processed_events
+			where source <> 'outbox-notice-published'),
 		(select string_agg(concat_ws(' ', 'approval', issue, step, nullif(artifact, ''), approved_version, latest_version, coalesce(claimed_by, 0),
 			held_by_claim, held_by_delivery), E'\n' order by issue) from readmitted_approvals),
 		(select string_agg(concat_ws(' ', 'run', issue, generation, task, kind, place, starts, run, owner_told_launch, nullif(owner_told_session, ''),
@@ -787,7 +796,7 @@ func runStaleLeaseNoticeSettlements(t *testing.T) {
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger(), workflowtest.Core)
 		noticeTree(t, pool, records, false)
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 			Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
 			State: supervise.StateReady, Session: "ses_arch", Generation: 3,
 		}, ""); err != nil {

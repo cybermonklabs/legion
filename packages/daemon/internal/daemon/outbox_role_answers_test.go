@@ -37,14 +37,14 @@ import (
 // listener's publish route gives: a 200 that stored the message and a 202 that kept it end the row
 // delivered; a 5xx, a 504 delivery_failed, a transport error, a 408, any 429 (no earlier than its
 // Retry-After floor) and a complete coded 401 BROKER_TOKEN_NOT_ACTIVE whose exact presentation the
-// broker token transport invalidated send the row again under its own key (record.OutboxKey, and
-// for an update ask the claim's and row's record.UpdateAskKey); a 404 that says no live session
-// holds the role and nothing was kept keeps the kind's own answer and ends no row with an ERROR;
-// and a 409 stream_refused, like every other 4xx (including a fixed-bearer or absent-credential
-// coded 401), is final and ends the row with exactly one ERROR line (and, for hook_prompt, also
-// queues its undelivered issue message, but for a message the listener refuses for itself, a 400
-// or a 413 with its own error, notify.ErrMessageRefused, which ends with that one line and no
-// follow-up of any kind).
+// broker token transport invalidated send the row again under its own key
+// (record.OutboxPublishKey, and for an update ask the claim's and row's record.UpdateAskKey); a 404
+// that says no live session holds the role and nothing was kept keeps the kind's own answer and
+// ends no row with an ERROR; and a 409 stream_refused, like every other 4xx (including a
+// fixed-bearer or absent-credential coded 401), is final and ends the row with exactly one ERROR
+// line (and, for hook_prompt, also queues its undelivered issue message, but for a message the
+// listener refuses for itself, a 400 or a 413 with its own error, notify.ErrMessageRefused, which
+// ends with that one line and no follow-up of any kind).
 //
 // Each row is a row of the real store, run by the outbox's own drain (RunOnce) through the daemon's
 // own publisher (notify.HTTPPublisher) against a listener that answers as the real one writes each
@@ -384,22 +384,25 @@ var roleAnswers = []roleAnswer{
 
 // roleRig is one flow's outbox over a database of its own, as the daemon runs it: the runner, its
 // pool, the topic the flow publishes to, the session a 200 names as the holder the listener
-// stored the message for, and the key every attempt of row id publishes under, nil for the row's
-// own (record.OutboxKey).
+// stored the message for, and the key every attempt of row id publishes under, given the row's
+// created_at, nil for the row's own (record.OutboxPublishKey).
 type roleRig struct {
 	runner *outbox
 	pool   *store.Pool
 	topic  string
 	holder string
-	key    func(id int64) string
+	key    func(id int64, createdAt time.Time) string
 }
 
-// keyOf is the key every attempt of row id publishes under in this rig's flow.
-func (r roleRig) keyOf(id int64) string {
+// keyOf is the key every attempt of row id publishes under in this rig's flow. It reads the row's
+// created_at, so it is called while the row is queued.
+func (r roleRig) keyOf(t testing.TB, id int64) string {
+	t.Helper()
+	createdAt := rowCreatedAt(t, r.pool, id)
 	if r.key != nil {
-		return r.key(id)
+		return r.key(id, createdAt)
 	}
-	return record.OutboxKey(id)
+	return record.OutboxPublishKey(id, createdAt)
 }
 
 // roleFlow is one way the outbox sends a role message: the kind, the send site, whether it
@@ -578,12 +581,12 @@ func updateAskFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (ro
 	t.Helper()
 	runner, sup, pool := runnerIn(t, phase.Testing, "testing", notices, log)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
 		t.Fatalf("create the tester's claim: %v", err)
 	}
 	rig := roleRig{runner: runner, pool: pool, topic: notify.RoleTopicPrefix + string(token), holder: "ses-tester",
-		key: func(id int64) string { return record.UpdateAskKey(token, id) }}
+		key: func(id int64, createdAt time.Time) string { return record.UpdateAskKey(token, id, createdAt) }}
 	return rig, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Round: askedRound, Pod: askedPod, Text: askedText}
 }
 
@@ -752,7 +755,7 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	listener.holder = rig.holder
 	listener.mu.Unlock()
 	id := enqueueRoleAnswerRow(t, rig, issue, payload, time.Now().Add(-time.Minute))
-	key := rig.keyOf(id)
+	key := rig.keyOf(t, id)
 
 	drainAt(t, rig.runner, 0, "the row's first attempt")
 	first, _ := listener.answered()
@@ -1260,7 +1263,7 @@ func flowCase(t *testing.T, flow roleFlow, answer roleAnswer) *terminalCase {
 	clock := &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}
 	rig.runner.now = clock.Now
 	id := enqueueRoleAnswerRow(t, rig, issue, payload, clock.Now().Add(-time.Minute))
-	c := &terminalCase{runner: rig.runner, pool: rig.pool, clock: clock, id: id, key: rig.keyOf(id), answer: answer, logs: logs,
+	c := &terminalCase{runner: rig.runner, pool: rig.pool, clock: clock, id: id, key: rig.keyOf(t, id), answer: answer, logs: logs,
 		sent: func() []string {
 			published, _ := listener.answered()
 			keys := make([]string, 0, len(published))
@@ -1575,7 +1578,7 @@ func runBrokerModeInactiveTokenRow(t *testing.T) {
 	logs := &syncBuffer{}
 	rig, issue, payload := noticeFlowRig(t, cred.publisher(server.URL), jsonLogger(logs))
 	id := enqueueRoleAnswerRow(t, rig, issue, payload, time.Now().Add(-time.Minute))
-	key := record.OutboxKey(id)
+	key := rig.keyOf(t, id)
 
 	drainAt(t, rig.runner, 0, "first broker 401 attempt")
 	if !outboxRowStands(t, rig.pool, id) {
@@ -1762,7 +1765,7 @@ func run429RetryAfterTimingRows(t *testing.T) {
 			logs := &syncBuffer{}
 			rig, issue, payload := noticeFlowRig(t, notify.NewWithTransport(server.URL, server.Client().Transport), jsonLogger(logs))
 			id := enqueueRoleAnswerRow(t, rig, issue, payload, baseNow.Add(-5*time.Minute))
-			key := record.OutboxKey(id)
+			key := rig.keyOf(t, id)
 			cur := baseNow.Add(-2 * time.Minute)
 			for i := range tc.preFailures {
 				drainAtTime(t, rig.runner, cur, fmt.Sprintf("pre-failure %d", i+1))

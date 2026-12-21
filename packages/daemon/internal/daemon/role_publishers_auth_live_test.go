@@ -476,6 +476,7 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 	readsFirst := flow.name == "controller_notice" && scenario.ExpectedStatus == http.StatusUnauthorized
 	clock := &rpResponseClock{}
 	rig, id, started := rpStartDaemonCase(t, control, flow, scenario, rpClockPublisher{outboxNotices: publisher, clock: clock}, logs)
+	key := rig.keyOf(t, id)
 	if scenario.Variant == rpBrokerRecovers401 {
 		var ended struct {
 			Ended int `json:"ended"`
@@ -515,7 +516,7 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 			t.Fatalf("listener answered %d %q, want %d %q: %+v", got.Status, got.Code, scenario.ExpectedStatus, scenario.ExpectedCode, first)
 		}
 	}
-	followUp := rpHookFollowUp(t, rig, flow, !broker && !readsFirst)
+	followUp, followUpKey := rpHookFollowUp(t, rig, flow, !broker && !readsFirst)
 	retriedAtFloor := false
 	retryAfter := 0
 	switch {
@@ -565,7 +566,7 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 	}
 	var observed rpObserved
 	rpCall(t, control, http.MethodGet, "/observed?id="+started.ID, nil, &observed)
-	observed, errorsLogged := rpOriginalObservation(t, rig, id, followUp, scenario, observed, logs)
+	observed, errorsLogged := rpOriginalObservation(t, rig, id, followUp, key, followUpKey, scenario, observed, logs)
 	trades := rpTrades(t, control, session)
 	switch {
 	case broker:

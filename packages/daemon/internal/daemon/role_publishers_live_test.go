@@ -1079,6 +1079,7 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 	transport := rpTransport()
 	t.Cleanup(transport.CloseIdleConnections)
 	rig, id, started := rpStartDaemonCase(t, control, flow, scenario, notify.NewWithTransport(control, transport), logs)
+	key := rig.keyOf(t, id)
 	drainAt(t, rig.runner, 0, "the first live publish")
 	standing := outboxRowStands(t, rig.pool, id)
 	var first rpObserved
@@ -1107,14 +1108,14 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 	// The listener's 400 and 413 refuse the message itself (notify.ErrMessageRefused), which no
 	// role or architect can repair, so a hook prompt they end queues no follow-up (finishRefused).
 	refusedForItself := status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge
-	followUp := rpHookFollowUp(t, rig, flow, (scenario.Row == "b" || scenario.Row == "c") && !refusedForItself)
+	followUp, followUpKey := rpHookFollowUp(t, rig, flow, (scenario.Row == "b" || scenario.Row == "c") && !refusedForItself)
 	if refusedForItself {
 		rpNoHookFollowUp(t, rig, flow)
 	}
 	drainAt(t, rig.runner, 2*time.Minute, "the live row after its backoff")
 	var observed rpObserved
 	rpCall(t, control, http.MethodGet, "/observed?id="+started.ID, nil, &observed)
-	observed, errorsLogged := rpOriginalObservation(t, rig, id, followUp, scenario, observed, logs)
+	observed, errorsLogged := rpOriginalObservation(t, rig, id, followUp, key, followUpKey, scenario, observed, logs)
 	switch scenario.Row {
 	case "a":
 		if len(observed.Sends) != 2 || observed.Sends[1].Status != 200 || outboxRowStands(t, rig.pool, id) {
@@ -1219,20 +1220,23 @@ func rpStartDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpC
 	return rig, id, started
 }
 
-func rpHookFollowUp(t *testing.T, rig roleRig, flow roleFlow, refused bool) int64 {
+// rpHookFollowUp is the architect notice a refused hook prompt queued and the key it publishes
+// under, read while it is queued; 0 and "" where the case queues none.
+func rpHookFollowUp(t *testing.T, rig roleRig, flow roleFlow, refused bool) (int64, string) {
 	t.Helper()
 	if flow.kind != record.OutboxKindHookPrompt || !refused {
-		return 0
+		return 0, ""
 	}
 	var id int64
-	if err := rig.pool.QueryRow(t.Context(), `select id from outbox where kind='notice' and payload->>'kind'=$1`,
-		string(record.HookPromptUndeliveredNotice)).Scan(&id); err != nil {
+	var createdAt time.Time
+	if err := rig.pool.QueryRow(t.Context(), `select id, created_at from outbox where kind='notice' and payload->>'kind'=$1`,
+		string(record.HookPromptUndeliveredNotice)).Scan(&id, &createdAt); err != nil {
 		t.Fatalf("the refused hook queued no separately keyed architect notice: %v", err)
 	}
 	if messages := issueMessages(t, rig.pool); len(messages) != 1 {
 		t.Fatalf("the refused hook's issue-message rows = %v, want its one undelivered message", messages)
 	}
-	return id
+	return id, record.OutboxPublishKey(id, createdAt)
 }
 
 func rpNoHookFollowUp(t *testing.T, rig roleRig, flow roleFlow) {
@@ -1252,19 +1256,19 @@ func rpNoHookFollowUp(t *testing.T, rig roleRig, flow roleFlow) {
 
 // rpOriginalObservation keeps original-row assertions exact without discarding the required hook
 // follow-up. Every other send must be that notice, on its own topic and key, with its own outcome.
-func rpOriginalObservation(t *testing.T, rig roleRig, id, followUp int64, scenario rpCase, observed rpObserved, logs *syncBuffer) (rpObserved, []map[string]any) {
+func rpOriginalObservation(t *testing.T, rig roleRig, id, followUp int64, key, followUpKey string, scenario rpCase, observed rpObserved, logs *syncBuffer) (rpObserved, []map[string]any) {
 	t.Helper()
 	original := observed
 	original.Sends = nil
 	var follows []rpSend
 	for _, send := range observed.Sends {
 		switch send.Key {
-		case rig.keyOf(id):
+		case key:
 			if send.Topic != rig.topic || send.Source != "" {
 				t.Errorf("original publish = %+v, want topic %s and no source", send, rig.topic)
 			}
 			original.Sends = append(original.Sends, send)
-		case record.OutboxKey(followUp):
+		case followUpKey:
 			if followUp == 0 || send.Topic != architectTopic(t, "LEGION-208") || send.Source != "" {
 				t.Fatalf("hook follow-up identity = %+v, want its own architect topic/key and no source", send)
 			}
