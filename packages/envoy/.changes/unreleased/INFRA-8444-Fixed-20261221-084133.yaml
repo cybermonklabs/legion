@@ -18,6 +18,11 @@ body: |-
   the newest record of its keys now reads the bucket's stream before it reads the bucket again. A
   deleted bucket is read again once it is created again, and a bucket deleted and created again is
   read at once. Before, every such read was read again 5 seconds later, whatever the bucket's state.
+
+  A run of cache reads that each fail to read, or to wait for, the newest record of their keys is
+  read again less and less often: 5, 10, 20 and 40 seconds after each read, then once a minute,
+  until a read completes. Before, such a bucket was read again every 5 seconds for as long as the
+  fault lasted. The CI verify watch keeps its own re-read backoff.
 time: 2026-12-21T08:41:33Z
 custom:
     Issue: INFRA-8444

@@ -90,8 +90,6 @@ func readHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T, kv, other bus.KeyVa
 func TestARowIsKeptWhileTheLeaderCannotBeAskedForTheNewestRecord(t *testing.T) {
 	t.Parallel()
 	const held = "a.held-by-the-copy"
-	// The delay of the re-read a read that completes nothing arms (kvwatch.RereadDelay).
-	const rereadDelay = 5 * time.Second
 	stream := "KV_" + testBucketName
 	leaderRead := "$JS.API.STREAM.MSG.GET." + stream
 	refusal := `Permissions Violation for Publish to "` + leaderRead + `"`
@@ -117,17 +115,20 @@ func TestARowIsKeptWhileTheLeaderCannotBeAskedForTheNewestRecord(t *testing.T) {
 	into.hold(held)
 	timers := &pending{}
 	logger, records := jsonLogger(t)
+	// With the stream probe off and the scans' idle waits kept apart (idleFunc), every wait the
+	// watcher arms through afterFunc is a re-read. A run of reads that complete nothing waits
+	// longer before each (readIncomplete), so the re-reads are counted whatever their delay.
 	w := kvwatch.New("test cache", kv, into, kvwatch.WithKeys("a.*"), kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithLogger(logger))
+		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0), kvwatch.WithLogger(logger))
 	t.Cleanup(w.Stop)
 	w.Start()
 
 	from := 0
 	testwait.Until(t, "a read's WARN to name the server's refusal of its leader read", func() (string, bool) {
-		rereads := len(timers.armed(rereadDelay))
+		rereads := len(timers.all())
 		if rereads != 0 {
 			from = len(grant.Log())
-			timers.last(t, rereadDelay).fire()
+			timers.all()[rereads-1].fire()
 		}
 		if testwait.Until(t, "the server to log its refusal of the read's leader read, or a read to complete", func() (bool, bool) {
 			refused := strings.Contains(grant.Log()[from:], refusal)
@@ -136,7 +137,7 @@ func TestARowIsKeptWhileTheLeaderCannotBeAskedForTheNewestRecord(t *testing.T) {
 			fake.Advance(bus.RequestTimeout)
 		}
 		eventually(t, "the read to arm its re-read, or to complete", func() bool {
-			return len(timers.armed(rereadDelay)) > rereads || len(into.completions()) != 0
+			return len(timers.all()) > rereads || len(into.completions()) != 0
 		})
 		if done := len(into.completions()); done != 0 || w.Following() || !into.has(held) {
 			t.Fatalf("after the leader read the grant refuses: %d reads completed, Following %v, copy %v; want none completed, not following, %s kept",
@@ -160,11 +161,19 @@ func TestARowIsKeptWhileTheLeaderCannotBeAskedForTheNewestRecord(t *testing.T) {
 	})
 
 	grant.Grant(t, append(allow, leaderRead)...)
-	timers.last(t, rereadDelay).fire()
+	waits := timers.all()
+	waits[len(waits)-1].fire()
 	eventually(t, "the re-read to complete once the grant allows its leader read", func() bool { return len(into.completions()) == 1 })
 	if into.has(held) || !into.has("a.one") {
 		t.Fatalf("after the re-read: kept row %v, bucket's row %v; want the kept row swept, the bucket's kept", into.has(held), into.has("a.one"))
 	}
+}
+
+// all is every wait the watcher armed through afterFunc, of any delay, in the order it armed them.
+func (p *pending) all() []*pendingWait {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.waits)
 }
 
 // pausedWatch is a first read's watch whose consumer the server holds paused from its creation

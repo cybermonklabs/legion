@@ -19,7 +19,8 @@ import (
 )
 
 // readAgainAfter is the delay of the re-read a read that completes nothing arms, by which the tests
-// of this package find the re-reads they count.
+// of this package find the re-reads they count. A read that counts toward ReadErr after another of
+// its run waits longer (readIncomplete).
 const readAgainAfter time.Duration = kvwatch.RereadDelay
 
 // newestUnread is the line a read logs when its read of the newest record of its keys fails.
@@ -98,6 +99,46 @@ func TestAReadWhoseNewestRecordCannotBeReadCompletesNothingAndIsReadAgain(t *tes
 	eventually(t, "the re-read's completion", w.Following)
 	if into.has("a.gone") || !into.has("a.one") {
 		t.Fatalf("after the re-read: gone row %v, bucket's row %v; want the gone row swept, the bucket's kept", into.has("a.gone"), into.has("a.one"))
+	}
+}
+
+// A run of reads whose newest record cannot be read is read again less and less often: 5, 10, 20
+// and 40 s apart, then once a minute, so a bucket whose newest record no read can read is not read
+// every 5 s for as long as that lasts. Nothing is removed and no read completes meanwhile. The
+// watcher's scan idle waits are kept apart (idleFunc) and its stream probe is off, so every wait it
+// arms through afterFunc is a re-read.
+func TestReadsWhoseNewestRecordCannotBeReadAreReadAgainLessOften(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	putKeys(t, kv, "a.one", "b.unwatched")
+	leader := newLeaderReads(kv)
+	leader.fail.Store(true)
+	into := newSeen()
+	into.hold("a.gone")
+	timers := &pending{}
+	w := kvwatch.New("test cache", bus.NewKeyValue(leader, kv.WatchHandle(), kv.Streams()), into, kvwatch.WithKeys("a.*"),
+		kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+	t.Cleanup(w.Stop)
+	w.Start()
+
+	armed := 0
+	for i, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {
+		eventually(t, "the failed read to arm its re-read, or a read to complete", func() bool {
+			return len(timers.all()) > armed || len(into.completions()) != 0
+		})
+		waits := timers.all()
+		if done := len(into.completions()); done != 0 || len(waits) != armed+1 {
+			t.Fatalf("after failed read %d: %d reads completed, %d re-reads armed; want none completed and one re-read more", i+1, done, len(waits)-armed)
+		}
+		next := waits[armed]
+		if next.delay != want {
+			t.Fatalf("re-read %d of the run waits %v, want %v", i+1, next.delay, want)
+		}
+		armed = len(waits)
+		next.fire()
+	}
+	if done := len(into.completions()); done != 0 || !into.has("a.gone") {
+		t.Fatalf("after six failed reads: %d completed, the copy holds %v; want none completed and a.gone kept", done, into.keyList())
 	}
 }
 

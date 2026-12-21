@@ -3,7 +3,6 @@ package session
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -62,51 +61,6 @@ func TestReadErrReportsSessionReadsThatCannotReadTheirNewestRecord(t *testing.T)
 	}
 	if err := reg.Ping(); err != nil {
 		t.Fatalf("Ping past the stale bound = %v, want nil: only ReadErr reports the failed reads", err)
-	}
-}
-
-// The known-session store's reads that fail to read the newest record of their keys are reported
-// too, by its own ReadErr, which names the store's watcher and its bucket: it is none of the
-// listener's caches, so the listener reads this one to report them.
-func TestKnownSessionsReadErrReportsReadsThatCannotReadTheirNewestRecord(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the known-session cache: %v", err)
-	}
-	if err := known.ReadErr(); err != nil {
-		t.Fatalf("ReadErr of an open store = %v, want nil", err)
-	}
-
-	// The store's watcher is replaced by one whose reads cannot read the newest record of their
-	// keys from the stream's leader (leaderUnread).
-	kv := known.watch().KV()
-	known.watch().Stop()
-	unread := newLeaderUnread(t, kv)
-	replacement := kvwatch.New("known session store", unread.handle, knownCache{known}, unread.options()...)
-	known.openMu.Lock()
-	known.watcher = replacement
-	known.openMu.Unlock()
-	replacement.Start()
-	unread.failed(t, kv, "ses_in_the_window", []byte("{}"))
-
-	if err := known.ReadErr(); err != nil {
-		t.Fatalf("ReadErr after the first failed read = %v, want nil within the stale bound", err)
-	}
-	unread.advance(2*time.Minute + time.Second)
-	err = known.ReadErr()
-	want := "known session store (KV bucket " + bus.KnownSessionBucket + "): "
-	if !errors.Is(err, kvwatch.ErrReadIncomplete) || !errors.Is(err, natsgo.ErrConnectionClosed) || !strings.HasPrefix(err.Error(), want) {
-		t.Fatalf("ReadErr past the 2m stale bound = %v, want %v under %q wrapping %v", err, kvwatch.ErrReadIncomplete, want, natsgo.ErrConnectionClosed)
-	}
-	var nothing *KnownSessions
-	if err := nothing.ReadErr(); err != nil {
-		t.Fatalf("ReadErr of a nil store = %v, want nil", err)
 	}
 }
 

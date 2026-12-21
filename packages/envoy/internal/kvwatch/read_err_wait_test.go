@@ -123,8 +123,11 @@ func TestReadErrReportsAReadFailureThatOutlastsTheStaleBound(t *testing.T) {
 
 	closed.closing.Store(false)
 	timers.last(t, 5*time.Second).fire()
-	eventually(t, "the read after the leader answers to complete", func() bool { return len(into.completions()) == 1 })
-	if err := w.ReadErr(); err != nil || into.has(heldByTheCopy) {
-		t.Fatalf("after a read completed: ReadErr %v, the copy holds %v; want nil and %s removed", err, into.keyList(), heldByTheCopy)
+	// The cache takes the read (CompleteRead) before the watcher records the completion and ends the
+	// run, both under its lock (finishRead), so the test waits for the watcher's record (Following).
+	eventually(t, "the read after the leader answers to complete", w.Following)
+	if err := w.ReadErr(); err != nil || len(into.completions()) != 1 || into.has(heldByTheCopy) {
+		t.Fatalf("after a read completed: ReadErr %v, %d reads completed, the copy holds %v; want nil, one and %s removed",
+			err, len(into.completions()), into.keyList(), heldByTheCopy)
 	}
 }
