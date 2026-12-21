@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -400,11 +401,12 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 							pLF = actRowAppendQueryParam(pLF, "project", actRowLegacyProject)
 							pOnly = actRowAppendQueryParam(pOnly, "project", actRowLegacyProject)
 						}
-						ans, _, logs := stack.sendBuilt(t, identifierBuiltRequest{
+						exactReq := identifierBuiltRequest{
 							Method: method, Path: pExact, Credential: credPersonalPerson,
 							UserAgent:  "actrow-label-exact-" + stack.Role + "-" + name,
 							SideTokens: labelTokens,
-						})
+						}
+						ans, _, logs := stack.sendBuilt(t, exactReq)
 						if identifierEnforcingRole(stack.Input.Role) {
 							// The exact read returns the stored label at its one issue's one label, and
 							// a HEAD returns no body.
@@ -412,7 +414,7 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 							if method == http.MethodGet {
 								returned = append(returned, identifierReturnedMember{Path: read.member, Value: actRowLegacyLabel})
 							}
-							identifierLeakScan(t, "reads/label-filter/"+name+"/"+stack.Role, ans, logs, labelTokens, returned...)
+							identifierLeakScan(t, "reads/label-filter/"+name+"/"+stack.Role, exactReq, ans, logs, labelTokens, returned...)
 						}
 						if ans.status != http.StatusOK {
 							t.Errorf("%s %s %s exact legacy label: status=%d want 200", stack.Role, method, pat, ans.status)
@@ -440,10 +442,14 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 								t.Errorf("%s %s %s LF spelling unexpectedly matched legacy CR label (status=%d)", stack.Role, method, pat, lfAns.status)
 							}
 						}
-						onlyAns, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+						onlyReq := identifierBuiltRequest{
 							Method: method, Path: pOnly, Credential: credPersonalPerson,
 							UserAgent: "actrow-label-only-" + stack.Role + "-" + name,
-						})
+						}
+						onlyAns, _, onlyLogs := stack.sendBuilt(t, onlyReq)
+						if identifierEnforcingRole(stack.Input.Role) {
+							identifierLeakScan(t, "reads/label-filter/"+name+"/"+stack.Role+"/only", onlyReq, onlyAns, onlyLogs, nil)
+						}
 						if onlyAns.status != http.StatusBadRequest {
 							t.Errorf("%s %s %s only-CR label compat: status=%d want 400 LABELS_INPUT", stack.Role, method, pat, onlyAns.status)
 						}
@@ -471,12 +477,13 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 				t.Run(name, func(t *testing.T) {
 					p := actRowAppendQueryParam(pat, "session", actRowSideLeft+"\r"+actRowSideRight)
 					tokens := []identifierSideTokenPair{{FieldID: "?session", Left: actRowSideLeft, Right: actRowSideRight}}
-					ans, _, logs := h.Head.sendBuilt(t, identifierBuiltRequest{
+					req := identifierBuiltRequest{
 						Method: method, Path: p, Credential: credPersonalPerson,
 						UserAgent:  "actrow-removed-" + name,
 						SideTokens: tokens,
-					})
-					identifierLeakScan(t, "reads/boundary-removed/"+name, ans, logs, tokens)
+					}
+					ans, _, logs := h.Head.sendBuilt(t, req)
+					identifierLeakScan(t, "reads/boundary-removed/"+name, req, ans, logs, tokens)
 					if ans.status != http.StatusOK {
 						t.Errorf("H %s %s with lone-CR ?session: status=%d want 200", method, pat, ans.status)
 					}
@@ -520,7 +527,12 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 					}
 					ansH, _, winH, logsH, clocksH := upgradedH.sendBuiltWitnessed(t, reqH)
 					if read.tokens != nil {
-						identifierLeakScan(t, "reads/unchanged-readers/"+name, ansH, logsH, read.tokens, read.returned...)
+						identifierLeakScan(t, "reads/unchanged-readers/"+name, reqH, ansH, logsH, read.tokens, read.returned...)
+						for _, member := range read.returned {
+							if member.Header != "" && upgradedB != nil && !slices.Contains(ansB.header.Values(member.Header), member.Value) {
+								t.Errorf("%s: B's %s holds no value byte for byte the head's returned %s holds", name, member.Header, member.Header)
+							}
+						}
 					}
 					if upgradedB != nil && ansB.status != http.StatusOK {
 						t.Errorf("%s %s: status B=%d want 200", method, path, ansB.status)
@@ -583,8 +595,11 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 			checkReader("lookupArtifactByNameOrSlug-issue-name", http.MethodGet,
 				"/api/v1/issues/"+actRowLegacy.IssueKey+"/artifacts/"+url.PathEscape(actRowLegacyDocName), credPersonalPerson, actRowLegacy.DocID,
 				actRowExactRead{
-					tokens:   []identifierSideTokenPair{{FieldID: "path:slug", Left: actRowLegacyDocLeft, Right: actRowLegacyDocRight}},
-					returned: []identifierReturnedMember{{Path: "$.name", Value: actRowLegacyDocName}},
+					tokens: []identifierSideTokenPair{{FieldID: "path:slug", Left: actRowLegacyDocLeft, Right: actRowLegacyDocRight}},
+					returned: []identifierReturnedMember{
+						{Path: "$.name", Value: actRowLegacyDocName},
+						{Header: "Link", Value: identifierSuccessorLink("/issues/" + actRowLegacy.IssueKey + "/artifacts?slug=" + url.QueryEscape(actRowLegacyDocName))},
+					},
 				})
 			checkReader("listProjectArtifacts-v1", http.MethodGet, "/api/v1/projects/"+actRowLegacyProject+"/artifacts", credPersonalPerson, actRowLegacy.ProjectDocID)
 			checkReader("listProjectArtifactsV2-slug", http.MethodGet,
@@ -692,15 +707,16 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 			docID, _ := actRowSeedProjectDoc(t, env, "bc-doc-v1.md", "Branch consumption doc.\n")
 			for _, ver := range []string{"v1", "v2"} {
 				p := actRowAppendQueryParam("/api/"+ver+"/artifacts/"+docID, "session", actRowSideLeft+"\r"+actRowSideRight)
-				ans, _, logs := h.Head.sendBuilt(t, identifierBuiltRequest{
+				req := identifierBuiltRequest{
 					Method:     http.MethodPatch,
 					Path:       p,
 					Body:       actRowMustJSON(t, map[string]any{"name": "bc-renamed-" + ver + ".md"}),
 					Credential: credBrokerPerson,
 					UserAgent:  "actrow-bc-correction-" + ver,
 					SideTokens: sessionTokens,
-				})
-				identifierLeakScan(t, "reads/v27-branch-consumption/correctionActor-"+ver, ans, logs, sessionTokens)
+				}
+				ans, _, logs := h.Head.sendBuilt(t, req)
+				identifierLeakScan(t, "reads/v27-branch-consumption/correctionActor-"+ver, req, ans, logs, sessionTokens)
 				if ans.status != http.StatusOK {
 					t.Errorf("correctionActor broker %s with lone-CR ?session: status=%d want 200", ver, ans.status)
 				}
@@ -717,14 +733,15 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 			topic := "notifications.dispatch.issue." + issue.Key + ".>"
 			actRowRegisterListenerSession(t, h.Head, idRefBrokerSession, "Broker own sub", []string{topic})
 			p := actRowAppendQueryParam("/api/v1/issues/"+issue.Key+"/subscribers/"+idRefBrokerSession, "session", actRowSideLeft+"\r"+actRowSideRight)
-			ans, _, logs := h.Head.sendBuilt(t, identifierBuiltRequest{
+			req := identifierBuiltRequest{
 				Method:     http.MethodDelete,
 				Path:       p,
 				Credential: credBrokerPerson,
 				UserAgent:  "actrow-bc-same-sub",
 				SideTokens: sessionTokens,
-			})
-			identifierLeakScan(t, "reads/v27-branch-consumption/same-session-subscriber", ans, logs, sessionTokens)
+			}
+			ans, _, logs := h.Head.sendBuilt(t, req)
+			identifierLeakScan(t, "reads/v27-branch-consumption/same-session-subscriber", req, ans, logs, sessionTokens)
 			if ans.status != http.StatusNoContent {
 				t.Errorf("same-session subscriber DELETE with lone-CR ?session: status=%d want 204", ans.status)
 			}
@@ -739,15 +756,16 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 			issue := actRowSeedIssue(t, folEnv, "Same-session follower")
 			askID := actRowSeedAsk(t, folEnv, issue.Key, "Same-session follower ask?")
 			p := actRowAppendQueryParam("/api/v1/asks/"+askID+"/followers/"+idRefBrokerSession, "session", actRowSideLeft+"\r"+actRowSideRight)
-			ans, _, logs := h.Head.sendBuilt(t, identifierBuiltRequest{
+			req := identifierBuiltRequest{
 				Method:     http.MethodPut,
 				Path:       p,
 				Body:       "{}",
 				Credential: credBrokerPerson,
 				UserAgent:  "actrow-bc-same-fol",
 				SideTokens: sessionTokens,
-			})
-			identifierLeakScan(t, "reads/v27-branch-consumption/same-session-follower", ans, logs, sessionTokens)
+			}
+			ans, _, logs := h.Head.sendBuilt(t, req)
+			identifierLeakScan(t, "reads/v27-branch-consumption/same-session-follower", req, ans, logs, sessionTokens)
 			if ans.status != http.StatusNoContent {
 				t.Errorf("same-session follower PUT with lone-CR ?session: status=%d want 204", ans.status)
 			}

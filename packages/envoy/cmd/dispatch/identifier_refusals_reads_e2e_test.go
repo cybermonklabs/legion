@@ -272,7 +272,7 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	t.Helper()
 	cred := actRowCredKindFromBranch(entry.Branch)
 	env := &identifierCaseEnv{Stack: stack, Project: "ARDR", Seq: 900002, Form: form}
-	dirtyValue, _ := actRowSessionValue(form, cred, idRefBrokerSession)
+	dirtyValue, dirtyTokens := actRowSessionValue(form, cred, idRefBrokerSession)
 	cleanValue, _ := actRowSessionValue("ordinary", cred, idRefBrokerSession)
 	want := entry.Status
 	cleanForm := "ordinary"
@@ -283,7 +283,10 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 		cleanValue, want, cleanForm = "", http.StatusOK, form
 	}
 	clean := actRowBuildRead(t, env, entry, cleanForm, cred, cleanValue, nil)
-	dirty := actRowBuildRead(t, env, entry, form, cred, dirtyValue, nil)
+	dirty := actRowBuildRead(t, env, entry, form, cred, dirtyValue, dirtyTokens)
+	if cred == actRowCredBrokerOwn && len(dirtyTokens) == 0 && r4StringHoldsLoneCR(dirtyValue) && strings.Trim(dirtyValue, "\r") != "" {
+		dirty.UnprotectedLoneCR = actRowOwnSessionLoneCR(t, stack, false, dirtyValue)
+	}
 	clean.Credential, dirty.Credential = credPersonalPerson, credPersonalPerson
 	if cred != actRowCredPersonal {
 		clean.Credential, dirty.Credential = credBrokerPerson, credBrokerPerson
@@ -313,6 +316,9 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
 	cleanAnswer, _, cleanWindow, _, cleanClocks := stack.sendBuiltWitnessed(t, clean)
 	dirtyAnswer, _, dirtyWindow, logs, dirtyClocks := stack.sendBuiltWitnessed(t, dirty)
+	if identifierEnforcingRole(stack.Input.Role) {
+		identifierLeakScan(t, "reads/"+entry.ID+"/"+form, dirty, dirtyAnswer, logs, dirty.SideTokens)
+	}
 	after := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
 	assertEffectSnapshotEqual(t, entry.ID+" read", before, after)
 	if cleanAnswer.status != want || dirtyAnswer.status != want {
