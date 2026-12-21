@@ -266,6 +266,20 @@ test("an unhandled queued frame claims the relay's replacement reply token", asy
   expect(repliesTo(replies, mismatchedReply)).toEqual(["received", "done"]);
 });
 
+test("a live host can claim its unhandled Send after reconnecting", () => {
+  const { delivery, replies, state } = setup();
+  const firstHandlingEpoch = delivery.epoch().id;
+  expect(delivery.beginEpoch().id).not.toBe(firstHandlingEpoch);
+  const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const reply = `_INBOX.after-reconnect.${token}`;
+  state.deliver = (frame) => {
+    frame.claimFirstHandling?.();
+    frame.done();
+  };
+  delivery.receive(relay({ seq: 1, reply, firstHandlingEpoch, delivered: 2 }));
+  expect(repliesTo(replies, reply)).toEqual([expect.stringMatching(/^first:v1:/), "done"]);
+});
+
 test("a legacy frame, an earlier epoch and a card replay cannot claim first handling", () => {
   const { delivery, replies, state } = setup();
   const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
