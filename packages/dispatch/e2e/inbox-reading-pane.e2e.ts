@@ -1322,6 +1322,15 @@ test("on a phone an approval of one document draws its chip in the item, which o
     await expect(chip, "at 390 px the item's chip does not read Awaiting approval").toHaveText(
       "Awaiting approval"
     );
+    const question = approvalItem(page).getByTestId("pane-approval-question");
+    const questionBox = await question.boundingBox();
+    const chipBox = await chip.boundingBox();
+    expect(questionBox, "the item's question has a visible box").not.toBeNull();
+    expect(chipBox, "the item's approval chip has a visible box").not.toBeNull();
+    if (questionBox === null || chipBox === null) throw new Error("Missing approval item bounds");
+    expect(chipBox.y, "the chip stands under the question").toBeGreaterThanOrEqual(
+      questionBox.y + questionBox.height
+    );
     await expect(
       strip.locator('button[aria-haspopup="dialog"]'),
       "at 390 px the strip holds an approval chip"
