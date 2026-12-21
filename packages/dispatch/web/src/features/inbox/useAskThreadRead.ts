@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect } from "react";
 
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
@@ -51,29 +51,20 @@ export function useAskThreadRead({
   // does every thread on an issue whose claim or route moved while it was in flight.
   const refreshInitialThread =
     initialThread !== undefined && hasPendingAskThreadInvalidation(queryClient, ask);
-  // A view that reads this thread with no seed (the reading column's thread, `ThreadPane`) may
-  // already have a read of it out, asked at a time this host cannot know: perhaps before the
-  // Inbox read the seed comes from, so that it answers an older thread - the ask still open, say,
-  // after the seed showed it answered. TanStack puts the seed into that read's query, which holds
-  // no data yet, and leaves the read running, and its answer then replaces the seed with no
-  // compare of their ages. So the host notes on its first render, before `useQuery` puts the seed
-  // in, whether it seeds over such a read, and if it does, puts the seed over that read as every
-  // write goes over the reads still out (`replaceQueryData`).
+  // Giving initialData to an existing empty query writes it while the observer is created in
+  // render. Another card can already subscribe to that query, so seed it after the commit instead.
   const threadBeforeSeed = queryClient.getQueryState(["ask-thread", ask.id]);
-  const seedsOverRead = useRef(
-    initialThread !== undefined &&
-      !refreshInitialThread &&
-      threadBeforeSeed !== undefined &&
-      threadBeforeSeed.data === undefined &&
-      threadBeforeSeed.fetchStatus !== "idle"
-  );
+  const seed = refreshInitialThread ? undefined : initialThread;
+  const seedExisting =
+    seed !== undefined && threadBeforeSeed !== undefined && threadBeforeSeed.data === undefined;
   const together = useReadsTogether();
   const threadQuery = useQuery<AskRead, Error>(
     readTogetherOptions(
       {
         enabled,
-        initialData: refreshInitialThread ? undefined : initialThread,
-        initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
+        initialData: threadBeforeSeed === undefined ? seed : undefined,
+        initialDataUpdatedAt: initialThreadUpdatedAt,
+        placeholderData: seedExisting ? seed : undefined,
         queryKey: ["ask-thread", ask.id],
         queryFn: () => getAskThread(ask.id),
         staleTime: Number.POSITIVE_INFINITY,
@@ -87,19 +78,19 @@ export function useAskThreadRead({
       together
     )
   );
-  // In a layout effect, so that no answer from the network lands between the commit that drew the
-  // seed and this write. Cancelling the read puts its query back as it stood before that read,
-  // with no data, so the seed is written after the cancel; and with a read cancelled,
-  // `replaceQueryData` asks the thread again, so the next answer is of a read asked after the seed.
+  // A read already out may predate the Inbox snapshot. Cancel it before writing the seed, and
+  // ask again, so its older answer cannot replace the snapshot.
   useLayoutEffect(() => {
-    if (!seedsOverRead.current) return;
-    seedsOverRead.current = false;
-    replaceQueryData<AskRead>(
-      queryClient,
-      ["ask-thread", ask.id],
-      (current) => current ?? initialThread
-    );
-  }, [ask.id, initialThread, queryClient]);
+    if (!seedExisting) return;
+    const queryKey = ["ask-thread", ask.id];
+    const state = queryClient.getQueryState(queryKey);
+    if (state?.data !== undefined) return;
+    if (state?.fetchStatus !== "idle") {
+      replaceQueryData<AskRead>(queryClient, queryKey, (current) => current ?? seed);
+    } else {
+      queryClient.setQueryData(queryKey, seed, { updatedAt: initialThreadUpdatedAt });
+    }
+  }, [ask.id, initialThreadUpdatedAt, queryClient, seed, seedExisting]);
   useEffect(() => {
     if (refreshInitialThread && threadQuery.data !== undefined) {
       clearPendingAskThreadInvalidation(queryClient, ask.id);
