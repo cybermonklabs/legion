@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
@@ -2603,4 +2604,247 @@ func TestADriverStopsAfterStopWithoutARenewal(t *testing.T) {
 		t.Fatalf("turn 1 ended under epoch %d, %s after the tool started; want a new epoch after the kept lease expired",
 			end.Epoch, end.At.Sub(started.At))
 	}
+}
+
+func TestReplyActsOnlyAfterCommit(t *testing.T) {
+	r := newRig(t, rigOptions{lease: time.Minute})
+	r.agent("coder", "You code.")
+	marker := filepath.Join(r.execCfg.Workdir, "reply-committed")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) > 0 {
+			return say("finished"), nil
+		}
+		return calls(toolCall{"reply-call", "bash", `{"command":"echo ran > reply-committed"}`}), nil
+	}
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	gate := newAuditWriteGate(t, r, sid, event.KindModelReply, false)
+	defer gate.release()
+	log := &auditDriverLog{Log: r.log, gate: gate}
+	ex := &auditReplyExecutor{Commander: r.exec, log: r.log}
+	r.start("reply-audit", func(c *Config) {
+		c.Log = log
+		c.Executor = func(context.Context, string) (executor.Commander, error) { return ex, nil }
+		c.Renew, c.Stop = time.Minute, 2*time.Minute
+	})
+	r.send(sid, "reply-audit", "run the command")
+	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the model reply to wait inside its commit", func() bool {
+		return gate.mustBlocked(t)
+	})
+	if slices.Contains(kinds(r.events(sid)), event.KindModelReply) {
+		t.Fatal("the held model reply is already visible to another transaction")
+	}
+	if testwait.Holds(350*time.Millisecond, 10*time.Millisecond, func() bool {
+		return ex.early.Load() || slices.Contains(kinds(r.events(sid)), event.KindToolStarted)
+	}) {
+		t.Fatal("a tool started before its reply committed")
+	}
+	gate.release()
+	end := r.await(sid, "the turn to finish after reply commit", turnEnded(1))
+	if ex.early.Load() {
+		t.Fatal("a tool started before its reply committed")
+	}
+	if got := decode[event.TurnEnded](t, end).Code; got != event.CodeDone || ex.runs.Load() != 1 {
+		t.Fatalf("turn ended %s with %d executor commands, want one command and done", got, ex.runs.Load())
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "ran\n" {
+		t.Fatalf("tool marker after reply commit = %q (%v), want ran", data, err)
+	}
+}
+
+type auditReplyExecutor struct {
+	executor.Commander
+	log   sessionlog.Log
+	runs  atomic.Int32
+	early atomic.Bool
+}
+
+func (e *auditReplyExecutor) Run(ctx context.Context, run executor.Run) error {
+	evs, err := e.log.Range(ctx, run.Session, 1, 1<<63-1)
+	if err != nil {
+		return err
+	}
+	e.runs.Add(1)
+	committed := slices.ContainsFunc(evs, func(ev event.Event) bool {
+		if ev.Kind != event.KindModelReply {
+			return false
+		}
+		reply, err := event.Decode[event.ModelReply](ev.Body)
+		return err == nil && reply.Fault == nil && slices.ContainsFunc(reply.Items, func(item event.Item) bool {
+			return item.Type == event.ItemFunctionCall && item.CallID == run.Call
+		})
+	})
+	if !committed {
+		e.early.Store(true)
+	}
+	return e.Commander.Run(ctx, run)
+}
+
+func TestDriverPlacedCallWaitsForFencedStart(t *testing.T) {
+	for _, leg := range []struct{ name, args string }{
+		{"task", `{"agent":"coder","task":"child from unchecked start"}`},
+		{"notes", `{"text":"notes from unchecked start"}`},
+		{"history", `{"from_seq":1,"to_seq":1}`},
+	} {
+		t.Run(leg.name, func(t *testing.T) {
+			r := newRig(t, rigOptions{lease: time.Minute})
+			r.agent("coder", "You code.")
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if req.lastUser() != "run the driver tool" || len(req.results()) > 0 {
+					return say("finished"), nil
+				}
+				return calls(toolCall{"driver-call", leg.name, leg.args}), nil
+			}
+			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{leg.name}})
+			gate := newAuditWriteGate(t, r, sid, event.KindToolStarted, true)
+			defer gate.release()
+			log := &auditDriverLog{Log: r.log, gate: gate, historySession: sid}
+			effect := func() bool {
+				switch leg.name {
+				case "task":
+					var child bool
+					if err := gate.pool.QueryRow(gate.ctx, `select exists (select from sessions where parent_id = $1)`, sid).Scan(&child); err != nil {
+						t.Fatal(err)
+					}
+					return child
+				case "notes":
+					return slices.Contains(kinds(r.events(sid)), event.KindDocRevision)
+				default:
+					return log.history.Load()
+				}
+			}
+			d, _ := r.start("driver-tool-audit", func(c *Config) {
+				c.Log = log
+				c.Renew, c.Stop = time.Minute, 2*time.Minute
+			})
+			r.send(sid, "driver-tool-audit", "run the driver tool")
+			testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the fenced start to wait in COMMIT", func() bool {
+				if effect() {
+					t.Fatal("a driver-placed call took effect without its start record")
+				}
+				return gate.mustBlocked(t)
+			})
+			if slices.Contains(kinds(r.events(sid)), event.KindToolStarted) {
+				t.Fatal("the start record is visible while its transaction is held")
+			}
+			gate.release()
+			testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the trigger's refusal to stop the session loop", func() bool {
+				return log.refused.Load() && d.Held() == 0
+			})
+			if effect() {
+				t.Fatal("a driver-placed call took effect without its start record")
+			}
+			if slices.Contains(kinds(r.events(sid)), event.KindToolStarted) {
+				t.Fatal("the refused start committed")
+			}
+		})
+	}
+}
+
+type auditDriverLog struct {
+	sessionlog.Log
+	gate           *auditWriteGate
+	historySession uuid.UUID
+	history        atomic.Bool
+	refused        atomic.Bool
+}
+
+func (l *auditDriverLog) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
+	if sid == l.historySession && from == 1 && to == 1 {
+		l.history.Store(true)
+	}
+	return l.Log.Range(ctx, sid, from, to)
+}
+
+func (l *auditDriverLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	seqs, err := l.Log.Write(ctx, sid, epoch, evs...)
+	if err != nil && strings.Contains(err.Error(), "audit trigger refused the fenced write") {
+		l.refused.Store(true)
+	}
+	return seqs, err
+}
+
+// The mutant synchronizes its early dispatch on a real blocked commit, not a test double's append.
+func (l *auditDriverLog) AwaitAuditReplyInsert(ctx context.Context) error {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if blocked, err := l.gate.blocked(ctx); blocked || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+type auditWriteGate struct {
+	ctx     context.Context
+	pool    *pgxpool.Pool
+	pid     uint32
+	release func()
+}
+
+func newAuditWriteGate(t *testing.T, r *rig, sid uuid.UUID, kind event.Kind, refuse bool) *auditWriteGate {
+	t.Helper()
+	ctx := testwait.Context(t)
+	pool, err := pgxpool.New(ctx, r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	body := "return null;"
+	if refuse {
+		body = "raise exception 'audit trigger refused the fenced write';"
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		create function audit_driver_commit() returns trigger language plpgsql as $$
+		begin
+			perform pg_advisory_xact_lock(9156002);
+			%s
+		end $$;
+		create constraint trigger audit_driver_commit after insert on events
+			deferrable initially deferred for each row
+			when (new.session_id = '%s'::uuid and new.kind = '%s')
+			execute function audit_driver_commit()`, body, sid, kind)); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock(9156002)`); err != nil {
+		holder.Release()
+		t.Fatal(err)
+	}
+	pid := holder.Conn().PgConn().PID()
+	gate := &auditWriteGate{ctx: ctx, pool: pool, pid: pid}
+	var once sync.Once
+	gate.release = func() {
+		once.Do(func() {
+			defer holder.Release()
+			if _, err := holder.Exec(context.WithoutCancel(ctx), `select pg_advisory_unlock(9156002)`); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	t.Cleanup(gate.release)
+	return gate
+}
+
+func (g *auditWriteGate) blocked(ctx context.Context) (bool, error) {
+	var found bool
+	err := g.pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+		where datname = current_database() and $1 = any(pg_blocking_pids(pid)))`, int32(g.pid)).Scan(&found)
+	return found, err
+}
+
+func (g *auditWriteGate) mustBlocked(t *testing.T) bool {
+	t.Helper()
+	blocked, err := g.blocked(g.ctx)
+	if err != nil {
+		t.Fatalf("read the commit barrier's blocked backend: %v", err)
+	}
+	return blocked
 }

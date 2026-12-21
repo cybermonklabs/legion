@@ -116,6 +116,54 @@ func input(t *testing.T, delivery string, wake bool, text string) event.Event {
 	})
 }
 
+func TestAcquireRefusesALiveLease(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Hour)
+	sid := newSession(t, l)
+	first := acquire(t, l, sid, "first")
+
+	begin := make(chan struct{})
+	results := make(chan error, 8)
+	for range cap(results) {
+		go func() {
+			<-begin
+			_, err := l.Acquire(ctx, sid, "second")
+			results <- err
+		}()
+	}
+	close(begin)
+	for range cap(results) {
+		switch err := testwait.Receive(t, "a competing acquire to finish", results); {
+		case err == nil:
+			t.Error("a second holder acquired a live lease")
+		case !errors.Is(err, ErrHeld):
+			t.Errorf("competing acquire returned %v, want ErrHeld", err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	head := actorHead(t, l, sid)
+	if head.Epoch != first || head.LeaseOwner != "first" {
+		t.Fatalf("refused acquires changed the holder: epoch %d, owner %q", head.Epoch, head.LeaseOwner)
+	}
+	expireAuditLease(t, l, sid)
+	if epoch := acquire(t, l, sid, "second"); epoch != first+1 {
+		t.Fatalf("takeover epoch = %d, want %d", epoch, first+1)
+	}
+}
+
+func expireAuditLease(t *testing.T, l *PG, sid uuid.UUID) {
+	t.Helper()
+	if err := l.pool.Write(testwait.Context(t), func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() where id = $1`, sid))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func acquire(t *testing.T, l *PG, sid uuid.UUID, owner string) int64 {
 	t.Helper()
 	epoch, err := l.Acquire(testwait.Context(t), sid, owner)

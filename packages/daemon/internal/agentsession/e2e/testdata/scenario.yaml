@@ -2,6 +2,69 @@
 # answers each prompt that contains its match; the first rule that matches wins, so a rule whose
 # match contains another rule's match comes first.
 rules:
+  - name: audit-write
+    match: audit-write
+    steps:
+      - calls:
+          - name: write
+            input: {path: audit-start, content: "committed\n"}
+      - text: The write finished.
+  - name: audit-bash
+    match: audit-bash
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo committed > audit-start"}
+      - text: Bash finished.
+  - name: audit-cancel-groups
+    match: audit-cancel-groups
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "sleep 300 & child=$!; echo \"$BASHPID $child\" > audit-pids-1; wait \"$child\""}
+          - name: bash
+            input: {command: "sleep 300 & child=$!; echo \"$BASHPID $child\" > audit-pids-2; wait \"$child\""}
+  - name: audit-recover-choose
+    match: audit-recover-choose
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo old >> audit-old; sleep 300"}
+      - calls:
+          - name: bash
+            input: {command: "echo chosen >> audit-new"}
+      - text: The chosen call finished.
+  - name: audit-recover-no-call
+    match: audit-recover-no-call
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo old >> audit-old; sleep 300"}
+      - text: No more calls.
+  - name: audit-transfer
+    match: audit-transfer
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "until test -f audit-transfer-go; do sleep 0.05; done; echo transferred"}
+      - text: The transferred turn finished.
+  - name: audit-parent
+    match: audit-parent
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: "audit-child-resume: wait for release"}
+          - name: bash
+            input: {command: "until test -f audit-parent-go; do sleep 0.05; done"}
+      - text: The parent continued.
+  - name: audit-child-resume
+    match: audit-child-resume
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "until test -f audit-child-go; do sleep 0.05; done"}
+      - text: The child continued.
+
   - name: tool-identity
     match: e2e-tool-identity
     steps:

@@ -1,15 +1,18 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -209,4 +212,80 @@ func readLines(t *testing.T, path string) []string {
 		return nil
 	}
 	return strings.Split(text, "\n")
+}
+
+func TestCancelStopsEveryRunningGroup(t *testing.T) {
+	r := newRig(t, apart)
+	r.startAll()
+	c := r.dial()
+	sid := r.session(c)
+	turn := c.prompt(sid, "audit-cancel-groups", "")
+	starts := testwait.Until(t, "both fenced tool starts", func() ([]event.Event, bool) {
+		got := ofKind(r.events(sid), event.KindToolStarted)
+		return got, len(got) == 2
+	})
+	var members []struct {
+		pid   int
+		start uint64
+	}
+	for i, ev := range starts {
+		started := decode[event.ToolStarted](t, ev)
+		path := filepath.Join(r.workDir, fmt.Sprintf("audit-pids-%d", i+1))
+		var shell, child int
+		testwait.Eventually(t, "the shell and child to write their process ids", func() bool {
+			lines := readLines(t, path)
+			if len(lines) != 1 {
+				return false
+			}
+			n, _ := fmt.Sscan(lines[0], &shell, &child)
+			return n == 2
+		})
+		rec, ok := r.record(sid, started.CallID)
+		if !ok || rec.State != toolwrap.StateRunning || rec.PGID != shell || shell == child {
+			t.Fatalf("call %s has record %+v, shell %d and child %d", started.CallID, rec, shell, child)
+		}
+		for _, pid := range []int{shell, child} {
+			_, group := auditProcessRelation(t, pid)
+			since, live := toolwrap.StartTime(pid)
+			if !live || group != rec.PGID {
+				t.Fatalf("pid %d is not alive in group %d before the cancel (group %d)", pid, rec.PGID, group)
+			}
+			members = append(members, struct {
+				pid   int
+				start uint64
+			}{pid, since})
+		}
+	}
+	if err := c.conn.Cancel(c.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitEvent(sid, "the cancel to be applied", event.KindCancelApplied, nil)
+	testwait.WithinPolling(t, 8*time.Second, 25*time.Millisecond, "a running group survived the cancel", func() bool {
+		for _, p := range members {
+			if toolwrap.Alive(p.pid, p.start) {
+				return false
+			}
+		}
+		return true
+	})
+	if end := turn.wait(t, 10*time.Second); end.Code != string(event.CodeCancelled) {
+		t.Fatalf("turn ended %s, want cancelled", end.Code)
+	}
+}
+
+func auditProcessRelation(t *testing.T, pid int) (parent, group int) {
+	t.Helper()
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, fields, ok := strings.Cut(string(stat[strings.LastIndexByte(string(stat), ')')+1:]), " ")
+	if !ok {
+		t.Fatalf("cannot parse /proc/%d/stat", pid)
+	}
+	var state string
+	if _, err := fmt.Sscan(fields, &state, &parent, &group); err != nil {
+		t.Fatalf("cannot read parent and group for pid %d: %v", pid, err)
+	}
+	return parent, group
 }

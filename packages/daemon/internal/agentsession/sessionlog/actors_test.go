@@ -568,12 +568,7 @@ func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
 	child := createAs(t, l, event.SessionActor(parent), SessionSpec{Parent: &parent})
 	old := acquire(t, l, child, "old-driver")
 	mustWrite(t, l, child, old, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
-	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() where id = $1`, child))
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	expireAuditLease(t, l, child)
 	if next := acquire(t, l, child, "new-driver"); next <= old {
 		t.Fatalf("the new driver's lease has epoch %d, want greater than %d", next, old)
 	}
@@ -606,5 +601,32 @@ func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
 	}
 	if ev := evs[0]; ev.Seq != first || ev.Actor != actor || ev.Kind != event.KindInput {
 		t.Fatalf("parent's committed input: %+v; want child %s at seq %d", ev, actor, first)
+	}
+}
+
+func TestCrossSessionAppendNeedsNoSourceLease(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := migratedActorLog(t)
+	parent := createAs(t, l, testOwner, SessionSpec{})
+	child := createAs(t, l, event.SessionActor(parent), SessionSpec{Parent: &parent})
+	mustEnd(t, l, child)
+	expireAuditLease(t, l, child)
+	actor := event.SessionActor(child)
+	in := mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
+		DeliveryID: event.ChildEndDeliveryID(child), Source: event.SourceChildEnd, Wake: true,
+		Items: []event.Item{event.Text(event.RoleUser, "the child ended")},
+	})
+	seq, dup, err := l.AppendInput(ctx, parent, actor, in, AppendOpts{})
+	if err != nil || dup || seq != 1 {
+		t.Fatalf("the first permitted cross-session append failed: seq %d, duplicate %t, error %v", seq, dup, err)
+	}
+	closeParent := mustEvent(t, event.KindCloseRequested, event.AuthorDriver, event.CloseRequested{DeliveryID: "close-parent"})
+	if _, _, err := l.AppendInput(ctx, parent, actor, closeParent, AppendOpts{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("a child closing its parent: %v, want ErrForbidden", err)
+	}
+	evs, err := l.Range(ctx, parent, 1, 10)
+	if err != nil || len(evs) != 1 || evs[0].Seq != seq || evs[0].Actor != actor || evs[0].Kind != event.KindInput {
+		t.Fatalf("parent log = %+v (%v), want only the child's input", evs, err)
 	}
 }
