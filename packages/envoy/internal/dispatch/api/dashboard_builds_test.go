@@ -62,7 +62,7 @@ func registerProcess(t *testing.T, database *store.Store, build string, ageSecon
 // publishBuild writes the dashboard_builds row a process writes at boot for build, naming entry.
 func publishBuild(t *testing.T, database *store.Store, build, entry string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `insert into dashboard_builds (build, entry) values ($1, $2)`, build, entry); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)`, build, entry, store.OwnerLockProtocol); err != nil {
 		t.Fatalf("publish build %q: %v", build, err)
 	}
 }
