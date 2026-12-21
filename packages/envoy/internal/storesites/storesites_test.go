@@ -3,6 +3,7 @@ package storesites_test
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,7 +20,6 @@ import (
 // test runs its rule over the register as it is, which gives none, and over a copy broken in the
 // way the test names, which gives exactly the finding of that break.
 
-// load is the register as Load reads it.
 func load(t *testing.T) storesites.List {
 	t.Helper()
 	list, err := storesites.Load()
@@ -43,7 +43,6 @@ func copyOf(t *testing.T, list storesites.List) storesites.List {
 	return copied
 }
 
-// expect holds got to want, finding for finding.
 func expect(t *testing.T, what string, got []string, want ...string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
@@ -338,7 +337,7 @@ func readFindings(list storesites.List) []string {
 			if read.Use != storesites.UseRead || opened(list, site.Store, read) {
 				continue
 			}
-			findings = append(findings, fmt.Sprintf("%s reads %s for %s under %s, and no listed open or probe of %s opens it under those settings", describe(site.SiteKey), site.Store, read.Process, read.Settings, read.Process))
+			findings = append(findings, fmt.Sprintf("%s reads %s for %s under %s, and no listed open or probe of %s opens it under those settings", site.SiteKey, site.Store, read.Process, read.Settings, read.Process))
 		}
 	}
 	return findings
@@ -360,10 +359,6 @@ func opened(list storesites.List, store string, read storesites.Reach) bool {
 	return false
 }
 
-func describe(key storesites.SiteKey) string {
-	return fmt.Sprintf("%s.%s %s %s #%d", key.Package, key.Function, key.Call, key.Store, key.Ordinal)
-}
-
 // Each call on a store already open is on a store that the same process opens, or probes, under
 // settings that the call's settings satisfy.
 func TestEachReadIsOnAStoreTheSameProcessOpens(t *testing.T) {
@@ -375,20 +370,21 @@ func TestEachReadIsOnAStoreTheSameProcessOpens(t *testing.T) {
 	read := storesites.Reach{Process: storesites.WebhookListener, Settings: storesites.Settings{}, Use: storesites.UseRead}
 	key := plant(&unopened, "KV_envoy_unopened", []storesites.Verb{storesites.VerbInfo}, read)
 	expect(t, "a read of a store no open reaches", readFindings(unopened),
-		describe(key)+" reads KV_envoy_unopened for webhook-listener under {}, and no listed open or probe of webhook-listener opens it under those settings")
+		key.String()+" reads KV_envoy_unopened for webhook-listener under {}, and no listed open or probe of webhook-listener opens it under those settings")
 }
 
-// ofR1 is whether each process of the list is a process of R1: one that is no maker alone.
-func ofR1(list storesites.List) map[string]bool {
-	r1 := map[string]bool{}
+// switched is whether each process of the list may run with ENVOY_STREAMS_OPERATOR_MADE: each
+// process that is no maker alone.
+func switched(list storesites.List) map[string]bool {
+	may := map[string]bool{}
 	for _, p := range list.Processes {
-		r1[p.Name] = !p.MakerOnly
+		may[p.Name] = !p.MakerOnly
 	}
-	return r1
+	return may
 }
 
 func openFindings(list storesites.List) []string {
-	r1 := ofR1(list)
+	switches := switched(list)
 	needs := map[string][]storesites.Need{}
 	for _, store := range list.Stores {
 		needs[store.Name] = append(needs[store.Name], store.NeededBy...)
@@ -399,7 +395,7 @@ func openFindings(list storesites.List) []string {
 			continue
 		}
 		for _, reach := range site.Reached {
-			if reach.Use != storesites.UseOpen || !r1[reach.Process] {
+			if reach.Use != storesites.UseOpen || !switches[reach.Process] {
 				continue
 			}
 			if slices.ContainsFunc(needs[site.Store], func(need storesites.Need) bool {
@@ -414,8 +410,9 @@ func openFindings(list storesites.List) []string {
 	return slices.Compact(findings)
 }
 
-// Each store a process of R1 opens under some settings is a needed store of the list, with a need
-// by that process under those settings, so the start set and the makers' rule see it.
+// Each store that a process that may run with ENVOY_STREAMS_OPERATOR_MADE opens under some settings
+// is a needed store of the list, with a need by that process under those settings, so the start
+// set and the makers' rule see it.
 func TestEachOpenedStoreIsANeededStore(t *testing.T) {
 	t.Parallel()
 	list := load(t)
@@ -429,7 +426,7 @@ func TestEachOpenedStoreIsANeededStore(t *testing.T) {
 }
 
 func gateFindings(list storesites.List) []string {
-	r1 := ofR1(list)
+	switches := switched(list)
 	var findings []string
 	for _, site := range list.Sites {
 		writes := slices.DeleteFunc(slices.Clone(site.Verbs), func(verb storesites.Verb) bool { return !verb.Write() })
@@ -438,7 +435,7 @@ func gateFindings(list storesites.List) []string {
 		}
 		var reachers []string
 		for _, reach := range site.Reached {
-			if r1[reach.Process] {
+			if switches[reach.Process] {
 				reachers = append(reachers, reach.Process)
 			}
 		}
@@ -447,7 +444,7 @@ func gateFindings(list storesites.List) []string {
 		}
 		slices.Sort(reachers)
 		findings = append(findings, fmt.Sprintf("%s sends %s, is reached by %s, and names no gate: name what stops the write while %s is on",
-			describe(site.SiteKey), joinVerbs(writes), strings.Join(slices.Compact(reachers), " and "), bus.StreamsOperatorMadeEnvVar))
+			site.SiteKey, joinVerbs(writes), strings.Join(slices.Compact(reachers), " and "), bus.StreamsOperatorMadeEnvVar))
 	}
 	return findings
 }
@@ -460,8 +457,8 @@ func joinVerbs(verbs []storesites.Verb) string {
 	return strings.Join(names, " and ")
 }
 
-// Each site whose verbs hold a write and that a process of R1 reaches names its gate, what stops
-// the write while ENVOY_STREAMS_OPERATOR_MADE is on.
+// Each site whose verbs hold a write and that a process that may run with
+// ENVOY_STREAMS_OPERATOR_MADE reaches names its gate, what stops the write while the variable is on.
 func TestEachWriteSiteNamesItsGate(t *testing.T) {
 	t.Parallel()
 	list := load(t)
@@ -471,11 +468,11 @@ func TestEachWriteSiteNamesItsGate(t *testing.T) {
 	key := storesites.SiteKey{Package: "github.com/sjawhar/envoy/internal/dispatch/redeliver", Function: "OpenState", Call: "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue", Store: "KV_envoy_webhook_redelivery"}
 	index := slices.IndexFunc(ungated.Sites, func(site storesites.Site) bool { return site.SiteKey == key })
 	if index < 0 {
-		t.Fatalf("the register lists no site %s", describe(key))
+		t.Fatalf("the register lists no site %s", key)
 	}
 	ungated.Sites[index].Gate = ""
 	expect(t, "the redelivery bucket's open with no gate", gateFindings(ungated),
-		describe(key)+" sends CREATE and UPDATE, is reached by dispatch and reach-back, and names no gate: name what stops the write while ENVOY_STREAMS_OPERATOR_MADE is on")
+		key.String()+" sends CREATE and UPDATE, is reached by dispatch and reach-back, and names no gate: name what stops the write while ENVOY_STREAMS_OPERATOR_MADE is on")
 }
 
 func startSetFindings(list storesites.List, release storesites.Release) []string {
@@ -499,7 +496,7 @@ func startSetFindings(list storesites.List, release storesites.Release) []string
 			run, _ := production(list, reach.Process)
 			run = run.With(reach.Settings)
 			if !slices.Contains(release.StartSet(reach.Process, run), site.Store) {
-				findings = append(findings, fmt.Sprintf("%s opens %s at start for %s under %s, and R's start set for that run lacks it: open it after readiness", describe(site.SiteKey), site.Store, reach.Process, reach.Settings))
+				findings = append(findings, fmt.Sprintf("%s opens %s at start for %s under %s, and R's start set for that run lacks it: open it after readiness", site.SiteKey, site.Store, reach.Process, reach.Settings))
 			}
 		}
 	}
@@ -525,7 +522,7 @@ func TestASiteReachedAtStartOpensOnlyAStoreOfTheReleasesStartSet(t *testing.T) {
 	probe := storesites.Reach{Process: storesites.WebhookListener, Settings: storesites.Settings{}, Use: storesites.UseProbe, When: storesites.WhenStart, By: "start", Probe: &storesites.Probe{Absent: "no store", Refused: "no store"}}
 	plant(&later, "KV_envoy_later", []storesites.Verb{storesites.VerbInfo}, probe)
 	expect(t, "a start-marked open of a needed store outside R's start set", startSetFindings(later, release),
-		describe(key)+" opens KV_envoy_later at start for webhook-listener under {}, and R's start set for that run lacks it: open it after readiness")
+		key.String()+" opens KV_envoy_later at start for webhook-listener under {}, and R's start set for that run lacks it: open it after readiness")
 }
 
 // natsGoRequire is go.mod's require line of nats.go.
@@ -577,32 +574,23 @@ func namingFindings(list storesites.List) []string {
 		for _, reach := range site.Reached {
 			p, ok := processes[reach.Process]
 			if !ok {
-				findings = append(findings, fmt.Sprintf("%s names process %q, which the list does not hold", describe(site.SiteKey), reach.Process))
+				findings = append(findings, fmt.Sprintf("%s names process %q, which the list does not hold", site.SiteKey, reach.Process))
 				continue
 			}
-			for _, key := range sortedKeys(reach.Settings) {
+			for _, key := range slices.Sorted(maps.Keys(reach.Settings)) {
 				if _, known := p.Settings[key]; !known {
-					findings = append(findings, fmt.Sprintf("%s names setting %s for %s, which is no setting of %s's settings", describe(site.SiteKey), key, p.Name, p.Name))
+					findings = append(findings, fmt.Sprintf("%s names setting %s for %s, which is no setting of %s's settings", site.SiteKey, key, p.Name, p.Name))
 				}
 			}
 			if name, ok := strings.CutPrefix(reach.By, storesites.ByEvent); ok && !events[storesites.Event{Name: name, Process: p.Name}] {
-				findings = append(findings, fmt.Sprintf("%s is reached by event %s of %s, which the list's events do not hold", describe(site.SiteKey), name, p.Name))
+				findings = append(findings, fmt.Sprintf("%s is reached by event %s of %s, which the list's events do not hold", site.SiteKey, name, p.Name))
 			}
 			if p.ServingPoint == "" && (reach.Use == storesites.UseOpen || reach.Use == storesites.UseProbe) && reach.When != storesites.WhenStart {
-				findings = append(findings, fmt.Sprintf("%s is reached by %s, which has no serving point, and is not marked start", describe(site.SiteKey), p.Name))
+				findings = append(findings, fmt.Sprintf("%s is reached by %s, which has no serving point, and is not marked start", site.SiteKey, p.Name))
 			}
 		}
 	}
 	return findings
-}
-
-func sortedKeys(settings storesites.Settings) []string {
-	keys := make([]string, 0, len(settings))
-	for key := range settings {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // Each reach names a process of the list, an event of the list and a setting of that process; the
@@ -615,23 +603,23 @@ func TestEachSiteNamesAKnownProcessEventAndSetting(t *testing.T) {
 
 	unknown := copyOf(t, list)
 	key := plant(&unknown, "KV_envoy_planted", []storesites.Verb{storesites.VerbInfo}, storesites.Reach{Process: "nobody", Settings: storesites.Settings{}, Use: storesites.UseRead})
-	expect(t, "a reach of an unknown process", namingFindings(unknown), describe(key)+` names process "nobody", which the list does not hold`)
+	expect(t, "a reach of an unknown process", namingFindings(unknown), key.String()+` names process "nobody", which the list does not hold`)
 
 	setting := copyOf(t, list)
 	process(&setting, storesites.WebhookListener, storesites.Settings{})
 	key = plant(&setting, "KV_envoy_planted", []storesites.Verb{storesites.VerbInfo}, storesites.Reach{Process: storesites.WebhookListener, Settings: storesites.Settings{"ENVOY_NO_SUCH_SETTING": "1"}, Use: storesites.UseRead})
-	expect(t, "a reach under an unknown setting", namingFindings(setting), describe(key)+" names setting ENVOY_NO_SUCH_SETTING for webhook-listener, which is no setting of webhook-listener's settings")
+	expect(t, "a reach under an unknown setting", namingFindings(setting), key.String()+" names setting ENVOY_NO_SUCH_SETTING for webhook-listener, which is no setting of webhook-listener's settings")
 
 	event := copyOf(t, list)
 	served := process(&event, storesites.Dispatch, storesites.Settings{})
 	served.ServingPoint, served.Readiness = "/healthz", &storesites.Readiness{Path: "/healthz"}
 	key = plant(&event, "KV_envoy_planted", []storesites.Verb{storesites.VerbInfo}, storesites.Reach{Process: storesites.Dispatch, Settings: storesites.Settings{}, Use: storesites.UseOpen, When: storesites.WhenAfterReadiness, By: storesites.ByEvent + "no-such-event"})
-	expect(t, "a reach by an unknown event", namingFindings(event), describe(key)+" is reached by event no-such-event of dispatch, which the list's events do not hold")
+	expect(t, "a reach by an unknown event", namingFindings(event), key.String()+" is reached by event no-such-event of dispatch, which the list's events do not hold")
 
 	job := copyOf(t, list)
 	process(&job, storesites.ReachBack, storesites.Settings{}).ServingPoint = ""
 	key = plant(&job, "KV_envoy_planted", []storesites.Verb{storesites.VerbInfo}, storesites.Reach{Process: storesites.ReachBack, Settings: storesites.Settings{}, Use: storesites.UseOpen, When: storesites.WhenAfterReadiness, By: "start"})
-	expect(t, "an open of the Job marked after readiness", namingFindings(job), describe(key)+" is reached by reach-back, which has no serving point, and is not marked start")
+	expect(t, "an open of the Job marked after readiness", namingFindings(job), key.String()+" is reached by reach-back, which has no serving point, and is not marked start")
 
 	unprobed := copyOf(t, list)
 	served = process(&unprobed, storesites.DispatchListener, storesites.Settings{})

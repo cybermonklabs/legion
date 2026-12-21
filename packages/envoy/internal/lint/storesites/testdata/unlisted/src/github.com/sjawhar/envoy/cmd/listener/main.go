@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -51,4 +52,9 @@ func valued(ctx context.Context, js nats.JetStreamContext) {
 
 func made(js nats.JetStreamContext) {
 	bus.MakeStream(js, &nats.KeyValueConfig{Bucket: "m"}) // want `add \{"package":"github.com/sjawhar/envoy/cmd/listener","function":"made","call":"github.com/sjawhar/envoy/internal/bus.MakeStream","store":"KV_m","ordinal":0,"verbs":\["CREATE"\],"reached":\[\]\}`
+}
+
+func emptyFormat(js nats.JetStreamContext) {
+	type config struct{ Name string }
+	js.StreamInfo(fmt.Sprintf(config{}.Name)) // want `storesites: github.com/sjawhar/envoy/cmd/listener emptyFormat calls \(github.com/nats-io/nats.go.JetStreamManager\).StreamInfo on a store that folds to no constant \[INFO\]`
 }
