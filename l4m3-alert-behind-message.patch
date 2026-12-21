@@ -1,10 +1,10 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
-index 5b59bd9a14..7e85526d0e 100644
+index d32f126..8c8beaf 100644
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -3828,6 +3828,18 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
+@@ -4102,6 +4102,18 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
  		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
- 			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Text: alertText(record.Notice(payload))}
+ 			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
  		if payload.Kind == record.RefreshHeldAlertNotice {
 +			// Mutant l4m3-alert-behind-message: the alert waits while the message queued before it on its
 +			// issue is still owed.
