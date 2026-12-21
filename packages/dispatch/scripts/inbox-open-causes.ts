@@ -49,6 +49,7 @@ import { join } from "node:path";
 import {
   type AccessLine,
   accessLinesOf,
+  checkPressReads,
   type PressReads,
   pressLines,
   serverLog,
@@ -305,7 +306,9 @@ function profilePresses(directory: string): ProfilePress[] {
   const access = accessLinesOf(serverLog(directory));
   const used = new Set<AccessLine>();
   return report.attribution.map((part) => {
-    const record = readJson<ProfileRecord>(pressFile(directory, part));
+    const file = pressFile(directory, part);
+    const record = readJson<ProfileRecord>(file);
+    checkPressReads(record, file);
     const lines = pressLines(record, access, used);
     const resources = record.resources;
     const own =

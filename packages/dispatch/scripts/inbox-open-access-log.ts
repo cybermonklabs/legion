@@ -37,7 +37,7 @@ export interface PressReads<R extends PressRead> {
   /** Page clock of the input. */
   readonly inputAt: number | null;
   /** The reads from the end of the previous press (or the page's start) to the input. */
-  readonly prePress?: readonly R[];
+  readonly prePress: readonly R[];
   /** The reads from the input to the end of the press. */
   readonly resources: readonly R[];
   /** Every response from the end of the previous press to the end of this one. */
@@ -82,6 +82,24 @@ export function serverLog(out: string): string {
   return existsSync(path) ? readFileSync(path, "utf8") : "";
 }
 
+/** Refuses the press record read from `path` where it lacks a field the join reads, so the run
+ *  fails at that record rather than at a later read of it or with a window of no time. */
+export function checkPressReads(
+  record: { readonly prePress?: unknown; readonly clickedAt?: unknown },
+  path: string
+): void {
+  if (!Array.isArray(record.prePress)) {
+    throw new Error(
+      `${path} holds a press record with no \`prePress\`, the list of the reads before its input`
+    );
+  }
+  if (typeof record.clickedAt !== "number") {
+    throw new Error(
+      `${path} holds a press record with no \`clickedAt\`, the time of its input on the driver's clock`
+    );
+  }
+}
+
 /** The access line of each request the press made, before its input and from it: by the timing
  *  ID of its response, else by the press's user agent, the path and the request's time, around the
  *  read itself for one before the input and from the press to past its bound for one after.
@@ -91,10 +109,9 @@ export function pressLines<R extends PressRead>(
   access: readonly AccessLine[],
   used: Set<AccessLine>
 ): Map<R, AccessLine> {
-  const prePress = press.prePress ?? [];
   const responses = [...press.responses];
   const timingIds = new Map<R, string | null>();
-  for (const resource of [...prePress, ...press.resources]) {
+  for (const resource of [...press.prePress, ...press.resources]) {
     const at = responses.findIndex((response) => response.url === resource.name);
     if (at === -1) continue;
     timingIds.set(resource, responses[at]?.timingId ?? null);
@@ -120,7 +137,7 @@ export function pressLines<R extends PressRead>(
     used.add(line);
     lines.set(resource, line);
   };
-  for (const resource of prePress) {
+  for (const resource of press.prePress) {
     joinLine(resource, epoch(resource.startTime) - 1_000, epoch(resource.responseEnd) + 1_000);
   }
   for (const resource of press.resources) {

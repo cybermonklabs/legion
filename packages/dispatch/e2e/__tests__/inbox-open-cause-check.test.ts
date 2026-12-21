@@ -251,6 +251,7 @@ function profileDirectory(
       record: {
         clickedAt: press.clicked,
         inputAt: press.at,
+        prePress: [],
         resources: [
           {
             decodedBodySize: press.decoded,

@@ -125,6 +125,7 @@ import {
 import {
   type AccessLine,
   accessLinesOf,
+  checkPressReads,
   pressLines,
   serverLog,
 } from "../../scripts/inbox-open-access-log";
@@ -1791,7 +1792,12 @@ function readRun(out: string): StoredRun {
       const directory = join(out, layout, kind);
       if (!existsSync(directory)) continue;
       const files = readdirSync(directory).filter((file) => PRESS_FILE.test(file));
-      const records = files.map((file) => readJson<PressRecord>(join(directory, file)));
+      const records = files.map((file) => {
+        const path = join(directory, file);
+        const record = readJson<PressRecord>(path);
+        checkPressReads(record, path);
+        return record;
+      });
       records.sort(
         (left, right) =>
           SEQUENCES.indexOf(left.sequence) - SEQUENCES.indexOf(right.sequence) ||
