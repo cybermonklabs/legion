@@ -1260,6 +1260,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 func (c *Client) awaitGraphQLTime(ctx context.Context, scopes []string, budget GraphQLTime) (int64, time.Duration, error) {
 	var ticket int64
 	var elapsed time.Duration
+	var requested time.Duration
 	for {
 		if held := c.heldGraphQL(ctx, scopes); held != nil {
 			noteFailure(ctx, held)
@@ -1277,10 +1278,13 @@ func (c *Client) awaitGraphQLTime(ctx context.Context, scopes []string, budget G
 			ticket = 0
 			return id, elapsed, nil
 		}
+		requested += wait
 		if ticket == 0 {
 			defer func() {
-				slog.InfoContext(ctx, "dispatch githubapp: GraphQL budget wait",
-					"caller", githubrate.CallerOf(ctx), "wait", elapsed, "canceled", ticket != 0 && ctx.Err() != nil)
+				if ctx.Err() == nil {
+					slog.InfoContext(ctx, "dispatch githubapp: GraphQL budget wait",
+						"caller", githubrate.CallerOf(ctx), "wait", requested, "canceled", false)
+				}
 				if ticket != 0 {
 					cancelGraphQLWait(ctx, budget, ticket)
 				}
