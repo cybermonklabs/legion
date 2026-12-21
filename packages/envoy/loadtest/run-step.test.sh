@@ -104,7 +104,7 @@ stack_commands=$(awk '
   inblock && /^esac$/ { if (usage) for (i = 1; i <= n; i++) print names[i]; inblock = 0; next }
   inblock && /^  \*\) usage ;;$/ { usage = 1; next }
   inblock && match($0, /^  [a-z][a-z-]*\) /) { names[++n] = substr($0, 3, RLENGTH - 4) }' "$here/stack.sh")
-grep -qx setup <<<"$stack_commands" && grep -qx loadgen <<<"$stack_commands" ||
+{ grep -qx setup <<<"$stack_commands" && grep -qx loadgen <<<"$stack_commands"; } ||
   { printf 'FAIL: the command table read from stack.sh lacks setup or loadgen, so its reading is broken: %s\n' "$stack_commands" >&2; exit 1; }
 mkdir -p "$temporary_dir/help-bin"
 printf '#!/bin/sh\nprintf "go %%s\\n" "$*" >>"%s"\nexit 1\n' "$temporary_dir/help-go-calls" >"$temporary_dir/help-bin/go"

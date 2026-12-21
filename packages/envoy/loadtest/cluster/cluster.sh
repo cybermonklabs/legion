@@ -1245,7 +1245,7 @@ STUB_LEGION_DIR=/work/stub-legion
 # The bound on the Legion stand-in's first answer, in tries 3 s apart, and the person who names it
 # in each project's Legion setting, signed in through the sign-in stand-in as the runner's people are.
 STUB_LEGION_TRIES=40
-STUB_LEGION_ACTOR=loadgen-legion
+STUB_LEGION_ACTOR='loadgen-legion'
 # The copy's file store: loadgen stub-file-store in the runner pod behind the Service storage
 # (manifests/stub-file-store.yaml), which up starts on every run before any Dispatch pod, on the
 # answer time --file-store-no-record states; its port, the bucket dispatch.yaml names, the throwaway
@@ -2256,12 +2256,13 @@ RUNNER_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secr
 # replay-mix's loadgen run and its pg-statements). It claims the directory $secrets names, reads
 # the two API tokens of replay_api_tokens into dispatch-token and listener-token, and composes the
 # run's database's DSN into pg-url from the runner's own env (DSN_HOST, DSN_PORT, DSN_USER,
-# DSN_PASSWORD and DSN_SSLMODE, as copy does), the password single-quoted as pgdsn reads it.
+# DSN_PASSWORD and DSN_SSLMODE, as copy does) as a postgres:// URL, the user and the password
+# percent-encoded byte by byte, since loadgen's -pg-file readers take a URL alone (parsePG).
 # loadgen is given their -token-file, -listener-token-file and -pg-file forms (endpoints). No
 # credential is an argument of any process: the tokens come on standard input and the DSN parts
-# from env, and sh builtins alone (read, printf) touch them.
-# shellcheck disable=SC2016,SC1003 # expanded by the runner's sh; the esc() single-quote escaping is deliberate
-REPLAY_RUN_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; esc() { printf %s "$1" | sed -e '"'"'s/\\/\\\\/g'"'"' -e "s/'"'"'/\\\\'"'"'/g"; }; (umask 077 && for f in dispatch-token listener-token; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done && printf "host='"'"'%s'"'"' port='"'"'%s'"'"' user='"'"'%s'"'"' password='"'"'%s'"'"' dbname=dispatch sslmode=%s\n" "$(esc "$DSN_HOST")" "$(esc "$DSN_PORT")" "$(esc "$DSN_USER")" "$(esc "$DSN_PASSWORD")" "$DSN_SSLMODE" >"$secrets/pg-url") || { rm -rf -- "$secrets"; exit 1; }'
+# from env, sh builtins (read, printf) hand them on, and od, tr and sed read them on a pipe.
+# shellcheck disable=SC2016 # expanded by the runner's sh
+REPLAY_RUN_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; enc() { printf %s "$1" | od -An -tx1 -v | tr -d '"'"' \n'"'"' | sed '"'"'s/../%&/g'"'"'; }; (umask 077 && for f in dispatch-token listener-token; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done && printf "postgres://%s:%s@%s:%s/dispatch?sslmode=%s\n" "$(enc "$DSN_USER")" "$(enc "$DSN_PASSWORD")" "$DSN_HOST" "$DSN_PORT" "$DSN_SSLMODE" >"$secrets/pg-url") || { rm -rf -- "$secrets"; exit 1; }'
 
 # RUNNER_SECRETS_CLEANUP: the traps of the runner sh that waits on a job given credentials: its
 # EXIT removes the directory $secrets names, and a HUP, INT or TERM exits through that EXIT, which
@@ -3873,16 +3874,18 @@ COPY_RANK_DB=dispatch_rank
 
 # COPY_DSN_ENV_PREFIX: the runner sh's lines that compose the DSN of database DSN_DBNAME (dispatch
 # when unset) from the runner's own env (DSN_HOST, DSN_PORT, DSN_USER, DSN_PASSWORD, DSN_SSLMODE,
-# manifests/runner.yaml) into a mode-600 file "$f", the password single-quoted as pgdsn reads it
-# (\ -> \\, ' -> \'). The scripts below append their loadgen call, which reads "$f" through
-# -dsn-file or -pg-file. A quoted heredoc keeps the lines literal; the trailing newline is dropped
-# so the appended call's leading one is the only break.
+# manifests/runner.yaml) into a mode-600 file "$f" as a postgres:// URL, the user and the password
+# percent-encoded byte by byte (od reads them on a pipe from the builtin printf, so neither is an
+# argument of any process). The scripts below append their loadgen call, which reads "$f" through
+# -dsn-file (pgx's parser, which takes a URL or keyword/value) or -pg-file (parsePG, a URL alone).
+# A quoted heredoc keeps the lines literal; the trailing newline is dropped so the appended call's
+# leading one is the only break.
 # shellcheck disable=SC2016 # expanded by the runner's sh
 read -r -d '' COPY_DSN_ENV_PREFIX <<'PREFIX' || true
-esc() { printf %s "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g"; }
+enc() { printf %s "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g'; }
 f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT
-printf %s "host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=${DSN_DBNAME:-dispatch} sslmode=$DSN_SSLMODE" >"$f"
+printf %s "postgres://$(enc "$DSN_USER"):$(enc "$DSN_PASSWORD")@$DSN_HOST:$DSN_PORT/${DSN_DBNAME:-dispatch}?sslmode=$DSN_SSLMODE" >"$f"
 PREFIX
 COPY_DSN_ENV_PREFIX=${COPY_DSN_ENV_PREFIX%$'\n'}
 
@@ -7102,12 +7105,12 @@ stub_broker_start() {
 # time of the day, so the stand-in answers after a stated fallback (--file-store-latency, else
 # loadgen's), and WHY states why. openssl makes the file store's throwaway service account.
 legion_file_store_opts() {
-  local file=${OPT[legion-sample]:-} why=${OPT[file-store-no-record]:-} latency=${OPT[file-store-latency]:-} size
-  if [ -n "$file" ]; then
-    [ -f "$file" ] || die "up: --legion-sample '$file' is not a file"
-    size=$(wc -c <"$file") || die "up: could not read --legion-sample '$file'"
+  local sample=${OPT[legion-sample]:-} why=${OPT[file-store-no-record]:-} latency=${OPT[file-store-latency]:-} size
+  if [ -n "$sample" ]; then
+    [ -f "$sample" ] || die "up: --legion-sample '$sample' is not a file"
+    size=$(wc -c <"$sample") || die "up: could not read --legion-sample '$sample'"
     ((size <= 1048576)) ||
-      die "up: --legion-sample '$file' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in a ConfigMap"
+      die "up: --legion-sample '$sample' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in a ConfigMap"
   fi
   [ -n "$why" ] ||
     die "up: --file-store-no-record WHY is required: production's record of its file store's bucket holds no answer time of the named day, so the copy's file store answers after a stated fallback, and WHY states why"
@@ -8645,13 +8648,13 @@ replay_webhooks_start() {
 # the job writes once the listener has taken every session; a job that ends first, or writes none
 # within PR_SUBSCRIBERS_TRIES polls, stops the run, naming its log.
 replay_pr_subscribers_start() {
-  local name=$1 job=pr-subscribers-$1 try rc="" multiple=()
-  [ -z "${OPT[background-multiple]:-}" ] || multiple=(-multiple "${OPT[background-multiple]}")
+  local name=$1 job=pr-subscribers-$1 try rc="" multiple_flag=()
+  [ -z "${OPT[background-multiple]:-}" ] || multiple_flag=(-multiple "${OPT[background-multiple]}")
   endpoints "$job"
-  note "replay-mix $name: subscribing the copy's sessions to production's peak of subscribed pull requests on the seeded heads (loadgen pr-subscribers${multiple[*]:+ ${multiple[*]}})"
+  note "replay-mix $name: subscribing the copy's sessions to production's peak of subscribed pull requests on the seeded heads (loadgen pr-subscribers${multiple_flag[*]:+ ${multiple_flag[*]}})"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen pr-subscribers -listener "http://listener.$NS.svc:9020" \
     -listener-token-file "$JOB_SECRETS/listener-token" -nats "nats://nats.$NS.svc:4222" -heads "$COPY_DIR/seeded-heads.json" \
-    -copy "$COPY_DIR/copy.json" ${multiple[@]+"${multiple[@]}"} -out "/work/steps/$name/$PR_SUBSCRIBERS_FILE"
+    -copy "$COPY_DIR/copy.json" ${multiple_flag[@]+"${multiple_flag[@]}"} -out "/work/steps/$name/$PR_SUBSCRIBERS_FILE"
   for ((try = 0; try < PR_SUBSCRIBERS_TRIES; try++)); do
     if kube_read exec "$RUNNER_POD" -c runner -- test -s "/work/steps/$name/$PR_SUBSCRIBERS_FILE" >/dev/null 2>&1; then
       note "replay-mix $name: loadgen pr-subscribers holds its sessions ($RUN_DIR/steps/$name/$PR_SUBSCRIBERS_FILE once collected)"
