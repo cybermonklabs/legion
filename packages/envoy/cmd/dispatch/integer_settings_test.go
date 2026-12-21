@@ -234,7 +234,7 @@ func reconcilePassRecordsTester(t *testing.T, verdict string) bool {
 	_, pemText := githubtest.Key(t)
 	requests := newCIVerifyWatch()
 	reconciler, err := ciReconciler(connectSettingsBus(t, natsURL), database,
-		&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, github.URL, verdict, cireconcile.Interval, &registeredInstance{}, nil, requests)
+		&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, github.URL, verdict, cireconcile.Interval, &registeredInstance{}, nil, nil, requests)
 	if err != nil || reconciler == nil {
 		t.Fatalf("build the CI reconcile pass with VerdictAppID %q: %+v, %v", verdict, reconciler, err)
 	}

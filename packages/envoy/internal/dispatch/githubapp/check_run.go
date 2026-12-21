@@ -80,7 +80,8 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 	repoFull := owner + "/" + repo
 	path := RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations"
 	var messages []string
-	err := c.walkPages(path, pageWalk{perPage: 100}, func(target string, _ int) (*github.Response, bool, error) {
+	var items int
+	err := c.walkPages(path, pageWalk{perPage: 100, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
 		if err == nil {
 			err = checkRepositoryStatus(status, body, repoFull, target)
@@ -94,6 +95,7 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 		if err := json.Unmarshal(body, &page); err != nil {
 			return nil, false, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
 		}
+		items = len(page)
 		for _, annotation := range page {
 			messages = append(messages, annotation.Message)
 		}

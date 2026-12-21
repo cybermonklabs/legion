@@ -213,7 +213,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		_, url := testnats.Start(t)
 		_, pemText := githubtest.Key(t)
 		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
-			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
+			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, nil, newCIVerifyWatch())
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 		}
@@ -240,7 +240,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		_, url := testnats.Start(t)
 		_, pemText := githubtest.Key(t)
 		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
-			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
+			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, nil, newCIVerifyWatch())
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 		}
@@ -391,7 +391,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		database := storetest.Open(t)
 		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: "Iv1.hooked", PEM: pemText}
-		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook, 0, nil)
+		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook, 0, nil, nil)
 		if err != nil || sweeper.Hook != "other-app" {
 			t.Fatalf("the server's sweep keeps the hook %q (%v), want other-app", sweeper.Hook, err)
 		}
