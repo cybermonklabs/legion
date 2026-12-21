@@ -294,6 +294,7 @@ webhook or a separate read:
   the issue is done by then or not; a path through another issue's join branch closes none. A
   close of such a pull request after that merge, or after the merge that carried it on, tells the
   architect nothing and reads no branch, since the work it holds merged.
+  The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
