@@ -182,9 +182,7 @@ export async function processStartTimes(): Promise<string> {
   );
 }
 
-/** The block type the store can stage: blocks.json creates `plan_role` from this build's version,
- *  the migrations that ship blocks.json write that number on its type node, and a write of a later
- *  one there has a server of this build read the type and refuse a write that adds one. */
+/** The store can stage plan_role by setting its creatable_since above the installed version. */
 const STAGED_TYPE = "plan_role";
 
 /** What this build's Dispatch says of a write that adds a `plan_role` block to a document that
@@ -241,7 +239,19 @@ export async function servedStagedCreatableSince(): Promise<number | undefined> 
   return stagedCreatableSince(await installedSchema());
 }
 
-export async function setTaskPullRequestCreatableSince(version: 20 | 22): Promise<void> {
+export function shippedTaskPullRequestCreatableSince(): number {
+  const version = shippedSchema.types.find(({ name }) => name === "plan_task")?.attributes
+    .pull_request?.creatable_since;
+  if (version === undefined) {
+    throw new Error("blocks.json has no creatable_since for plan_task.pull_request");
+  }
+  return version;
+}
+
+export async function setTaskPullRequestCreatableSince(version: number): Promise<void> {
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new Error(`invalid block schema version ${version}`);
+  }
   await sql(
     `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb(${version}::int))
      where kind = 'attribute' and id = 'plan_task/pull_request'`

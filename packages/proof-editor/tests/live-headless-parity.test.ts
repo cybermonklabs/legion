@@ -90,7 +90,7 @@ function firstDifference(live: DocumentReading, fixture: DocumentReading): strin
   return "a difference outside its tables and paragraphs";
 }
 
-test("the live editor matches every pmdoc fixture table reading", async () => {
+test("live editor setMarkdown matches every pmdoc fixture table reading", async () => {
   if (fixtures.length === 0) {
     throw new Error("UNKNOWN: fixtures.json holds no fixture, so no reading is compared");
   }
@@ -104,9 +104,6 @@ test("the live editor matches every pmdoc fixture table reading", async () => {
     "fixtures.json holds fewer fixtures than its corpus"
   ).toBeGreaterThanOrEqual(209);
 
-  const staged = fixtures.find(({ name }) => name === "plan-with-pull-request");
-  if (staged === undefined) throw new Error("fixtures.json holds no plan-with-pull-request");
-
   const mismatches: { name: string; difference: string }[] = [];
   await withMarksEditor(
     SENTINEL_INITIAL_TEXT,
@@ -116,12 +113,6 @@ test("the live editor matches every pmdoc fixture table reading", async () => {
         "the editor does not start from the document it was seeded with"
       ).toEqual([SENTINEL_INITIAL_TEXT]);
       for (const { name, markdown, reading } of fixtures) {
-        if (name === staged.name) {
-          expect(() => handle.setMarkdown(markdown)).toThrow(
-            'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
-          );
-          continue;
-        }
         try {
           handle.setMarkdown(markdown);
         } catch (error) {
@@ -136,25 +127,6 @@ test("the live editor matches every pmdoc fixture table reading", async () => {
     },
     { blockSchema: serverBlockSchema }
   );
-  const stored = new Y.Doc();
-  Y.applyUpdate(stored, Buffer.from(staged.yjs_update_v1_b64, "base64"));
-  try {
-    await withMarksEditor(
-      stored,
-      ({ view }) => {
-        const task = view.state.doc.child(1);
-        expect(task.type.name).toBe("plan_task");
-        expect(task.attrs.pull_request).toBe("acme/widgets#41");
-        const live = readDocument(view.state.doc, window.document);
-        if (!Bun.deepEquals(live, staged.reading)) {
-          mismatches.push({ name: staged.name, difference: firstDifference(live, staged.reading) });
-        }
-      },
-      { blockSchema: serverBlockSchema }
-    );
-  } finally {
-    stored.destroy();
-  }
   const matched = fixtures.length - mismatches.length;
   console.log(`live-headless-parity: matched ${matched}/${fixtures.length} fixture readings`);
   expect(
@@ -162,6 +134,39 @@ test("the live editor matches every pmdoc fixture table reading", async () => {
     `the live editor reads ${mismatches.length} of ${fixtures.length} fixtures otherwise than the engine:\n` +
       mismatches.map(({ name, difference }) => `${name}: ${difference}`).join("\n")
   ).toEqual([]);
+});
+
+test("the live editor reads a stored staged pull request but cannot create it", async () => {
+  const [staged]: Fixture[] = JSON.parse(
+    readFileSync(
+      new URL(
+        "../../envoy/internal/dispatch/pmdoc/testdata/plan-with-pull-request.json",
+        import.meta.url
+      ),
+      "utf8"
+    )
+  );
+  if (staged === undefined) throw new Error("no stored plan task fixture");
+  const stored = new Y.Doc();
+  Y.applyUpdate(stored, Buffer.from(staged.yjs_update_v1_b64, "base64"));
+  try {
+    await withMarksEditor(
+      stored,
+      ({ handle, view }) => {
+        const task = view.state.doc.child(1);
+        expect(task.type.name).toBe("plan_task");
+        expect(task.attrs.pull_request).toBe("acme/widgets#41");
+        const live = readDocument(view.state.doc, window.document);
+        expect(live, firstDifference(live, staged.reading)).toEqual(staged.reading);
+        expect(() => handle.setMarkdown(staged.markdown.replace("#imported", "#new-task"))).toThrow(
+          'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
+        );
+      },
+      { blockSchema: serverBlockSchema }
+    );
+  } finally {
+    stored.destroy();
+  }
 });
 
 /** The corpus's table with a header row alone (`testdata/corpus/table-header-only.md`), which

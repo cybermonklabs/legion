@@ -462,6 +462,8 @@ test("a stored task keeps its attestation target but the reader cannot introduce
     ({ handle, view }) => {
       const review = view.state.doc.child(1);
       expect(review.attrs.attests).toEqual([target]);
+      view.dispatch(view.state.tr.insertText(" after review", 2 + "Build it".length));
+      expect(handle.getMarkdown()).toContain("Build it after review.");
       expect(handle.getMarkdown()).toContain(`attests="${target}"`);
       expect(() => handle.setBlockAttributes("build", { attests: [target] })).toThrow(
         /cannot write .* into typed block "plan_task" attribute "attests" yet/

@@ -166,7 +166,7 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	stopWriter()
 	restore()
 
-	reader, _ := versionBlocksProcess(t, database)
+	reader, stopReader := versionBlocksProcess(t, database)
 	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
 	want := map[string]string{"build": "", "verify": localTask}
 	requireTaskAttribute(t, "writer's version", readVersionBlocks(t, reader, versions+"1?blocks=true"), "attests", pmdoc.BlockAttributeBlockList, want)
@@ -182,6 +182,18 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	if version := dispatchRequest(t, reader, http.MethodGet, notesVersions+"2", nil, "alice"); version.Code != http.StatusNotFound {
 		t.Fatalf("refused write left a version: %d %s", version.Code, version.Body.String())
 	}
+
+	stopReader()
+	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, 19))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restoreOlder)
+	older, _ := versionBlocksProcess(t, database)
+	expectRefusal(t, "earlier reader", dispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
+		http.StatusConflict, "DOC_NEWER_CONTENT", "attests")
+	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, notesVersions+"1?blocks=true"),
+		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
 }
 
 // This build creates plan_task's issue (pmdoc/schema/blocks.json), so under its own manifest, with

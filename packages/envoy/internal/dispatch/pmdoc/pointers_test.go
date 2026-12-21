@@ -51,7 +51,10 @@ func useTestBlockSchema(t testing.TB, value BlockSchema) {
 	t.Cleanup(restore)
 }
 
-// A block[] name is eligible for ?kind= even when the attribute is staged against new writes.
+// A block[] attribute's name is the kind of the links it makes, so it is one `?kind=` can name and
+// never a structural edge kind; its targets are types whose blocks the link graph holds; only it
+// carries targets. The shipped schema declares five: a plan task's serves, needs, attests and parent,
+// the first of which a check shares, and the shaped a decision and an ask share.
 func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 	wantKinds := []string{"attests", "needs", "parent", "serves", "shaped"}
 	if kinds := LinkKinds(); !slices.Equal(kinds, wantKinds) {
