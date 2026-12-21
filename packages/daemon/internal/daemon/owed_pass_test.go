@@ -901,3 +901,11 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 		return readIssue(t, r.pool, root).Phase == phase.AwaitingPerson
 	})
 }
+
+const // loadPassMsg is admission's line for each pass it ran, once the pass's transaction committed
+// (admit's logPass).
+loadPassMsg = "admission: pass"
+
+const // loadOwedFailedMsg is the owed-pass timer's line for an apply of the owed pass that failed
+// (wakeForOwedPasses).
+loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"

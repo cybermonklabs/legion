@@ -184,10 +184,8 @@ const runTimeout = time.Minute
 var runClock clock.Timeouts = clock.Real()
 
 // groupWaitBegins, when set, runs just before run's wait for the binary's process group
-// (waitGroup), with that run's command, so that a test may act on the run there: one ends the
-// group through cmd.Cancel (releaseTheHeldOutput), one moves the clock the run's bound is armed on
-// (endTheHeldRunAtItsBound), and one marks the moment (holdTheLateRequest). readScript's wait for
-// a shell's process group calls no hook. Only a test of this package sets it.
+// (waitGroup), so a test can advance the bound's clock or mark when the wait begins.
+// The wait for a shell's process group calls no hook.
 var groupWaitBegins func(cmd *exec.Cmd)
 
 const (

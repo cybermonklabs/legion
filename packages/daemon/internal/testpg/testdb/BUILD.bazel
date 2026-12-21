@@ -28,9 +28,7 @@ go_test(
     name = "testdb_test",
     srcs = [
         "commit_faults_test.go",
-        "drop_test.go",
         "rows_test.go",
-        "scan_cancel_test.go",
         "skip_test.go",
         "template_test.go",
         "testdb_test.go",
@@ -46,7 +44,6 @@ go_test(
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

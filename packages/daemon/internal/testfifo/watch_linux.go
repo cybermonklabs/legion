@@ -12,10 +12,8 @@ import (
 	"syscall"
 )
 
-// tasks and record are where the kernel keeps each thread's record. They are variables for
-// the watch's own test, which points record at a name no thread has to stand for a kernel that
-// keeps none.
-var (
+// tasks and record are where the kernel keeps each thread's record.
+const (
 	tasks  = "/proc/self/task"
 	record = "syscall"
 )

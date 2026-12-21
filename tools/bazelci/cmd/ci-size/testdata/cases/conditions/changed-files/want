@@ -1,0 +1,2 @@
+exit 1
+FAIL	ci.yaml:check/gated	contains(toJSON(github.event.commits), 'docs/')	reads the changed files

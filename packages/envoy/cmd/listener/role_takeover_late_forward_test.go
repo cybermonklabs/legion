@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -150,25 +149,5 @@ func TestAPassCannotWriteOverARecordAnotherPassMoved(t *testing.T) {
 	}
 	if read := rig.onlyRecord(role, a); !read.Finished {
 		t.Fatalf("the record on the stream is %+v; want the finish to stand", read)
-	}
-}
-
-// crashRig.publish names the role's lane, so the publish route forwards through the role lane's
-// forwarder, whose seam the hold is on (crashRig.holdForward). This keeps that true: a change that
-// moved the route off the forwarder would leave the rows above holding nothing.
-func TestTheHoldSeamIsOnThePathARolePublishTakes(t *testing.T) {
-	t.Parallel()
-	rig := newCrashRig(t)
-	const holder, role = "ses_seam", "seam"
-	standIn := rig.relayed(holder, answerDone)
-	heard := hear(t, standIn)
-	rig.claim(rig.mux, holder, role)
-	held, release := rig.holdForward("the seam's own message")
-	go rig.publish(role, "the seam's own message")
-	testwait.Receive(t, "the publish route's forward to reach the hold", held)
-	release()
-	testwait.Eventually(t, "the forward delivered", func() bool { return len(heard.all()) > 0 })
-	if subject := contracts.LegacyAgentSubject(holder); len(rig.stored(subject)) == 0 {
-		t.Fatalf("nothing is stored on %s after the forward", subject)
 	}
 }

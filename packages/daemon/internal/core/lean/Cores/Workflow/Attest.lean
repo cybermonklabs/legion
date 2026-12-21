@@ -22,6 +22,10 @@ def VerdictRead : String := "read"
 def WaitJoin : String := "join"
 def WaitAgent : String := "agent"
 def WaitAttestation : String := "attestation"
+/-- Go's `WaitVerifying`: what a held task waits for while another task verifies, the end of that verifying, since
+nothing re-attests or returns it until then (`aTaskVerifies`, `waitVerifying`): a passed task, or a running one that
+waited for its attestation. -/
+def WaitVerifying : String := "verifying"
 
 def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"
@@ -45,6 +49,19 @@ def stepsPassed (t : Task) : Bool :=
 
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
+
+/-- Go's `aTaskVerifies`: a task of `tasks` verifies, the done task that merges while its issue's close waits. While one
+does, nothing re-attests or returns an input; the next change does it (LEGION's rule). So the settle rejoins
+no attester (`rejoinAttester`), its last pass returns no task (`returnLacking`), and a task either would move, passed or
+running and waiting for its attestation, records the verifying it waits for (`waitVerifying`). -/
+def aTaskVerifies (tasks : List Task) : Bool :=
+  tasks.any fun t => t.state == TaskVerifying
+
+/-- No task of `tasks` verifies where each of them is in another state. -/
+theorem aTaskVerifies_eq_false {tasks : List Task} :
+    aTaskVerifies tasks = false ↔ ∀ t ∈ tasks, t.state ≠ TaskVerifying := by
+  unfold aTaskVerifies
+  simp [List.any_eq_false]
 
 /-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
 not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which
@@ -474,10 +491,15 @@ def closedPullRequestWords (task : String) (pr : PullRequest) : String :=
     "Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
 
 /-- The words of the refusal of `task`'s completion at `commit` on a pull request merged at another head, `pr` the
-merged pull request as the state holds it: they name the merged head. -/
+merged pull request as the state holds it: they name the merged head and the route that works. A merge into another
+issue's branch is no merge of the task, so a pull request of the task's branch to its base takes its place; after a
+merge to main the implementer tells its architect what the merged head lacks, which stops the task with stop_task and
+gives a plan version with a new task in its place. -/
 def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String :=
+  let next := if pr.mergedIntoIssueBase then "otherwise open a pull request of the task's branch to its base and complete again."
+    else s!"otherwise tell your architect what {pr.head} lacks: it stops task {task} with stop_task, then gives a plan version with a new task in its place for that work."
   s!"pull request {pr.repo}#{pr.number} of task {task} is merged at head {pr.head}, not at this completion's commit {commit}, so this completion cannot move the task; nothing was recorded. " ++
-    s!"If {pr.head} holds your work, complete again with a report whose head is {pr.head}; otherwise your architect decides this issue's phase."
+    s!"If {pr.head} holds your work, complete again with a report whose head is {pr.head}; " ++ next
 
 /-- The words of `implementsOnSettledPullRequest`'s refusal of `task`'s completion at `commit`. -/
 def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :=
@@ -835,6 +857,15 @@ def doneTasks (tasks : List Task) : Nat := Id.run do
   let mut n := 0
   for t in tasks do
     if t.state == TaskDone then
+      n := n + 1
+  return n
+
+/-- Go's `verifyingWaits`: the tasks that wait for a verifying (`WaitVerifying`), which the settle's loop reads beside
+`doneTasks` (`settleRounds`, `Step.lean`). -/
+def verifyingWaits (tasks : List Task) : Nat := Id.run do
+  let mut n := 0
+  for t in tasks do
+    if t.wait == WaitVerifying then
       n := n + 1
   return n
 

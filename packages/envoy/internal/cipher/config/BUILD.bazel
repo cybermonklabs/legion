@@ -91,6 +91,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipher/secretstore/gcp",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
         "//packages/envoy/natscred",

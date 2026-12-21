@@ -702,8 +702,12 @@ func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, projec
 		t.Fatalf("begin a transaction to read the fill's progress in: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	filled, err := (&server{}).embeddingProjectKeysFilled(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the fill's progress: %v", err)
+	}
 	// The statements of a search naming no kind, which is what this helper's callers run.
-	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, (&server{}).embeddingProjectKeysFilled(ctx, tx), false)
+	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, filled, false)
 	return statement
 }
 

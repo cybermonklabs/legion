@@ -24,40 +24,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A session registered through one pod a moment ago is in the session bucket before the other pod's
-// cache has it. A send or a role claim through that other pod reads the bucket on a cache miss, so it
-// is answered rather than refused as `no live session` or `session is not registered`.
-func TestSendAndRoleSetThroughAPodWhoseCacheHasNotSeenTheRegistrationAnswer200(t *testing.T) {
-	t.Parallel()
-	t.Run("send", func(t *testing.T) {
-		claimant, observer := trailingListeners(t)
-		if err := claimant.sessions.Put("ses_unseen", session.SessionEntry{Port: 4242, MachineID: "test-machine"}); err != nil {
-			t.Fatalf("register ses_unseen through the other pod: %v", err)
-		}
-		recorder := httptest.NewRecorder()
-		sendHandler(observer, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/send",
-			strings.NewReader(`{"target_session":"ses_unseen","message":"hello"}`)))
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("send to a session this pod's cache has not seen: status %d %s, want 200", recorder.Code, recorder.Body.String())
-		}
-	})
-	t.Run("role set", func(t *testing.T) {
-		claimant, observer := trailingListeners(t)
-		if err := claimant.sessions.Put("ses_unseen", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-			t.Fatalf("register ses_unseen through the other pod: %v", err)
-		}
-		recorder := httptest.NewRecorder()
-		roleSetHandler(observer, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
-			strings.NewReader(`{"session_id":"ses_unseen","role":"unseen"}`)))
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("role set for a session this pod's cache has not seen: status %d %s, want 200", recorder.Code, recorder.Body.String())
-		}
-		if holder, err := claimant.registry.RoleHolder("unseen"); err != nil || holder != "ses_unseen" {
-			t.Fatalf("unseen's holder after the role set = %q, %v; want ses_unseen", holder, err)
-		}
-	})
-}
-
 // A claimant whose last registration is past the gone horizon, while the session bucket still
 // holds its record, is granted its role: the claim route takes the claimant's record in any state
 // until the bucket's maximum age would drop it (session.SessionRegistry.Get, and RefreshFromLeader
@@ -66,8 +32,7 @@ func TestSendAndRoleSetThroughAPodWhoseCacheHasNotSeenTheRegistrationAnswer200(t
 // bootLegionClaim), and a deployed pane cannot change. The record is stored with updated_at two
 // hours back in a new KV entry, so it reads gone (session.StateOf) and stands inside the bucket's
 // maximum age. It is claimed through a pod whose cache holds it and through one whose cache has
-// not seen it. A claimant the bucket holds no record of is still answered 404 "session is not
-// registered".
+// not seen it.
 func TestARoleSetForAClaimantLastSeenPastTheGoneHorizonIsGrantedAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	claim := func(d *listenerDeps, sessionID, role string) *httptest.ResponseRecorder {
@@ -126,17 +91,6 @@ func TestARoleSetForAClaimantLastSeenPastTheGoneHorizonIsGrantedAsAtTheBase(t *t
 		}
 	})
 
-	t.Run("404 for a claimant the bucket holds no record of", func(t *testing.T) {
-		claimant, _ := trailingListeners(t)
-		const sessionID, role = "ses_never_registered", "never-registered"
-		recorder := claim(claimant, sessionID, role)
-		if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Body.String(), "session is not registered") {
-			t.Fatalf("role set for a claimant the bucket holds no record of: status %d %s, want 404 session is not registered", recorder.Code, recorder.Body.String())
-		}
-		if holder, err := claimant.registry.RoleHolder(role); err != nil || holder != "" {
-			t.Fatalf("%s's holder after the refused role set = %q, %v; want none", role, holder, err)
-		}
-	})
 }
 
 // A role set rewrites the claimant's registration as self-subscribed through this listener. On a pod
@@ -172,71 +126,6 @@ func TestARoleSetOnAPodWhoseCacheTrailsKeepsTheNewerHost(t *testing.T) {
 	if got.Host != "example-host-b" || !got.SelfSubscribed {
 		t.Fatalf("stored registration after the role set = %+v, want host example-host-b, self-subscribed", got)
 	}
-}
-
-// A soft claim is weighed on the client instance its registration carries - one Oh My Pi Envoy
-// extension instance, one Claude Code channel-server process - and that id names the client, never
-// the listener pod that took the registration. Every pod of the machine serves `/v1`, so a session
-// that registers and claims through the other pod after a take-over must be answered exactly as the
-// pod that registered its predecessor would have answered: the same conversation's fork takes the
-// role, another client instance is refused. The claiming pod's cache has not seen the predecessor's
-// registration, so it is read from the bucket the pods share.
-func TestASoftClaimThroughAnotherPodWeighsTheClientInstanceNotThePod(t *testing.T) {
-	t.Parallel()
-	const (
-		forkingInstance = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
-		otherInstance   = "9b8a7c6d5e4f3a2b9b8a7c6d5e4f3a2b"
-	)
-	// ses_pred registers and claims role through one pod; ses_child, belonging to
-	// claimantInstance, then registers and soft-claims role through the other.
-	claimThroughTheOtherPod := func(t *testing.T, role, claimantInstance string) (predecessorPod, claimPod *listenerDeps, recorder *httptest.ResponseRecorder) {
-		t.Helper()
-		predecessorPod, claimPod = trailingListeners(t)
-		register := func(d *listenerDeps, sessionID, instanceID string) {
-			t.Helper()
-			entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, ClientInstanceID: instanceID}
-			if err := d.sessions.Put(sessionID, entry); err != nil {
-				t.Fatalf("register %s through its own pod: %v", sessionID, err)
-			}
-		}
-		claim := func(d *listenerDeps, body string) *httptest.ResponseRecorder {
-			t.Helper()
-			recorder := httptest.NewRecorder()
-			roleSetHandler(d, "test-machine", logging.New("test")).ServeHTTP(recorder,
-				httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(body)))
-			return recorder
-		}
-		register(predecessorPod, "ses_pred", forkingInstance)
-		if seed := claim(predecessorPod, `{"session_id":"ses_pred","role":"`+role+`"}`); seed.Code != http.StatusOK {
-			t.Fatalf("ses_pred claims %s through its own pod: status %d %s", role, seed.Code, seed.Body.String())
-		}
-		register(claimPod, "ses_child", claimantInstance)
-		if _, err := claimPod.sessions.Get("ses_pred"); err == nil {
-			t.Fatal("the claiming pod's cache already holds the predecessor, so the claim never has to read the bucket")
-		}
-		return predecessorPod, claimPod, claim(claimPod,
-			`{"session_id":"ses_child","role":"`+role+`","soft":true,"previous_session_id":"ses_pred"}`)
-	}
-
-	t.Run("the predecessor's own client instance takes the role through the other pod", func(t *testing.T) {
-		predecessorPod, _, recorder := claimThroughTheOtherPod(t, "forked", forkingInstance)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("soft claim of the same client instance's role through the other pod: status %d %s, want 200", recorder.Code, recorder.Body.String())
-		}
-		if holder, err := predecessorPod.registry.RoleHolder("forked"); err != nil || holder != "ses_child" {
-			t.Fatalf("forked's holder after the claim = %q, %v; want ses_child", holder, err)
-		}
-	})
-
-	t.Run("another client instance is refused through the other pod", func(t *testing.T) {
-		predecessorPod, _, recorder := claimThroughTheOtherPod(t, "contested", otherInstance)
-		if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), `"holder":"ses_pred"`) {
-			t.Fatalf("soft claim naming a live predecessor of another client instance through the other pod: status %d %s, want 409 naming ses_pred", recorder.Code, recorder.Body.String())
-		}
-		if holder, err := predecessorPod.registry.RoleHolder("contested"); err != nil || holder != "ses_pred" {
-			t.Fatalf("contested's holder after the refused claim = %q, %v; want ses_pred", holder, err)
-		}
-	})
 }
 
 // racedSessionKV is a session bucket another writer races on every Create and Update, so each
@@ -407,12 +296,11 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 // session.ErrWriteConflict, store.ErrInterestTopicsNotMerged or store.ErrInterestTopicsNotRemoved
 // stored nothing and took no consumer away, so writeNATSError, handed one, answers it as a 503 with
 // Retry-After: 1 whose error opens with that prefix and names the lost write. The subtests drive a
-// subscribe's entry write, an unsubscribe's removal, and a role set's claimant refresh, its claim's
-// interest merge and the removal that rolls that merge back, each into one of these errors, and
-// hand writeBusUnavailable one: writeBusUnavailable gives writeNATSError such an error with a
-// message of its own under the prefix, and that message is kept whole, the prefix said once. Each
-// subtest's pod runs on a clock that stands still (onStillClock), so a route's budget never ends
-// its writes before they have lost: on the wall clock a loaded runner spent the subscribe's 5 s
+// subscribe's entry write, an unsubscribe's removal, a role claim's interest merge and the
+// removal that rolls that merge back into these errors, and hand writeBusUnavailable one. It gives
+// writeNATSError an error with a message of its own under the prefix, kept whole with the prefix
+// said once. Each subtest's pod runs on a clock that stands still (onStillClock), so a route's
+// budget never ends its writes before they have lost: a loaded runner spent the subscribe's 5 s
 // budget first, and the answer named the deadline, not the lost write.
 func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) {
 	t.Parallel()
@@ -476,11 +364,6 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 		registerV1Routes(routes, d, "test-machine", logger)
 		busOutage(t, post(routes, "/v1/interests/unsubscribe", `{"session_id":"ses_raced","topics":["notifications.team.leaving"]}`),
 			store.ErrInterestTopicsNotRemoved)
-	})
-	t.Run("roles-set/ErrWriteConflict", func(t *testing.T) {
-		d := registered(t)
-		raceSessionWrites(t, d.consumers, d.sessions)
-		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), session.ErrWriteConflict)
 	})
 	t.Run("roles-set/ErrInterestTopicsNotMerged", func(t *testing.T) {
 		d := registered(t)

@@ -378,8 +378,8 @@ function issueListing(when: When): Answered {
 /** `GET /api/v1/search` and `GET /api/v1/search/results`: one ask hit. At a cut its link is left
  *  out, as for an ask whose block's document changed after the cut, and its snippet is left out, as
  *  for an ask whose wording a restore changed with no event. The query's reading is the one every
- *  answer carries, at a cut too: no operator for this query, and `broadened` false, as Dispatch's
- *  `model.SearchQueryReading` always sends it. */
+ *  answer carries, at a cut too: no operator for this query, and `broadened`, which Dispatch's
+ *  `model.SearchQueryReading` always sends, false for a query that writes none. */
 export function searchResults(when: When): Answered {
   const hit = {
     kind: "ask",

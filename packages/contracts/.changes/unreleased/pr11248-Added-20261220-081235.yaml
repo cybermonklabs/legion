@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `fixtures/daemon-api/not-current-step.json` holds the daemon's refusal code
+  `HANDOFF_NOT_CURRENT_STEP` and the instruction its words end with, which the daemon's golden test
+  writes and the `legion` tool's description test reads, so the two stay equal word for word. The
+  entry fixture `contracts/20261220024424_other-place-report.json` is one more entry beside
+  `released-contracts.json`, so `daemonContract` in a checkout counts the daemon API contract one
+  higher.
+time: 2026-12-20T08:12:35Z
+custom:
+  Issue: pr11248

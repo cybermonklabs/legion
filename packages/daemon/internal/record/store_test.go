@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -3100,7 +3101,7 @@ func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
 	if applied != len(all)-3 {
 		t.Fatalf("migrations applied = %d, want every one after the Stage 2 three (%d)", applied, len(all)-3)
 	}
-	claims, err := st.EveryClaimOfProject(ctx, stageTwo.Project)
+	claims, err := testpg.ClaimSnapshot(ctx, st, stageTwo.Project)
 	must(t, err)
 	if len(claims) != 1 || claims[0].Token != stageTwo.Token {
 		t.Fatalf("Stage 2 claim after record migration = %#v, want %#v", claims, stageTwo)

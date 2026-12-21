@@ -9,7 +9,6 @@ name: Private names
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
-    branches: [main]
 
 # No run cancels one in progress: a cancelled check run of a required name is no pass. The pull
 # request's number is the whole key.
