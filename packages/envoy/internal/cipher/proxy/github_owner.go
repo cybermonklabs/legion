@@ -1,25 +1,26 @@
 // packages/envoy/internal/cipher/proxy/github_owner.go
-// Who owns a repository GitHub knows by id, as the chooser asks GitHub for a node id's repository
-// (githubOwnerLookup), and the pod's cache of GitHub's answers (githubOwnerCache).
+// Resolve numeric GitHub repository IDs with installation tokens of the bound App.
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
-// maxOwnerAnswer is the most of GitHub's answer to one owner lookup the chooser reads: a
-// repository's object is a few kilobytes.
+// maxOwnerAnswer bounds the GitHub response to one repository ID lookup.
 const maxOwnerAnswer = 1 << 20
 
 // githubOwnerReaderLife is how long the cache uses an owner answer for one token from when that
@@ -63,9 +64,10 @@ func (owner githubOwner) live(now time.Time) []githubOwnerReader {
 	})
 }
 
-// known is the full name held for id where one of routed's tokens read it within its hour at now.
+// known is the full name held for id where one of the bound App's tokens read it within its hour.
+// An answer obtained by another credential gives this App no authority.
 // It drops the readers past their hour, and the answer once none is left.
-func (c *githubOwnerCache) known(id int64, routed []routedSecret, now time.Time) (string, bool) {
+func (c *githubOwnerCache) known(id int64, installations []githubInstallation, now time.Time) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	owner, held := c.owners[id]
@@ -77,12 +79,10 @@ func (c *githubOwnerCache) known(id int64, routed []routedSecret, now time.Time)
 		return "", false
 	}
 	c.owners[id] = owner
-	for _, secret := range routed {
-		for _, value := range secret.Values {
-			digest := sha256.Sum256([]byte(value.token))
-			if slices.ContainsFunc(owner.readers, func(reader githubOwnerReader) bool { return reader.digest == digest }) {
-				return owner.fullName, true
-			}
+	for _, installation := range installations {
+		digest := sha256.Sum256([]byte(installation.token))
+		if slices.ContainsFunc(owner.readers, func(reader githubOwnerReader) bool { return reader.digest == digest }) {
+			return owner.fullName, true
 		}
 	}
 	return "", false
@@ -110,190 +110,63 @@ func (c *githubOwnerCache) keep(id int64, fullName, token string, now time.Time)
 	c.owners[id] = owner
 }
 
-// githubOwnerLookup is the proxy's repositoryOwners: GET /repositories/{id} on GitHub's API host,
-// on the transport every bound call goes out on (Server.upstream), under each token of each
-// routed secret in order until one answers 200, held in the pod's githubOwnerCache, and one
-// nodes(ids:) read of a stored token's mutation targets (RepositoriesOfNodes). line writes each
-// lookup's own call line (ownerLookupFields), nil for none.
+// githubOwnerLookup asks GitHub under the bound App's installation tokens. Every lookup is
+// recorded by line, just like a forwarded call.
 type githubOwnerLookup struct {
 	s    *Server
 	line func(ownerAsk)
 }
 
-// ownerAsk is one owner lookup, as its call line names it: the routed secret, the slot and the
-// installation of the token it was sent under, the account of that slot ("" for a stored token),
-// the repository id asked about, or for a nodes(ids:) read (graphql) how many node ids it asked
-// about, GitHub's status (0 where the call did not happen), and why it did not, if it did not.
+// ownerAsk records one repository lookup under an installation slot of the bound App.
 type ownerAsk struct {
-	secret, slot, account string
-	installation          int64
-	repositoryID          int64
-	graphql               bool
-	nodes                 int
-	status                int
-	reason                string
+	slot, account string
+	installation  int64
+	repositoryID  int64
+	status        int
+	reason        string
 }
 
-// githubNode is GitHub's reading of one node id (nodes(ids:)): the object's type (__typename), the
-// repository it is in, OWNER/REPO, which for a repository is its own name, and for a pull request
-// the repository of its head ("" where GitHub shows the token none, as for a deleted fork).
-type githubNode struct {
-	typename, repository, head string
-}
-
-// githubNodeRead is GitHub's answer to one nodeRepositoriesQuery under a token: the login of the
-// token's own account (viewer), each node it shows the token, by id, and, where a pull request was
-// asked about by number, whether GitHub shows it (pullShown) and its head repository (pullHead,
-// "" where GitHub shows the token none).
-type githubNodeRead struct {
-	viewer    string
-	nodes     map[string]githubNode
-	pullShown bool
-	pullHead  string
-}
-
-// nodeRepositoriesQuery is the one GraphQL read of where a stored token's write lands, as GitHub
-// reads it: the token's own account (viewer); for each node id, the repository of the object it
-// names - each repository-scoped type a mutation's input may name, a field of GitHub's schema -
-// and a pull request's head repository; and, where $pull is set, the head repository of the pull
-// request $owner/$name#$number, as a REST branch update names it.
-const nodeRepositoriesQuery = `query($ids:[ID!]!,$pull:Boolean!,$owner:String!,$name:String!,$number:Int!){viewer{login} nodes(ids:$ids){__typename ...on Repository{nameWithOwner} ...on Issue{repository{nameWithOwner}} ...on PullRequest{repository{nameWithOwner} headRepository{nameWithOwner}} ...on IssueComment{repository{nameWithOwner}} ...on PullRequestReview{repository{nameWithOwner}} ...on PullRequestReviewComment{repository{nameWithOwner}} ...on PullRequestReviewThread{repository{nameWithOwner}} ...on Label{repository{nameWithOwner}} ...on Milestone{repository{nameWithOwner}}} pull:repository(owner:$owner,name:$name)@include(if:$pull){pullRequest(number:$number){headRepository{nameWithOwner}}}}`
-
-// RepositoriesOfNodes is GitHub's reading, under the one token of the stored token secret secret,
-// of where a write lands: its account, each of ids, by id, and pull's head repository where pull
-// is not nil, in one POST /graphql of nodeRepositoriesQuery, which writes its own call line. A
-// node GitHub shows the token none of is absent. An error is a read that did not happen or was not
-// answered 200 with a node for each id.
-func (l githubOwnerLookup) RepositoriesOfNodes(ctx context.Context, secret routedSecret, ids []string, pull *githubPull) (githubNodeRead, error) {
-	if len(secret.Values) != 1 {
-		return githubNodeRead{}, errors.New(secret.Name + " holds no one token to ask GitHub under")
-	}
-	value := secret.Values[0]
-	status, read, err := l.s.askNodeRepositories(ctx, ids, pull, value.token)
-	if l.line != nil {
-		asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, graphql: true, nodes: len(ids), status: status}
-		if err != nil {
-			asked.reason = err.Error()
-		}
-		l.line(asked)
-	}
-	switch {
-	case err != nil:
-		return githubNodeRead{}, err
-	case status != http.StatusOK:
-		return githubNodeRead{}, fmt.Errorf("GitHub answered %d under %s", status, secret.Name)
-	}
-	return read, nil
-}
-
-// askNodeRepositories is one read of nodeRepositoriesQuery under token: GitHub's status, and for a
-// 200 the token's account, each node it answered, by id, and pull's head where pull is not nil. An
-// error is a call that did not happen, in upstreamReason's words, or a 200 whose answer holds no
-// data (GitHub's answer to a token whose GraphQL budget is spent, which says nothing of the ids or
-// the pull request asked about) or is not a list of one node or null per id.
-func (s *Server) askNodeRepositories(ctx context.Context, ids []string, pull *githubPull, token string) (int, githubNodeRead, error) {
-	variables := map[string]any{"ids": append([]string{}, ids...), "pull": pull != nil, "owner": "", "name": "", "number": 0}
-	if pull != nil {
-		variables["owner"], variables["name"], variables["number"] = pull.owner, pull.name, pull.number
-	}
-	body, err := json.Marshal(map[string]any{"query": nodeRepositoriesQuery, "variables": variables})
-	if err != nil {
-		return 0, githubNodeRead{}, err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+s.gitHubAPIHost+"/graphql", bytes.NewReader(body))
-	if err != nil {
-		return 0, githubNodeRead{}, err
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
-	answer, err := s.upstream.RoundTrip(request)
-	if err != nil {
-		return 0, githubNodeRead{}, errors.New(upstreamReason(err))
-	}
-	defer answer.Body.Close()
-	read := io.LimitReader(answer.Body, maxOwnerAnswer)
-	if answer.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, read)
-		return answer.StatusCode, githubNodeRead{}, nil
-	}
-	type named struct {
-		NameWithOwner string `json:"nameWithOwner"`
-	}
-	type nodesData struct {
-		Viewer struct {
-			Login string `json:"login"`
-		} `json:"viewer"`
-		Nodes []*struct {
-			Typename       string `json:"__typename"`
-			NameWithOwner  string `json:"nameWithOwner"`
-			Repository     *named `json:"repository"`
-			HeadRepository *named `json:"headRepository"`
-		} `json:"nodes"`
-		Pull *struct {
-			PullRequest *struct {
-				HeadRepository *named `json:"headRepository"`
-			} `json:"pullRequest"`
-		} `json:"pull"`
-	}
-	var decoded struct {
-		Data *nodesData `json:"data"`
-	}
-	if json.NewDecoder(read).Decode(&decoded) != nil || decoded.Data == nil || len(decoded.Data.Nodes) != len(ids) {
-		return answer.StatusCode, githubNodeRead{}, errors.New("GitHub's answer for the node ids could not be read")
-	}
-	nodes := githubNodeRead{viewer: decoded.Data.Viewer.Login, nodes: map[string]githubNode{}}
-	for i, node := range decoded.Data.Nodes {
-		if node == nil {
-			continue
-		}
-		read := githubNode{typename: node.Typename, repository: node.NameWithOwner}
-		if node.Repository != nil {
-			read.repository = node.Repository.NameWithOwner
-		}
-		if node.HeadRepository != nil {
-			read.head = node.HeadRepository.NameWithOwner
-		}
-		nodes.nodes[ids[i]] = read
-	}
-	if p := decoded.Data.Pull; pull != nil && p != nil && p.PullRequest != nil {
-		nodes.pullShown = true
-		if p.PullRequest.HeadRepository != nil {
-			nodes.pullHead = p.PullRequest.HeadRepository.NameWithOwner
+// installations returns the bound App's released tokens for granted slots in lookup order.
+func (app boundGitHubApp) installations() []githubInstallation {
+	installations := make([]githubInstallation, 0, len(app.slots))
+	for _, slot := range slices.Sorted(maps.Keys(app.slots)) {
+		account, installation := strings.CutPrefix(slot, requests.SlotGitHubPrefix)
+		if token := app.value.Slots[slot]; installation && token != "" {
+			installations = append(installations, githubInstallation{
+				slot: slot, account: account, token: token, installation: app.value.GitHubScopes[slot].InstallationID,
+			})
 		}
 	}
-	return answer.StatusCode, nodes, nil
+	return installations
 }
 
 // OwnerOf answers the full name the first 200 names, ErrRepositoryUnknown when every token was
 // answered 404, and an error naming what went wrong when no token was answered 200 and one was not
 // answered 404 either - a call that failed, a 401 of an ended token, a 403 of a spent budget - since
 // that one could have been the reader.
-func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, routed []routedSecret) (string, error) {
-	if fullName, held := l.s.githubOwners.known(repositoryID, routed, l.s.clock.Now()); held {
+func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name string, installations []githubInstallation) (string, error) {
+	if fullName, held := l.s.githubOwners.known(repositoryID, installations, l.s.clock.Now()); held {
 		return fullName, nil
 	}
 	var unanswered error
-	for _, secret := range routed {
-		for _, value := range secret.Values {
-			token := value.token
-			status, fullName, err := l.s.askRepositoryOwner(ctx, repositoryID, token)
-			if l.line != nil {
-				asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status}
-				if err != nil {
-					asked.reason = err.Error()
-				}
-				l.line(asked)
+	for _, value := range installations {
+		status, fullName, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token)
+		if l.line != nil {
+			asked := ownerAsk{slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status}
+			if err != nil {
+				asked.reason = err.Error()
 			}
-			switch {
-			case err == nil && status == http.StatusOK:
-				l.s.githubOwners.keep(repositoryID, fullName, token, l.s.clock.Now())
-				return fullName, nil
-			case err == nil && status == http.StatusNotFound:
-			case unanswered == nil && err != nil:
-				unanswered = err
-			case unanswered == nil:
-				unanswered = fmt.Errorf("GitHub answered %d under %s", status, secret.Name)
-			}
+			l.line(asked)
+		}
+		switch {
+		case err == nil && status == http.StatusOK:
+			l.s.githubOwners.keep(repositoryID, fullName, value.token, l.s.clock.Now())
+			return fullName, nil
+		case err == nil && status == http.StatusNotFound:
+		case unanswered == nil && err != nil:
+			unanswered = err
+		case unanswered == nil:
+			unanswered = fmt.Errorf("GitHub answered %d under %s", status, name)
 		}
 	}
 	if unanswered != nil {

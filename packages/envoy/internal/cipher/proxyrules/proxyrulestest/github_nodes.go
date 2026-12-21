@@ -1,12 +1,8 @@
 // packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_nodes.go
 // The GitHub stand-in's routes that read a repository by its id - GET /repositories/{id}, POST
 // /graphql for six fields, nodes(ids:) among them, and GET /rate_limit - and GitHub's node ids,
-// which the stand mints and reads back by the object they name, as GitHub does. They serve the
-// airlock's account choice (internal/cipher/proxy's chooseGitHubAccount): the owner lookup it
-// makes under each routed secret of a grant, a GraphQL document that names its repository only by
-// a node id, the read of a stored token's mutation targets, and a request that names its
-// repository by a header alone. The reading of a node id here is the stand's own, written apart
-// from the proxy's, so a fault in one is not hidden by the other.
+// which the stand mints and reads back by the object they name. The stand's parser is separate
+// from the proxy's, so a fault in one does not make both agree on the wrong ID.
 package proxyrulestest
 
 import (
@@ -25,7 +21,7 @@ import (
 // GitHubNodeID is the global node id GitHub gives an object of a repository today: prefix (the
 // object's type, PR for a pull request, I for an issue), "_", and the URL-safe base64, unpadded,
 // of the MessagePack array [0, repositoryID, objectID], each number in the form GitHub writes it
-// (appendNodeNumber). GitHubNodeID("PR", 1344760051, 1) is PR_kwDOUCdo884AAAAB.
+// (appendNodeNumber).
 func GitHubNodeID(prefix string, repositoryID, objectID int64) string {
 	packed := appendNodeNumber(appendNodeNumber([]byte{0x93, 0x00}, repositoryID), objectID)
 	return prefix + "_" + base64.RawURLEncoding.EncodeToString(packed)
@@ -33,7 +29,6 @@ func GitHubNodeID(prefix string, repositoryID, objectID int64) string {
 
 // GitHubRepositoryNodeID is a repository's own node id: "R_" and the URL-safe base64, unpadded,
 // of the MessagePack array [0, repositoryID], the form gh sends as a mutation's repositoryId.
-// GitHubRepositoryNodeID(1415231272) is R_kgDOVFq3KA.
 func GitHubRepositoryNodeID(repositoryID int64) string {
 	return "R_" + base64.RawURLEncoding.EncodeToString(appendNodeNumber([]byte{0x92, 0x00}, repositoryID))
 }

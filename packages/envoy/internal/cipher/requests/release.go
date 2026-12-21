@@ -57,16 +57,12 @@ const MintMessage = "broker: a token was minted for a call"
 // repository or permission: the App's JSON Web Token has none, whatever the profile names. None of
 // it is a credential: the stored value's key and every token stay out of it. scope is whether the
 // value is a scope's token (scope_tokens.go), which the release minted or was served, and so one
-// other releases hand out too, which no give-back takes (giveBack). parts is, for a routed App
-// profile's release (mintRouted), how each account's part came by its token, by account, and nil
-// for every other release: a part the release was served, or minted for others to hold, is one no
-// give-back takes, and a part that is the release's alone is given back on its own (aloneParts).
+// other releases hand out too, which no give-back takes (giveBack).
 type mintedFrom struct {
 	app, account string
 	repositories []string
 	permissions  map[string]string
 	scope        scopeUse
-	parts        map[string]scopeUse
 }
 
 // mintedFromOf is what a release of secretType minted from value, the stored value its minter was
@@ -102,10 +98,8 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 
 // logMinted writes one MintMessage line for each slot of a value a minter made for name (its
 // split, or the split a release that holds nothing back would take of it, as redact.go takes it),
-// with why the release holds it, minted or served its scope's token (for a routed release, each
-// account's slot as its part came by it), and what the release minted it from: a GitHub account's
-// slot names that account, and the repositories of it alone, since each account's token names its
-// own repositories.
+// with why the release holds it, minted or served its scope's token, and what the release minted
+// it from: a GitHub account's slot names that account and the repositories of it alone.
 func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 	split := released.split
 	if !released.behindAirlock() {
@@ -116,15 +110,15 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 	for _, permission := range slices.Sorted(maps.Keys(from.permissions)) {
 		permissions = strings.TrimSpace(permissions + " " + permission + ":" + from.permissions[permission])
 	}
+	reason := "release-minted"
+	if from.scope == scopeServed {
+		reason = "release-cache"
+	}
 	for _, slot := range split.slots() {
 		sum := sha256.Sum256([]byte(split.values[slot]))
 		account := from.account
 		if owner, ok := strings.CutPrefix(slot, SlotGitHubPrefix); ok {
 			account = owner
-		}
-		reason := "release-minted"
-		if from.scope == scopeServed || from.parts[account] == scopeServed {
-			reason = "release-cache"
 		}
 		fields := []any{"enrollment", enrollmentID, "grant", grantID, "secret", name, "way", way, "reason", reason, "type", released.secretType, "slot", slot}
 		if from.app != "" {
@@ -359,9 +353,7 @@ func gitHubValueOf(served policy.Secret) string {
 // name the airlock holds back, whose session gets placeholders (heldBack). A stored value, a
 // value of a type with no GiveBack, and a scope's token (mintedFrom.scope), which other releases
 // of its scope hand out, are left as they are: a release that fails while it holds its scope's
-// token revokes nothing another grant spends. Of a routed release's value that other releases
-// hold a part of, each part that is the release's alone is given back on its own, as the bare
-// token it is (aloneParts), and no other part. It runs in the background, detached from ctx, and
+// token revokes nothing another grant spends. It runs in the background, detached from ctx, and
 // the release answers at once: nothing the release answers depends on it, and a give-back that
 // waited on GitHub, up to its bound for each installation of each value, could hold a session's
 // release past the time its client gives the call. Each GiveBack bounds its own revokes; one a
@@ -376,16 +368,8 @@ func (m *Machine) giveBack(ctx context.Context, read []releasedName) {
 	}
 	var back []minted
 	for _, released := range read {
-		giveBack := m.GiveBacks[released.secretType]
-		if giveBack == nil || released.value == "" {
-			continue
-		}
-		if released.from.scope == scopeUnused {
+		if giveBack := m.GiveBacks[released.secretType]; giveBack != nil && released.value != "" && released.from.scope == scopeUnused {
 			back = append(back, minted{giveBack, released.name, released.value, released.gitHubValue})
-			continue
-		}
-		for _, token := range released.aloneParts() {
-			back = append(back, minted{giveBack, released.name, token, githubname.ValueToken})
 		}
 	}
 	if len(back) == 0 {
@@ -428,42 +412,19 @@ func panicText(p any) string {
 	return fmt.Sprintf("a panic of type %T", p)
 }
 
-// heldBack is the names in read the airlock holds back whose value, or a part of it, nobody holds:
-// a session's release reads or mints each one's value only to learn the slots it hands
-// placeholders for, and the proxy reads or mints a value of its own when it first carries one
-// (AirlockValues). A scope's token (mintedFrom.scope) is not among them, since every release of
-// its scope, the proxy's among them, is served it, and nor is a routed release's value every part
-// of which other releases hold; one with a part the release's alone is, for that part (giveBack).
+// heldBack is the names in read the airlock holds back whose value nobody holds: a session's
+// release reads or mints each one's value only to learn the slots it hands placeholders for, and
+// the proxy reads or mints a value of its own when it first carries one (AirlockValues). A scope's
+// token (mintedFrom.scope) is not among them, since every release of its scope, the proxy's
+// among them, is served it.
 func heldBack(read []releasedName) []releasedName {
 	var held []releasedName
 	for _, released := range read {
-		if released.behindAirlock() && (released.from.scope == scopeUnused || len(released.aloneParts()) > 0) {
+		if released.behindAirlock() && released.from.scope == scopeUnused {
 			held = append(held, released)
 		}
 	}
 	return held
-}
-
-// aloneParts is the token of each part of a routed release's value (mintedFrom.parts) that is the
-// release's alone, which nobody else holds, in account order; none for a value of no such part and
-// for every other release. The value is the installations object the release composed
-// (composeInstallations), so it splits as an installations mint's does.
-func (r releasedName) aloneParts() []string {
-	var tokens []string
-	var split airlockSplit
-	for _, account := range slices.Sorted(maps.Keys(r.from.parts)) {
-		if r.from.parts[account] != scopeUnused {
-			continue
-		}
-		if split.values == nil {
-			var err error
-			if split, err = githubAppSplit(r.value); err != nil {
-				return nil
-			}
-		}
-		tokens = append(tokens, split.values[GitHubSlot(account)])
-	}
-	return tokens
 }
 
 // releasedNames is every name a read answered, in the grant's own name order: what the

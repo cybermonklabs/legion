@@ -42,10 +42,6 @@ import (
 // tokens a minter made ahead of the request, which cannot be cut once they are minted, so a
 // target of it names its account alone, and one naming repositories is refused
 // (ErrTargetRepositoriesRefused).
-//
-// A routed profile's target is held to what its serves names too (servesTarget): an account target
-// to an account it serves a repository of, and each repository of a repository target to one it
-// serves, so a grant never reaches a repository its policy does not route it for.
 func gitHubScope(name string, served policy.Secret, target record.Target) (*secrets.GitHubScope, error) {
 	profile := served.Profile
 	if profile == nil || profile.GitHub == nil {
@@ -88,9 +84,6 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 	if !slices.Contains(block.Accounts, target.Account) || block.Repositories != nil && len(reached) == 0 {
 		return nil, outside()
 	}
-	if err := servesTarget(name, profile.Serves, target); err != nil {
-		return nil, err
-	}
 	scope.Accounts = []string{target.Account}
 	scope.Repositories = reached
 	if len(target.Repositories) == 0 {
@@ -116,62 +109,6 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 	slices.Sort(scope.Repositories)
 	scope.Repositories = slices.Compact(scope.Repositories)
 	return scope, nil
-}
-
-// servesTarget is the refusal (ErrTargetRefused) of a target of a routed profile, one whose
-// policy names the repositories it serves (serves, policy.Profile.Serves), that reaches past
-// them, naming the target and the serves: an account target of an account the profile serves no
-// repository of, or a repository target naming a repository it does not serve. It is nil for a
-// profile that is not routed.
-func servesTarget(name string, serves []string, target record.Target) error {
-	if serves == nil {
-		return nil
-	}
-	outside := func(what string) error {
-		return fmt.Errorf("%w: %s: the target %s is outside the repositories the profile serves (%s)", ErrTargetRefused, name, what, strings.Join(serves, ", "))
-	}
-	if len(target.Repositories) == 0 {
-		if len(servedRepositories(serves, target)) == 0 {
-			return outside(target.String())
-		}
-		return nil
-	}
-	for _, repository := range target.Repositories {
-		if len(servedRepositories(serves, record.Target{Account: target.Account, Repositories: []string{repository}})) == 0 {
-			return outside(githubname.Entry(target.Account, repository))
-		}
-	}
-	return nil
-}
-
-// servedRepositories is serves, a routed profile's (policy.Profile.Serves: "owner/*" or
-// "owner/repo", lower-cased), as a grant of target may reach them (AirlockSecret.Serves): serves
-// itself for no target; for an account target, its entries of that account; for a repository
-// target, account/repo, lower-cased, for each repository of the target an entry covers (the
-// account's every repository, or that repository's own entry); sorted and each once.
-func servedRepositories(serves []string, target record.Target) []string {
-	if target.Account == "" {
-		return slices.Clone(serves)
-	}
-	account := strings.ToLower(target.Account)
-	var reached []string
-	for _, entry := range serves {
-		owner, name, _ := githubname.SplitEntry(entry)
-		if owner != account {
-			continue
-		}
-		if len(target.Repositories) == 0 {
-			reached = append(reached, entry)
-			continue
-		}
-		for _, repository := range target.Repositories {
-			if folded := strings.ToLower(repository); name == "*" || name == folded {
-				reached = append(reached, githubname.Entry(account, folded))
-			}
-		}
-	}
-	slices.Sort(reached)
-	return slices.Compact(reached)
 }
 
 // checkTarget refuses a target that a requested profile cannot serve.

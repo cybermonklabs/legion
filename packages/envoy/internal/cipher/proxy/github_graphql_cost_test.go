@@ -113,10 +113,10 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 		t.Fatalf("the body is %d bytes; want at most the %d the proxy reads", len(body), maxGraphQLBody)
 	}
 	request := httptest.NewRequest(http.MethodPost, "https://"+boundHost+"/graphql", bytes.NewReader(body))
-	routed := []routedSecret{{Name: routedApp, Serves: []string{"u0/*"}, App: true}}
+	app := boundGitHubApp{name: routedApp}
 	start := time.Now()
 	graphql := parseGitHubGraphQL(body)
-	_, refusal := (&Server{}).chooseGitHubAccount(t.Context(), request, graphql, routed, nil)
+	_, refusal := (&Server{gitHubAPIHost: boundHost}).bindGitHubAccount(request, boundHost, graphql, app, githubOwnerLookup{})
 	took := time.Since(start)
 	t.Logf("a %d-byte body naming %d accounts took %v to decide", len(body), accounts, took)
 	if refusal == nil || refusal.code != codeGitHubAccountsMixed || !strings.Contains(refusal.why, "u0 and u1") {
@@ -126,7 +126,7 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	if took > stall {
 		t.Fatalf("a %d-byte body naming %d accounts took %v to decide; want under %v", len(body), accounts, took, stall)
 	}
-	names, _ := namedAccounts(request, graphql)
+	names, _ := namedAccounts(request, boundHost, boundHost, graphql)
 	if len(names) != accounts || names[0].account != "u0" || names[accounts-1].account != fmt.Sprintf("u%d", accounts-1) {
 		t.Fatalf("the body's %d accounts read as %d names; want each once, in the body's order", accounts, len(names))
 	}

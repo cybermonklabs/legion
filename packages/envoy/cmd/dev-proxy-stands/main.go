@@ -113,8 +113,7 @@
 // knows that no installation minted, as the personal access token a stored GitHub secret holds,
 // and a repository it reads, one flag for each repository: it reads that repository by name, by
 // id and on /graphql, holding contents and metadata at read, and is answered 404 at every other.
-// The local stack's routed check (airlock-check.sh routed) reads, at the record below, which
-// installation or which stored token each of its calls reached the stand with.
+// The local stack's bound-github check reads which credential reached the stand.
 // GET <records URL>/calls/github (github_calls_url) answers every call it answered:
 // the host, method and path, the credential's SHA-256, whether it minted that credential, the
 // validators sent, the status, and whether its answer was cut. The stand makes and lists issue

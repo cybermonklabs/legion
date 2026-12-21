@@ -69,7 +69,7 @@ func TestTheGitHubStandMakesAndListsIssueComments(t *testing.T) {
 		t.Errorf("GET page 2 answered %d %s; want third alone", status, last)
 	}
 
-	pull := GitHubNodeID("PR", 1415231272, 4)
+	pull := GitHubNodeID("PR", 1900000202, 4)
 	document := `{"query":"mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){commentEdge{node{id url}}}}","variables":{"id":"` + pull + `","body":"by graphql"}}`
 	if status, answer := standCall(t, service, http.MethodPost, "/graphql", document, beta); status != http.StatusOK || !strings.Contains(answer, "/beta/b/issues/4#issuecomment-") {
 		t.Fatalf("addComment answered %d %s; want the comment on beta/b's pull request 4", status, answer)

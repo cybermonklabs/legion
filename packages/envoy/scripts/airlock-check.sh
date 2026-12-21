@@ -45,7 +45,7 @@
 # setting changed, or a binary built from a copy of this module with one defect put in.
 #
 # Usage: packages/envoy/scripts/airlock-check.sh <id> [--keep-stack]
-#        <id> is k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 or routed. --keep-stack leaves the stack and
+#        <id> is k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 or bound-github. --keep-stack leaves the stack and
 #        the work directory up for a person to look at a failure with. --help prints this usage.
 #        A usage error exits 2.
 #
@@ -56,7 +56,7 @@
 # clients scripts/airlock-clients.sh
 # installs (az, gcloud, pulumi and boto3), k9 needs git, k15 needs lake from the Lean toolchain
 # this environment names and builds the models command (`go -C tools run ./models/cmd/models
-# cpus`, whose module dependencies go fetches), k47 builds two control brokers with go, and routed
+# cpus`, whose module dependencies go fetches), k47 builds two control brokers with go, and bound-github
 # fetches the GitHub CLI release it pins (ROUTED_GH_VERSION, held to its SHA-256) from github.com.
 # DEV_BROKER_POSTGRES_URL is
 # passed to dev-airlock.sh as it is, so a pod with no container runtime names its test server
@@ -71,11 +71,9 @@
 # k9 is a long run: ten minutes of connections and two stacks, about twenty-five minutes in all.
 # k47 builds two brokers and approves four grants, about ten minutes.
 #
-# routed checks the airlock's GitHub chooser: one grant of the stack's two routed profiles,
-# GITHUB_ROUTED_TEST (an App of two installations) and
-# GITHUB_PUBLIC_TEST (a stored token), drives that pinned gh at the GitHub stand under GitHub's own
-# names (dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, which it sets), and reads which
-# installation or token each call reached GitHub with from the stand's record of every call.
+# bound-github runs stock gh with the slot placeholder of an explicitly granted GitHub App.
+# A separate stored token in the same grant may be used explicitly, but must not be selected
+# for a request carrying the App's placeholder.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -100,7 +98,7 @@ usage: airlock-check.sh <id> [--keep-stack]
 Runs one before_merge check of the airlock's verification document and prints, for each
 property the check's outcome sentence names, what it expected beside what it got.
 
-  <id>           k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 or routed
+  <id>           k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 or bound-github
   --keep-stack   leave the stack and this run's work directory up, to look at a failure with
   --help         print this
 
@@ -109,7 +107,7 @@ names of the operator's gcloud and Google Workspace logins) and AIRLOCK_GWS_TIER
 key in gws/accounts.json whose read tier it reports) in its environment, and refuses to start
 without them.
 
-routed starts the stack with DEV_AIRLOCK_PROXIED_GITHUB=1, so GitHub's names reach its GitHub
+bound-github starts the stack with DEV_AIRLOCK_PROXIED_GITHUB=1, so GitHub's names reach its GitHub
 stand, and runs the GitHub CLI release it pins, fetched from github.com and held to its SHA-256.
 
 --keep-stack does not work with k6: k6 starts a second stack (its --no-kind control) after the
@@ -156,9 +154,9 @@ if [ -z "$CHECK_ID" ]; then
 fi
 
 case "$CHECK_ID" in
-k1 | k2 | k3 | k4 | k5 | k6 | k7 | k8 | k9 | k15 | k47 | routed) ;;
+k1 | k2 | k3 | k4 | k5 | k6 | k7 | k8 | k9 | k15 | k47 | bound-github) ;;
 *)
-	echo "airlock-check: $CHECK_ID is no check of this document; it holds k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 and routed" >&2
+	echo "airlock-check: $CHECK_ID is no check of this document; it holds k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 and bound-github" >&2
 	usage >&2
 	exit 2
 	;;
@@ -3318,33 +3316,26 @@ k47_read_out() { # <label>
 }
 
 ###############################################################################################
-# routed
+# bound-github
 ###############################################################################################
 
-# The GitHub CLI the routed check drives: a release pinned by its SHA-256 and fetched into the
-# check's own work directory, never a gh the machine has. In a Legion pod the gh on PATH is Legion's
-# wrapper, which refuses a call whose GH_TOKEN is set (k7's step says so); on a box it is the knives
-# shim; and a Legion remote-test pod holds none unless it runs a merge of the commit into a base
-# branch (--pr-base), which is another tree than the one under test. The two digests are the ones
-# the release's own gh_2.104.0_checksums.txt gives, which the remote-test runner pins too.
+# The proof uses the stock release rather than any gh wrapper on PATH.
 ROUTED_GH_VERSION="2.104.0"
 ROUTED_GH_SHA256_AMD64="98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e"
 ROUTED_GH_SHA256_ARM64="cb34cefc6f4e77b90731374a2b737516bb8f3033c6ca46aa949e5344f68069e3"
 
-# The steps of the routed check, in the order its command runs them: six with the grant's proxy
-# password as gh's token, then the negative control's two with acme-org's own slot placeholder.
+# Calls carry an App slot placeholder, except the explicit stored-token control.
 ROUTED_STEPS=(acme beta enqueue upstream viewer stranger control_beta control_upstream)
 
-# The properties check_routed judges, in its order, each one PASS: or FAIL: line. A run that cannot
-# reach its steps fails each of them, naming why (routed_not_run), so it never ends on fewer.
+# Each property needs its own result. A setup failure cannot appear to pass an empty run.
 ROUTED_PROPERTIES=(
 	"gh api repos/acme-org/a answers 200, sent with acme-org's installation token"
 	"gh api repos/beta-org/b answers 200, sent with beta-org's installation token"
 	"a GraphQL enqueuePullRequest naming its pull request by node id alone answers 200 under beta-org's installation"
-	"gh api repos/upstream/u answers 200, sent with the stored token GITHUB_PUBLIC_TEST holds"
+	"the explicitly requested stored token reads its repository at upstream/u"
 	"gh api graphql of {viewer{login}} exits non-zero printing GITHUB_ACCOUNT_UNNAMED, and no call reaches GitHub"
 	"gh api repos/stranger/s exits non-zero printing GITHUB_REPOSITORY_NOT_SERVED, and the stand saw no request for stranger/s"
-	"negative control: carrying acme-org's own slot placeholder, repos/beta-org/b reaches beta-org's token and repos/upstream/u the stored token"
+	"the App's slot reaches beta-org's installation but cannot use the separate stored token to read upstream/u"
 	"negative control: a read of beta-org/b the stand takes under acme-org's token is recorded as acme-org's installation and answered 404"
 )
 
@@ -3395,9 +3386,7 @@ routed_gh() {
 # routed_node_id is GitHub's node id of today's form for one object of a repository: the type's
 # prefix, "_", and the URL-safe base64, unpadded, of the MessagePack array [0, repository id,
 # object id], each number in the uint32 form GitHub writes one below 2^32 in, as
-# proxyrulestest.GitHubNodeID mints it. check_routed holds it to a real id, PR_kwDOUCdo884AAAAB, a
-# pull request of repository 1344760051, before it uses what it makes. It answers 1 for a number of
-# 2^32 or more, which GitHub writes in another form.
+# proxyrulestest.GitHubNodeID mints it. The check validates the encoder against a known ID.
 routed_node_id() { # <prefix> <repository id> <object id>
 	local packed='\223\000' n
 	for n in "$2" "$3"; do
@@ -3410,16 +3399,7 @@ routed_node_id() { # <prefix> <repository id> <object id>
 	printf '%s_%s\n' "$1" "$(printf "$packed" | base64 -w0 | tr '+/' '-_' | tr -d '=')"
 }
 
-# routed_steps writes the one command the routed check runs under its one grant of both routed
-# profiles, as the held release of agent-secrets gh will carry every gh call of a session.
-# Each call is the pinned gh's `gh api -i`, whose output starts with the status line and the
-# answer's headers, the proxy's Cipher-Proxy-Code among them, with a config directory of its own
-# and no token but the one the call names. The check's own calls carry the grant's proxy password,
-# the one placeholder agent-secrets gh gives gh as GH_TOKEN (the plan's D3); the negative control's
-# carry acme-org's slot placeholder, read out of the routed profile's installations document. The
-# command names each placeholder by whose it is and prints none. Before each call it reads how many
-# calls the GitHub stand has answered (its record is plain http on loopback, reached past the
-# proxy), so the check reads what each call made reach GitHub apart from the others.
+# Run the stock CLI with each credential's own placeholder and record what reached the stand.
 routed_steps() { # <the enqueue's node id>
 	local d="$WORK_DIR/routed"
 	cat >"$d/steps.sh" <<EOF
@@ -3428,12 +3408,9 @@ d=$(printf %q "$d")
 out="\$d/out"
 : >"\$out"
 say() { printf '%s\n' "\$1" >>"\$out"; }
-export GH_CONFIG_DIR="\$d/gh-config" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1 NO_COLOR=1
+config="\$d/gh-config"
 unset GITHUB_TOKEN GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-mkdir -p "\$GH_CONFIG_DIR"
-password="\${HTTPS_PROXY#*://}"
-password="\${password#*:}"
-password="\${password%%@*}"
+mkdir -p "\$config"
 acme="\$(printf '%s' "\${$AIRLOCK_ROUTED_GITHUB_PROFILE:-}" | jq -r --arg o $(printf %q "$AIRLOCK_GITHUB_OWNER") '.installations[\$o].token // empty' 2>/dev/null)"
 beta="\$(printf '%s' "\${$AIRLOCK_ROUTED_GITHUB_PROFILE:-}" | jq -r --arg o $(printf %q "$AIRLOCK_SECOND_GITHUB_OWNER") '.installations[\$o].token // empty' 2>/dev/null)"
 whose() {
@@ -3445,23 +3422,23 @@ whose() {
 	*) echo 'no placeholder of the grant' ;;
 	esac
 }
-say "password=\$(whose "\$password")"
+say "stored_placeholder=\$(whose "\${$AIRLOCK_PUBLIC_GITHUB_PROFILE:-}")"
 say "acme_placeholder=\$(whose "\$acme")"
 calls() { curl -sS --noproxy '*' $(printf %q "$AIRLOCK_GITHUB_CALLS_URL") | jq 'length'; }
 call() {
 	local step="\$1" token="\$2" before code
 	shift 2
 	before="\$(calls)"
-	GH_TOKEN="\$token" $(printf %q "$ROUTED_GH") api -i "\$@" >"\$d/\$step.out" 2>"\$d/\$step.err"
+	GH_CONFIG_DIR="\$config" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1 NO_COLOR=1 GH_TOKEN="\$token" $(printf %q "$ROUTED_GH") api -i "\$@" >"\$d/\$step.out" 2>"\$d/\$step.err"
 	code=\$?
 	say "\$step=\$code \$before"
 }
-call acme "\$password" $(printf %q "repos/$AIRLOCK_GITHUB_REPOSITORY")
-call beta "\$password" $(printf %q "repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY")
-call enqueue "\$password" graphql -f $(printf %q "query=mutation{enqueuePullRequest(input:{pullRequestId:\"$1\"}){clientMutationId}}")
-call upstream "\$password" $(printf %q "repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY")
-call viewer "\$password" graphql -f $(printf %q 'query={viewer{login}}')
-call stranger "\$password" repos/stranger/s
+call acme "\$acme" $(printf %q "repos/$AIRLOCK_GITHUB_REPOSITORY")
+call beta "\$acme" $(printf %q "repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY")
+call enqueue "\$acme" graphql -f $(printf %q "query=mutation{enqueuePullRequest(input:{pullRequestId:\"$1\"}){clientMutationId}}")
+call upstream "\${$AIRLOCK_PUBLIC_GITHUB_PROFILE:-}" $(printf %q "repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY")
+call viewer "\$acme" graphql -f $(printf %q 'query={viewer{login}}')
+call stranger "\$acme" repos/stranger/s
 call control_beta "\$acme" $(printf %q "repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY")
 call control_upstream "\$acme" $(printf %q "repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY")
 say "end=\$(calls)"
@@ -3471,7 +3448,7 @@ EOF
 # routed_read is what the stand recorded of one step on GitHub's API host to one method and path:
 # how many such calls, and for each its installation (0 for a credential no installation minted),
 # status, whether the stand minted its credential, the first 16 hex digits of that credential's
-# SHA-256 and the GraphQL field it asked for. It reads ROUTED_SLICE, check_routed's own.
+# SHA-256 and the GraphQL field it asked for.
 routed_read() { # <step> <method> <path>
 	jq -r --arg m "$2" --arg p "$3" '[.[] | select(.method == $m and .path == $p)]
 		| "calls=\(length)" + (map(" installation=\(.installation // 0) status=\(.status) minted=\(.minted) token=\((.token_sha256 // "")[0:16])" + (if .graphql then " graphql=\(.graphql)" else "" end)) | join(";"))' \
@@ -3490,19 +3467,19 @@ routed_code() { awk 'tolower($1) == "cipher-proxy-code:" { sub(/\r$/, "", $2); p
 routed_said() { cat "$WORK_DIR/routed/$1.out" "$WORK_DIR/routed/$1.err" 2>/dev/null | routed_masked | tr -d '\r' | tr '\n' ' ' | cut -c1-400; }
 routed_masked() { sed -E 's/agent-secrets-placeholder-[A-Za-z0-9_-]*/<placeholder>/g'; }
 
-check_routed() {
-	expect "under one grant of GITHUB_ROUTED_TEST and GITHUB_PUBLIC_TEST, every call carrying the grant's proxy password as gh's token, as agent-secrets gh will: gh api repos/acme-org/a and repos/beta-org/b each answer 200, and the GitHub stand's record shows the first sent with acme-org's installation token (installation 7) and the second with beta-org's (installation 9)"
+check_bound_github() {
+	expect "stock gh under the same App placeholder reads acme-org/a and beta-org/b through their respective installations (7 and 9)"
 	expect "gh api graphql of an enqueuePullRequest naming its pull request by node id alone, the MessagePack [0, beta-org/b's repository id, 1], answers 200, and the stand records the mutation under beta-org's installation"
 	expect "gh api repos/upstream/u answers 200, and the stand records it sent with the stored token GITHUB_PUBLIC_TEST holds, which no installation minted (compared by SHA-256)"
 	expect "gh api graphql of {viewer{login}} exits non-zero printing GITHUB_ACCOUNT_UNNAMED, and gh api repos/stranger/s exits non-zero printing GITHUB_REPOSITORY_NOT_SERVED; neither call reaches GitHub, and the stand records no request for stranger/s"
-	expect "the negative control: the same grant's calls carrying acme-org's own slot placeholder reach beta-org's token at repos/beta-org/b and the stored token at repos/upstream/u, where a proxy that sent the carried placeholder's own account would send acme-org's token to both; and a read of beta-org/b the stand takes under an acme-org token, the call such a guess would make, is recorded as installation 7 and answered 404, so the record this check reads tells a guessed installation from the right one"
+	expect "the bound App cannot read upstream/u with the separate stored token in the same grant; neither a stray repository nor a request naming nothing reaches GitHub"
 
 	local d="$WORK_DIR/routed"
 	mkdir -p "$d"
 	local known
-	known="$(routed_node_id PR 1344760051 1)"
-	if [ "$known" != PR_kwDOUCdo884AAAAB ]; then
-		routed_not_run "this script's node id encoder made ${known:-nothing} of a pull request of repository 1344760051, whose id at GitHub is PR_kwDOUCdo884AAAAB"
+	known="$(routed_node_id PR 1900000202 1)"
+	if [ "$known" != PR_kwDOcT-zys4AAAAB ]; then
+		routed_not_run "the synthetic pull request encoder made ${known:-nothing}; want PR_kwDOcT-zys4AAAAB"
 		return
 	fi
 	if ! routed_gh; then
@@ -3525,14 +3502,14 @@ check_routed() {
 		[ -n "${!name:-}" ] || missing+=" $name"
 	done
 	if [ -z "$missing" ] && ! [[ "$AIRLOCK_ROUTED_GITHUB_PROFILE" =~ ^[A-Z][A-Z0-9_]*$ && "$AIRLOCK_PUBLIC_GITHUB_PROFILE" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
-		missing=" a routed profile name that is a variable's name ($AIRLOCK_ROUTED_GITHUB_PROFILE, $AIRLOCK_PUBLIC_GITHUB_PROFILE)"
+		missing=" fixture profile names usable as shell variables"
 	fi
 	if [ -n "$missing" ]; then
 		routed_not_run "the stack, dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, exports none of:$missing"
 		stop_stack
 		return
 	fi
-	observe "the stack: $AIRLOCK_ROUTED_GITHUB_PROFILE serves $(jq -c --arg n "$AIRLOCK_ROUTED_GITHUB_PROFILE" '[.profiles[] | select(.name == $n) | .serves][0]' "$AIRLOCK_PROFILES_FILE"), $AIRLOCK_PUBLIC_GITHUB_PROFILE serves $(jq -c --arg n "$AIRLOCK_PUBLIC_GITHUB_PROFILE" '[.profiles[] | select(.name == $n) | .serves][0]' "$AIRLOCK_PROFILES_FILE"); the GitHub stand answers GitHub's names on $AIRLOCK_GITHUB_PROXIED_ADDRESS, with installations $AIRLOCK_GITHUB_INSTALLATION ($AIRLOCK_GITHUB_OWNER) and $AIRLOCK_SECOND_GITHUB_INSTALLATION ($AIRLOCK_SECOND_GITHUB_OWNER)"
+	observe "the stack: $AIRLOCK_ROUTED_GITHUB_PROFILE and $AIRLOCK_PUBLIC_GITHUB_PROFILE are independently granted; their stand binds GitHub's names to $AIRLOCK_GITHUB_PROXIED_ADDRESS"
 
 	# The stored token GITHUB_PUBLIC_TEST is a profile of, read out of the store, so the comparison
 	# is against what the broker holds and not a string this script carries.
@@ -3553,7 +3530,7 @@ check_routed() {
 	if [ -f "$d/out" ]; then
 		while IFS='=' read -r key value; do [ -n "$key" ] && out["$key"]="$value"; done <"$d/out"
 	fi
-	observe "the calls carry ${out[password]:-nothing read} as gh's token (the grant's proxy password); the negative control's carry ${out[acme_placeholder]:-nothing read}"
+	observe "the App calls carry ${out[acme_placeholder]:-no placeholder read}; the separate stored-token control carries ${out[stored_placeholder]:-no placeholder read}"
 	local calls i step code from to
 	calls="$(curl -sS --noproxy '*' "$AIRLOCK_GITHUB_CALLS_URL" 2>/dev/null)"
 	for ((i = 0; i < ${#ROUTED_STEPS[@]}; i++)); do
@@ -3614,15 +3591,7 @@ check_routed() {
 	judge "$([ -n "${ROUTED_EXIT[stranger]:-}" ] && [ "${ROUTED_EXIT[stranger]}" != 0 ] && [ "$status" = 403 ] && grep -q GITHUB_REPOSITORY_NOT_SERVED "$d/stranger.out" "$d/stranger.err" 2>/dev/null && [ "$refused_calls" = 0 ] && [ "$stranger_calls" = 0 ] && echo 0 || echo 1)" \
 		"${ROUTED_PROPERTIES[5]}" "exit ${ROUTED_EXIT[stranger]:-none}, HTTP ${status:-none}; gh said: $(routed_said stranger); ${refused_calls:-unread} call(s) of this step and ${stranger_calls:-unread} for stranger/s in the stand's whole record"
 
-	# The negative control. The calls above carry the proxy password, GITHUB_PUBLIC_TEST's own
-	# placeholder, so a proxy that took the account from the carried placeholder would have sent the
-	# stored token to acme-org/a and beta-org/b, which the stand answers 404; but at upstream/u that
-	# guess and the chooser agree. These two carry acme-org's slot placeholder instead, so the guess
-	# would send acme-org's token to beta-org/b and to upstream/u, and both must come out otherwise.
-	# Each is the second read of its repository, so the proxy may send it with the If-None-Match its
-	# cache holds from the first (proxy/github_conditional.go), which the stand answers 304 only to
-	# the credential it gave that ETag (proxyrulestest.GitHubStand's conditional): a recorded 304
-	# names the same token as surely as a 200, and gh is answered 200 either way.
+	# The other App slot can carry the call, but the stored token is never a fallback.
 	local control_beta control_upstream beta_status upstream_status
 	control_beta="$(routed_read control_beta GET "/repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY")"
 	control_upstream="$(routed_read control_upstream GET "/repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY")"
@@ -3631,9 +3600,10 @@ check_routed() {
 	control "carrying ${out[acme_placeholder]:-nothing read}: gh api repos/$AIRLOCK_SECOND_GITHUB_REPOSITORY exited ${ROUTED_EXIT[control_beta]:-none, it did not run}, HTTP ${beta_status:-none}, and the stand recorded ${control_beta:-nothing}; gh api repos/$AIRLOCK_PUBLIC_GITHUB_REPOSITORY exited ${ROUTED_EXIT[control_upstream]:-none, it did not run}, HTTP ${upstream_status:-none}, and the stand recorded ${control_upstream:-nothing}"
 	judge "$([[ "${out[acme_placeholder]:-}" == *" $AIRLOCK_GITHUB_OWNER slot placeholder" ]] && [ "${ROUTED_EXIT[control_beta]:-}" = 0 ] && [ "$beta_status" = 200 ] \
 		&& [[ "$control_beta" =~ ^calls=1\ installation=$AIRLOCK_SECOND_GITHUB_INSTALLATION\ status=(200|304)\ minted=true\ token= ]] \
-		&& [ "${ROUTED_EXIT[control_upstream]:-}" = 0 ] && [ "$upstream_status" = 200 ] \
-		&& { [ "$control_upstream" = "$want" ] || [ "$control_upstream" = "${want/status=200/status=304}" ]; } && echo 0 || echo 1)" \
-		"${ROUTED_PROPERTIES[6]}" "carrying ${out[acme_placeholder]:-nothing read}: gh was answered ${beta_status:-nothing} at beta-org/b, where the stand recorded ${control_beta:-nothing} and installation $AIRLOCK_SECOND_GITHUB_INSTALLATION answering 200 or 304 is wanted; gh was answered ${upstream_status:-nothing} at upstream/u, where the stand recorded ${control_upstream:-nothing} and $want, or the same answered 304, is wanted"
+		&& [ -n "${ROUTED_EXIT[control_upstream]:-}" ] && [ "${ROUTED_EXIT[control_upstream]}" != 0 ] && [ "$upstream_status" = 403 ] \
+		&& [ "$(routed_code control_upstream)" = GITHUB_REPOSITORY_NOT_SERVED ] \
+		&& [ "${ROUTED_SLICE[control_upstream]:-unread}" = '[]' ] && echo 0 || echo 1)" \
+		"${ROUTED_PROPERTIES[6]}" "beta-org/b reached $control_beta; the App's upstream/u call answered $upstream_status $(routed_code control_upstream) and the stand saw $control_upstream"
 
 	# The record itself: the call the guess would make of beta-org/b, made at the plain stand with an
 	# acme-org token minted there, as the broker's minter mints one. It shows that the reading above,
@@ -3676,7 +3646,7 @@ k8) check_k8 ;;
 k9) check_k9 ;;
 k15) check_k15 ;;
 k47) check_k47 ;;
-routed) check_routed ;;
+bound-github) check_bound_github ;;
 esac
 
 policy_stale_approvals

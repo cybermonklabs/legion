@@ -260,12 +260,10 @@ func (s *Server) DropName(name string) {
 
 // boundResult belongs to one forwarded call. The transport records the service's status
 // before a conditional response can replace it. The body reader finishes the cache result
-// before serveBound writes the call's line. account is the GitHub chooser's answer for the call
-// (chooseGitHubAccount), zero for a call no chooser ran for, which the call's line names.
+// before serveBound writes the call's line.
 type boundResult struct {
 	upstreamStatus int
 	cache          string
-	account        githubAccount
 }
 
 type boundStatusTransport struct {
@@ -475,13 +473,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeFederatedSwap, "refusing to swap "+chosen.name+"'s federated token into a request that is no token request: that token leaves the broker only in an exchange at the token authority")
 		return
 	}
-	// The placeholder the command sent for this slot, whichever secret and slot of the grant the
-	// GitHub chooser below hands the request to. The scan swaps this one out of the headers.
+	// Swap the placeholder the command sent, even when the requested account uses a different
+	// installation slot of the same bound App.
 	commandPlaceholder := info.grant.Names[chosen.name].Slots[chosen.slot]
-	// The secret this request is handled for and the placeholder of its slot: what the decision
-	// and the swap below are over, and what a minted capability's admission decides first. The
-	// placeholder is the command's: the chooser may hand the request to another secret or slot for
-	// the value, but the command's headers carry the placeholder it sent.
+	// The decision and swap both use the name and placeholder already bound to the request.
 	grant := proxyrules.Grant{Secret: chosen.name, Placeholder: commandPlaceholder}
 	if way == proxyrules.WayDPoP {
 		// A minted capability: its own admission, every rule of which is read before any value is
@@ -508,39 +503,22 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, "the broker released no value for "+chosen.name)
 		return
 	}
-	// The one chooser of a GitHub call's secret and installation (chooseGitHubAccount), for a
-	// request carrying the placeholder of a routed name, or of a github-app name of no serves: the
-	// account comes from the request alone, never from the placeholder it carries, and a request
-	// whose account cannot be read, or that no routed secret of the grant serves, is refused before
-	// anything of it is sent. The chosen secret and slot replace chosen for the decision, the
-	// swap, the watcher and the call line, and secret becomes the chosen secret's values.
 	var account githubAccount
-	// The GraphQL request of a call the chooser decides, read once, bounded, and put back for the
-	// call (readGitHubGraphQL); a request allow rows of an operation alone admit is read below
-	// (operationRefused) where the chooser did not read it, and every other call's body streams to
-	// its service unread.
 	var graphql githubGraphQL
-	if routed := githubRoutedFor(rules, info, chosen, values, s.gitHubAPIHost); holdsPlaceholder && routed != nil {
+	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
+		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
 		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
-		// Each owner lookup is a call GitHub counts against an installation, so it writes the call
-		// line every call writes, marked owner_lookup (ownerLookupFields).
+		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: secret}
 		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
-			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: asked.secret, slot: asked.slot, way: rules.Lookup(asked.secret).Way}}
+			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
-		picked, refusal := s.chooseGitHubAccount(r.Context(), r, graphql, routed, owners)
+		picked, refusal := s.bindGitHubAccount(r, info.host, graphql, app, owners)
 		if refusal != nil {
 			s.refuse(w, r, info.callFor(chosen), refusal.status, refusal.code, refusal.why)
 			return
 		}
-		chosen = pair{name: picked.Secret, slot: githubSlotOf(routed, picked), way: rules.Lookup(picked.Secret).Way}
-		way = chosen.way
-		if s.noKind {
-			// Options.NoKind, as above: no routed name's way is dpop.
-			way = proxyrules.WaySwap
-		}
-		grant.Secret = chosen.name
-		secret = values[chosen.name]
+		chosen.slot = requests.GitHubSlot(picked.Account)
 		picked.Installation = secret.GitHubScopes[chosen.slot].InstallationID
 		account = picked
 	}
@@ -603,17 +581,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		return !allowed
 	}
-	// operationRefused answers a request the decision admitted by allow rows of a GraphQL operation
-	// alone (proxyrules.Operation) whose body is not one operation of that type
-	// (graphQLOperationRefusal), and reports that it did: a read-only profile's row of the
-	// operation query carries gh's GraphQL reads and no mutation. It reads the body once, bounded,
-	// and puts it back for the call, where the chooser has not read it already.
+	// Reuse the installation binder's parse when an allow row restricts the GraphQL operation.
 	operationRefused := func() bool {
 		operation := proxyrules.Operation(rules, grant, request)
 		if operation == "" {
 			return false
 		}
-		if !graphql.read && graphql.body == nil {
+		if !graphql.attempted {
 			if body, whole := readBoundedBody(r); whole {
 				graphql = parseGitHubGraphQL(body)
 			}
@@ -797,17 +771,16 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the transport above.
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
-	result := &boundResult{account: account}
+	result := &boundResult{}
 	transport = &boundStatusTransport{base: transport, result: result}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
 		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
 	}
-	// An Event Streams create the chooser placed is recorded with the secret, slot and installation
-	// it went out under, so a later call by the subscription's id goes there on any pod.
-	if recorder, records := s.grants.(eventSubscriptionRecorder); records && account.Secret != "" && eventSubscriptionCreate(r, info.host, s.gitHubAPIHost) {
+	// A subscription ID stays bound to the App and installation that created it.
+	if recorder, records := s.grants.(eventSubscriptionRecorder); records && account.Account != "" && eventSubscriptionCreate(r, info.host, s.gitHubAPIHost) {
 		transport = &eventSubscriptionTransport{base: transport, recorder: recorder, log: s.log, record: requests.EventSubscription{
-			Secret: account.Secret, Slot: chosen.slot, Account: account.Account, Repository: account.Repository, Installation: account.Installation,
+			Secret: chosen.name, Slot: chosen.slot, Account: account.Account, Repository: account.Repository, Installation: account.Installation,
 		}}
 	}
 	proxy := &httputil.ReverseProxy{
@@ -899,9 +872,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// as the handler aborts, marked aborted, as the broker's edge request line marks a handler
 	// that panicked.
 	logCarried := func(aborted bool) {
-		// The account the chooser sent the call under, beside the secret and slot callFields names:
-		// a name the request matched to a routed secret's serves, so it is never longer than one.
-		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), result.account.callFields()...)
+		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), account.callFields()...)
 		if result.upstreamStatus != 0 {
 			fields = append(fields, "upstream_status", result.upstreamStatus)
 		}
@@ -925,10 +896,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logCarried(false)
-	// GitHub refused a scope's token: a value-token profile's, or a routed App's slot token, which
-	// the broker serves from the same scope-token cache, one token per account.
-	if result.upstreamStatus == http.StatusUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) &&
-		(secret.GitHubValue == githubname.ValueToken || (len(secret.Serves) > 0 && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix))) {
+	if result.upstreamStatus == http.StatusUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue == githubname.ValueToken {
 		if refuser, ok := s.grants.(scopeTokenRefuser); ok {
 			// In the background: the handler's return is what ends the answer's stream, and
 			// the confirm, a call to GitHub, must not hold the command's 401 open.
@@ -1466,22 +1434,10 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 	return answer.ClipFields(fields)
 }
 
-// ownerLookupFields is the call line of one owner lookup the chooser sent GitHub for a call
-// (githubOwnerLookup): the call's own answer id and grant, the secret and slot the lookup went
-// under, GET /repositories/{id} on GitHub's API host - or, for a nodes(ids:) read of a stored
-// token's mutation targets, POST /graphql and node_ids, how many ids it asked about - GitHub's
-// status as both the line's status and its upstream_status, the slot's account and installation,
-// and owner_lookup, which tells it from the call's own line. GitHub counts each lookup against the
-// token as it counts any call.
+// ownerLookupFields records one repository ID lookup under the bound App's installation.
 func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
 	lookup := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}
-	if asked.graphql {
-		lookup = &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/graphql"}}
-	}
 	fields := append(s.callFields(id, c, lookup, asked.status, asked.reason), "owner_lookup", true)
-	if asked.graphql {
-		fields = append(fields, "node_ids", asked.nodes)
-	}
 	if asked.status != 0 {
 		fields = append(fields, "upstream_status", asked.status)
 	}

@@ -20,7 +20,7 @@ import (
 // sees it. The control: the same variables used by the document name acme/a, and the call goes
 // under acme's installation. The named revert: proxy-graphql-names-unused-variables.
 func TestVariablesTheDocumentDoesNotUseNameNoAccount(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 	held := rr.holder(routedApp, "beta")
 	pull := proxyrulestest.GitHubNodeID("PR", 101, 7)
 	for _, row := range []struct{ what, variables string }{

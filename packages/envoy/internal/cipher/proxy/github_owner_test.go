@@ -18,8 +18,8 @@ import (
 func TestAnOwnerAnswerIsDroppedOnceItsTokensDigestIsAnHourOld(t *testing.T) {
 	t.Parallel()
 	noon := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	under := func(token string) []routedSecret {
-		return []routedSecret{{Name: routedApp, App: true, Values: []routedValue{{token: token, slot: "github:acme", account: "acme", installation: 7001}}}}
+	under := func(token string) []githubInstallation {
+		return []githubInstallation{{token: token, slot: "github:acme", account: "acme", installation: 7001}}
 	}
 	var cache githubOwnerCache
 	cache.keep(101, "acme/a", "first-token", noon)

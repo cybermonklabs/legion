@@ -5,6 +5,7 @@
 package proxy
 
 import (
+	"encoding/base64"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,20 +16,14 @@ import (
 
 // TestCreatePullRequestByRepositoryIDGoesToItsInstallation: gh pr create and gh issue create send
 // gh's own documents, which name their repository only by input.repositoryId, a repository's node
-// id: R_ and the array [0, repository id] of two, not three. Each goes under the installation of
-// that repository's account, and so does an issue whose repositoryId is the repository's legacy
-// id, the base64 of "010:Repository1415231272", in each form GitHub resolves to beta/b (2026-12-21
-// probes of node(id:)): written with dots; with a "=" where a group of four holds its first or
-// second character, which Ruby's unpack("m") drops; with a byte after it that decodes to a NUL;
-// and the base64 of the text with a length of two digits, or after a space or a sign, and with an
-// id after a space or a sign, written with underscores, or followed by other text, all of which
-// Ruby's String#to_i reads as GitHub does.
+// id. Both creates use the repository's installation. Legacy variants cover Base64 padding,
+// whitespace and dots, plus signed, separated and decimal-prefixed numbers.
 //
 // The named reverts: proxy-node-id-array-of-three-only, proxy-node-id-legacy-strict and
 // proxy-node-id-legacy-exact-text.
 func TestCreatePullRequestByRepositoryIDGoesToItsInstallation(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
-	repository := proxyrulestest.GitHubRepositoryNodeID(1415231272)
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
+	repository := proxyrulestest.GitHubRepositoryNodeID(1900000202)
 	issueBy := func(id string) string {
 		return graphQL(ghIssueCreate, `{"input":{"repositoryId":"`+id+`","title":"t","body":"b"}}`)
 	}
@@ -37,23 +32,27 @@ func TestCreatePullRequestByRepositoryIDGoesToItsInstallation(t *testing.T) {
 		{"an issue by today's repository id", "createIssue", issueBy(repository)},
 	}
 	for _, legacy := range []struct{ what, id string }{
-		{"written with dots", "MDEw.OlJl.cG9z.aXRv.cnkx.NDE1.MjMx.Mjcy"},
-		{"after a =", "=MDEwOlJlcG9zaXRvcnkxNDE1MjMxMjcy"},
-		{"with a = after its first character", "M=DEwOlJlcG9zaXRvcnkxNDE1MjMxMjcy"},
-		{"with a = after its fourth character", "MDEw=OlJlcG9zaXRvcnkxNDE1MjMxMjcy"},
-		{"with a = after its fifth character", "MDEwO=lJlcG9zaXRvcnkxNDE1MjMxMjcy"},
-		{"with AB after it, a NUL", "MDEwOlJlcG9zaXRvcnkxNDE1MjMxMjcyAB"},
-		{"of a length of two digits", "MTA6UmVwb3NpdG9yeTE0MTUyMzEyNzI="},
-		{"of a length after a space", "IDEwOlJlcG9zaXRvcnkxNDE1MjMxMjcy"},
-		{"of a length after a sign", "KzEwOlJlcG9zaXRvcnkxNDE1MjMxMjcy"},
-		{"of an id after a space", "MDEwOlJlcG9zaXRvcnkgMTQxNTIzMTI3Mg=="},
-		{"of an id after a sign", "MTA6UmVwb3NpdG9yeSsxNDE1MjMxMjcy"},
-		{"of an id written with underscores", "MTA6UmVwb3NpdG9yeTFfNDE1XzIzMV8yNzI="},
-		{"of an id followed by xyz", "MDEwOlJlcG9zaXRvcnkxNDE1MjMxMjcyeHl6"},
-		{"of an id followed by .0", "MDEwOlJlcG9zaXRvcnkxNDE1MjMxMjcyLjA="},
-		{"of an id followed by a space", "MDEwOlJlcG9zaXRvcnkxNDE1MjMxMjcyIA=="},
+		{"written with dots", "MDEw.OlJl.cG9z.aXRv.cnkx.OTAw.MDAw.MjAy"},
+		{"after a =", "=MDEwOlJlcG9zaXRvcnkxOTAwMDAwMjAy"},
+		{"with a = after its first character", "M=DEwOlJlcG9zaXRvcnkxOTAwMDAwMjAy"},
+		{"with a = after its fourth character", "MDEw=OlJlcG9zaXRvcnkxOTAwMDAwMjAy"},
+		{"with a = after its fifth character", "MDEwO=lJlcG9zaXRvcnkxOTAwMDAwMjAy"},
+		{"with AB after it, a NUL", "MDEwOlJlcG9zaXRvcnkxOTAwMDAwMjAyAB"},
+		{"of a length of two digits", "MTA6UmVwb3NpdG9yeTE5MDAwMDAyMDI="},
+		{"of a length after a space", "IDEwOlJlcG9zaXRvcnkxOTAwMDAwMjAy"},
+		{"of a length after a sign", "KzEwOlJlcG9zaXRvcnkxOTAwMDAwMjAy"},
+		{"of an id after a space", "MDEwOlJlcG9zaXRvcnkgMTkwMDAwMDIwMg=="},
+		{"of an id after a sign", "MTA6UmVwb3NpdG9yeSsxOTAwMDAwMjAy"},
+		{"of an id written with underscores", "MTA6UmVwb3NpdG9yeTFfOTAwXzAwMF8yMDI="},
+		{"of an id followed by xyz", "MDEwOlJlcG9zaXRvcnkxOTAwMDAwMjAyeHl6"},
+		{"of an id followed by .0", "MDEwOlJlcG9zaXRvcnkxOTAwMDAwMjAyLjA="},
+		{"of an id followed by a space", "MDEwOlJlcG9zaXRvcnkxOTAwMDAwMjAyIA=="},
 	} {
 		rows = append(rows, struct{ what, field, body string }{"an issue by the legacy repository id " + legacy.what, "createIssue", issueBy(legacy.id)})
+	}
+	for _, text := range []string{"0d10:Repository1900000202", "10:Repository+0D1900000202"} {
+		id := base64.StdEncoding.EncodeToString([]byte(text))
+		rows = append(rows, struct{ what, field, body string }{"a legacy repository ID with a decimal prefix", "createIssue", issueBy(id)})
 	}
 	for _, row := range rows {
 		before, lines := len(rr.stand.Calls()), len(rr.logs.calls())

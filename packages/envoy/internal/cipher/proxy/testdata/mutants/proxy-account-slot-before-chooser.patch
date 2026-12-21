@@ -1,24 +1,11 @@
-# proxy-account-slot-before-chooser: accountSlot's path choice is kept ahead of the chooser with
-# its fallback: a path other than /repos/…, /orgs/…, /users/… or git's /{owner}/{repo} on
-# github.com skips the chooser, and the call goes out under the account of the placeholder it
-# carries, so a GraphQL call naming no repository is sent with beta's token rather than refused.
+# Skip account binding for paths that do not spell an account.
 # must fail: TestNoSecondChooserRuns
-# Applied with patch -p1 from a copy.
-
-diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
-index 2bd6c476302..52673637f97 100644
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -520,7 +520,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
- 	// (operationRefused) where the chooser did not read it, and every other call's body streams to
- 	// its service unread.
+@@ -507,4 +507,5 @@
  	var graphql githubGraphQL
--	if routed := githubRoutedFor(rules, info, chosen, values, s.gitHubAPIHost); holdsPlaceholder && routed != nil {
-+	// MUTANT: accountSlot's path choice runs ahead of the chooser, and a path that names no
-+	// account keeps the account of the placeholder the request carries.
-+	first, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-+	pathNamed := first == "repos" || first == "orgs" || first == "users" || (info.host == gitHubGitHost && rest != "")
-+	if routed := githubRoutedFor(rules, info, chosen, values, s.gitHubAPIHost); holdsPlaceholder && routed != nil && pathNamed {
+-	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
++	_, pathNamed := pathName(info.host, r.URL.Path)
++	if pathNamed && holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
+ 		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
  		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
- 		// Each owner lookup is a call GitHub counts against an installation, so it writes the call
- 		// line every call writes, marked owner_lookup (ownerLookupFields).

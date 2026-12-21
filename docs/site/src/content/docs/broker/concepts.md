@@ -1047,8 +1047,8 @@ and then retires the key; any other value, and no tag, leaves the profile refuse
 a block behind a kind with no `mint` way), `profile-looser` (looser than the
 source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
 `google-login`, `azure-login` or `anthropic-federation` source with no `proxy` tag and no `proxy`
-string, refused with its source, or a profile whose `github.value` is `app`, or that has `serves`,
-behind no kind, refused alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
+string, refused with its source, or a profile whose `github.value` is `app` behind no kind,
+refused alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
 such as `admin-tier` for an agent-tier profile of an `admin` source.
 An uppercase `github-app` secret, or a dotted one whose first label is not `github`, needs a
@@ -1064,7 +1064,7 @@ as a placeholder: a session's release of an earlier grant is answered `403 GRANT
 a new request for it `400 UNKNOWN_SECRET`. The release's own check of a dpop binding also refuses
 a stored secret's release, `403 MINTED_ONLY`, behind that policy rule. The profiles file is
 refused when that profile has no proxy block, or when a profile of kind `dpop` sets a `source`,
-`tier`, `requesters`, `maxGrant`, `github`, `google`, `allow` or `serves` of its own.
+`tier`, `requesters`, `maxGrant`, `github`, `google` or `allow` of its own.
 A profile's `requesters` may name a Google group as a `requesters` tag does, and a full load reads
 every group a profile names as it reads the stored secrets' groups. Against a source's list, a
 group entry is matched by that same group alone: a profile that names a person in the source's
@@ -1075,23 +1075,6 @@ profile of a secret a group owns is the group's ([A group's secret](#a-groups-se
 tier, a `maxGrant` of an hour at most, and `requesters` that name the owner once.
 A withhold covers every profile of the withheld name's source, and the source's own name, in both directions, on every live or dormant enrollment of the session: once a session's operator has withheld a source or any profile of it, the session asks for each of them as for a human-tier secret, and every grant it got one of them on without asking ends with the revoked one.
 So a revoke of a read profile's grant withholds its write sibling too.
-
-A profile's `serves` names the GitHub repositories the airlock proxy chooses that secret for, each
-`OWNER/*` (every repository of the owner) or `OWNER/REPO`, compared without regard to case; such a
-profile is *routed*. The profiles file is refused for `serves` beside `github.value` `token` or
-`app`, an entry of another shape, an entry of an owner `github.accounts` does not name, an App
-profile's entry of one repository (its installation token reaches every repository the
-installation reaches on the account, so an App profile serves each account whole, `OWNER/*`), an
-entry beside `github.repositories`, an empty
-list, a routed profile with no `requesters` of its own (its source's requesters tag is not in the
-file, so whom it serves could not be checked; a profile with no `serves` is held to nothing new),
-and two routed profiles that serve one repository (`acme/*` and `acme/a`, or one entry twice) for a
-requester both name, naming both profiles and the repository. A routed profile behind no kind is
-`profile-source-not-proxied`. A request's target narrows a routed profile within its `serves`, and
-one outside it is refused `TARGET_REFUSED`. An airlock release of a routed `github-app` or
-`github-app-kms` profile of the installations form takes each account's token from the scope token
-of that account alone, which a value-token profile of the same source, permissions and repositories
-shares, so many grants cost GitHub one token for each account.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
 grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
@@ -2568,87 +2551,31 @@ A request is handled for one name of one grant: the password's own grant when th
 one of its placeholders, and otherwise the first other live grant of the enrollment, in grant ID
 order, that binds the host and whose placeholder the request carries. A placeholder of another
 grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
-`github-installations` name holds one placeholder for each account its App is installed on, and a
-routed name (one with `serves`) holds them for each account of its `serves`. For a call to
-GitHub under such a name, the proxy reads the repository or the account the request itself names,
-never the placeholder it carries: the `Cipher-Repository: OWNER/REPO` header (which it strips),
-then the path (`/repos/{owner}/{repo}/…`, `/orgs/{owner}`, `/users/{owner}`, `/repositories/{id}/…`
-on an API host, and git's `/{owner}/{repo}` on `github.com`), then the owners and repositories a
-GraphQL document and the variables it uses name (a variable the document does not name is one
-GitHub ignores, and names nothing), and the `repo:`, `org:` and `user:` qualifiers of a search,
-and beside them the node ids the request holds of the types GitHub keeps inside one repository (a
-pull request, an issue, their reviews and comments), whose repository's owner it asks GitHub once
-for each token and keeps for that token for an hour. It then uses the one name of the grant
-whose `serves` covers that repository (a name of no `serves` covers each account it holds a
-placeholder for), with the installation token of that account. A request it cannot place is
-refused, and nothing reaches GitHub: `400 GITHUB_ACCOUNT_UNNAMED` when the request names no
-account, a node id of another type or a legacy id of anything but a repository included (the
-answer says to name the repository with `-R OWNER/REPO` or the header; a repository's legacy id
-names it, read as GitHub reads it, as described below), or names more than 8 repositories by
-node id,
-`400 GITHUB_ACCOUNTS_MIXED` when it names two accounts, a node id's among them,
-`400 GITHUB_REPOSITORY_UNKNOWN` for a repository id GitHub answers 404 under every name of the
-grant, `403 GITHUB_REPOSITORY_NOT_SERVED` when no name of the grant serves the repository, and
-`400 GITHUB_REPOSITORY_SERVED_TWICE` when two do; each answer names the repository and the names
-it read. An App profile's `serves` names each account whole, `OWNER/*`, since its installation
-token reaches every repository the installation reaches there. A routed name whose value is a
-stored token, such as a person's token of public repositories, reaches everything its account
-reaches, so for it writes are the boundary and reads are not. A read (a `GET` or `HEAD`, or a
-GraphQL document of no mutation) goes under it as routed above, by the header or a repository it
-names, and reads what the token reads. Any other REST call must name a repository its `serves`
-covers in its path (`/repos/{owner}/{repo}/…`, or git's `/{owner}/{repo}` on `github.com`),
-never by the header alone and never on an account's route; and on the API host its body must be
-one JSON object the broker reads (GitHub's parser takes a `/* */` comment, which the broker's does
-not, so such a body is refused), naming no account in `organization`, `owner` or `new_owner` (a
-fork, a generated repository, a transfer) whose every repository the `serves` does not cover, and
-no larger than the 1 MiB the proxy reads; a fork or a generated repository whose body names no
-such account lands in the token owner's own account, which the `serves` must then cover whole
-(`OWNER/*`), as GitHub names it (`viewer`). The `forks` and `generate` segments after
-`/repos/{owner}/{repo}` are matched in any letter case. GitHub answers 404 to `/Forks`, so this
-only adds refusals. Two REST writes land outside their path's repository and are read as their
-GraphQL forms are: a branch update (`PUT /repos/{owner}/{repo}/pulls/{number}/update-branch`)
-writes the pull request's head repository, and a `{number}` that is not digits alone, which
-GitHub reads by its leading digits (`pulls/2abc` is pull request 2), or one past GraphQL's `Int`
-is refused. The path is read as GitHub routes it, segment by segment, so an encoded slash stays in
-its segment (`pulls/2%2Fx` is a `{number}` of `2/x`, refused); the sub-issue routes
-(`…/issues/{number}/sub_issues`, `…/sub_issue` and `…/sub_issues/priority`) write the issue their
-body's `sub_issue_id` names, which GitHub is asked
-about by its legacy node id; a `sub_issue_id` that is no number is refused, and so is a
-`replace_parent`, which moves the sub-issue from a parent the broker does not read. A GraphQL
-mutation must be its document's one operation, and each of its root fields a mutation of one
-repository's
-object named by a node id in its `input` (`addComment`'s `subjectId`, `createIssue`'s and
-`createPullRequest`'s `repositoryId`, the `pullRequestId` of a review, a merge or a queue, and the
-like: gh's writes); a fragment at its root, any other root field (`changeUserStatus`,
-`createRepository`, `createCommitOnBranch`, a project's), and a node id whose repository the
-broker does not read (a project's, a user's, an organization's, a team's) are refused. GitHub
-reads a node id by the object it names and ignores the repository id written in it, so the proxy
-asks GitHub under the token, in one read that writes its own `owner_lookup` line, where the write
-lands: the repository of each target and of every other node id the request holds (a
-`parentIssueId`, `labelIds`, a `milestoneId`, an `inReplyTo`), and for a branch update the pull
-request's head repository. The proxy checks strings in the variables and document, including
-comment or title text with a node ID's form. For legacy IDs, it decodes base64 as Ruby's
-`unpack("m")` does and reads the numbers in `<length>:<type><id>` as `String#to_i` does.
-Both numbers are decimal and may start with `0d` or `0D` after an optional sign.
-The declared byte length must select a type name that starts with an uppercase letter
-and contains only letters and digits, followed by a positive ID. A number before a colon
-alone does not make Markdown or other text an ID. A node GitHub does not show the token,
-or one in a repository the token does not serve, is refused. A GraphQL body the broker
-cannot read is refused because it cannot tell a read from a write. The response and
-refusal log give the reason and the part of the request involved, not its node ID value.
-Each is `403 GITHUB_REPOSITORY_NOT_SERVED`. An installation token needs none of
-this: GitHub refuses it on another installation's repository. The App's chooser still reads a node
-id's repository from the id itself, so a forged id sends a call under the wrong installation,
-whose token GitHub then refuses. The profile's `allow` holds either as it holds every call.
-GitHub's Event Streams (`gh event`)
-go the same way: a create (`POST /event-subscriptions`) names its repository by its body's
-`resource_url`, a pull request's URL, and the broker records which name, slot and installation
-made the subscription, in the store every broker pod reads; a later call by the subscription's id
-(`/event-subscriptions/{id}` and its `/events`) goes under that installation, since GitHub answers
-any other 404. A call by the id of a subscription the broker holds no record of, and the list of
-subscriptions, which names no repository, go under the grant's one installation where it holds one,
-and are refused where it holds more: `400 GITHUB_SUBSCRIPTION_UNKNOWN`, naming the id, the grant's
-routed names and their installations, and `400 GITHUB_ACCOUNT_UNNAMED`. A decrypted
+`github-installations` name holds one placeholder per installation account granted. On GitHub
+hosts, a request carrying one of those placeholders can use another installation of **the same
+bound App**, never a different App or a stored token. The proxy reads the account from the
+repository header (`Cipher-Repository`, removed before forwarding), REST path, GraphQL document
+and its used variables, or search qualifiers. It reads GraphQL bodies once, up to 1 MiB. It
+resolves numeric repository IDs and repository-scoped GraphQL node IDs using only the bound App's
+granted installation tokens. A successful ID lookup is cached for the token that read it, for
+up to one hour. A legacy repository node ID can name its repository; legacy issue and pull
+request IDs do not contain one.
+
+The proxy refuses missing account context or more than eight repository IDs
+(`400 GITHUB_ACCOUNT_UNNAMED`), mixed accounts (`400 GITHUB_ACCOUNTS_MIXED`), repository IDs the
+App's installations cannot read (`400 GITHUB_REPOSITORY_UNKNOWN`), and accounts with no slot in
+the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). A failed upstream lookup is not proof that a
+repository is unknown. Repository and permission limits still come from the authorized
+installation token and the profile's `allow` rows. The GitHub App operations API has its own
+caller bindings and repository restrictions; Airlock does not use it for repository requests.
+
+An Event Streams create (`POST /event-subscriptions`) names a pull request in `resource_url`.
+Later requests by subscription ID use the recorded slot only if it still has the recorded
+installation of the already bound App. A conflicting repository hint or a changed installation
+is refused. If there is no record, an explicit repository hint or the App's only installation
+can bind the request; otherwise the proxy refuses it (`400 GITHUB_SUBSCRIPTION_UNKNOWN`).
+A list without repository context also needs one installation (`400 GITHUB_ACCOUNT_UNNAMED`
+otherwise). A decrypted
 connection speaks HTTP/1.1 to a client that offers it, and HTTP/2 to a client that offers nothing
 else, which is how every gRPC client connects. Each HTTP/2 stream is decided on its own, as one
 request, with its `:authority` as its `Host`, so one connection carries no request for another

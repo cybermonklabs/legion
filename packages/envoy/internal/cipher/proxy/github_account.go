@@ -1,17 +1,10 @@
 // packages/envoy/internal/cipher/proxy/github_account.go
-// Which secret, and which installation of it, a GitHub call is sent with: the one chooser
-// (chooseGitHubAccount), the names it reads from the request in the no-guess order, the node ids
-// it decodes (repositoryIDOfNodeID), the owner it asks GitHub for under each routed secret of the
-// grant (githubOwnerLookup) and the pod's cache of those answers (githubOwnerCache), and its five
-// refusals by name. serveBound runs it once a request carrying a routed name's placeholder, or a
-// github-app name's of no serves, has read its grant's values (githubRoutedFor), and hands the
-// request to the secret and slot it chose. Nothing here falls back to the account of the
-// placeholder the request carries: a request whose account cannot be read from it is refused.
+// Resolve the installation of an already bound GitHub App from the request, not from the
+// account in its placeholder. A request cannot select another App.
 package proxy
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -43,34 +36,23 @@ func isGitHubHost(host, apiHost string) bool {
 	return host == apiHost || host == gitHubGitHost || host == gitHubUploadsHost
 }
 
-// The codes of the chooser's refusals, each answered before anything of the request reaches
-// GitHub and before any secret is sent. Every one is 400 but GITHUB_REPOSITORY_NOT_SERVED's 403,
-// a request the grant may not make where the others are requests it did not say enough about.
 const (
-	// codeGitHubAccountUnnamed: the request names no repository the chooser can read (accountUnnamed).
+	// The request supplies no usable account context.
 	codeGitHubAccountUnnamed = "GITHUB_ACCOUNT_UNNAMED"
 	// codeGitHubAccountsMixed: the request names two accounts, which no one installation serves.
 	codeGitHubAccountsMixed = "GITHUB_ACCOUNTS_MIXED"
-	// codeGitHubRepositoryUnknown: a repository the request names by id, which no routed secret of
-	// the grant can read, so no one knows whose it is.
-	codeGitHubRepositoryUnknown = "GITHUB_REPOSITORY_UNKNOWN"
-	// codeGitHubRepositoryNotServed: no routed secret of the grant serves the repository - the
-	// grant's target narrowed it out among others - named with the grant's routed secrets.
+	// No installation of the bound App could read the ID, or no slot for the named account.
+	codeGitHubRepositoryUnknown   = "GITHUB_REPOSITORY_UNKNOWN"
 	codeGitHubRepositoryNotServed = "GITHUB_REPOSITORY_NOT_SERVED"
-	// codeGitHubRepositoryServedTwice: two routed secrets of one grant serve the repository, which
-	// the profiles check refuses for principals that overlap but cannot see through a group; the
-	// chooser names both and picks neither.
-	codeGitHubRepositoryServedTwice = "GITHUB_REPOSITORY_SERVED_TWICE"
 )
 
-// nameRepository is how a request names its repository: gh's own -R, and for gh api, whose path
-// may name none, the header the chooser reads first.
+// nameRepository tells callers how to name the repository when the request does not.
 const nameRepository = "name it with gh -R OWNER/REPO, or with the header Cipher-Repository: OWNER/REPO for gh api"
 
 // accountUnnamed is GITHUB_ACCOUNT_UNNAMED's words for a request that names no repository.
 const accountUnnamed = "this request names no repository; " + nameRepository
 
-// The account sources a call line names (githubAccount.Source): where the chooser read the account.
+// Where the account was read, as recorded in the call log.
 const (
 	sourceHeader  = "header"
 	sourcePath    = "path"
@@ -79,36 +61,24 @@ const (
 	sourceSearch  = "search"
 )
 
-// maxGraphQLBody is the most of a GraphQL request's body the chooser reads for the names it
-// holds, 1 MiB, the bound slackPostAllowed reads a post's body to: a gh document and its
-// variables are a few kilobytes, and the read is held in memory before it goes on. A larger body
-// is sent on whole, and names nothing to the chooser (readBoundedBody).
+// maxGraphQLBody bounds the body read for GraphQL request context. A larger body names
+// nothing to the parser and remains intact for the forwarding decision.
 const maxGraphQLBody = 1 << 20
 
-// maxNodeRepositories is the most repositories a request may name by node id. Each is one owner
-// lookup at GitHub under each routed secret of the grant, spent from the same installation's budget
-// every other call of it spends, so a body naming hundreds of them would spend hundreds of calls
-// before the request itself; gh names one or two. The node ids are read beside every other name
-// the request holds, the Cipher-Repository header's among them, so a request naming more is
-// refused GITHUB_ACCOUNT_UNNAMED whatever else it names.
+// Each distinct repository ID can cost one lookup per installation of the bound App.
+// The limit applies even when the request also names a repository by path or header.
 const maxNodeRepositories = 8
 
-// githubAccount is the chooser's answer for one request: the account and repository it read, the
-// one routed secret of the grant that serves them, the installation of that secret's slot, and
-// where the account was read. serveBound hands the request to Secret and its slot, and the call
-// line names Account, Source and Installation (callFields); the zero value is a request no
-// chooser ran for.
+// githubAccount is the installation account and optional repository named by the request,
+// with the metadata the proxy logs for that installation.
 type githubAccount struct {
 	Account      string // lowercased owner login
 	Repository   string // OWNER/REPO, lowercased; "" for an owner-only route (/orgs/{o}/…)
-	Secret       string // the one routed secret of the grant whose serves covers it
-	Installation int64  // secret.GitHubScopes[chosen.slot].InstallationID, read after the chooser sets chosen.slot; 0 for a token secret
+	Installation int64
 	Source       string
 }
 
-// callFields is what a call line names of the account its call was sent under: the account and
-// where the chooser read it, and the installation where the secret is an App's, and nothing for
-// a call no chooser ran for.
+// callFields records the account binding on forwarded calls that used it.
 func (a githubAccount) callFields() []any {
 	if a.Account == "" {
 		return nil
@@ -120,54 +90,34 @@ func (a githubAccount) callFields() []any {
 	return fields
 }
 
-// routedSecret is one name of the grant the chooser may hand a request to: its name, the
-// repositories it serves ("owner/*" or "owner/repo", lowercased), whether it is an App (its value
-// one installation token per account, in the slot requests.GitHubSlot(account)) or a token (its
-// value slot), and the tokens an owner lookup is asked under (Values): each slot token of an App,
-// in slot order, or the token's value. Tokens are real values, never written to a line.
-type routedSecret struct {
-	Name   string
-	Serves []string
-	App    bool
-	Values []routedValue
+// boundGitHubApp holds only the selected name's granted slots and their current values.
+type boundGitHubApp struct {
+	name  string
+	slots map[string]string
+	value requests.AirlockSecret
 }
 
-// routedValue is one token of a routed secret, with what the lookup's own call line names of it:
-// its slot, the account of an App's slot ("" for a stored token), and the installation it is of
-// (0 for a stored token).
-type routedValue struct {
+// githubInstallation is one released value of a granted installation slot.
+type githubInstallation struct {
 	token        string
 	slot         string
 	account      string
 	installation int64
 }
 
-// repositoryOwners is who owns a repository GitHub knows by id: the full name GitHub answers GET
-// /repositories/{id} with under the first routed secret of the grant, in order, that it answers
-// 200 to, and ErrRepositoryUnknown when every one of them is answered 404; and where a stored
-// token's write lands, as GitHub reads it under that secret's token: its own account, each node
-// id's repository, and a pull request's head by number (RepositoriesOfNodes). githubOwnerLookup is
-// the proxy's; a row reads its own behind the same rule.
-type repositoryOwners interface {
-	OwnerOf(ctx context.Context, repositoryID int64, routed []routedSecret) (fullName string, err error)
-	RepositoriesOfNodes(ctx context.Context, secret routedSecret, ids []string, pull *githubPull) (githubNodeRead, error)
-}
+// ErrRepositoryUnknown means no installation of the bound App could read the repository.
+var ErrRepositoryUnknown = errors.New("no installation of the bound App can read the repository")
 
-// ErrRepositoryUnknown is a repository id no routed secret of the grant can read: GitHub answered
-// every one of them 404, so whose repository it is, is known to nobody the grant reaches.
-var ErrRepositoryUnknown = errors.New("no routed secret of this grant can read the repository")
-
-// accountRefusal is the chooser's refusal of one request: the status, the code and the words it is
-// answered with (Server.refuse).
+// accountRefusal is the proxy's response to a request it cannot bind.
+// A lookup may already have reached GitHub under the bound App.
 type accountRefusal struct {
 	status int
 	code   string
 	why    string
 }
 
-// githubName is one account a request names, as the chooser reads it: the account, and the
-// repository where the name holds one, both lowercased; or the id of a repository whose owner
-// GitHub is asked for (repositoryID); and where in the request it was read.
+// githubName is a named account and optional repository, or a numeric repository ID whose
+// full name must be read from GitHub.
 type githubName struct {
 	account, repository string
 	repositoryID        int64
@@ -186,91 +136,7 @@ func (n githubName) spelled() string {
 	return githubname.Entry(n.account, n.repository)
 }
 
-// githubRoutedFor is the routed secrets the chooser hands a request carrying chosen's placeholder
-// to, and nil where it does not run. It runs for GitHub's own hosts alone (isGitHubHost): a name of
-// GitHub installation slots bound to any other host - a test stand, a service that takes a GitHub
-// token - keeps the slot whose placeholder a request carries, as before the chooser, since no
-// GitHub repository is named there. Where chosen's name is routed (its values hold serves), they
-// are every routed name of the grant - one its connection still holds and whose kind binds the
-// request's host - in name order. Where chosen's name holds GitHub installation slots and serves
-// nothing, it is that name alone, serving "<account>/*" for each slot the grant holds of it, as an
-// installations name always reached each account it was installed on. Any other name - a token of
-// no serves, every name that is no GitHub secret - is no request of the chooser's.
-func githubRoutedFor(rules proxyrules.Rules, info connInfo, chosen pair, values map[string]requests.AirlockSecret, apiHost string) []routedSecret {
-	if !isGitHubHost(info.host, apiHost) {
-		return nil
-	}
-	if len(values[chosen.name].Serves) == 0 {
-		var serves []string
-		for slot := range info.grant.Names[chosen.name].Slots {
-			if account, installation := strings.CutPrefix(slot, requests.SlotGitHubPrefix); installation {
-				serves = append(serves, account+"/*")
-			}
-		}
-		if serves == nil {
-			return nil
-		}
-		slices.Sort(serves)
-		return []routedSecret{routedOf(chosen.name, serves, true, values[chosen.name])}
-	}
-	var routed []routedSecret
-	for _, name := range slices.Sorted(maps.Keys(values)) {
-		held, granted := info.grant.Names[name]
-		if len(values[name].Serves) == 0 || !granted || !kindBinds(rules.KindOf(rules.Lookup(name)), info.host, info.port) {
-			continue
-		}
-		routed = append(routed, routedOf(name, values[name].Serves, holdsInstallationSlot(held.Slots), values[name]))
-	}
-	return routed
-}
-
-// holdsInstallationSlot reports whether slots holds one GitHub installation's slot, which is what
-// makes a name an App's: one token per account.
-func holdsInstallationSlot(slots map[string]string) bool {
-	for slot := range slots {
-		if strings.HasPrefix(slot, requests.SlotGitHubPrefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// routedOf is the routed secret of name: its serves, whether it is an App, and the tokens an owner
-// lookup is asked under, with their slots and installations, read from its released values.
-func routedOf(name string, serves []string, app bool, secret requests.AirlockSecret) routedSecret {
-	routed := routedSecret{Name: name, Serves: serves, App: app}
-	for _, slot := range slices.Sorted(maps.Keys(secret.Slots)) {
-		account, installation := strings.CutPrefix(slot, requests.SlotGitHubPrefix)
-		switch {
-		case app && installation:
-		case !app && slot == requests.SlotValue:
-			account = ""
-		default:
-			continue
-		}
-		routed.Values = append(routed.Values, routedValue{token: secret.Slots[slot], slot: slot, account: account, installation: secret.GitHubScopes[slot].InstallationID})
-	}
-	return routed
-}
-
-// githubSlotOf is the slot of the routed secret the chooser picked that the request is handled
-// for: the App's slot of the account it read, or a token's value slot.
-func githubSlotOf(routed []routedSecret, picked githubAccount) string {
-	for _, secret := range routed {
-		if secret.Name == picked.Secret && secret.App {
-			return requests.GitHubSlot(picked.Account)
-		}
-	}
-	return requests.SlotValue
-}
-
-// githubGraphQL is one GraphQL request to GitHub's API host as the proxy reads it, once for every
-// reader of the call: the chooser (chooseGitHubAccount) reads the names it holds, and a write's
-// key and the call line read the mutation it makes. Its body is the request's bytes as read, which
-// readGitHubGraphQL put back on the request for the call to send, byte for byte; its document and
-// variables are the body read as GitHub reads it (parseGitHubGraphQL), and its tokens the
-// document's (graphQLTokens). The zero value is a request that is no GraphQL POST, or whose body
-// was not read whole, and holds nothing.
+// githubGraphQL holds the one bounded parse shared by account binding and operation checks.
 type githubGraphQL struct {
 	body      []byte
 	document  string
@@ -278,22 +144,25 @@ type githubGraphQL struct {
 	tokens    []graphQLToken
 	// read says the body is a JSON object with a string query, and so that document, variables
 	// and tokens are its.
-	read bool
+	read      bool
+	attempted bool
 }
 
-// readGitHubGraphQL is the GraphQL request r is, where it is a POST of /graphql on GitHub's API
-// host: its body read once, bounded by maxGraphQLBody, put back on r for the call to send on, byte
-// for byte, and parsed (parseGitHubGraphQL). For every other request, and for a body that could
-// not be read whole or is larger than the bound, which is sent on whole, it is the zero value.
+// readGitHubGraphQL parses an API GraphQL POST without consuming its forwarded body.
 func readGitHubGraphQL(r *http.Request, apiHost, host string) githubGraphQL {
-	if r.Method != http.MethodPost || host != apiHost || r.URL.Path != "/graphql" || r.Body == nil || r.Body == http.NoBody {
+	if r.Method != http.MethodPost || host != apiHost || r.URL.Path != "/graphql" {
 		return githubGraphQL{}
+	}
+	if r.Body == nil || r.Body == http.NoBody {
+		return githubGraphQL{attempted: true}
 	}
 	body, whole := readBoundedBody(r)
 	if !whole {
-		return githubGraphQL{}
+		return githubGraphQL{attempted: true}
 	}
-	return parseGitHubGraphQL(body)
+	graphql := parseGitHubGraphQL(body)
+	graphql.attempted = true
+	return graphql
 }
 
 // readBoundedBody reads r's body once, bounded by maxGraphQLBody, and puts it back on r for the
@@ -338,39 +207,31 @@ func parseGitHubGraphQL(body []byte) githubGraphQL {
 	return graphql
 }
 
-// chooseGitHubAccount is the one chooser of the secret, and the installation of it, a GitHub
-// call is sent with, from the request alone. It reads the names the request spells, in this
-// order: the Cipher-Repository header (OWNER/REPO); the REST path (/repos/{o}/{r}/…, /orgs/{o},
-// /users/{o}, /repositories/{id}/…, and git's /{o}/{r} on github.com); the GraphQL names
-// (graphQLNames); and the qualifiers of a REST search's q; then the repository ids of the node ids
-// the GraphQL body holds, beside the names or in their place. A repository named by id is asked of
-// GitHub (owners), and the full_name of the answer decides it, not which secret could read it.
-//
-// Every name, a node id's repository among them, must be one account (GITHUB_ACCOUNTS_MIXED
-// else): a call that names acme and carries the node id of beta's object is two accounts, as one
-// that names both is (plan D4). The first name decides the secret: the one routed secret whose
-// serves covers it (GITHUB_REPOSITORY_NOT_SERVED for none, GITHUB_REPOSITORY_SERVED_TWICE for
-// two), which must cover every other name too. An owner-only name is covered by an "owner/*"
-// entry alone. A request naming nothing is GITHUB_ACCOUNT_UNNAMED. No name the request does not
-// spell is read, the placeholder it carries least of all.
-func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graphql githubGraphQL, routed []routedSecret, owners repositoryOwners) (githubAccount, *accountRefusal) {
-	names, refusal := namedAccounts(r, graphql)
+// bindGitHubAccount resolves names and IDs within app. All must name the same account,
+// and its installation slot must already be part of the grant.
+func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql githubGraphQL, app boundGitHubApp, owners githubOwnerLookup) (githubAccount, *accountRefusal) {
+	var subscriptionID string
+	if host == s.gitHubAPIHost {
+		if id, byID := eventSubscriptionIDOf(r); byID {
+			subscriptionID = id
+			account, refusal := s.recordedSubscriptionAccount(r, id, app)
+			if refusal != nil || account.Account != "" {
+				return account, refusal
+			}
+		}
+	}
+	names, refusal := namedAccounts(r, host, s.gitHubAPIHost, graphql)
 	if refusal != nil {
 		return githubAccount{}, refusal
 	}
-	if len(names) == 0 {
-		// A call by an Event Streams subscription's id names no repository: it goes where the
-		// broker's record of the subscription says (chooseBySubscription). The list names none
-		// either, and goes to the grant's one installation where it holds one.
-		if id, byID := eventSubscriptionIDOf(r); byID {
-			picked, refusal := s.chooseBySubscription(ctx, id, routed)
-			if refusal != nil {
-				return githubAccount{}, refusal
-			}
-			return s.holdToStoredToken(ctx, r, graphql, picked, routed, owners)
+	if len(names) == 0 && host == s.gitHubAPIHost {
+		if subscriptionID != "" {
+			return app.unrecordedSubscriptionAccount(subscriptionID)
 		}
-		if only, one := onlyInstallation(routed); one && eventSubscriptionList(r) {
-			return s.holdToStoredToken(ctx, r, graphql, only, routed, owners)
+		if eventSubscriptionList(r) {
+			if only, one := app.onlyInstallation(); one {
+				return only, nil
+			}
 		}
 	}
 	// The node ids the GraphQL body holds are names too, read beside the names it spells, so a
@@ -383,14 +244,18 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 	if len(names) == 0 {
 		return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, accountUnnamed}
 	}
+	var installations []githubInstallation
 	for i, name := range names {
 		if name.repositoryID == 0 {
 			continue
 		}
-		full, err := owners.OwnerOf(ctx, name.repositoryID, routed)
+		if installations == nil {
+			installations = app.installations()
+		}
+		full, err := owners.OwnerOf(r.Context(), name.repositoryID, app.name, installations)
 		switch {
 		case errors.Is(err, ErrRepositoryUnknown):
-			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubRepositoryUnknown, "no routed secret of this grant can read " + name.spelled() + " (GitHub answered 404 under each), so whose repository it is cannot be told"}
+			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubRepositoryUnknown, "no installation of " + app.name + " can read " + name.spelled()}
 		case err != nil:
 			return githubAccount{}, &accountRefusal{http.StatusBadGateway, codeUpstream, "GitHub did not say whose " + name.spelled() + " is: " + err.Error()}
 		}
@@ -403,54 +268,18 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountsMixed, "this request names two accounts, " + first.account + " and " + name.account + "; one call goes under one account's installation"}
 		}
 	}
-	var serving []routedSecret
-	for _, secret := range routed {
-		if covers(secret.Serves, first) {
-			serving = append(serving, secret)
-		}
+	if _, held := app.slots[requests.GitHubSlot(first.account)]; !held {
+		return githubAccount{}, app.notServed(first)
 	}
-	switch len(serving) {
-	case 0:
-		return githubAccount{}, notServed(first, routed)
-	case 1:
-	default:
-		var both []string
-		for _, secret := range serving {
-			both = append(both, secret.Name)
-		}
-		return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubRepositoryServedTwice, first.spelled() + " is served by more than one secret of this grant, " + strings.Join(both, " and ") + ", and the broker chooses neither"}
-	}
-	for _, name := range names[1:] {
-		if !covers(serving[0].Serves, name) {
-			return githubAccount{}, notServed(name, routed)
-		}
-	}
-	picked := githubAccount{Account: first.account, Secret: serving[0].Name, Source: first.source}
+	picked := githubAccount{Account: first.account, Source: first.source}
 	if first.repository != "" {
 		picked.Repository = githubname.Entry(first.account, first.repository)
 	}
-	return s.holdToStoredToken(ctx, r, graphql, picked, routed, owners)
+	return picked, nil
 }
 
-// notServed is GITHUB_REPOSITORY_NOT_SERVED for name, naming the grant's routed secrets.
-func notServed(name githubName, routed []routedSecret) *accountRefusal {
-	secrets := make([]string, len(routed))
-	for i, secret := range routed {
-		secrets[i] = secret.Name
-	}
-	return &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed, "no secret of this grant serves " + name.spelled() + "; its routed secrets are " + strings.Join(secrets, ", ")}
-}
-
-// covers reports whether serves covers name: an "owner/*" entry of its account covers each
-// repository of it and the account itself, and an "owner/repo" entry that repository alone.
-func covers(serves []string, name githubName) bool {
-	for _, entry := range serves {
-		owner, repository, _ := githubname.SplitEntry(entry)
-		if fold.ASCII(owner) == name.account && (repository == "*" || (name.repository != "" && fold.ASCII(repository) == name.repository)) {
-			return true
-		}
-	}
-	return false
+func (app boundGitHubApp) notServed(name githubName) *accountRefusal {
+	return &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed, app.name + " holds no installation for " + name.spelled()}
 }
 
 // splitRepository reads text as OWNER/REPO: an owner and a repository, neither empty, and no
@@ -460,11 +289,9 @@ func splitRepository(text string) (owner, repository string, ok bool) {
 	return owner, repository, ok && owner != "" && repository != "" && !strings.Contains(repository, "/")
 }
 
-// namedAccounts is every account the request spells, in the chooser's order and each once: the
-// Cipher-Repository header's, the path's, the GraphQL body's (graphQLNames), and a REST search's
-// qualifiers. A header that is no OWNER/REPO is refused GITHUB_ACCOUNT_UNNAMED, since the request
-// named its repository and the name cannot be read.
-func namedAccounts(r *http.Request, graphql githubGraphQL) ([]githubName, *accountRefusal) {
+// namedAccounts reads a request's repository header, path, GraphQL names and search
+// qualifiers in that order. A malformed repository header is refused.
+func namedAccounts(r *http.Request, host, apiHost string, graphql githubGraphQL) ([]githubName, *accountRefusal) {
 	var names githubNames
 	for _, value := range r.Header.Values(proxyrules.CipherRepositoryHeader) {
 		owner, repository, ok := splitRepository(strings.TrimSpace(value))
@@ -473,9 +300,6 @@ func namedAccounts(r *http.Request, graphql githubGraphQL) ([]githubName, *accou
 		}
 		names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceHeader})
 	}
-	// The Host as the decision reads it (proxyrules.Request.HostHeader), which it refuses unless it
-	// is the CONNECT host.
-	host := fold.ASCII(hostHeaderOf(r.Host))
 	if name, named := pathName(host, r.URL.Path); named {
 		names.add(name)
 	}
@@ -483,14 +307,14 @@ func namedAccounts(r *http.Request, graphql githubGraphQL) ([]githubName, *accou
 		names.add(name)
 	}
 	// An Event Streams create names the pull request it subscribes to in its body's resource_url.
-	if host != gitHubGitHost && r.Method == http.MethodPost && r.URL.Path == githubEventSubscriptionsPath {
+	if eventSubscriptionCreate(r, host, apiHost) {
 		name, refusal := resourceURLName(r)
 		if refusal != nil {
 			return nil, refusal
 		}
 		names.add(name)
 	}
-	if host != gitHubGitHost && strings.HasPrefix(r.URL.Path, "/search/") {
+	if host == apiHost && strings.HasPrefix(r.URL.Path, "/search/") {
 		query, _ := url.ParseQuery(r.URL.RawQuery)
 		for _, q := range query["q"] {
 			for _, name := range searchNames(q) {
@@ -831,20 +655,11 @@ func visitGraphQLStrings(graphql githubGraphQL, visit func(string) bool) {
 	}
 }
 
-// repositoryIDOfNodeID is the repository id a GitHub node id holds. An id of today's form is a
-// type of capital letters, "_", and the URL-safe base64 of a MessagePack array. Of a type GitHub
-// keeps inside one repository (repositoryScopedNodeTypes), one of 3 whose first element is 0 holds
-// the repository id as its second (PR_kwDOUCdo884AAAAB, a pull request of repository 1344760051),
-// and, after R_ alone, one of 2, [0, id], is a repository's own id (R_kgDOVFq3KA, 1415231272, the
-// repositoryId gh's create documents send). Every other type holds none whatever its array holds:
-// a ProjectV2's (PVT_), a project item's, a team's, an organization's or a user's holds an owner's
-// or a project's number where a repository's id would be, and read as one it would name whatever
-// repository has that id, a guess. The older form is the standard base64 of "<length>:<Type><id>",
-// read as GitHub reads it (legacyNodeID): decoded as Ruby's unpack("m"), its length and id read as
-// Ruby's String#to_i, so the base64 of "10:Repository1415231272" or "010:Repository 1_415_231_272"
-// names repository 1415231272 too, and only the type Repository holds a repository's id; it is
-// tried where the id is not of today's form (currentRepositoryIDOfNodeID). Each number of today's
-// form may be any of MessagePack's integer forms.
+// repositoryIDOfNodeID reads the repository ID encoded in a GitHub node ID.
+// A repository-scoped object has a MessagePack array [0, repository ID, object ID] after
+// its type prefix. A repository itself has prefix R_ and array [0, repository ID].
+// Other types carry no repository context. Only legacy IDs of type Repository supply a
+// repository ID, even when the base64 and decimal numbers use their looser spellings.
 func repositoryIDOfNodeID(id string) (int64, bool) {
 	if repository, read := currentRepositoryIDOfNodeID(id); read {
 		return repository, true
@@ -934,4 +749,177 @@ func msgpackInt(b []byte) (int64, int, bool) {
 		return 0, 0, false
 	}
 	return int64(n), 1 + width, true
+}
+
+// graphQLPunct reports whether tokens[i] is the punctuator text.
+func graphQLPunct(tokens []graphQLToken, i int, text string) bool {
+	return i < len(tokens) && tokens[i].kind == 'p' && tokens[i].text == text
+}
+
+// graphQLSkip is the index just past the list tokens[i] opens with open and closes with close,
+// counting nested ones, or the end of tokens where it does not close.
+func graphQLSkip(tokens []graphQLToken, i int, open, close string) int {
+	for depth := 0; i < len(tokens); i++ {
+		switch {
+		case graphQLPunct(tokens, i, open):
+			depth++
+		case graphQLPunct(tokens, i, close):
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return i
+}
+
+// graphQLOperationTypes reads a document's tokens for the type of each operation it defines, in
+// order: "query" for the shorthand { … } and for query, and "mutation" and "subscription". A
+// fragment is no operation. Each definition's selection set is passed over whole, and so are its
+// variables and directives' arguments, so a word inside them is never read as an operation.
+func graphQLOperationTypes(tokens []graphQLToken) []string {
+	var operations []string
+	for i := 0; i < len(tokens); {
+		keyword := tokens[i].kind == 'n' && (tokens[i].text == "query" || tokens[i].text == "mutation" || tokens[i].text == "subscription" || tokens[i].text == "fragment")
+		switch {
+		case !keyword && !graphQLPunct(tokens, i, "{"):
+			i++
+			continue
+		case !keyword:
+			operations = append(operations, "query")
+		case tokens[i].text != "fragment":
+			operations = append(operations, tokens[i].text)
+		}
+		for i < len(tokens) && !graphQLPunct(tokens, i, "{") {
+			if graphQLPunct(tokens, i, "(") {
+				i = graphQLSkip(tokens, i, "(", ")")
+				continue
+			}
+			i++
+		}
+		i = graphQLSkip(tokens, i, "{", "}")
+	}
+	return operations
+}
+
+// graphQLOperationRefusal is why a request allow rows of an operation alone admitted
+// (proxyrules.Operation) is refused, and "" where it is carried: its body must be a GraphQL
+// request the broker reads (parseGitHubGraphQL) whose document is one operation, of that type. A
+// row of the operation query admits a read alone, so a mutation, a second operation (GitHub runs
+// the one operationName picks) and a subscription are each refused.
+func graphQLOperationRefusal(graphql githubGraphQL, operation string) string {
+	if !graphql.read {
+		return "the broker reads no GraphQL request in its body, so it cannot tell its operation"
+	}
+	switch operations := graphQLOperationTypes(graphql.tokens); {
+	case len(operations) != 1:
+		return "its document holds " + strconv.Itoa(len(operations)) + " operations"
+	case operations[0] != operation:
+		return "its document holds a " + operations[0]
+	}
+	return ""
+}
+
+// legacyNodeID recognizes base64 of "<length>:<type><id>", not arbitrary text with a
+// number before a colon. A type starts with an uppercase letter and may contain digits
+// (ProjectV2). The byte length selects the whole type; only Repository names a repository.
+func legacyNodeID(text string) (repository int64, node bool) {
+	length, rest, found := bytes.Cut(legacyNodeIDText(text), []byte(":"))
+	if !found {
+		return 0, false
+	}
+	size, sized := rubyToI(string(length))
+	if !sized || size <= 0 || size >= int64(len(rest)) {
+		return 0, false
+	}
+	kind := rest[:size]
+	if kind[0] < 'A' || kind[0] > 'Z' {
+		return 0, false
+	}
+	for _, c := range kind[1:] {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return 0, false
+		}
+	}
+	id, read := rubyToI(string(rest[size:]))
+	if !read || id <= 0 {
+		return 0, false
+	}
+	if bytes.Equal(kind, []byte("Repository")) {
+		return id, true
+	}
+	return 0, true
+}
+
+// legacyNodeIDText is text decoded as GitHub decodes a legacy node id, as Ruby's unpack("m")
+// decodes (2026-12-21 probes of node(id:)): every byte outside standard base64's alphabet is
+// dropped; a "=" where a group of four would hold its first or second character is dropped too,
+// and one where it would hold its third or fourth ends the text; a last group of two or three is
+// decoded to the whole bytes it holds. So an id written with dots or spaces, with a "=" before
+// it or after its fourth or fifth character, with junk after its padding or with no padding is
+// read as GitHub reads it.
+func legacyNodeIDText(text string) []byte {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	var decoded []byte
+	var group [4]byte
+	held := 0
+	for i := range len(text) {
+		value := strings.IndexByte(alphabet, text[i])
+		if value < 0 {
+			if text[i] == '=' && held >= 2 {
+				break
+			}
+			continue
+		}
+		group[held] = byte(value)
+		if held++; held == 4 {
+			if decoded == nil {
+				first := group[0]<<2 | group[1]>>4
+				if !(first >= '0' && first <= '9' || strings.IndexByte(" \t\n\v\f\r+-", first) >= 0) {
+					return nil
+				}
+				decoded = make([]byte, 0, len(text)*3/4)
+			}
+			decoded = append(decoded, group[0]<<2|group[1]>>4, group[1]<<4|group[2]>>2, group[2]<<6|group[3])
+			held = 0
+		}
+	}
+	switch held {
+	case 2:
+		decoded = append(decoded, group[0]<<2|group[1]>>4)
+	case 3:
+		decoded = append(decoded, group[0]<<2|group[1]>>4, group[1]<<4|group[2]>>2)
+	}
+	return decoded
+}
+
+// rubyToI reads the base-ten prefix of a legacy node id's length or id as Ruby's String#to_i
+// does, including 0d or 0D after an optional sign. It rejects values outside int64.
+func rubyToI(s string) (n int64, read bool) {
+	i := 0
+	for i < len(s) && strings.IndexByte(" \t\n\v\f\r", s[i]) >= 0 {
+		i++
+	}
+	negative := i < len(s) && s[i] == '-'
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		i++
+	}
+	if len(s)-i >= 2 && s[i] == '0' && (s[i+1] == 'd' || s[i+1] == 'D') {
+		i += 2
+	}
+	for ; i < len(s); i++ {
+		if s[i] == '_' && read && i+1 < len(s) && '0' <= s[i+1] && s[i+1] <= '9' {
+			continue
+		}
+		if s[i] < '0' || s[i] > '9' {
+			break
+		}
+		if n > (math.MaxInt64-int64(s[i]-'0'))/10 {
+			return 0, false
+		}
+		n, read = n*10+int64(s[i]-'0'), true
+	}
+	if negative {
+		n = -n
+	}
+	return n, read
 }

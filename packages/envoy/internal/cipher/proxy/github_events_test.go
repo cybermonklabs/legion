@@ -82,7 +82,7 @@ func subscriptionID(t *testing.T, call proxyrulestest.GitHubCall) string {
 func TestAnEventSubscriptionByPullRequestURLGoesToItsOwnersInstallation(t *testing.T) {
 	fake := newFakeGrants()
 	grants := newSubscriptionGrants(fake)
-	rr := newRoutedRigOn(t, fake, grants, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	rr := newRoutedRigOn(t, fake, grants, routedStand(), appGrant(routedApp, "acme", "beta"))
 	held := rr.holder(routedApp, "acme")
 	for i, row := range []struct {
 		resource, account, repository string
@@ -128,7 +128,7 @@ func TestAnEventSubscriptionByPullRequestURLGoesToItsOwnersInstallation(t *testi
 func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 	fake := newFakeGrants()
 	grants := newSubscriptionGrants(fake)
-	rr := newRoutedRigOn(t, fake, grants, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	rr := newRoutedRigOn(t, fake, grants, routedStand(), appGrant(routedApp, "acme", "beta"))
 	held := rr.holder(routedApp, "acme")
 	answer, body := rr.call(http.MethodPost, "/event-subscriptions", subscribe("https://github.com/beta/b/pull/4"), held)
 	if answer.StatusCode != http.StatusCreated {
@@ -157,15 +157,67 @@ func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 	}
 }
 
+func TestRecordedSubscriptionRejectsConflictingRepositoryHint(t *testing.T) {
+	fake := newFakeGrants()
+	rr := newRoutedRigOn(t, fake, newSubscriptionGrants(fake), routedStand(), appGrant(routedApp, "acme", "beta"))
+	held := rr.holder(routedApp, "acme")
+	answer, body := rr.call(http.MethodPost, "/event-subscriptions", subscribe("https://github.com/beta/b/pull/4"), held)
+	if answer.StatusCode != http.StatusCreated {
+		t.Fatalf("create answered %d %q; want 201", answer.StatusCode, body)
+	}
+	id := subscriptionID(t, rr.standCalls(0)[0])
+	path := "/event-subscriptions/" + id
+	for _, hint := range []string{"acme/a", "beta/other"} {
+		answer, body = rr.call(http.MethodGet, path, "", held, "Cipher-Repository", hint)
+		checkRefused(t, rr.rig, hint, answer, body, http.StatusForbidden, refusedNotServed)
+	}
+	if calls := rr.standCalls(1); len(calls) != 0 {
+		t.Fatalf("conflicting hints reached the stand: %+v", calls)
+	}
+	answer, body = rr.call(http.MethodGet, path, "", held, "Cipher-Repository", "BETA/B")
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("matching hint answered %d %q; want 200", answer.StatusCode, body)
+	}
+	checkAccountLine(t, "matching hint", rr.logs.callsAtLeast(t, 2)[1], routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
+}
+
+func TestRecordedSubscriptionRejectsReplacedInstallation(t *testing.T) {
+	fake := newFakeGrants()
+	grants := newSubscriptionGrants(fake)
+	rr := newRoutedRigOn(t, fake, grants, routedStand(), appGrant(routedApp, "beta"))
+	held := rr.holder(routedApp, "beta")
+	answer, body := rr.call(http.MethodPost, "/event-subscriptions", subscribe("https://github.com/beta/b/pull/4"), held)
+	if answer.StatusCode != http.StatusCreated {
+		t.Fatalf("create answered %d %q; want 201", answer.StatusCode, body)
+	}
+	id := subscriptionID(t, rr.standCalls(0)[0])
+	path := "/event-subscriptions/" + id
+	if answer, body = rr.call(http.MethodGet, path, "", held); answer.StatusCode != http.StatusOK {
+		t.Fatalf("unchanged installation answered %d %q; want 200", answer.StatusCode, body)
+	}
+	record := grants.recorded()[id]
+	record.Installation = 6012 // The account and slot survived, but now hold installation 7002.
+	if err := grants.RecordEventSubscription(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	for _, headers := range [][]string{nil, {"Cipher-Repository", "beta/b"}} {
+		answer, body = rr.call(http.MethodGet, path, "", held, headers...)
+		checkRefused(t, rr.rig, "replaced installation", answer, body, http.StatusForbidden, refusedNotServed)
+	}
+	if calls := rr.standCalls(2); len(calls) != 0 {
+		t.Fatalf("requests for the replaced installation reached the stand: %+v", calls)
+	}
+}
+
 // TestAnUnknownSubscriptionWithTwoInstallationsIsRefusedByName: a call by the id of a
 // subscription the broker holds no record of, on a grant of two installations, is refused
-// GITHUB_SUBSCRIPTION_UNKNOWN, naming the id, the grant's routed secret and its accounts, and
+// GITHUB_SUBSCRIPTION_UNKNOWN, naming the id, the bound App and its accounts, and
 // nothing reaches GitHub: which installation made it cannot be told, and a guess would send one
 // installation's token to the other's subscription. The named revert:
 // proxy-event-unknown-guesses-first.
 func TestAnUnknownSubscriptionWithTwoInstallationsIsRefusedByName(t *testing.T) {
 	fake := newFakeGrants()
-	rr := newRoutedRigOn(t, fake, newSubscriptionGrants(fake), routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	rr := newRoutedRigOn(t, fake, newSubscriptionGrants(fake), routedStand(), appGrant(routedApp, "acme", "beta"))
 	for _, path := range []string{"/event-subscriptions/es_404/events", "/event-subscriptions/es_404"} {
 		answer, body := rr.call(http.MethodGet, path, "", rr.holder(routedApp, "acme"))
 		checkRefused(t, rr.rig, path, answer, body, http.StatusBadRequest, refusedSubscriptionUnknown, "es_404", routedApp, "acme", "beta")
@@ -179,7 +231,7 @@ func TestAnUnknownSubscriptionWithTwoInstallationsIsRefusedByName(t *testing.T) 
 // record - here through a pod with no store - read by its id on a grant of one installation goes
 // under that installation, the one it can be, and names the source only-installation.
 func TestAnUnknownSubscriptionWithOneInstallationGoesToIt(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
 	held := rr.holder(routedApp, "acme")
 	if answer, body := rr.call(http.MethodPost, "/event-subscriptions", subscribe("https://github.com/acme/a/pull/1"), held); answer.StatusCode != http.StatusCreated {
 		t.Fatalf("the create answered %d %s; want 201", answer.StatusCode, body)
@@ -197,7 +249,7 @@ func TestAnUnknownSubscriptionWithOneInstallationGoesToIt(t *testing.T) {
 // header that names one, and with Cipher-Repository it goes under that repository's installation;
 // on a grant of one installation it goes under that one.
 func TestTheSubscriptionListNamesItsRepositoryOrHasOneInstallation(t *testing.T) {
-	two := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	two := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 	answer, body := two.call(http.MethodGet, "/event-subscriptions", "", two.holder(routedApp, "acme"))
 	checkRefused(t, two.rig, "the list on two installations", answer, body, http.StatusBadRequest, refusedUnnamed, "Cipher-Repository")
 	answer, body = two.call(http.MethodGet, "/event-subscriptions", "", two.holder(routedApp, "acme"), "Cipher-Repository", "beta/b")
@@ -207,7 +259,7 @@ func TestTheSubscriptionListNamesItsRepositoryOrHasOneInstallation(t *testing.T)
 	if calls := two.standCalls(0); len(calls) != 1 || calls[0].Installation != 7002 {
 		t.Errorf("the list naming beta/b reached the stand as %+v; want one call under beta's installation", calls)
 	}
-	one := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
+	one := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
 	if answer, body := one.call(http.MethodGet, "/event-subscriptions", "", one.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
 		t.Fatalf("the list on one installation answered %d %s; want 200", answer.StatusCode, body)
 	}

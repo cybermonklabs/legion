@@ -1,19 +1,9 @@
 // packages/envoy/internal/cipher/proxy/github_events.go
-// GitHub's Event Streams (gh event) through the one chooser (chooseGitHubAccount). A subscription
-// is created for the pull request its body's resource_url names, so the create goes under that
-// repository's installation like any call naming its repository; the proxy records which secret,
-// slot and installation made it in the broker's store (eventSubscriptionTransport), since GitHub
-// ties a subscription to the token identity that made it and answers any other 404. A later call
-// by the subscription's id - its events, its read, its delete - names no repository, and goes
-// under the installation the record names, on whichever pod it reaches (chooseBySubscription). A
-// subscription the broker holds no record of, and the list of subscriptions, go to the grant's one
-// installation where it holds one, and are refused by name where it holds more: a guess would send
-// one installation's token to another's subscription.
+// Keep an Event Streams subscription on the same App and installation that created it.
 package proxy
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -25,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -37,8 +27,8 @@ const githubEventSubscriptionsPath = "/event-subscriptions"
 // on a grant of more than one installation, so which installation made it cannot be told.
 const codeGitHubSubscriptionUnknown = "GITHUB_SUBSCRIPTION_UNKNOWN"
 
-// Where the chooser read a subscription's account: the create's resource_url, the broker's record
-// of the subscription, or the grant's one installation.
+// Subscription account sources: resource_url, a recorded subscription ID, or the App's sole
+// granted installation.
 const (
 	sourceResourceURL      = "resource_url"
 	sourceSubscription     = "subscription"
@@ -146,71 +136,65 @@ func allDigits(s string) bool {
 	return true
 }
 
-// installationsOf is each installation the grant's routed secrets hold: an App's account, by its
-// slot, and a token secret as one, named by the secret.
-func installationsOf(routed []routedSecret) []githubAccount {
-	var held []githubAccount
-	for _, secret := range routed {
-		if !secret.App {
-			held = append(held, githubAccount{Secret: secret.Name})
-			continue
-		}
-		for _, value := range secret.Values {
-			held = append(held, githubAccount{Secret: secret.Name, Account: value.account})
-		}
-	}
-	return held
-}
-
-// onlyInstallation is the grant's installation where its routed secrets hold one alone, with the
-// source only-installation; false where they hold none or more than one.
-func onlyInstallation(routed []routedSecret) (githubAccount, bool) {
-	held := installationsOf(routed)
-	if len(held) != 1 {
-		return githubAccount{}, false
-	}
-	held[0].Source = sourceOnlyInstallation
-	return held[0], true
-}
-
-// chooseBySubscription is the account of a call by subscription id alone: the record the broker
-// kept of the subscription's create, whose secret must be one of the grant's routed secrets and
-// must still serve its repository (GITHUB_REPOSITORY_NOT_SERVED else); where the broker holds no
-// record, the grant's one installation (onlyInstallation); and where it holds more than one,
-// GITHUB_SUBSCRIPTION_UNKNOWN naming the id, the grant's routed secrets and the installations
-// they hold. A record that could not be read is the grant read's refusal (grantRefusal).
-func (s *Server) chooseBySubscription(ctx context.Context, id string, routed []routedSecret) (githubAccount, *accountRefusal) {
-	if recorder, ok := s.grants.(eventSubscriptionRecorder); ok {
-		record, found, err := recorder.EventSubscriptionOf(ctx, id)
-		if err != nil {
-			status, code, why := s.grantRefusal(ctx, "event subscription", err)
-			return githubAccount{}, &accountRefusal{status, code, why}
-		}
-		if found {
-			_, repository, _ := githubname.SplitEntry(record.Repository)
-			name := githubName{account: record.Account, repository: fold.ASCII(repository), source: sourceSubscription}
-			for _, secret := range routed {
-				if secret.Name == record.Secret && covers(secret.Serves, name) {
-					return githubAccount{Account: record.Account, Repository: record.Repository, Secret: secret.Name, Source: sourceSubscription}, nil
-				}
+func (app boundGitHubApp) onlyInstallation() (githubAccount, bool) {
+	var only githubAccount
+	for slot := range app.slots {
+		if account, ok := strings.CutPrefix(slot, requests.SlotGitHubPrefix); ok && app.value.Slots[slot] != "" {
+			if only.Account != "" {
+				return githubAccount{}, false
 			}
-			return githubAccount{}, notServed(name, routed)
+			only = githubAccount{Account: account, Source: sourceOnlyInstallation}
 		}
 	}
-	if only, one := onlyInstallation(routed); one {
+	return only, only.Account != ""
+}
+
+// A written record has authority over caller hints. The zero account with no refusal means
+// no record exists; callers can then use the ordinary explicit or single-slot binding.
+func (s *Server) recordedSubscriptionAccount(r *http.Request, id string, app boundGitHubApp) (githubAccount, *accountRefusal) {
+	recorder, ok := s.grants.(eventSubscriptionRecorder)
+	if !ok {
+		return githubAccount{}, nil
+	}
+	ctx := r.Context()
+	record, found, err := recorder.EventSubscriptionOf(ctx, id)
+	if err != nil {
+		status, code, why := s.grantRefusal(ctx, "event subscription", err)
+		return githubAccount{}, &accountRefusal{status, code, why}
+	}
+	if !found {
+		return githubAccount{}, nil
+	}
+	_, held := app.slots[record.Slot]
+	if record.Secret != app.name || !held || record.Account == "" || record.Slot != requests.GitHubSlot(record.Account) ||
+		app.value.Slots[record.Slot] == "" || record.Installation <= 0 ||
+		app.value.GitHubScopes[record.Slot].InstallationID != record.Installation {
+		return githubAccount{}, &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed,
+			"event subscription " + strconv.Quote(id) + " does not belong to an installation granted to " + app.name}
+	}
+	for _, hint := range r.Header.Values(proxyrules.CipherRepositoryHeader) {
+		if fold.ASCII(strings.TrimSpace(hint)) != fold.ASCII(record.Repository) {
+			return githubAccount{}, &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed,
+				"the repository hint conflicts with the recorded repository for event subscription " + strconv.Quote(id)}
+		}
+	}
+	return githubAccount{Account: record.Account, Repository: record.Repository, Source: sourceSubscription}, nil
+}
+
+func (app boundGitHubApp) unrecordedSubscriptionAccount(id string) (githubAccount, *accountRefusal) {
+	if only, one := app.onlyInstallation(); one {
 		return only, nil
 	}
-	var secrets, installations []string
-	for _, secret := range routed {
-		secrets = append(secrets, secret.Name)
-	}
-	for _, held := range installationsOf(routed) {
-		installations = append(installations, cmp.Or(held.Account, held.Secret))
+	var installations []string
+	for slot := range app.slots {
+		if account, ok := strings.CutPrefix(slot, requests.SlotGitHubPrefix); ok && app.value.Slots[slot] != "" {
+			installations = append(installations, account)
+		}
 	}
 	slices.Sort(installations)
 	return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubSubscriptionUnknown,
-		"the broker holds no record of event subscription " + strconv.Quote(id) + ", and knows a subscription's installation only where it was created through the broker; this grant's routed secrets " +
-			strings.Join(secrets, ", ") + " hold the installations " + strings.Join(installations, ", ") + ", so which made it cannot be told: create the subscription again through the broker"}
+		"the broker holds no record of event subscription " + strconv.Quote(id) + "; " + app.name +
+			" holds the installations " + strings.Join(installations, ", ") + ", so which made it cannot be told: create the subscription again through the broker"}
 }
 
 // eventSubscriptionUnrecorded is logged, at WARN, when the proxy carried an Event Streams create

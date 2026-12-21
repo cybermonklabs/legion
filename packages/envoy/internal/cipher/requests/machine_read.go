@@ -929,11 +929,7 @@ func judgedAdminSecret(name string) error {
 // MintAgainBefore of it is left, and else mints the token later releases of the scope are served
 // (scopeTokens.serve), counted by ScopeTokenReleases: the release's own checks have all run by
 // now, and only its mint is shared. Its mintedFrom says whether other releases hold its token
-// (mintedFrom.scope), and such a token is never given back. Such a release of a routed App
-// profile (routedRelease) is served each account's part so, the scope of that account alone, and
-// composes its installations value of the parts (mintRouted), each part counted by
-// ScopeTokenReleases; its mintedFrom says how each part came by its token (mintedFrom.parts), and
-// only a part that is the release's alone is ever given back. Every other release mints a value of
+// (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
 // its own.
 func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, airlock bool) (secrets.Minted, mintedFrom, error) {
 	secretType, source, minted, err := m.readSource(g, served)
@@ -975,12 +971,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	request := mintRequest(g.name, secretType, served, spend, scope)
 	var token secrets.Minted
 	outcome := ""
-	key, keyed := scopeKeyOf(secretType, mintSource(g.name, served), spend, scope)
-	switch {
-	case airlock && routedRelease(secretType, served, scope):
-		token, from.parts, err = m.mintRouted(ctx, g, served, secretType, spend, scope, mint)
-		from.scope = routedUse(from.parts)
-	case airlock && keyed:
+	if key, keyed := scopeKeyOf(secretType, mintSource(g.name, served), spend, scope); airlock && keyed {
 		var taken, shared bool
 		token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{g.name, mintSource(g.name, served)}, m.clock().Now, func(minting context.Context) (secrets.Minted, error) {
 			return mint(minting, request)
@@ -995,7 +986,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 			// alone, which it gives back as any value it minted.
 			outcome = "miss"
 		}
-	default:
+	} else {
 		token, err = mint(ctx, request)
 	}
 	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
@@ -1019,13 +1010,6 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
 	}
 	if outcome != "" {
-		m.ScopeTokenReleases.Inc([2]string{"profile", g.name}, [2]string{"outcome", outcome})
-	}
-	for _, part := range from.parts {
-		outcome := "miss"
-		if part == scopeServed {
-			outcome = "hit"
-		}
 		m.ScopeTokenReleases.Inc([2]string{"profile", g.name}, [2]string{"outcome", outcome})
 	}
 	if scope != nil {

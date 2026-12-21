@@ -599,7 +599,6 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 		textField("source", p.Source),
 		textField("tier", cmp.Or(p.Tier, sourcesWord)),
 		listOr("requesters", p.Requesters, sourcesWord),
-		listOr("serves", p.Serves, noneWord),
 		textField("maxGrant", maxGrant),
 		textField("proxy", cmp.Or(p.ProxyKind, noneWord)),
 		allowField("allow", p.Allow, noneWord),

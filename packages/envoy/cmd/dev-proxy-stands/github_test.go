@@ -315,7 +315,7 @@ func TestTheGitHubStandCutsACommentsAnswerOnRequest(t *testing.T) {
 // 404 to another installation's, and which a node id on /graphql is read by: an enqueue of a pull
 // request of beta-org/b, named by its node id alone, is answered under beta-org's installation and
 // NOT_FOUND under acme-org's. The stand records each call under the installation of the token it
-// carried, which is what the local stack's routed check reads back (airlock-check.sh routed).
+// carried, as the local stack's bound-github check reads back.
 func TestTheRepositoryFlagGivesARepositoryItsID(t *testing.T) {
 	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7", "--installation", "beta-org=9",
@@ -350,8 +350,7 @@ func TestTheRepositoryFlagGivesARepositoryItsID(t *testing.T) {
 // repository it reads. The github-tls stand, where a command behind the proxy reaches GitHub,
 // answers it GET /repos/{owner}/{repo} there and 404 at another repository of that owner and at a
 // repository of an installation's owner, and the stand records each call under the token's SHA-256,
-// minted by nobody and of no installation: what the local stack's routed check reads to see the
-// proxy send a stored token (airlock-check.sh routed).
+// minted by nobody and of no installation, as when a caller explicitly uses a stored token.
 func TestThePersonalTokenFlagReadsItsRepositoryAlone(t *testing.T) {
 	t.Parallel()
 	const token = "the-stand-in-personal-token"

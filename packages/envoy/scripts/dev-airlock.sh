@@ -72,14 +72,9 @@
 #     here rather than adding one at run time. POD_GITHUB_WRITE is a pod's GitHub profile, as
 #     GITHUB_WRITE is a deployment's: a value token of GITHUB_WRITE's permissions on the owner
 #     acme, asked for by the service the pod session enrols as, behind the kind podgithub, which
-#     binds GitHub's own three names (github.com, api.github.com, uploads.github.com). The two
-#     routed GitHub profiles of the routed check (airlock-check.sh routed) name the repositories
-#     they serve: GITHUB_ROUTED_TEST, an App profile of a github-app source installed on acme-org
-#     and beta-org behind podgithub, serving every repository of both, and GITHUB_PUBLIC_TEST, a
-#     profile of a stored token behind githubswap, a swap kind of GitHub's three names, serving
-#     upstream's; the proxy chooses the secret and the installation of each call from the request.
-#     The GitHub stand holds a repository of each installation by its id and reads upstream/u with
-#     that stored token's value alone.
+#     binds GitHub's three names. The stack also has an App with installations on acme-org
+#     and beta-org, and a separate stored token for upstream/u. Each profile is requested by
+#     name. The stand holds one repository ID per installation.
 #   - TWO broker processes, each with the whole BROKER_AIRLOCK_* block, both on one database and
 #     each on three ports of its own, its API, proxy and metrics ports (--one-broker starts one).
 #   - One TCP front over both brokers' API ports and one over both proxy ports
@@ -167,11 +162,8 @@ Starts the airlock's whole local stack - dev-broker.sh's Postgres, issuer and br
 stand-in services, a certificate authority, a profiles file, two brokers behind one API front and
 one proxy front, and an enrolled pod session - and prints the exports a check needs.
 
-Its profiles file holds the routed GitHub profiles GITHUB_ROUTED_TEST (an App of two
-installations, acme-org and beta-org) and GITHUB_PUBLIC_TEST (a stored token serving upstream),
-whose calls the proxy sends under the secret and installation each request names; with
-DEV_AIRLOCK_PROXIED_GITHUB=1 GitHub's own names reach the stack's GitHub stand, which is how
-airlock-check.sh routed drives them.
+With DEV_AIRLOCK_PROXIED_GITHUB=1, GitHub's names reach the stack's stand. Request
+GITHUB_ROUTED_TEST for the two-installation App or GITHUB_PUBLIC_TEST for the stored token.
 
   --keep-values     BROKER_AIRLOCK_TEST_KEEP_VALUES=true, check k5's negative control
   --no-kind         BROKER_AIRLOCK_TEST_NO_KIND=true, check k6's negative control
@@ -305,18 +297,8 @@ POD_GITHUB_INSTALLATION=8
 POD_GITHUB_PERMISSIONS='{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"}'
 GITHUB_NAMES=(github.com api.github.com uploads.github.com)
 GITHUB_PROXIED_ADDRESS="127.0.0.7:443"
-# The routed GitHub profiles of the routed check (airlock-check.sh routed): the proxy chooses the
-# secret, and the installation of it, from each request alone (internal/cipher/proxy's
-# chooseGitHubAccount). ROUTED_GITHUB_PROFILE is a routed App profile, the installations form of
-# a github-app source tagged with POD_GITHUB_KIND, GitHub's own names, installed on GITHUB_OWNER
-# and SECOND_GITHUB_OWNER and serving every repository of both; PUBLIC_GITHUB_PROFILE is a routed
-# profile of a stored token, PUBLIC_GITHUB_SOURCE, behind PUBLIC_GITHUB_KIND, a swap kind of
-# GitHub's names in Authorization, serving PUBLIC_GITHUB_OWNER's repositories, as a deployment's
-# GITHUB_PUBLIC_REPOS serves the public owners the agent App is not installed on. Each names this
-# stack's service as its requesters, since a routed profile names its own. The GitHub stand holds
-# a repository of each installation by its id (the one the chooser's owner lookup and a node id
-# read), and answers PUBLIC_GITHUB_REPOSITORY to PUBLIC_GITHUB_VALUE, the stored token's own value,
-# which the proxy sends in its placeholder's place.
+# The App profile grants two installation slots. The separate stored-token profile lets
+# a test distinguish a request using that App from one explicitly using a stored token.
 ROUTED_GITHUB_PROFILE="GITHUB_ROUTED_TEST"
 ROUTED_GITHUB_SOURCE="AIRLOCK_ROUTED_GITHUB_APP"
 SECOND_GITHUB_OWNER="beta-org"
@@ -722,11 +704,9 @@ fi
 # three names, as a deployment's GitHub profiles do, by the way mint; githubswap binds them by the
 # way swap, for a stored GitHub token. The profiles are the github-app secret's own, with the
 # github block every GitHub profile carries; AIRLOCK_PLAIN_GITHUB (the header); POD_GITHUB_WRITE, a
-# pod's value token of GITHUB_WRITE's permissions; the two routed GitHub profiles, GITHUB_ROUTED_TEST
-# and GITHUB_PUBLIC_TEST, each with the repositories it serves and this stack's service as its
-# requesters; and the narrowed anthropic secret's, whose own allow is the three rows of
-# ANTHROPIC_ADMIN_HDO's profile, which its proxy-narrowed tag requires it to have. No profile has a
-# proxy object: this stack holds no dpop capability. ---
+# pod's value token; a two-installation App and a separate stored-token profile, each requested by
+# the stack's service; and the narrowed Anthropic profile, whose proxy-narrowed tag requires an allow.
+# The stack has no profile proxy objects or DPoP capabilities. ---
 GITHUB_NAMES_JSON="$(printf '%s\n' "${GITHUB_NAMES[@]}" | jq -Rnc '[inputs]')"
 cat >"$PROFILES_FILE" <<EOF
 {"kinds": [
@@ -750,10 +730,8 @@ cat >"$PROFILES_FILE" <<EOF
   {"name": "$POD_GITHUB_PROFILE", "source": "$POD_GITHUB_SOURCE", "tier": "agent", "requesters": ["$SERVICE"],
    "github": {"accounts": ["$POD_GITHUB_OWNER"], "permissions": $POD_GITHUB_PERMISSIONS, "value": "token"}},
   {"name": "$ROUTED_GITHUB_PROFILE", "source": "$ROUTED_GITHUB_SOURCE", "tier": "agent", "requesters": ["$SERVICE"],
-   "github": {"accounts": ["$GITHUB_OWNER", "$SECOND_GITHUB_OWNER"], "permissions": $GITHUB_PERMISSIONS},
-   "serves": ["$GITHUB_OWNER/*", "$SECOND_GITHUB_OWNER/*"]},
-  {"name": "$PUBLIC_GITHUB_PROFILE", "source": "$PUBLIC_GITHUB_SOURCE", "tier": "agent", "requesters": ["$SERVICE"],
-   "serves": ["$PUBLIC_GITHUB_OWNER/*"]},
+   "github": {"accounts": ["$GITHUB_OWNER", "$SECOND_GITHUB_OWNER"], "permissions": $GITHUB_PERMISSIONS}},
+  {"name": "$PUBLIC_GITHUB_PROFILE", "source": "$PUBLIC_GITHUB_SOURCE", "tier": "agent", "requesters": ["$SERVICE"]},
   {"name": "$ANTHROPIC_NARROWED_SECRET", "allow": $ANTHROPIC_ALLOW}
 ]}
 EOF
@@ -775,9 +753,7 @@ echo "dev-airlock: the ca stand's policy names $POLICY" >&2
 # which names its kind; the one is the plain github-app source, which a control needs released
 # as its value. The two stored secrets, the github-app and the google-login secret are owned
 # by the service the enrolled pod runs as, so a request for one is granted at once, and so are
-# the two routed GitHub profiles' sources: a github-app of both GITHUB_OWNER and
-# SECOND_GITHUB_OWNER behind POD_GITHUB_KIND, and the stored token PUBLIC_GITHUB_VALUE behind
-# PUBLIC_GITHUB_KIND; the
+# the explicitly requested two-installation App and the stored GitHub token. The
 # azure-login secret is human tier and owned by the approver, because the broker releases its
 # projected Azure token only for a human-tier name a person approved. The judge's five are
 # human tier too, so each waits for a person: four of them the approver's own, and one
@@ -1185,16 +1161,11 @@ $BROKER_BANNER
                        ($ANTHROPIC_TOKEN_URL), which answers an expires_in of 3600 until a check
                        POSTs {"expires_in": <seconds>} to $ANTHROPIC_ANSWER_URL; what each minted is
                        at $IAM_TOKENS_URL and $ANTHROPIC_TOKENS_URL
-  routed GitHub:       $ROUTED_GITHUB_PROFILE (a github-app of $GITHUB_OWNER, installation $GITHUB_INSTALLATION,
-                       and $SECOND_GITHUB_OWNER, installation $SECOND_GITHUB_INSTALLATION, behind kind
-                       $POD_GITHUB_KIND, serving $GITHUB_OWNER/* and $SECOND_GITHUB_OWNER/*) and $PUBLIC_GITHUB_PROFILE
-                       (a stored token behind kind $PUBLIC_GITHUB_KIND, swap, serving $PUBLIC_GITHUB_OWNER/*), each
-                       asked for by $SERVICE: the proxy chooses the secret and the installation
-                       from each request. The GitHub stand holds $GITHUB_REPOSITORY ($GITHUB_REPOSITORY_ID) and
-                       $SECOND_GITHUB_REPOSITORY ($SECOND_GITHUB_REPOSITORY_ID), reads $PUBLIC_GITHUB_REPOSITORY with that
-                       token alone, records every call at $GITHUB_CALLS_URL and cuts
-                       the next comment's answer on a POST to $GITHUB_DROP_URL; GitHub's names
-                       reach it at ${GITHUB_PROXIED:-no address, since DEV_AIRLOCK_PROXIED_GITHUB is unset}
+  GitHub fixtures:     $ROUTED_GITHUB_PROFILE gives installation slots $GITHUB_INSTALLATION ($GITHUB_OWNER)
+                       and $SECOND_GITHUB_INSTALLATION ($SECOND_GITHUB_OWNER); $PUBLIC_GITHUB_PROFILE is separate.
+                       Calls are recorded at $GITHUB_CALLS_URL. A POST to $GITHUB_DROP_URL cuts the next
+                       comment's answer. GitHub's names reach the stand at
+                       ${GITHUB_PROXIED:-no address, since DEV_AIRLOCK_PROXIED_GITHUB is unset}
   judge:               $JUDGE_MODEL at $MODEL_URL, which answers grant until a check
                        POSTs another answer to $MODEL_ANSWER_URL; it reads, as data for the
                        model, $DISPATCH_OPEN_ISSUE (open) and $DISPATCH_DONE_ISSUE (done) at

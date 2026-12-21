@@ -21,7 +21,7 @@ import (
 func nodeStandOptions() GitHubOptions {
 	return GitHubOptions{
 		Installations:      map[string]int64{"acme": 7, "beta": 8},
-		RepositoryIDs:      map[string]int64{"acme/widget": 101, "beta/b": 1415231272, "upstream/u": 303},
+		RepositoryIDs:      map[string]int64{"acme/widget": 101, "beta/b": 1900000202, "upstream/u": 303},
 		PublicRepositories: []string{"upstream/u"},
 	}
 }
@@ -42,13 +42,12 @@ func standCall(t *testing.T, service *Service, method, path, body, token string)
 // them, so a row that writes a real id and a row that mints one read the same repository: the
 // MessagePack array [0, repository id, object id] of a pull request, and [0, repository id] of a
 // repository's own id, each number in the 32-bit form GitHub writes below 2^32 and the 64-bit one
-// above. The two real ids are a pull request of repository 1344760051 and the repository
-// 1415231272.
+// above. These vectors use synthetic repository and object IDs.
 func TestTheGitHubStandsNodeIDsAreGitHubsOwn(t *testing.T) {
 	for _, c := range []struct{ got, want string }{
-		{GitHubNodeID("PR", 1344760051, 1), "PR_kwDOUCdo884AAAAB"},
-		{GitHubNodeID("PRR", 1344760051, 5480454646), "PRR_kwDOUCdo888AAAABRqkZ9g"},
-		{GitHubRepositoryNodeID(1415231272), "R_kgDOVFq3KA"},
+		{GitHubNodeID("PR", 1900000202, 1), "PR_kwDOcT-zys4AAAAB"},
+		{GitHubNodeID("PRR", 1900000202, 5000000001), "PRR_kwDOcT-zys8AAAABKgXyAQ"},
+		{GitHubRepositoryNodeID(1900000202), "R_kgDOcT-zyg"},
 	} {
 		if c.got != c.want {
 			t.Errorf("the stand minted %q; want GitHub's own %q", c.got, c.want)
@@ -73,7 +72,7 @@ func TestTheGitHubStandAnswersARepositoryByIDToATokenThatReachesIt(t *testing.T)
 	}{
 		{"acme's repository under acme's token", "/repositories/101", acme, "acme/widget", http.StatusOK, 7},
 		{"acme's repository under beta's token", "/repositories/101", beta, "", http.StatusNotFound, 8},
-		{"beta's repository under beta's token", "/repositories/1415231272", beta, "beta/b", http.StatusOK, 8},
+		{"beta's repository under beta's token", "/repositories/1900000202", beta, "beta/b", http.StatusOK, 8},
 		{"a public repository under acme's token", "/repositories/303", acme, "upstream/u", http.StatusOK, 7},
 		{"an id no repository has", "/repositories/999", acme, "", http.StatusNotFound, 7},
 		{"a credential the stand never minted", "/repositories/101", "ghs_minted_by_nobody", "", http.StatusUnauthorized, 0},
@@ -133,7 +132,7 @@ func TestTheGitHubStandAnswersGraphQLByTheNodesInstallation(t *testing.T) {
 	service.AnswerWith(stand.Answer)
 	acme, beta := stand.InstallationToken("acme"), stand.InstallationToken("beta")
 	pull := GitHubNodeID("PR", 101, 1)
-	betaRepository := GitHubRepositoryNodeID(1415231272)
+	betaRepository := GitHubRepositoryNodeID(1900000202)
 	enqueue := graphQLBody(`mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{id}}}`, `{"id":"`+pull+`"}`)
 	for _, c := range []struct {
 		name, body, token, field, data string
@@ -184,7 +183,7 @@ func TestTheGitHubStandFindsALegacyParentWithADecimalPrefix(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
 	stand := NewGitHubStand(nodeStandOptions())
 	service.AnswerWith(stand.Answer)
-	stand.PlaceObject("I", 9, 1415231272)
+	stand.PlaceObject("I", 9, 1900000202)
 	for _, row := range []struct{ decoded, want string }{
 		{"05:Issue9", `"nameWithOwner":"beta/b"`},
 		{"0d5:Issue9", `"nameWithOwner":"beta/b"`},

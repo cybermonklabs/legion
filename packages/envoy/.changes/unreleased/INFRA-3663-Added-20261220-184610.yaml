@@ -1,34 +1,9 @@
 kind: Added
 body: |-
-  A routed name whose value is a stored token is held at its writes, and its reads go as routed:
-  a `GET` or `HEAD`, or a GraphQL document of no mutation, goes under the token by the header or a
-  repository it names. Any other REST call must name a repository its `serves` covers in its path
-  (`/repos/OWNER/REPO/…`, or git's `/OWNER/REPO`), never by `Cipher-Repository` alone and never on
-  an account's route, and on the API host its body must be one JSON object the broker reads (a
-  `/* */` comment, which GitHub's parser takes, is refused), name no `organization`, `owner` or
-  `new_owner` it does not serve whole and be at most 1 MiB; a fork or generated repository whose
-  body names no account (its `forks` or `generate` segment matched in any letter case, which only
-  adds refusals) lands in the token owner's own account, which it must serve whole. A GraphQL
-  mutation must be its document's one operation, each root field a mutation of one repository's
-  object named by a node id (gh's writes; a fragment at the root, or any other field, is
-  refused), and hold no node id whose repository the broker does not read. In a legacy id,
-  the decoded byte length must select a type name followed by a positive id. Both numbers
-  accept the decimal prefix `0d` or `0D`. A number and colon alone do not make ordinary text an
-  id. GitHub, asked under the token in one read, must
-  place inside what it serves each mutation target, every other node id the request holds (a
-  comment's quoted text among them), the head repository of a branch update
-  (`updatePullRequestBranch`, or REST's `PUT /repos/OWNER/REPO/pulls/N/update-branch`, whose `N`
-  must be digits alone, since GitHub reads `2abc` and `2%2Fx` as 2), and the issue a REST sub-issue
-  route's `sub_issue_id` names (a `replace_parent` is refused), since GitHub reads a node id by the
-  object it names, not the repository id written in it; a GraphQL body the broker does not read is
-  refused. Each is 403 `GITHUB_REPOSITORY_NOT_SERVED`, without quoting node id values.
-  Only the variables a GraphQL document names name an account. An allow row of `POST` may name
-  `"operation": "query"`: a request such rows alone admit goes out only when its body is a GraphQL
-  document of one operation, a query, and is
-  refused 403 `REQUEST_NOT_ALLOWED` otherwise, so a read-only GitHub profile carries `gh`'s GraphQL
-  reads. The profiles file refuses an App profile's `serves` entry of one repository (an App serves
-  each account whole, `OWNER/*`) and a `serves` beside `github.repositories`. The pod keeps an owner
-  lookup's answer for the token GitHub showed it to, not the secret's name, and for an hour.
+  A GitHub GraphQL allow row can restrict POST requests to one query with `"operation": "query"`.
+  The proxy shares a bounded parse between the operation check and installation binding, ignores
+  variables the document does not name, and refuses a mutation or multiple operations under
+  a query-only row. The legacy node ID parser recognizes repository IDs, not arbitrary text.
 time: 2026-12-20T18:46:10Z
 custom:
   Issue: INFRA-3663

@@ -7,8 +7,7 @@
 // and a node id on /graphql name it by; and --personal-token, a token GitHub knows that no
 // installation minted and a repository it reads. A GitHub profile's token is cut to what the
 // installation holds, so what a check reads at those routes is whether the cut left a permission
-// in the token or out of it; and the routed check of the local stack reads which installation, or
-// which stored token, each call reached the stand with.
+// in the token or out of it. The local stand records which installation or stored token it used.
 package main
 
 import (

@@ -508,22 +508,12 @@ passed. The GitHub stand serves git over HTTP for each bare repository under
 at write, redirects a job's log to S by its address for a token of `actions` at read, and answers
 every call it took at `AIRLOCK_GITHUB_CALLS_URL`, each credential named by its SHA-256 alone.
 
-The profiles file also holds the two routed GitHub profiles the routed check runs on
-(`airlock-check.sh routed`), whose calls the proxy sends under the secret and the installation
-each request names: `GITHUB_ROUTED_TEST`, an installations profile of `AIRLOCK_ROUTED_GITHUB_APP`
-(a copy of the App installed on `acme-org`, installation 7, and `beta-org`, installation 9, tagged
-`podgithub`) that serves `acme-org/*` and `beta-org/*`; and `GITHUB_PUBLIC_TEST`, a profile of the
-stored token `AIRLOCK_PUBLIC_GITHUB_TOKEN` behind `githubswap`, a kind that binds GitHub's three
-names in `Authorization` by the way `swap`, that serves `upstream/*`. Each names the stack's service
-as its requesters, as a routed profile must. The GitHub stand holds `acme-org/a` and `beta-org/b`
-by their ids (`--repository`, which `GET /repositories/{id}` and a node id on `/graphql` read) and
-reads `upstream/u` with the stored token's value alone (`--personal-token`). The banner exports the
-two profiles' names (`AIRLOCK_ROUTED_GITHUB_PROFILE`, `AIRLOCK_PUBLIC_GITHUB_PROFILE`), both owners
-and installations (`AIRLOCK_GITHUB_OWNER`, `AIRLOCK_GITHUB_INSTALLATION`,
-`AIRLOCK_SECOND_GITHUB_OWNER`, `AIRLOCK_SECOND_GITHUB_INSTALLATION`), the repositories and their ids
-(`AIRLOCK_GITHUB_REPOSITORY`, `AIRLOCK_GITHUB_REPOSITORY_ID`, `AIRLOCK_SECOND_GITHUB_REPOSITORY`,
-`AIRLOCK_SECOND_GITHUB_REPOSITORY_ID`, `AIRLOCK_PUBLIC_GITHUB_REPOSITORY`), and
-`AIRLOCK_GITHUB_DROP_URL`, where a POST has the stand cut the answer of the next comment it makes.
+The `bound-github` check uses the App fixture `GITHUB_ROUTED_TEST`. It holds installations 7
+(`acme-org`) and 9 (`beta-org`). The separate `GITHUB_PUBLIC_TEST` fixture grants a stored
+token for `upstream/u`. A GitHub request cannot select that token by carrying the App's
+placeholder. The stand records each call at `AIRLOCK_GITHUB_CALLS_URL`. To simulate a lost
+comment response, POST to `AIRLOCK_GITHUB_DROP_URL`; the stand writes the comment but cuts
+the response.
 
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
@@ -537,9 +527,8 @@ work directories under `TMPDIR`, two brokers with the whole airlock block on one
 database, each taking its intermediate from the `ca` stand on the one clock file, the stand's
 policy given before the brokers start, the file of both roots, the profiles file in the kinds form
 with every secret but the plain App behind a kind of it by its `proxy` tag, the `anthropic` kind as
-the spec writes it and its two secrets tagged and bound, the two routed GitHub profiles as written
-with their sources tagged, the GitHub stand's second installation, repositories and stored-token
-repository, and their exports, one front over each pair of ports, the
+the spec writes it and its two secrets tagged and bound, the two explicitly requested GitHub
+fixtures and their stand exports, one front over each pair of ports, the
 options reaching the brokers, the enrolment written beside the session key, the session's renewer,
 the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
 and no Go build; CI runs it as `//packages/envoy/scripts:dev_airlock_test` in the
@@ -668,25 +657,11 @@ fronts pointed at them. It judges whether the command's environment holds the pl
 in `ANTHROPIC_ADMIN_TOKEN`. Every call names the stand's loopback address with curl's
 `--resolve`, so no call reaches Anthropic.
 
-`routed` checks the GitHub chooser: the proxy picks the secret, and the installation of it, from
-each request alone. It starts the stack with
-`DEV_AIRLOCK_PROXIED_GITHUB=1`, so GitHub's three names reach the GitHub stand, and runs one grant of
-`GITHUB_ROUTED_TEST` and `GITHUB_PUBLIC_TEST` whose command makes every call with the pinned
-`gh api -i` and the grant's proxy password as `GH_TOKEN`, the one placeholder `agent-secrets gh`
-gives gh. From the stand's record of every call (`AIRLOCK_GITHUB_CALLS_URL`) it reads that
-`repos/acme-org/a` and `repos/beta-org/b` reach GitHub under installations 7 and 9, that an
-`enqueuePullRequest` naming its pull request by node id alone (the MessagePack
-`[0, beta-org/b's id, 1]`) lands under installation 9, and that `repos/upstream/u` carries the stored
-token, compared by SHA-256; and from gh's own output that `{viewer{login}}` and `repos/stranger/s`
-exit non-zero printing `GITHUB_ACCOUNT_UNNAMED` and `GITHUB_REPOSITORY_NOT_SERVED` (the proxy's
-`Cipher-Proxy-Code` header, which `-i` prints) and reach no service. Its negative control makes two
-calls carrying acme-org's own slot placeholder, which must still reach beta-org's token at
-`beta-org/b` and the stored token at `upstream/u`, so a proxy that took the account from the
-carried placeholder fails; and it reads `beta-org/b` at the stand under an acme-org token, the call
-such a guess makes, which the record must show as installation 7 and 404. The gh is release
-2.104.0, fetched from `cli/cli` into the run's work directory and held to its SHA-256: in a Legion
-pod the `gh` on `PATH` is Legion's wrapper, which refuses a set `GH_TOKEN`, and a remote-test pod
-has none unless it runs a merge of the commit (`--pr-base`).
+`bound-github` uses stock GitHub CLI 2.104.0, checked against its pinned archive digest.
+It points GitHub's names at the local stand with `DEV_AIRLOCK_PROXIED_GITHUB=1`. With one
+App slot placeholder, it checks REST reads under installations 7 and 9 and a GraphQL node ID
+under installation 9. It verifies that the separate stored token works only when explicitly
+presented and that requests with no repository or no matching App slot do not reach the stand.
 
 No line it prints is a credential: a value is compared by its SHA-256 (the first 16
 hex digits) and its length, and every line that compares one says so, which is a rule

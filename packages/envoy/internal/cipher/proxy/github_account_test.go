@@ -1,14 +1,4 @@
-// packages/envoy/internal/cipher/proxy/github_account_test.go
-//
-// The rows about which secret, and which installation of it, a GitHub call is sent with. The one
-// chooser (chooseGitHubAccount) reads the account from the request alone - the Cipher-Repository
-// header, the REST path, the GraphQL names, a search's qualifiers, and, beside them, the
-// repository of each node id the request holds, which it asks GitHub for (at most 8) - and hands
-// the call to the one routed secret of the grant whose serves covers that repository, or refuses
-// it by name. It never reads the account of the placeholder the call carries. A github-app name of
-// no serves (a non-routed installations name) is chosen over alone, serving each account it holds
-// a slot of.
-// Every row runs under both protocols (TestMain).
+// Exercise account binding through Airlock with a stand for GitHub.
 package proxy
 
 import (
@@ -32,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // gitHost is the host git's own paths are read on: github.com serves a repository's git
@@ -78,11 +67,10 @@ func carriedSlot(placeholder string) string {
 
 // The refusals of the chooser, by the codes and statuses a command reads them by.
 const (
-	refusedUnnamed     = "GITHUB_ACCOUNT_UNNAMED"
-	refusedMixed       = "GITHUB_ACCOUNTS_MIXED"
-	refusedUnknown     = "GITHUB_REPOSITORY_UNKNOWN"
-	refusedNotServed   = "GITHUB_REPOSITORY_NOT_SERVED"
-	refusedServedTwice = "GITHUB_REPOSITORY_SERVED_TWICE"
+	refusedUnnamed   = "GITHUB_ACCOUNT_UNNAMED"
+	refusedMixed     = "GITHUB_ACCOUNTS_MIXED"
+	refusedUnknown   = "GITHUB_REPOSITORY_UNKNOWN"
+	refusedNotServed = "GITHUB_REPOSITORY_NOT_SERVED"
 )
 
 // checkAccountLine checks the account fields of one call line: the secret and the slot the call
@@ -120,49 +108,35 @@ func checkRefused(t *testing.T, r *rig, what string, answer *http.Response, body
 	}
 }
 
-// The names of the routed grants below: two Apps, a token, and a github-app name of no serves.
+// The two explicitly granted App names used by the fixture.
 const (
-	routedApp    = "GITHUB_APP_TEST"
-	routedOther  = "GITHUB_APP_OTHER"
-	routedPublic = "GITHUB_PUBLIC_TEST"
-	routedPlain  = "GITHUB_INSTALLATIONS_TEST"
+	routedApp   = "GITHUB_APP_TEST"
+	routedOther = "GITHUB_APP_OTHER"
 )
 
-// routedStand is the GitHub stand most routed rows run against: installations of acme, beta and
-// upstream (the token secret's), a repository of each, and upstream/u public, which every
-// installation's token reads.
+// routedStand has two private repositories and one public repository.
+// Either App can look up the public repository's owner.
 func routedStand() proxyrulestest.GitHubOptions {
 	return proxyrulestest.GitHubOptions{
 		Installations:      map[string]int64{"acme": 7001, "beta": 7002, "upstream": 7003},
-		RepositoryIDs:      map[string]int64{"acme/a": 101, "beta/b": 1415231272, "upstream/u": 303},
+		RepositoryIDs:      map[string]int64{"acme/a": 101, "beta/b": 1900000202, "upstream/u": 303},
 		PublicRepositories: []string{"upstream/u"},
 	}
 }
 
-// routedName is one name of a routed grant: the repositories it serves (nil for a name that is
-// not routed), either the stand accounts it holds an installation slot of (an App, or a
-// github-app name of no serves) or the one stand account whose token is its value (a token), and
-// its profile's allow rows (nil for none).
+// routedName describes an explicitly granted installation profile in the fixture.
 type routedName struct {
 	name     string
-	serves   []string
 	accounts []string
-	token    string
 	allow    []proxyrules.Allow
 }
 
-// appRouted is an App routed name over accounts.
-func appRouted(name string, serves []string, accounts ...string) routedName {
-	return routedName{name: name, serves: serves, accounts: accounts}
-}
-
-// tokenRouted is a token routed name whose value is account's token.
-func tokenRouted(name string, serves []string, account string) routedName {
-	return routedName{name: name, serves: serves, token: account}
+func appGrant(name string, accounts ...string) routedName {
+	return routedName{name: name, accounts: accounts}
 }
 
 // routedRig is a rig whose bound host is GitHub's API host, answered by a GitHub stand, with one
-// live grant of the routed names a row gives, each value a token the stand minted.
+// live grant of the explicitly authorized names, each with tokens from the stand.
 type routedRig struct {
 	*rig
 	stand *proxyrulestest.GitHubStand
@@ -211,21 +185,16 @@ func newRoutedRigOn(t *testing.T, fake *fakeGrants, source GrantSource, options 
 	values := map[string]requests.AirlockSecret{}
 	for _, name := range names {
 		held, slots := map[string]string{}, map[string]string{}
-		secret := requests.AirlockSecret{Serves: name.serves}
-		kind := ""
-		if len(name.accounts) > 0 {
-			kind, secret.Type, secret.GitHubValue = "github-app", "github-app", githubname.ValueInstallations
-			secret.GitHubScopes = map[string]secrets.TokenScope{}
-			for _, account := range name.accounts {
-				slot := requests.GitHubSlot(account)
-				held[slot], slots[slot] = rr.newHolder(name.name, slot), token(account)
-				secret.GitHubScopes[slot] = secrets.TokenScope{Account: account, InstallationID: options.Installations[account]}
-			}
-		} else {
-			held[requests.SlotValue], slots[requests.SlotValue] = rr.newHolder(name.name, requests.SlotValue), token(name.token)
+		secret := requests.AirlockSecret{
+			Type: "github-app", GitHubValue: githubname.ValueInstallations,
+			Slots: slots, GitHubScopes: map[string]secrets.TokenScope{},
 		}
-		secret.Slots = slots
-		conn.Names[name.name] = requests.AirlockGrantName{Type: kind, Slots: held}
+		for _, account := range name.accounts {
+			slot := requests.GitHubSlot(account)
+			held[slot], slots[slot] = rr.newHolder(name.name, slot), token(account)
+			secret.GitHubScopes[slot] = secrets.TokenScope{Account: account, InstallationID: options.Installations[account]}
+		}
+		conn.Names[name.name] = requests.AirlockGrantName{Type: secret.Type, Slots: held}
 		values[name.name] = secret
 	}
 	rr.password = rr.holders[slices.Sorted(maps.Keys(rr.holders))[0]]
@@ -304,27 +273,19 @@ const (
 	}`
 )
 
-// TestNodeIDOnlyMutationGoesToTheNodesInstallation: gh pr merge enqueues a pull request by its
-// node id alone, from a checkout of any owner. The id holds its repository's id (1344760051,
-// theorem-labs'), which the chooser asks GitHub for under each routed secret of the grant in
-// order - cybermonklabs' token answers 404, theorem-labs' 200 - and the mutation goes under
-// theorem-labs' installation, whichever account's placeholder it carried. The named revert:
-// proxy-account-guess-first-account, which sends it under the grant's first account.
+// A node ID alone binds an enqueue to the installation owning its repository.
 func TestNodeIDOnlyMutationGoesToTheNodesInstallation(t *testing.T) {
-	rr := newRoutedRig(t, proxyrulestest.GitHubOptions{
-		Installations: map[string]int64{"cybermonklabs": 177587978, "theorem-labs": 170684165},
-		RepositoryIDs: map[string]int64{"theorem-labs/nodeid-fixture": 1344760051},
-	}, appRouted(routedApp, []string{"cybermonklabs/*", "theorem-labs/*"}, "cybermonklabs", "theorem-labs"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 
-	answer, body := rr.call(http.MethodPost, "/graphql", enqueueByID("PR_kwDOUCdo884AAAAB"), rr.holder(routedApp, "cybermonklabs"))
+	answer, body := rr.call(http.MethodPost, "/graphql", enqueueByID("PR_kwDOcT-zys4AAAAB"), rr.holder(routedApp, "acme"))
 	if answer.StatusCode != http.StatusOK || !strings.Contains(body, `"mergeQueueEntry"`) {
 		t.Fatalf("the enqueue answered %d %s; want 200 and the merge queue entry", answer.StatusCode, body)
 	}
 	calls := rr.standCalls(0)
 	want := []proxyrulestest.GitHubCall{
-		{Method: http.MethodGet, Path: "/repositories/1344760051", Installation: 177587978, Status: http.StatusNotFound},
-		{Method: http.MethodGet, Path: "/repositories/1344760051", Installation: 170684165, Status: http.StatusOK},
-		{Method: http.MethodPost, Path: "/graphql", Installation: 170684165, GraphQL: "enqueuePullRequest", Status: http.StatusOK},
+		{Method: http.MethodGet, Path: "/repositories/1900000202", Installation: 7001, Status: http.StatusNotFound},
+		{Method: http.MethodGet, Path: "/repositories/1900000202", Installation: 7002, Status: http.StatusOK},
+		{Method: http.MethodPost, Path: "/graphql", Installation: 7002, GraphQL: "enqueuePullRequest", Status: http.StatusOK},
 	}
 	if len(calls) != len(want) {
 		t.Fatalf("the stand saw %+v; want the two lookups and the enqueue", calls)
@@ -334,7 +295,7 @@ func TestNodeIDOnlyMutationGoesToTheNodesInstallation(t *testing.T) {
 			t.Errorf("the stand's call %d was %+v; want %+v", i, call, want[i])
 		}
 	}
-	checkAccountLine(t, "the enqueue", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("theorem-labs"), "theorem-labs", "node-id", 170684165)
+	checkAccountLine(t, "the enqueue", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("beta"), "beta", "node-id", 7002)
 }
 
 // TestLegacyNodeIDIsRefusedNamingTheRepository: a legacy node id (MDExOlB1bGxSZXF1ZXN0MTIzNDU=,
@@ -343,7 +304,7 @@ func TestNodeIDOnlyMutationGoesToTheNodesInstallation(t *testing.T) {
 // its repository, and nothing reaches GitHub: no lookup, no mutation, no token. The named revert:
 // proxy-account-guess-first-account.
 func TestLegacyNodeIDIsRefusedNamingTheRepository(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 	answer, body := rr.call(http.MethodPost, "/graphql", enqueueByID("MDExOlB1bGxSZXF1ZXN0MTIzNDU="), rr.holder(routedApp, "acme"))
 	checkRefused(t, rr.rig, "the enqueue by a legacy id", answer, body, http.StatusBadRequest, refusedUnnamed, "-R OWNER/REPO", "Cipher-Repository: OWNER/REPO")
 	if calls := rr.standCalls(0); len(calls) != 0 {
@@ -351,20 +312,41 @@ func TestLegacyNodeIDIsRefusedNamingTheRepository(t *testing.T) {
 	}
 }
 
-// TestRepositoryNoAccountCanReadIsRefused: a node id whose repository no routed secret of the grant
-// can read - every lookup answers 404 - is refused 400 GITHUB_REPOSITORY_UNKNOWN naming the
-// repository id, and the mutation reaches nothing.
+// A repository ID hidden from every installation of the bound App is refused as unknown.
 func TestRepositoryNoAccountCanReadIsRefused(t *testing.T) {
-	rr := newRoutedRig(t, proxyrulestest.GitHubOptions{
-		Installations: map[string]int64{"cybermonklabs": 177587978, "theorem-labs": 170684165},
-		RepositoryIDs: map[string]int64{"theorem-labs/nodeid-fixture": 1344760051},
-	}, appRouted(routedApp, []string{"cybermonklabs/*"}, "cybermonklabs"))
-	answer, body := rr.call(http.MethodPost, "/graphql", enqueueByID("PR_kwDOUCdo884AAAAB"), rr.holder(routedApp, "cybermonklabs"))
-	checkRefused(t, rr.rig, "the enqueue of an unreadable repository", answer, body, http.StatusBadRequest, refusedUnknown, "1344760051")
-	for _, call := range rr.standCalls(0) {
-		if call.Path != "/repositories/1344760051" || call.Status != http.StatusNotFound {
-			t.Errorf("the stand saw %+v; want the one 404 lookup and no mutation", call)
-		}
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
+	answer, body := rr.call(http.MethodPost, "/graphql", enqueueByID("PR_kwDOcT-zys4AAAAB"), rr.holder(routedApp, "acme"))
+	checkRefused(t, rr.rig, "the enqueue of an unreadable repository", answer, body, http.StatusBadRequest, refusedUnknown, "1900000202")
+	if calls := rr.standCalls(0); len(calls) != 1 || calls[0].Path != "/repositories/1900000202" || calls[0].Installation != 7001 || calls[0].Status != http.StatusNotFound {
+		t.Fatalf("the stand saw %+v; want the one 404 lookup and no mutation", calls)
+	}
+}
+
+func TestRepositoryLookupRequiresMatchingAuthority(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
+	held := rr.holder(routedApp, "acme")
+	const path = "/repositories/101"
+	answer, body := rr.call(http.MethodGet, path, "", held, "Host", "other.example.org")
+	checkRefused(t, rr.rig, "bad Host", answer, body, http.StatusForbidden, codeNotAllowed, "host header mismatch")
+
+	wrongSNI := rr.client(rr.password)
+	tlsConfig := wrongSNI.Transport.(*http.Transport).TLSClientConfig
+	tlsConfig.ServerName = "other.example.org"
+	// The fixture must reach the proxy's HTTP decision even with the deliberately wrong TLS name.
+	tlsConfig.InsecureSkipVerify = true
+	answer, body = rr.do(wrongSNI, http.MethodGet, "https://"+boundHost+path, "", "Authorization", "token "+held)
+	checkRefused(t, rr.rig, "bad SNI", answer, body, http.StatusForbidden, codeNotAllowed, "sni mismatch")
+
+	if calls := rr.standCalls(0); len(calls) != 0 {
+		t.Fatalf("authority mismatches reached the stand: %+v", calls)
+	}
+	answer, body = rr.call(http.MethodGet, path, "", held)
+	if answer.StatusCode != http.StatusOK || !strings.Contains(body, `"full_name":"acme/a"`) {
+		t.Fatalf("matching authority answered %d %q; want 200 and acme/a", answer.StatusCode, body)
+	}
+	calls := rr.standCalls(0)
+	if len(calls) != 2 || calls[0].Path != path || calls[0].Installation != 7001 {
+		t.Fatalf("the positive control did not perform a lookup and a forwarded call: %+v", calls)
 	}
 }
 
@@ -372,7 +354,7 @@ func TestRepositoryNoAccountCanReadIsRefused(t *testing.T) {
 // owner and a variable owner, or a header and a path - is refused 400 GITHUB_ACCOUNTS_MIXED naming
 // both, and nothing is sent: one call goes under one installation.
 func TestTwoAccountsInOneRequestAreRefused(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 	for _, row := range []struct {
 		name, method, path, body string
 		headers                  []string
@@ -394,7 +376,7 @@ func TestTwoAccountsInOneRequestAreRefused(t *testing.T) {
 // whichever account's placeholder the call carries; a call that names none is refused 400
 // GITHUB_ACCOUNT_UNNAMED.
 func TestRESTPathAndHeaderChooseTheAccount(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 	carried := 0
 	for _, row := range []struct {
 		name, path, held, account, source string
@@ -405,7 +387,7 @@ func TestRESTPathAndHeaderChooseTheAccount(t *testing.T) {
 		{"the header on a path that names none", "/rate_limit", rr.holder(routedApp, "beta"), "acme", "header", []string{"Cipher-Repository", "acme/a"}, 7001},
 		{"an organization's path", "/orgs/beta", rr.holder(routedApp, "acme"), "beta", "path", nil, 7002},
 		{"a user's path", "/users/acme/repos", rr.holder(routedApp, "beta"), "acme", "path", nil, 7001},
-		{"a repository's id", "/repositories/1415231272", rr.holder(routedApp, "acme"), "beta", "path", nil, 7002},
+		{"a repository's id", "/repositories/1900000202", rr.holder(routedApp, "acme"), "beta", "path", nil, 7002},
 		{"a search's repo: qualifier", "/search/issues?q=repo:beta/b+is:pr", rr.holder(routedApp, "acme"), "beta", "search", nil, 7002},
 	} {
 		sent := len(rr.requests())
@@ -430,87 +412,42 @@ func TestRESTPathAndHeaderChooseTheAccount(t *testing.T) {
 	}
 }
 
-// TestEachRepositoryUsesTheOneSecretThatServesIt: one grant of an App that serves acme and beta
-// and a token that serves upstream. Each call goes under the one secret whose serves covers its
-// repository, whichever of the grant's placeholders it carries: acme's repository under the App's
-// acme slot, upstream's under the token. A repository no secret serves is refused 403
-// GITHUB_REPOSITORY_NOT_SERVED naming it and both secrets, and a call naming no repository 400
-// GITHUB_ACCOUNT_UNNAMED; neither reaches GitHub. The named revert:
-// proxy-account-swaps-placeholders-own-name, which swaps the carried name's value.
-func TestEachRepositoryUsesTheOneSecretThatServesIt(t *testing.T) {
+func TestGitHubRepositoryLookupStaysInsideBoundApp(t *testing.T) {
 	rr := newRoutedRig(t, routedStand(),
-		appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"),
-		tokenRouted(routedPublic, []string{"upstream/*"}, "upstream"))
-	for i, row := range []struct {
-		name, path, held, secret, slot, account string
-		installation                            int64
-	}{
-		{"acme's repository with the token's placeholder", "/repos/acme/a", rr.holder(routedPublic, ""), routedApp, requests.GitHubSlot("acme"), "acme", 7001},
-		{"upstream's repository with the App's placeholder", "/repos/upstream/u", rr.holder(routedApp, "acme"), routedPublic, "", "upstream", 0},
-	} {
-		answer, body := rr.call(http.MethodGet, row.path, "", row.held)
-		if answer.StatusCode != http.StatusOK {
-			t.Fatalf("%s: answered %d %s; want 200", row.name, answer.StatusCode, body)
-		}
-		if got, want := rr.requests()[i].Header.Get("Authorization"), "token "+rr.tokens[row.account]; got != want {
-			t.Errorf("%s: the service saw Authorization %q; want %q", row.name, got, want)
-		}
-		checkAccountLine(t, row.name, rr.logs.callsAtLeast(t, i+1)[i], row.secret, row.slot, row.account, "path", row.installation)
-	}
-	before := len(rr.stand.Calls())
-	answer, body := rr.call(http.MethodGet, "/repos/stranger/s", "", rr.holder(routedApp, "acme"))
-	checkRefused(t, rr.rig, "a repository no secret serves", answer, body, http.StatusForbidden, refusedNotServed, "stranger/s", routedApp, routedPublic)
-	answer, body = rr.call(http.MethodPost, "/graphql", graphQL(`{viewer{login}}`, `{}`), rr.holder(routedApp, "acme"))
-	checkRefused(t, rr.rig, "a GraphQL call naming no repository", answer, body, http.StatusBadRequest, refusedUnnamed)
-	if calls := rr.standCalls(before); len(calls) != 0 {
-		t.Errorf("the refused calls reached the stand: %+v", calls)
-	}
-}
+		appGrant(routedApp, "acme"),
+		appGrant(routedOther, "beta"))
+	acme, beta := rr.holder(routedApp, "acme"), rr.holder(routedOther, "beta")
+	node := graphQL(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 1900000202, 4)+`"}`)
 
-// TestARepositoryOutsideTheGrantsTargetsIsNotServed: a grant's target narrows its routed secret's
-// serves before the proxy reads them (requests' AirlockSecret.Serves), so an App narrowed to
-// acme/a serves acme/a and refuses acme/b 403 GITHUB_REPOSITORY_NOT_SERVED, and the account acme
-// as a whole too, which only an acme/* entry covers.
-func TestARepositoryOutsideTheGrantsTargetsIsNotServed(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/a"}, "acme"))
-	held := rr.holder(routedApp, "acme")
-	if answer, body := rr.call(http.MethodGet, "/repos/acme/a", "", held); answer.StatusCode != http.StatusOK {
-		t.Fatalf("the target's repository answered %d %s; want 200", answer.StatusCode, body)
+	answer, body := rr.call(http.MethodPost, "/graphql", node, acme)
+	checkRefused(t, rr.rig, "beta node with acme's App", answer, body, http.StatusBadRequest, refusedUnknown, "1900000202")
+	calls := rr.standCalls(0)
+	if len(calls) != 1 || calls[0].Path != "/repositories/1900000202" || calls[0].Installation != 7001 || calls[0].Status != http.StatusNotFound {
+		t.Fatalf("the stand saw %+v; want one 404 lookup with installation 7001 and no retry under the other App", calls)
 	}
-	before := len(rr.stand.Calls())
-	for _, path := range []string{"/repos/acme/b", "/orgs/acme"} {
-		answer, body := rr.call(http.MethodGet, path, "", held)
-		checkRefused(t, rr.rig, path, answer, body, http.StatusForbidden, refusedNotServed, strings.TrimPrefix(strings.TrimPrefix(path, "/repos/"), "/orgs/"))
-	}
-	if calls := rr.standCalls(before); len(calls) != 0 {
-		t.Errorf("the refused calls reached the stand: %+v", calls)
-	}
-}
 
-// TestTwoServingSecretsInOneGrantAreRefused: two secrets of one grant that both serve a
-// repository - principals that overlap only through a group, which the profiles check cannot see
-// - leave the chooser no one secret, so it refuses 400 GITHUB_REPOSITORY_SERVED_TWICE naming both
-// and sends nothing; a repository only one of them serves goes under that one.
-func TestTwoServingSecretsInOneGrantAreRefused(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(),
-		appRouted(routedApp, []string{"acme/*"}, "acme"),
-		appRouted(routedOther, []string{"acme/a"}, "acme"))
-	answer, body := rr.call(http.MethodGet, "/repos/acme/a", "", rr.holder(routedApp, "acme"))
-	checkRefused(t, rr.rig, "a repository both serve", answer, body, http.StatusBadRequest, refusedServedTwice, routedApp, routedOther)
-	if calls := rr.standCalls(0); len(calls) != 0 {
-		t.Errorf("the refused call reached the stand: %+v", calls)
+	answer, body = rr.call(http.MethodGet, "/repos/beta/b", "", acme)
+	checkRefused(t, rr.rig, "beta path with acme's App", answer, body, http.StatusForbidden, refusedNotServed, "beta/b")
+	if calls := rr.standCalls(1); len(calls) != 0 {
+		t.Fatalf("the refused REST call reached the stand: %+v", calls)
 	}
-	if answer, body := rr.call(http.MethodGet, "/repos/acme/z", "", rr.holder(routedOther, "acme")); answer.StatusCode != http.StatusOK {
-		t.Fatalf("a repository one serves answered %d %s; want 200", answer.StatusCode, body)
+
+	answer, body = rr.call(http.MethodPost, "/graphql", node, beta)
+	if answer.StatusCode != http.StatusOK || !strings.Contains(body, `"data":{"node":{`) {
+		t.Fatalf("the same node with beta's explicit App answered %d %s; want 200 and a node", answer.StatusCode, body)
 	}
-	checkAccountLine(t, "a repository one serves", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("acme"), "acme", "path", 7001)
+	calls = rr.standCalls(1)
+	if len(calls) != 2 || calls[0].Path != "/repositories/1900000202" || calls[0].Installation != 7002 ||
+		calls[1].Path != "/graphql" || calls[1].Installation != 7002 {
+		t.Fatalf("the explicitly authorized App's calls were %+v; want one lookup and one GraphQL read, both using installation 7002", calls)
+	}
 }
 
 // TestRepositoryOwnerIsLookedUpOncePerPod: the owner GitHub answers for a repository id is held by
 // the pod, so a second call naming the same node id asks GitHub nothing; an id nobody could read
 // is not held, and each call naming it asks again.
 func TestRepositoryOwnerIsLookedUpOncePerPod(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
 	held := rr.holder(routedApp, "acme")
 	read := graphQL(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 101, 7)+`"}`)
 	unknown := graphQL(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 999, 7)+`"}`)
@@ -539,7 +476,7 @@ func TestRepositoryOwnerIsLookedUpOncePerPod(t *testing.T) {
 // GITHUB_REPOSITORY_UNKNOWN, as GitHub's 404 to its own token says, and is never told acme/a's
 // name. The named revert: proxy-owner-cache-by-secret-name.
 func TestAnOwnerAnswerIsReusedOnlyForTheTokenGitHubShowedItTo(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
 	enqueue := enqueueByID(proxyrulestest.GitHubNodeID("PR", 101, 7))
 	if answer, body := rr.call(http.MethodPost, "/graphql", enqueue, rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
 		t.Fatalf("the first grant's enqueue answered %d %s; want 200", answer.StatusCode, body)
@@ -552,7 +489,7 @@ func TestAnOwnerAnswerIsReusedOnlyForTheTokenGitHubShowedItTo(t *testing.T) {
 	conn.Names = map[string]requests.AirlockGrantName{routedApp: {Type: "github-app", Slots: map[string]string{slot: narrow}}}
 	rr.grants.setConnection(narrow, conn)
 	rr.grants.setValues(narrowGrant, map[string]requests.AirlockSecret{routedApp: {
-		Type: "github-app", GitHubValue: githubname.ValueInstallations, Serves: []string{"acme/*"},
+		Type: "github-app", GitHubValue: githubname.ValueInstallations,
 		Slots:        map[string]string{slot: rr.stand.InstallationToken("upstream")},
 		GitHubScopes: map[string]secrets.TokenScope{slot: {Account: "acme", InstallationID: 7001}},
 	}})
@@ -571,10 +508,10 @@ func TestAnOwnerAnswerIsReusedOnlyForTheTokenGitHubShowedItTo(t *testing.T) {
 // proxy-account-node-ids-only-unnamed, which reads node ids only when nothing else names an
 // account.
 func TestANodeIDOfAnotherAccountBesideANamedOneIsRefused(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 	held := rr.holder(routedApp, "acme")
 	both := `query($id:ID!){repository(owner:"acme",name:"a"){id} node(id:$id){id}}`
-	answer, body := rr.call(http.MethodPost, "/graphql", graphQL(both, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 1415231272, 4)+`"}`), held)
+	answer, body := rr.call(http.MethodPost, "/graphql", graphQL(both, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 1900000202, 4)+`"}`), held)
 	checkRefused(t, rr.rig, "acme/a beside beta's pull request", answer, body, http.StatusBadRequest, refusedMixed, "acme", "beta")
 	for _, call := range rr.standCalls(0) {
 		if call.Path == "/graphql" {
@@ -595,8 +532,8 @@ func TestANodeIDOfAnotherAccountBesideANamedOneIsRefused(t *testing.T) {
 // 404, then beta's, answered 200, before the call's own line. The named revert:
 // proxy-owner-lookup-unlogged.
 func TestAnOwnerLookupWritesItsOwnCallLine(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
-	if answer, body := rr.call(http.MethodPost, "/graphql", enqueueByID(proxyrulestest.GitHubNodeID("PR", 1415231272, 4)), rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
+	if answer, body := rr.call(http.MethodPost, "/graphql", enqueueByID(proxyrulestest.GitHubNodeID("PR", 1900000202, 4)), rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
 		t.Fatalf("the enqueue answered %d %s; want 200", answer.StatusCode, body)
 	}
 	lookups := rr.logs.ownerLookupsAtLeast(t, 2)
@@ -607,18 +544,15 @@ func TestAnOwnerLookupWritesItsOwnCallLine(t *testing.T) {
 	}{{"acme", 7001, http.StatusNotFound}, {"beta", 7002, http.StatusOK}} {
 		got := lookups[i].fields
 		if got["secret"] != routedApp || got["slot"] != requests.GitHubSlot(want.account) || got["installation"] != want.installation ||
-			got["path"] != "/repositories/1415231272" || got["method"] != http.MethodGet || got["upstream_status"] != want.status || got["owner_lookup"] != true {
-			t.Errorf("owner lookup %d logged %v; want %s's slot and installation %d, GET /repositories/1415231272 answered %d", i, got, want.account, want.installation, want.status)
+			got["path"] != "/repositories/1900000202" || got["method"] != http.MethodGet || got["upstream_status"] != want.status || got["owner_lookup"] != true {
+			t.Errorf("owner lookup %d logged %v; want %s's slot and installation %d, GET /repositories/1900000202 answered %d", i, got, want.account, want.installation, want.status)
 		}
 	}
 	checkAccountLine(t, "the enqueue", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("beta"), "beta", "node-id", 7002)
 }
 
-// TestAnUnroutedGraphQLBodyStreamsUnread: a GraphQL call under a name the chooser does not route
-// (a stored token of no serves) is carried as every call is, its body streamed to GitHub as the
-// command writes it: the proxy dials GitHub before the command has finished writing the body. A
-// proxy that read the body first, for a chooser it does not run, would dial only once the body
-// ended. The named revert: proxy-graphql-read-unrouted.
+// A stored token does not need installation binding. The proxy must forward its GraphQL body
+// without waiting for the command to finish writing it.
 func TestAnUnroutedGraphQLBodyStreamsUnread(t *testing.T) {
 	r := newRuledRig(t, proxyrules.Rules{
 		Kinds: []proxyrules.Kind{swapKind("github", []string{boundHost}, "authorization")},
@@ -654,60 +588,81 @@ func TestAnUnroutedGraphQLBodyStreamsUnread(t *testing.T) {
 	}
 	_ = answer.Body.Close()
 	if !<-streamed {
-		t.Fatal("the proxy dialed GitHub only after the body ended; want the body streamed, read by no chooser")
+		t.Fatal("the proxy dialed GitHub only after the body ended; want it to stream the body")
 	}
 	if answer.StatusCode != http.StatusOK || r.requests()[0].Body != `{"query":"query { viewer { login } }"}` {
 		t.Errorf("the call answered %d and the service saw %q; want 200 and the body as written", answer.StatusCode, r.requests()[0].Body)
 	}
 }
 
-// TestOwnerComesFromTheAnswerNotFromWhoCouldReadIt: the App, the grant's first routed secret,
-// reads public upstream/u's id as any token does, but the full_name its answer names is what
-// decides the secret: the token that serves upstream/* is used, not the App that answered the
-// lookup.
+// The installation that sees a public repository in a lookup need not own that repository.
+// A read under the wrong installation would bypass the account binding.
 func TestOwnerComesFromTheAnswerNotFromWhoCouldReadIt(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(),
-		appRouted(routedApp, []string{"acme/*"}, "acme"),
-		tokenRouted(routedPublic, []string{"upstream/*"}, "upstream"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "upstream"))
 	read := graphQL(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+proxyrulestest.GitHubNodeID("I", 303, 5)+`"}`)
-	if answer, body := rr.call(http.MethodPost, "/graphql", read, rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
+	answer, body := rr.call(http.MethodPost, "/graphql", read, rr.holder(routedApp, "acme"))
+	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("the node read answered %d %s; want 200", answer.StatusCode, body)
 	}
 	calls := rr.standCalls(0)
 	if len(calls) != 2 || calls[0].Path != "/repositories/303" || calls[0].Installation != 7001 || calls[0].Status != http.StatusOK ||
 		calls[1].Path != "/graphql" || calls[1].Installation != 7003 {
-		t.Fatalf("the stand saw %+v; want the lookup answered under acme's installation and the read under upstream's", calls)
+		t.Fatalf("the stand saw %+v; want the lookup under installation 7001 and the read under 7003", calls)
 	}
-	checkAccountLine(t, "the node read", rr.logs.callsAtLeast(t, 1)[0], routedPublic, "", "upstream", "node-id", 0)
+	checkAccountLine(t, "the node read", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("upstream"), "upstream", "node-id", 7003)
 }
 
-// TestNoSecondChooserRuns: the chooser is the one reader of a GitHub call's account, and no path
-// choice runs ahead of it falling back to the account whose placeholder the call carries. A
-// GraphQL call naming no repository, sent with beta's placeholder, is refused 400
-// GITHUB_ACCOUNT_UNNAMED, and beta's token is never sent - for a routed App and for a github-app
-// name of no serves alike. The named revert: proxy-account-slot-before-chooser.
+// A request cannot fall back to the installation whose placeholder it carried.
 func TestNoSecondChooserRuns(t *testing.T) {
-	for _, name := range []routedName{
-		appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"),
-		appRouted(routedPlain, nil, "acme", "beta"),
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
+	answer, body := rr.call(http.MethodPost, "/graphql", graphQL(`{viewer{login}}`, `{}`), rr.holder(routedApp, "beta"))
+	checkRefused(t, rr.rig, "a request with no repository", answer, body, http.StatusBadRequest, refusedUnnamed)
+	if seen := rr.requests(); len(seen) != 0 {
+		t.Fatalf("the service saw %d requests; want none", len(seen))
+	}
+}
+
+func TestBoundAppGraphQLQueryAllowRejectsMutationAndBatch(t *testing.T) {
+	app := appGrant(routedApp, "acme")
+	app.allow = []proxyrules.Allow{
+		{Method: http.MethodGet, PathPrefix: "/repos/"},
+		{Method: http.MethodPost, PathPrefix: "/graphql", Operation: proxyrules.OperationQuery},
+	}
+	rr := newRoutedRig(t, routedStand(), app)
+	held := rr.holder(routedApp, "acme")
+	const repo = `repository(owner:"acme",name:"a"){id}`
+	for _, row := range []struct{ body, why string }{
+		{graphQL(`mutation { createIssue(input:{title:"x"}){issue{id}} }`, `{}`), "a mutation"},
+		{graphQL(`query A{`+repo+`} query B{`+repo+`}`, `{}`), "2 operations"},
+		{`[` + graphQL(`{`+repo+`}`, `{}`) + `]`, "no GraphQL request"},
+		{graphQL(`{`+repo+`}`, `{}`) + strings.Repeat(" ", maxGraphQLBody), "no GraphQL request"},
 	} {
-		rr := newRoutedRig(t, routedStand(), name)
-		answer, body := rr.call(http.MethodPost, "/graphql", graphQL(`{viewer{login}}`, `{}`), rr.holder(name.name, "beta"))
-		checkRefused(t, rr.rig, name.name+"'s call naming no repository", answer, body, http.StatusBadRequest, refusedUnnamed)
-		if seen := rr.requests(); len(seen) != 0 {
-			t.Errorf("%s: the service saw %d request(s), the first with Authorization %q; want none", name.name, len(seen), seen[0].Header.Get("Authorization"))
-		}
+		answer, body := rr.call(http.MethodPost, "/graphql", row.body, held, "Cipher-Repository", "acme/a")
+		checkRefused(t, rr.rig, row.why, answer, body, http.StatusForbidden, codeNotAllowed, row.why)
+	}
+	if calls := rr.standCalls(0); len(calls) != 0 {
+		t.Fatalf("the refused operations reached the GitHub stand: %+v", calls)
+	}
+	query := graphQL(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 101, 4)+`"}`)
+	answer, body := rr.call(http.MethodPost, "/graphql", query, held)
+	if answer.StatusCode != http.StatusOK || !strings.Contains(body, `"data":{"node":{`) {
+		t.Fatalf("the query answered %d %s; want 200 and the pull request node", answer.StatusCode, body)
+	}
+	calls := rr.standCalls(0)
+	if len(calls) != 2 || calls[0].Path != "/repositories/101" || calls[0].Installation != 7001 ||
+		calls[1].Path != "/graphql" || calls[1].Installation != 7001 {
+		t.Fatalf("the allowed query produced %+v; want one lookup and one GraphQL call with installation 7001", calls)
 	}
 }
 
 // TestManyNodeIDsAreRefusedUnasked: each repository a call names by node id is one owner lookup at
-// GitHub under each routed secret, spent from the installation's own budget, so a call naming more
+// GitHub under the bound App, spent from its installations' budgets, so a call naming more
 // than eight of them is refused 400 GITHUB_ACCOUNT_UNNAMED before any lookup, saying to send fewer
 // in one call. A Cipher-Repository header beside them changes nothing: node ids are names beside
 // every other name (plan D4), so they would all be looked up. The named revert:
 // proxy-account-node-ids-unbounded.
 func TestManyNodeIDsAreRefusedUnasked(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
 	var ids []string
 	for repository := range int64(9) {
 		ids = append(ids, `"`+proxyrulestest.GitHubNodeID("PR", 1000+repository, 1)+`"`)
@@ -731,7 +686,7 @@ func TestManyNodeIDsAreRefusedUnasked(t *testing.T) {
 // though its second number is acme/a's id; beside a pull request's id the pull request decides.
 // The named revert: proxy-node-id-any-type, which reads every array of three.
 func TestANodeIDOfATypeHoldingNoRepositoryNamesNone(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 	held := rr.holder(routedApp, "acme")
 	project := proxyrulestest.GitHubNodeID("PVT", 101, 9)
 	answer, body := rr.call(http.MethodPost, "/graphql", graphQL(`query($p:ID!){node(id:$p){id}}`, `{"p":"`+project+`"}`), held)
@@ -739,7 +694,7 @@ func TestANodeIDOfATypeHoldingNoRepositoryNamesNone(t *testing.T) {
 	if calls := rr.standCalls(0); len(calls) != 0 {
 		t.Fatalf("the stand saw %+v; want no lookup and no call for a project's id", calls)
 	}
-	pull := proxyrulestest.GitHubNodeID("PR", 1415231272, 4)
+	pull := proxyrulestest.GitHubNodeID("PR", 1900000202, 4)
 	answer, body = rr.call(http.MethodPost, "/graphql", graphQL(`query($p:ID!,$c:ID!){p:node(id:$p){id} c:node(id:$c){id}}`, `{"p":"`+project+`","c":"`+pull+`"}`), held)
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("a project's id beside beta/b's pull request's answered %d %s; want 200", answer.StatusCode, body)
@@ -760,27 +715,27 @@ func TestANodeIDOfATypeHoldingNoRepositoryNamesNone(t *testing.T) {
 // [0, repository]; every other type names none whatever its array holds.
 func TestOnlyRepositoryScopedNodeIDsNameARepository(t *testing.T) {
 	for _, kind := range []string{"PR", "PRR", "PRRC", "PRRT", "I", "IC", "LA", "MI", "CR", "CS", "RE", "RA", "WFR", "D", "DC", "CC"} {
-		if got, ok := repositoryIDOfNodeID(proxyrulestest.GitHubNodeID(kind, 1344760051, 3)); !ok || got != 1344760051 {
-			t.Errorf("repositoryIDOfNodeID of a %s_ id = %d, %t; want 1344760051", kind, got, ok)
+		if got, ok := repositoryIDOfNodeID(proxyrulestest.GitHubNodeID(kind, 1900000202, 3)); !ok || got != 1900000202 {
+			t.Errorf("repositoryIDOfNodeID of a %s_ id = %d, %t; want 1900000202", kind, got, ok)
 		}
 	}
-	if got, ok := repositoryIDOfNodeID(proxyrulestest.GitHubRepositoryNodeID(1415231272)); !ok || got != 1415231272 {
-		t.Errorf("repositoryIDOfNodeID of an R_ id = %d, %t; want 1415231272", got, ok)
+	if got, ok := repositoryIDOfNodeID(proxyrulestest.GitHubRepositoryNodeID(1900000202)); !ok || got != 1900000202 {
+		t.Errorf("repositoryIDOfNodeID of an R_ id = %d, %t; want 1900000202", got, ok)
 	}
 	for _, kind := range []string{"PVT", "PVTI", "PVTF", "T", "U", "O", "BOT", "A", "E", "MDE", "PRX"} {
-		if got, ok := repositoryIDOfNodeID(proxyrulestest.GitHubNodeID(kind, 1344760051, 3)); ok {
+		if got, ok := repositoryIDOfNodeID(proxyrulestest.GitHubNodeID(kind, 1900000202, 3)); ok {
 			t.Errorf("repositoryIDOfNodeID of a %s_ id = %d; want none: a %s_ array holds no repository", kind, got, kind)
 		}
 	}
 }
 
 // TestAnOwnerLookupGitHubDidNotAnswerIsNoUnknownRepository: GITHUB_REPOSITORY_UNKNOWN says that
-// every routed secret was shown nothing (404). A lookup GitHub answered otherwise - here 401, every
+// every installation of the bound App was shown nothing (404). A lookup answered otherwise
 // token of the stand ended - says nothing of whose the repository is, so the call is answered 502
 // UPSTREAM_UNREACHABLE naming what GitHub said, is sent nowhere, and the answer is not held. The
 // named revert: proxy-account-lookup-failure-unknown.
 func TestAnOwnerLookupGitHubDidNotAnswerIsNoUnknownRepository(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
 	rr.stand.EndTokens()
 	read := graphQL(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 101, 7)+`"}`)
 	answer, body := rr.call(http.MethodPost, "/graphql", read, rr.holder(routedApp, "acme"))
@@ -793,35 +748,6 @@ func TestAnOwnerLookupGitHubDidNotAnswerIsNoUnknownRepository(t *testing.T) {
 	calls := rr.standCalls(0)
 	if len(calls) != 1 || calls[0].Path != "/repositories/101" || calls[0].Status != http.StatusUnauthorized {
 		t.Errorf("the stand saw %+v; want the one lookup answered 401 and no read", calls)
-	}
-}
-
-// refusingGrants is the fake grants with the broker's scope-token check: each token a call carried
-// that GitHub answered 401 is sent on refused, and nothing is dropped.
-type refusingGrants struct {
-	*fakeGrants
-	refused chan string
-}
-
-func (g refusingGrants) ScopeTokenRefused(_ context.Context, token string) []string {
-	g.refused <- token
-	return nil
-}
-
-// TestARoutedAppTokenGitHubRefusesIsReportedToTheBroker: a routed App's slot is served from the
-// scope-token cache, one token per account (requests' scope tokens), so when GitHub answers a call
-// carrying it 401, the proxy reports that token to the broker (ScopeTokenRefused), as it reports a
-// value-token profile's, and the broker confirms and drops it.
-func TestARoutedAppTokenGitHubRefusesIsReportedToTheBroker(t *testing.T) {
-	fake := newFakeGrants()
-	grants := refusingGrants{fakeGrants: fake, refused: make(chan string, 1)}
-	rr := newRoutedRigOn(t, fake, grants, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
-	rr.stand.EndTokens()
-	if answer, body := rr.call(http.MethodGet, "/repos/acme/a", "", rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("the call with an ended token answered %d %s; want GitHub's 401", answer.StatusCode, body)
-	}
-	if got := testwait.Receive(t, "the proxy to report the refused token to the broker", grants.refused); got != rr.tokens["acme"] {
-		t.Errorf("the proxy reported a token that is not acme's slot token")
 	}
 }
 

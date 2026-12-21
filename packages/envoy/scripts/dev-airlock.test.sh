@@ -26,12 +26,9 @@
 # secret but the plain github-app source behind a kind of the file by its proxy tag - and holds
 # every github-app secret's profile with a github block on each; that the GitHub stand holds
 # installations on acme-org and beta-org, a repository of each by its id and upstream/u to a
-# stored token's value, and the profiles file the two routed profiles of the routed check as
-# written (GITHUB_ROUTED_TEST of a github-app source of both owners, GITHUB_PUBLIC_TEST of that
-# stored token behind a swap kind of GitHub's names), their sources tagged in the store and both
-# exported; that the anthropic kind is the
-# spec's, its two anthropic-federation secrets tagged and bound as k47 reads them, the minter
-# pointed at the iam and token exchange stands and the Admin API stand on api.anthropic.com; that
+# stored token's value. The profiles file and banner expose the two credentials for explicit
+# requests. The App and stored token are separate, with no repository-based profile selection.
+# The Anthropic stand keeps its two test credentials, token exchange and Admin API.
 # the banner exports the stands' records, the route a check sets the model's answer at, the two
 # issues the Dispatch stand holds and the anthropic stands' routes; that every broker,
 # dev-broker.sh's own included, binds its metrics on a port the system picks; that a run in a pod
@@ -557,21 +554,14 @@ if [[ "$pod_profile" != "$want_pod_profile" || "$pod_kind" != '{"hosts":["github
 fi
 printf 'PASS: the profiles file is in the kinds form: every kind names a host, no profile has a proxy object, every secret but the plain github-app source is behind a kind of the file by its proxy tag, the github-app secret is served as its own profile behind kind ghapp and as AIRLOCK_PLAIN_GITHUB with no proxy, and POD_GITHUB_WRITE is a value token of GITHUB_WRITE'"'"'s permissions behind GitHub'"'"'s three names, asked for by legion-daemon\n'
 
-# The routed GitHub profiles the routed check runs on (airlock-check.sh routed). The GitHub stand
-# holds a second installation, beta-org's, beside acme-org's, a repository of each by its id, and
-# upstream/u, which a stored token reads: the stored token's own value, so the stand answers the
-# token the proxy sends in its place. The profiles file holds the two as written: GITHUB_ROUTED_TEST,
-# a routed App profile of a github-app source of both owners behind podgithub, serving both
-# owners, and GITHUB_PUBLIC_TEST, a routed profile of that stored token behind githubswap, a swap
-# kind of GitHub's three names in Authorization, serving upstream; each names the stack's service
-# as its requesters, as a routed profile must name its own. The banner exports the two profiles,
-# the second installation, the repositories and the stand's record of every call it answered.
+# An App profile grants two installations; the other profile grants a stored token. The
+# stand and banner retain their separate repositories, call records and lost-answer control.
 routed_profile="$(jq -cS '.profiles[] | select(.name == "GITHUB_ROUTED_TEST")' "$profiles_file" 2>/dev/null || true)"
 public_profile="$(jq -cS '.profiles[] | select(.name == "GITHUB_PUBLIC_TEST")' "$profiles_file" 2>/dev/null || true)"
 swap_kind="$(jq -c '.kinds[] | select(.name == "githubswap") | {hosts, headers, ways}' "$profiles_file" 2>/dev/null || true)"
 want_routed="$(jq -cS . <<<'{"name": "GITHUB_ROUTED_TEST", "source": "AIRLOCK_ROUTED_GITHUB_APP", "tier": "agent", "requesters": ["legion-daemon"],
-  "github": {"accounts": ["acme-org", "beta-org"], "permissions": {"contents": "read", "metadata": "read"}}, "serves": ["acme-org/*", "beta-org/*"]}')"
-want_public="$(jq -cS . <<<'{"name": "GITHUB_PUBLIC_TEST", "source": "AIRLOCK_PUBLIC_GITHUB_TOKEN", "tier": "agent", "requesters": ["legion-daemon"], "serves": ["upstream/*"]}')"
+  "github": {"accounts": ["acme-org", "beta-org"], "permissions": {"contents": "read", "metadata": "read"}}}')"
+want_public="$(jq -cS . <<<'{"name": "GITHUB_PUBLIC_TEST", "source": "AIRLOCK_PUBLIC_GITHUB_TOKEN", "tier": "agent", "requesters": ["legion-daemon"]}')"
 routed_tags="$(jq -cS '.secrets[] | select(.name == "example/agent-secrets/airlock-routed-github-app") | .tags' "$store_file" 2>/dev/null || true)"
 public_tags="$(jq -cS '.secrets[] | select(.name == "example/agent-secrets/airlock-public-github-token") | .tags' "$store_file" 2>/dev/null || true)"
 public_value="$(jq -r '.secrets[] | select(.name == "example/agent-secrets/airlock-public-github-token") | .value' "$store_file" 2>/dev/null || true)"
@@ -603,7 +593,7 @@ for want in "AIRLOCK_ROUTED_GITHUB_PROFILE=GITHUB_ROUTED_TEST" "AIRLOCK_PUBLIC_G
     exit 1
   fi
 done
-printf 'PASS: the GitHub stand holds installations on acme-org (7) and beta-org (9), acme-org/a and beta-org/b by their ids, and upstream/u to the stored token'"'"'s value; the profiles file holds GITHUB_ROUTED_TEST, a routed App profile over both owners behind podgithub, and GITHUB_PUBLIC_TEST, a routed profile of that token behind githubswap (GitHub'"'"'s three names, Authorization, swap), each asked for by legion-daemon; and the banner exports both profiles, the second installation, the repositories, the stand'"'"'s call record and its route that cuts the next comment'"'"'s answer\n'
+printf '%s\n' 'PASS: the stand exposes two App installations, a separate stored token, repository IDs, the call record and the lost-comment-answer control'
 
 # The run above was started as a pod's, with KUBERNETES_SERVICE_HOST set. A broker with an airlock
 # that sees it is a broker in a cluster and refuses to start without that cluster's ranges, which a
@@ -1043,8 +1033,7 @@ for args in "--nope" "--idle-seconds" "--idle-seconds five" "--idle-seconds 5" "
 done
 printf 'PASS: a usage error exits 2 and creates nothing (--nope, --idle-seconds with no number, with a word, and below the broker'"'"'s own bound, a DEV_AIRLOCK_PROXIED_GITHUB other than 1 and a DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME that is no duration)\n'
 
-# --- --help prints the usage, which names the routed GitHub profiles and the switch their calls
-# need, and exits 0. ---
+# --- --help names both explicitly requested GitHub fixtures and the stand switch. ---
 help_status=0
 PATH="${fake_bin_dir}:${PATH}" TMPDIR="$run_tmpdir" bash "$driver" --help >"$log" 2>&1 || help_status=$?
 if [[ "$help_status" -ne 0 ]] || ! grep -q 'usage: dev-airlock.sh' "$log" || ! grep -q 'GITHUB_ROUTED_TEST' "$log" \
@@ -1053,4 +1042,4 @@ if [[ "$help_status" -ne 0 ]] || ! grep -q 'usage: dev-airlock.sh' "$log" || ! g
   echo "FAIL: --help exited $help_status without printing the usage, or without naming GITHUB_ROUTED_TEST, GITHUB_PUBLIC_TEST and DEV_AIRLOCK_PROXIED_GITHUB=1" >&2
   exit 1
 fi
-printf 'PASS: --help prints the usage, naming the routed GitHub profiles GITHUB_ROUTED_TEST and GITHUB_PUBLIC_TEST and DEV_AIRLOCK_PROXIED_GITHUB=1, and exits 0\n'
+printf '%s\n' 'PASS: --help names both explicitly requested GitHub fixtures and DEV_AIRLOCK_PROXIED_GITHUB=1'

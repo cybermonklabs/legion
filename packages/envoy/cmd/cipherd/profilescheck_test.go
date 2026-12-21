@@ -82,7 +82,6 @@ profile "GITHUB_ADMIN_PAT": added
 profile "GITHUB_ADMIN_PAT": source GITHUB_ADMIN_PAT
 profile "GITHUB_ADMIN_PAT": tier the source's
 profile "GITHUB_ADMIN_PAT": requesters the source's
-profile "GITHUB_ADMIN_PAT": serves none
 profile "GITHUB_ADMIN_PAT": maxGrant the source's
 profile "GITHUB_ADMIN_PAT": proxy none
 profile "GITHUB_ADMIN_PAT": allow none
@@ -93,7 +92,6 @@ profile "OPENAI": added
 profile "OPENAI": source OPENAI
 profile "OPENAI": tier agent
 profile "OPENAI": requesters the source's
-profile "OPENAI": serves none
 profile "OPENAI": maxGrant the source's
 profile "OPENAI": proxy openai
 profile "OPENAI": allow none
@@ -245,7 +243,7 @@ func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
 }
 
 // everyField sets each kind field and separates incompatible profile fields.
-// GITHUB_READ has repositories and a token; GITHUB_ROUTED sets serves.
+// GITHUB_READ sets repositories and a token.
 // GOOGLE_READ sets google and RESULTS_TOKEN sets the dpop block.
 const everyField = `{"kinds": [
   {"name": "github", "hosts": ["api.github.com"], "headers": ["authorization", "x-github-token"], "variables": ["GH_TOKEN"], "ways": ["swap", "mint"],
@@ -254,8 +252,6 @@ const everyField = `{"kinds": [
   {"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon", "ada@example.com"], "maxGrant": "1h30m",
    "github": {"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
    "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/example-org/", "host": "api.github.com"}, {"method": "POST", "pathPrefix": "/graphql", "host": "api.github.com", "operation": "query"}]},
-  {"name": "GITHUB_ROUTED", "source": "LEGION_IMPLEMENT_APP", "requesters": ["ada@example.com"], "proxy": "github", "serves": ["example-org/*"],
-   "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "installations"}},
   {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
   {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
 ]}`
@@ -264,11 +260,10 @@ const everyField = `{"kinds": [
 // block's name), the lines the report of everyField as an added file must hold for it: the field
 // and the value the file gives it.
 var everyFieldLines = map[string][]string{
-	"name":                {`profile "GITHUB_READ": added`, `profile "GITHUB_ROUTED": added`, `profile "GOOGLE_READ": added`, `profile "RESULTS_TOKEN": added`},
+	"name":                {`profile "GITHUB_READ": added`, `profile "GOOGLE_READ": added`, `profile "RESULTS_TOKEN": added`},
 	"source":              {`profile "GITHUB_READ": source LEGION_IMPLEMENT_APP`, `profile "GOOGLE_READ": source GCS_READER`},
 	"tier":                {`profile "GITHUB_READ": tier agent`},
 	"requesters":          {`profile "GITHUB_READ": requesters ada@example.com`, `profile "GITHUB_READ": requesters legion-daemon`},
-	"serves":              {`profile "GITHUB_ROUTED": serves example-org/*`, `profile "GITHUB_READ": serves none`},
 	"maxGrant":            {`profile "GITHUB_READ": maxGrant 1h30m0s`},
 	"proxy":               {`profile "GITHUB_READ": proxy github`},
 	"allow":               {`profile "GITHUB_READ": allow GET /repos/example-org/ on api.github.com`, `profile "GITHUB_READ": allow POST /graphql on api.github.com of a GraphQL query`},
@@ -1037,7 +1032,6 @@ profile "LEGACY": removed
 profile "LEGACY": source LEGACY
 profile "LEGACY": tier the source's
 profile "LEGACY": requesters the source's
-profile "LEGACY": serves none
 profile "LEGACY": maxGrant the source's
 profile "LEGACY": proxy none
 profile "LEGACY": allow none

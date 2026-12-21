@@ -9,10 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The broker keeps, in 0067's github_event_subscriptions, which secret, slot and installation made
-// each GitHub Event Streams subscription whose create the airlock proxy carried, so a later call by
-// the subscription's id goes under that installation on every broker pod (the proxy's
-// chooseBySubscription).
+// The subscription record binds its ID to the App and installation that created it across pods.
 
 // GitHubEventSubscriptionsKept is how long a subscription's row is kept from the write that made
 // it: a day past GitHub's own expiry of a subscription, 24 hours. Each write deletes the rows older
@@ -21,7 +18,7 @@ const GitHubEventSubscriptionsKept = 48 * time.Hour
 
 // GitHubEventSubscription is one subscription's row: its id as GitHub answered it, the secret and
 // slot of the grant the create went out under, the account and repository the create named
-// (OWNER/REPO), the installation the slot's token is of (0 for a token secret's), and when GitHub
+// (OWNER/REPO), the installation ID if known, and when GitHub
 // said it expires (zero where its answer did not say).
 type GitHubEventSubscription struct {
 	ID, Secret, Slot, Account, Repository string
