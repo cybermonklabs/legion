@@ -119,10 +119,11 @@ run's jobs through the API). No job of this file posts a check run.
 
 ## Bazel budgets
 
-Every job runs its rows as Bazel targets. The jobs set up Bazel, and each but the verified GitHub
-and two-process witness jobs publishes the declared Bun checkout install ([one install](#one-install)).
-The shard job's legs build each group's data in their test invocation; the other
-jobs build `//packages/dispatch:e2e_harness_data` before running their targets.
+Every job runs its rows as Bazel targets. The jobs set up Bazel, and each but the verified GitHub,
+two-process witness, alone and layout jobs publishes the declared Bun checkout install ([one install](#one-install)).
+The shard job's legs build each group's data in their test invocation; the alone and layout jobs
+build the leg's own target, its data and the browser and PostgreSQL tree it declares, before they
+run it; the other jobs build `//packages/dispatch:e2e_harness_data` before running their targets.
 "Set up Bazel" restores the shared repository cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 Builds and test results use the R2 remote cache when the call passes its secrets, which the nightly's call does not; there is no Bazel disk cache.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
@@ -153,7 +154,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   visual                   183 s                4 min      4       992 s, 16 min 32 s        17, 28 s left
 
 The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above.
-Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 32 + 32 + 296 = 360 s; the verified GitHub and two-process witness jobs, which publish no install, add the other two, 32 + 296 = 328 s; each job's head comment writes it out.
+Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 32 + 32 + 296 = 360 s; the verified GitHub and two-process witness jobs, which publish no install, add the other two, 32 + 296 = 328 s; each job's head comment writes it out. The alone and layout jobs publish none either, and their sums still count the publish, which leaves it to the fetch below.
 A job's `bun install` step, which the publish replaced, stays inside the figure its section counts for the steps without a budget, so each sum counts both, as an upper bound.
 The alone and visual ceilings are 22 and 17 minutes for the cold data build.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
@@ -164,6 +165,8 @@ The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multi
 The dashboard selection runs as two concurrent Playwright shards because a two-process run refuses more than one worker and the target is `exclusive`. The first GitHub run of the split step sets the measured budget; until then the step keeps its bound.
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
 The verified GitHub and two-process witness targets install and inherit nothing of the kind: each launches the declared Chromium and starts its stacks' Postgres from the declared PostgreSQL 18 tree (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`), so their jobs carry no install or pull step.
+The alone and layout targets do the same with the declared browser of their engine ([alone budget](#alone-budget)), so their jobs carry no install, contracts or publish step either: the "Build the leg's target with Bazel" step builds the target, which fetches its browser's archives where the repository cache that "Set up Bazel" restores lacks them (Chromium's three, 328 MB; Firefox's, 116 MB; WebKit's, 108 MB), a fetch the 296 s cold reading above does not hold.
+The steps they no longer run, at their maxima the [alone job's budget](#alone-budget) counts (`./.github/actions/setup-bun` 20 s, the install it replaced 18 s, and here the publish 32 s and the contracts build 2 s), leave 72 s of each sum for that fetch: an estimate, which no nightly has read yet, on which the alone and layout ceilings stand.
 The multiprocess step's bound remains 10 minutes, and the embedder job's remains 3 minutes. Both exceed the GitHub readings above by at least 15 per cent; the new dashboard shards still need their first GitHub reading.
 The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
 The verified GitHub job's budgets are estimates, which [its section](#verified-github-budget) derives and reads against the job's green runs.
@@ -238,7 +241,7 @@ The historical web app is the build of one pinned commit.
 A change that rebuilds one of them to the same bytes leaves the legs' keys as they were, since a test's key holds its inputs' digests and not the actions that made them: the build runs again and no leg runs again for it (early cutoff).
 The remote cache keeps each build, so a job reads one from it where an earlier job wrote it; jobs that start together before any of them wrote it each build it. No job uploads or downloads any of them as an artifact of the run.
 
-Other browser jobs build or fetch `:e2e_harness_data` before their tests. Shard groups build only their own declared data when Bazel runs them.
+Other browser jobs build or fetch `:e2e_harness_data`, or the alone and layout jobs their leg's target, before their tests. Shard groups build only their own declared data when Bazel runs them.
 The Go programs are built with cgo off, as `CGO_ENABLED=0 go build` builds, so each links no C library: one built on a runner or read from the remote cache runs in the shard and alone jobs' container, which carries no Go.
 The multiprocess job's retention step reads the web app outside a target.
 Its step "Find this tree's web dist, which the build above downloaded" names the directory the data build left under Bazel's execution root (`bazel info execution_root` with `bazel cquery --output=files`), which a hit downloads since it is a top-level output (`.github/actions/setup-bazel/remote-cache.sh`), and the retention step hands it to `retention-pair.ts --a` ([retention pair](#retention-pair)).
@@ -247,7 +250,7 @@ Its step "Find this tree's web dist, which the build above downloaded" names the
 
 Each job that reads the workspace's packages outside Bazel installs them once.
 `bazel run //bazel/tools:publish_bun_checkout` publishes `@bun_checkout`, the canonical archive of `@bun_deps`' install, into the checkout's `node_modules`, for the steps that read it outside Bazel (the contracts build, the API types).
-The verified GitHub and two-process witness jobs run no such step, so they publish nothing: their targets read the declared install in the copy each runs in (`bazel/bun/runner.sh`), and build their contracts there.
+The verified GitHub, two-process witness, alone and layout jobs run no such step, so they publish nothing: their targets read the declared install in the copy each runs in (`bazel/bun/runner.sh`), and build their contracts there.
 The data build reads the same install: `//packages/dispatch:web_dist` builds from that archive (`bazel/bun/build.sh`), and the targets that declare the `bun_checkout` tool verify the checkout against it before they run.
 A `bun install` of the job's own would be a second install, since `:e2e_harness_data` reaches `@bun_deps` through `:web_dist` and Bazel fetches a repository to know the digests of an action's inputs even where the action is a hit.
 The publish took 20 to 32 s in the runs [the Bazel budgets](#bazel-budgets) read, against 4 to 15 s for the `bun install` it replaced, beside which the data build no longer runs a second install.
@@ -503,7 +506,7 @@ Playwright loads packages/dispatch/e2e/playwright.config.ts before it runs anyth
 Playwright's runner is Node, which takes that package's `default` export condition - `dist/`, which is gitignored - so a checkout that has never built it dies while the config loads, with `Cannot find module @legion/contracts/dist/index.js`.
 No hook of the suite can be early enough: `globalSetup` runs after the config has loaded.
 A workstation gets the build from `bun run e2e`, which carries `build:contracts`; every job of this workflow that runs Playwright itself builds the contracts before its browser step.
-The verified GitHub and two-process witness targets build them themselves, in the copy of their declared files they run in, before their command (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_BEFORE`, packages/dispatch's `build:contracts`), so their jobs build none.
+The verified GitHub, two-process witness, alone and layout targets build them themselves, in the copy of their declared files they run in, before their command (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_BEFORE`, packages/dispatch's `build:contracts`), so their jobs build none.
 It runs `build:dispatch`, the contracts entries Dispatch imports and no other.
 `packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts` holds that list to every contracts
 subpath the dashboard and the proof editor import, so it compiles no contracts module Dispatch does not import.
@@ -906,21 +909,28 @@ job's machine cannot hold one still enough to measure. A fourth leg, `chromium-b
 of this job for a reason of its own, which
 .github/ci-notes/dispatch-browser.md#bus-leg gives.
 
-Its steps are the shard job's, with three differences - one worker rather than four, the
-Playwright command of .github/scripts/dispatch-browser-alone-suite.sh, and no file store on the machine - and their commands are kept
-the same everywhere else, so the two can be diffed; the two bodies that are really shared
-are scripts both jobs call, the sampler and the PostgreSQL reading, which is part of what
-keeps them so. They are not one composite action for the reason this file's head gives.
+Its steps differ from the shard job's: one worker rather than four, the Playwright command of
+.github/scripts/dispatch-browser-alone-suite.sh, no file store on the machine, and a target that
+runs in Bazel's sandbox with the browser and the PostgreSQL tree it declares, so a leg builds the
+target, runs it and restores what it left from Bazel's test outputs
+(.github/scripts/dispatch-browser-alone-outputs.sh). The two bodies that are really shared are
+scripts both jobs call, the sampler and the PostgreSQL reading, which is part of what keeps them
+so. They are not one composite action for the reason this file's head gives.
 The container, the `sh -e {0}` rule and the `env:` rule of the shard job's head hold here
 too, and so do their reasons.
 
 ## Alone budget
 
-This job takes the container because its matrix holds webkit-alone and firefox-alone,
-which launch the two engines the image exists for; chromium-alone is a leg of a container
-job and rides in it, which is what keeps one job list and not two
-(dispatch://INFRA-1443). The shard job's head says what each option is for and why the
-digest is a literal.
+This job takes the container because its matrix holds webkit-alone and firefox-alone, whose
+engines load the host packages the image carries for them (its base is Playwright's own image of
+the release bun.lock pins). Each target launches the browser its engine's tool declares
+(`bazel/tools/defs.bzl`'s playwright_chromium, playwright_firefox and playwright_webkit, laid out
+by `bazel/chromium.bzl`, whose host-runtime.json holds the digests of the image's libraries and
+fonts each reads) and starts its stack's Postgres from the declared PostgreSQL 18 tree
+(postgresql_server), so no input is the container's own and Bazel may reuse a result whose inputs
+did not change. chromium-alone is a leg of a container job and rides in it, which is what keeps
+one job list and not two (dispatch://INFRA-1443). The shard job's head says what each option is
+for and why the digest is a literal.
 
 The browser step's budget of the legs other than chromium-alone, its `timeout-minutes: 3`, which the job's ceiling leaves it beside the Bazel steps ([the Bazel steps' section](#bazel-budgets)), is measured on the full lane.
 The lane runs three legs of this job, so there is one run and three legs behind each
@@ -1113,17 +1123,18 @@ budget gives every leg. That is well under one shard leg, whose browser step too
 
 ## Alone contracts
 
-The shard job's step of this name, for the reason it gives: Playwright's Node runner
-reads `@legion/contracts` out of a build this checkout has to make before the config
-loads, and the entries Dispatch imports are all it needs.
+No step of the alone and layout jobs builds contracts: Playwright's Node runner reads
+`@legion/contracts` out of a build the run has to make before the config loads, and each target
+makes it in the copy it runs in (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_BEFORE`), as the
+verified GitHub and two-process witness targets do.
 
 ## Alone Postgres
 
-The shard job's step of this name, on this job's one stack: what the image's PostgreSQL
-is, who runs it and what the provider costs, read from the same binaries the stack uses.
-That step says why it is read here or nowhere, and the script it calls says what each
-line it prints is for. The argument is this job's stack count: one copy rather than
-four, since this job runs one worker.
+On this job's one stack: what the declared PostgreSQL 18 tree is, who runs it and what the
+provider costs, read from the same binaries the stack uses (the tree the target's
+postgresql_server tool names, which .github/scripts/dispatch-browser-postgres.sh puts first on
+PATH). The script says what each line it prints is for. The argument is this job's stack count:
+one copy rather than four, since this job runs one worker.
 
 ## Alone browser budget
 
@@ -1132,8 +1143,8 @@ The alone job calls Playwright directly so it serves the dashboard Bazel built
 `bun run e2e` would run Vite again. The run starts
 its own servers: `globalSetup` starts this run's stacks on ports the OS chooses and
 writes them into the environment every worker inherits, and `globalTeardown` stops them
-(e2e/global-setup.ts, e2e/harness-pool.ts). The contracts step, "Build contracts for dispatch e2e", is what
-Playwright's own Node runner needs, for the reason that step gives.
+(e2e/global-setup.ts, e2e/harness-pool.ts). The target's `before`, which builds contracts in
+its copy, is what Playwright's own Node runner needs ([alone contracts](#alone-contracts)).
 
 The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-alone-suite.sh.
 
@@ -1144,9 +1155,8 @@ configuration's own default of the same number (`workers: 1`,
 e2e/playwright.config.ts). These projects' rows are read from the wall clock, and
 three other stacks on the machine would be in the reading. That stack is a harness and
 a Postgres of its own, that last one an initdb and a pg_ctl out of
-DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18 with pgvector and
-pg_textsearch, preloaded as in the shard job; the binaries directory is set on the command line,
-not in this step's `env:`, for the reason the job's head gives.
+DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), the declared PostgreSQL 18 tree with pgvector and
+pg_textsearch, preloaded as in the shard job; the suite sets it from the tree's PGBIN.
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
@@ -1164,14 +1174,13 @@ fails here by name rather than quietly.
 
 The memory and CPU sampler both this job and the shard job run is
 .github/scripts/dispatch-browser-samples.sh: MemAvailable and where the CPU goes,
-every 5 s for the length of this step, started by .github/scripts/dispatch-browser-alone-suite.sh and read back at the end of it.
+every 5 s for the length of the run, started by .github/scripts/dispatch-browser-alone-suite.sh and read back at the end of it.
 Its head says what each reading holds and what it does not; on this job `everything
 else` is also the reading that says the machine was quiet, which is the claim these
-rows rest on. Both sample files are written into the record directory that the step
-"What the run left behind" collects and the upload after it uploads, under $RUNNER_TEMP
-beside the stack's own run directory: a file
-this step wrote into the checkout would leave it dirty afterwards. The blob report
-goes beside the list reporter's output, so a green run reports what it ran too.
+rows rest on. Both sample files are written into the record directory beside the stack's own run
+directory, under a short directory of the run's own, which the suite collects and keeps in the
+target's undeclared outputs ([what the alone job collects](#what-the-alone-job-collects-after-a-run)).
+The blob report goes beside the list reporter's output, so a green run reports what it ran too.
 
 The step's budget is 8 minutes for chromium-alone and 3 for the other legs, which
 [the alone job's budget](#alone-budget) derives: chromium-alone's 367 s gives its 8, and the other
@@ -1187,10 +1196,15 @@ the shard job's upload of this name is and for the reason it gives.
 
 ## What the alone job collects after a run
 
-What the run left behind: the stack's own server logs, in the job's own log and collected
-into the one directory the `${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}` artifact takes, beside the sampler's two files, which
-the browser step already wrote there. No file store runs on this machine, so there is no
-store log to collect.
+What the run left behind: the stack's own server logs, printed in the test's own log and copied
+by .github/scripts/dispatch-browser-alone-record.sh, which the suite runs at its end, into the one
+record directory beside the sampler's two files; the suite keeps that directory in the target's
+undeclared outputs with its blob report and row count. The step "Restore the leg's test outputs"
+(.github/scripts/dispatch-browser-alone-outputs.sh) copies them from Bazel's test outputs, after
+an executed run and a reused result alike, into the directories the leg's three uploads take,
+the `${{ inputs.job }}-record-alone-${{ matrix.project }}-${{ github.run_attempt }}` artifact's
+among them; a leg whose blob report or row count is missing fails that step by name. No file
+store runs on this machine, so there is no store log to collect.
 
 Always, not `if: failure()`: a green leg's logs are worth as much as a red one's here,
 since they say what the stack's servers did while the clock was read, and the memory and
@@ -1200,8 +1214,9 @@ of this job is retried and none is reported flaky.
 
 ## Alone traces
 
-The traces of the rows that failed, which the "What the run left behind" step does not collect: they are
-under the checkout, so this path needs no translation and stays as it was. A row that
+The traces of the rows that failed, which the record does not hold: the suite's `--output` puts
+them under test-results/ of the target's undeclared outputs, and the restore step copies them to
+`$RUNNER_TEMP/test-results`, which this upload takes. A row that
 fails fails the leg, and the trace it carries is of its one attempt, which the config's
 `trace: 'retain-on-first-failure'` keeps. A green run's upload is small.
 
@@ -1217,9 +1232,9 @@ They run in the Playwright project `chromium-layout` (`packages/dispatch/e2e/pla
 The project stays in Playwright's default selection, so the duplicate-row and no-browser listings, which name no project, still read every row.
 `packages/dispatch/e2e/__tests__/pull-request-lane.test.ts` holds `E2E_LAYOUT_SPECS` to the files the project owns, lists the full and pull-request lanes and the project's own rows, and holds each row to the layout target alone.
 
-The target is `//packages/dispatch:e2e_layout`, a step target of the `browser` class with the identity `e2e-project:chromium-layout`.
+The target is `//packages/dispatch:e2e_layout`, a `bun_script_test` of the `browser` class with the identity `e2e-project:chromium-layout`, which runs in Bazel's sandbox with the declared Chromium and PostgreSQL 18 tree, as the alone targets do ([alone budget](#alone-budget)).
 Its command is `.github/scripts/dispatch-browser-alone-suite.sh chromium-layout 4`: the alone legs' script, with a worker count of 4, since these rows call no `measureDraw`, which refuses a run of more than one worker.
-It runs the project over four workers, one stack each, in the browser image the alone targets run in.
+It runs the project over four workers, one stack each, in the test-browser legs the alone targets run in.
 The project sets `retries: 0`.
 `packages/dispatch/e2e/harness-real-broker.ts` lists `chromium-layout` among the projects that select their own files alone, so a run of it starts no real broker.
 No file store runs, and no stack gets a bucket (`packages/dispatch/e2e/harness-pool.ts#stackBucket`).
@@ -1468,13 +1483,15 @@ headless Chromium and compare no screenshot (none holds `toHaveScreenshot` or
 `toMatchSnapshot`), and fonts-liberation and fonts-noto-color-emoji are on the image
 already. A row that later needs CJK or Thai glyphs would fail visibly.
 
-The verified GitHub and two-process witness jobs carry no such step. Their targets launch
-Playwright's Chromium as `playwright install chromium` lays it out - Chrome for Testing, its
-headless shell and ffmpeg at the revisions bun.lock's Playwright names - from a repository Bazel
-fetches and holds each archive of to its sha256 (`bazel/chromium.bzl`, the `playwright_chromium`
-tool of `bazel/tools/defs.bzl`), so their keys hold the browser's bytes. The repository's
-`host-runtime.json` holds the digests of the host libraries Chrome and its headless shell load and
-of the host's fonts, so a runner image that changes either gives those targets other keys.
+The verified GitHub, two-process witness, alone and layout jobs carry no such step. Their targets
+launch Playwright's browser as `playwright install` lays it out - for Chromium, Chrome for Testing,
+its headless shell and ffmpeg at the revisions bun.lock's Playwright names; for the firefox-alone
+and webkit-alone targets, that Playwright's Firefox or WebKit - from a repository Bazel fetches and
+holds each archive of to its sha256 (`bazel/chromium.bzl`, the `playwright_chromium`,
+`playwright_firefox` and `playwright_webkit` tools of `bazel/tools/defs.bzl`), so their keys hold
+the browser's bytes. Each repository's `host-runtime.json` holds the digests of the host libraries
+its browser loads and of the host's fonts, so a runner image that changes either gives those
+targets other keys.
 
 The 4-minute budget: this step downloads browsers only, and Playwright makes up to
 five attempts, across its download hosts, inside it. Of the 339 s maximum above,

@@ -11,7 +11,7 @@ import (
 var BrowserLanes = [...]string{"full", "pull-request"}
 
 // PostgreSQLServerBinaries is the directory of the CI image's PostgreSQL server, which every
-// stack of a browser leg starts.
+// stack of a browser group target starts; the alone and layout targets start the declared tree.
 const PostgreSQLServerBinaries = "/usr/lib/postgresql/18/bin"
 
 // browserTools are the programs a browser leg must find on PATH; a missing one is an error.

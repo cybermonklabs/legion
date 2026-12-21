@@ -2,6 +2,7 @@
 
 The legs, as many as the selection needs and at most seven ([legs from the selection](ci-job-targets.md#legs-from-the-selection)), run the `browser` class in the pinned linux/amd64 browser container, using the [shared test-leg steps](ci-job-test-arm64.md).
 That image contains WebKit, Firefox, Chromium and their host packages; Playwright consumers that run on the host instead belong to `test-x86_64`.
+The alone and layout targets (`//packages/dispatch:e2e_chromium_alone`, `:e2e_firefox_alone`, `:e2e_webkit_alone`, `:e2e_chromium_bus` and `:e2e_layout`) are the exception that stays here: each runs in Bazel's sandbox with a declared browser and the declared PostgreSQL 18 tree, takes nothing of the container but the host packages Firefox and WebKit load, and stays in this class for those packages and for the browser row accounting below.
 The selected shard, alone, layout and reference targets are not extra reusable-workflow jobs.
 Their tags record `e2e-lane` and `e2e-shard`, or `e2e-project`, so the selection can describe the rows each target owes.
 The job needs `targets` alone: no browser target reads the listener image, so its legs start with the other test jobs' and wait for no image build ([the listener image](ci-job-test-x86_64.md#the-listener-image)).

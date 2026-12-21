@@ -1294,9 +1294,10 @@ bun_script_test(
 # from the leg: before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this
 # package's Chromium and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's
 # dispatch_host fact, which .github/scripts/ci-targets/targets.py reads from the tag). The host
-# browser targets (_HOST_BROWSER_TOOLS: :e2e_verified_github and :e2e_multiprocess_witness) declare
-# both and carry no such tag. Its data holds the multiprocess specs its runs select, so the
-# population index (e2e/population.bzl) gives each the targets that run it:
+# browser targets (_HOST_BROWSER_TOOLS: :e2e_verified_github, :e2e_multiprocess_witness and the
+# Chromium alone and layout targets) declare both and carry no such tag. Its data holds the
+# multiprocess specs its runs select, so the population index (e2e/population.bzl) gives each the
+# targets that run it:
 # e2e/playwright.config.ts runs the two-process witness file only under
 # DISPATCH_E2E_TWO_PROCESS_WITNESS=1 (:e2e_multiprocess_witness), and the verified GitHub specs
 # only under the OIDC profile of a run that names them (:e2e_verified_github); none of its own
