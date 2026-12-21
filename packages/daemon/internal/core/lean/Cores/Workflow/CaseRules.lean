@@ -1102,8 +1102,9 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
   case pos =>
     simp only [ht, ↓reduceIte, Id.run_pure]
     rw [Bool.eq_iff_iff]
-    have id_pure (b : Bool) : (pure b : Id Bool) = b := rfl
-    simp only [id_pure, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, and_assoc]
+    change (r.role == Reviewer && entry.place == stepCount t && entry.place + 1 == t.«at» &&
+      decide (RanUnreported row entry r.claim)) = true ↔ _
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, and_assoc]
   simp only [ht, ↓reduceIte, Id.run_pure]
   by_cases hA : r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true
   · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = true := by
