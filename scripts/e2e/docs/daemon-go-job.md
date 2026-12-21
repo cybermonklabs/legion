@@ -1,6 +1,9 @@
 # daemon-go-job.sh
 
-Run named Go tests in a build Job on a checkout of a commit.
+Run named Go tests in a Kubernetes build Job when the test needs private inputs, an unpushed commit, a local patch, or the worker image.
+For routine checks of a pushed public commit, [dispatch named Go tests on a GitHub-hosted runner](github-hosted-runner.md#named-go-tests).
+Do not send private bytes to that workflow.
+
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 The PostgreSQL server has the extensions installed by `legion-testpg`.
 The test role is a superuser.
