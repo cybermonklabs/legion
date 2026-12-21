@@ -154,15 +154,32 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // served; the reconciliation, its one caller in the server, appends no event and names what it
 // moves nowhere. A version write names the targets on its event; one that writes in a write phase
 // works them out first (ExcerptsMoved), which reads the owed state, and queues the statement alone
-// (QueueRecordExcerpts).
-func RecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+// (QueueRecordExcerpts). Its statement runs under excerptWriteStatementTimeout, set before it and
+// given back after it in its one round trip, so q's other statements keep the bound they have.
+func RecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
-	moved, err := scanTargets(q.Query(ctx, recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts))
-	if err != nil {
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, excerptWriteStatementTimeout)
+	var moved []Target
+	batch.Queue(recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts).Query(func(rows pgx.Rows) error {
+		var err error
+		moved, err = scanTargets(rows, nil)
+		return err
+	})
+	restore()
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("record reference excerpts of %s: %w", fromID, err)
 	}
 	return moved, nil
 }
+
+// excerptWriteStatementTimeout is the statement_timeout of a statement outside a version's index
+// that writes every mention row of one document: the reconciliation's record (RecordExcerpts) and
+// the marking's owe of a stale document (markStaleDocumentStatement), past the role's default.
+// Each grows with the document's mentions: at 150,000 mention rows of one document on a quiet
+// runner the record took 8.6 to 20.6 s and the owe 8.5 to 12.0 s, past a third of the default, so
+// each takes the index's bound (docs' wholeVersionStatementTimeout).
+const excerptWriteStatementTimeout = 150 * time.Second
 
 // QueueRecordExcerpts queues, on a write phase's batch, the record rule's writes (RecordExcerpts'
 // rules 2 to 6) for the document fromID's version, without the targets they move, which the writer
@@ -1025,7 +1042,8 @@ var markStaleDocumentStatement = `
 // markStaleExcerptsBatch is one batch of MarkStaleExcerpts, in a transaction of its own: the
 // documents after after, at most size, that staleExcerptDocumentsQuery lists, their owner locks,
 // then, after locked where it is set, markStaleDocumentStatement for each of them in one write
-// phase. It answers the documents it took, in id order, and how many rows it owed, and takes no
+// phase, each under excerptWriteStatementTimeout, set before the first and given back after the
+// last. It answers the documents it took, in id order, and how many rows it owed, and takes no
 // lock where it lists none.
 func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, locked func(pgx.Tx, []string)) ([]string, int64, error) {
 	tx, err := pool.Begin(ctx)
@@ -1063,6 +1081,7 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 	}
 	var owed int64
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)
 		for _, document := range documents {
 			b.Queue("owe the stale reference excerpts of "+document, markStaleDocumentStatement, document).QueryRow(func(row pgx.Row) error {
 				var marked int64
@@ -1073,6 +1092,7 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 				return nil
 			})
 		}
+		restore()
 		return nil
 	}); err != nil {
 		return nil, 0, err
