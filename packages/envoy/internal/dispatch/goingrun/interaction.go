@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -136,7 +135,7 @@ func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation,
 			nodes = append(nodes, node)
 		}
 	}
-	if _, err := graphstore.WriteState(ctx, tx, nodes, graphstore.StateGone, time.Now().UTC(), model.Actor{Kind: "system", ID: "going-sweep"}); err != nil {
+	if err := graphstore.RetireAgentRunInteractions(ctx, tx, nodes, time.Now().UTC()); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `delete from going_runs where id = any($1::uuid[])`, ids); err != nil {

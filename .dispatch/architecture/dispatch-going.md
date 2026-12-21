@@ -1,7 +1,7 @@
 ---
 title: Dispatch Going answers
 parent: dispatch-server
-depends_on: [dispatch-issues, dispatch-documents, dispatch-search, dispatch-graph, dispatch-store, dispatch-model, dispatch-lib]
+depends_on: [dispatch-issues, dispatch-documents, dispatch-search, dispatch-graph, dispatch-store, dispatch-lib]
 paths:
   - packages/envoy/going
   - packages/envoy/internal/dispatch/goingrun

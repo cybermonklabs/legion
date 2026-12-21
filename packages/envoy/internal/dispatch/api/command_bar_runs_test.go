@@ -125,4 +125,10 @@ func TestCommandBarRunMaintenanceKeepsYoungRun(t *testing.T) {
 			t.Errorf("retained run %s: count=%d, want %d: %v", tc.id, count, tc.count, err)
 		}
 	}
+	var state string
+	if err := db.Pool.QueryRow(t.Context(), `
+		select state from graph_nodes where kind = 'interaction' and id = $1
+	`, old).Scan(&state); err != nil || state != "gone" {
+		t.Errorf("expired run's interaction state = %q, want gone: %v", state, err)
+	}
 }
