@@ -5054,11 +5054,13 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			decideComment.ID, badDest+".decide", decideEventID); err != nil {
 			t.Fatalf("%s seed D30 decide fallback row: %v", s.Role, err)
 		}
-		// The wake's answer is compared beside the case's others, its window holding the pass's
-		// writes to the copies whose comments the case binds. Its title shares no word with those
-		// comments: two of them would match a word alike and rank level in its related-item check,
-		// which offers each side's own least id of them.
-		_, setups["setup:wake"] = r4NativeCreateIssueForcedAnswer(t, s, "outbox wake")
+		// The wake's answer is the pass window's own (r4ObserveWindow puts the window's delta on
+		// it), compared beside the case's others: its send's own window ends where its settle does,
+		// with the decide copy still backing off, so it holds a pass count of its own on each side,
+		// where the pass window ends at r4OutputsDecidePasses. Its title shares no word with the
+		// case's comments: two of them would match a word alike and rank level in its related-item
+		// check, which offers each side's own least id of them.
+		_, setups["fallback"] = r4NativeCreateIssueForcedAnswer(t, s, "outbox wake")
 
 		var refPublished, wdPublished bool
 		var refAttempts, wdAttempts int
