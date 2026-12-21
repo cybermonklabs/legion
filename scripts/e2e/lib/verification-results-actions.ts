@@ -55,6 +55,7 @@ async function serve(work: string, ordinaryGitHub: string): Promise<void> {
     issuer: GITHUB_ACTIONS_ISSUER,
     installations: { [reportRepository]: installationId },
     runnerApiToken,
+    repositoryIdentities: true,
   });
   github.setDefaultBranch(reportRepository, "main");
   const tls = createTLS(

@@ -105,6 +105,8 @@ export interface FakeGitHubActionsOptions {
   /** The repositories the App is installed on, by `<owner>/<name>`, each with its installation. */
   readonly installations?: Readonly<Record<string, number>>;
   readonly runnerApiToken?: string;
+  /** Include REST repository and owner IDs matching the token claims. */
+  readonly repositoryIdentities?: boolean;
   /**
    * API-only mode. Repository GETs come from this source, not the fixture maps.
    * No discovery, key-set or Actions token endpoint exists in this mode.
@@ -520,11 +522,17 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           const branch = defaultBranches.get(repository);
           return branch === undefined
             ? notFound(repository)
-            : fixtureAnswer(request, url, {
-                default_branch: branch,
-                id: installationRepositoryID(repository),
-                owner: { id: installationOwnerID(repository) },
-              });
+            : fixtureAnswer(
+                request,
+                url,
+                options.repositoryIdentities
+                  ? {
+                      default_branch: branch,
+                      id: installationRepositoryID(repository),
+                      owner: { id: installationOwnerID(repository) },
+                    }
+                  : { default_branch: branch }
+              );
         }
         const compare = rest.match(/^compare\/(.+)\.\.\.(.+)$/);
         if (compare !== null) {
