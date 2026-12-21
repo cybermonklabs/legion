@@ -659,6 +659,14 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 	// A record marked unanswered whose next request is still ahead waits for that request's time,
 	// read for no more (awaited), unless GitHub listed a failed answer since.
 	answeredFailed := decision.unseen && newest.ID > current.Delivery.ID
+	// unsent is the record a request this decision makes puts back when the request is not sent
+	// (undoClaim): a closed gate or a hold another sweep struck stops it, or GitHub refuses it with
+	// a rate limit. A read-back that found no answer clears what the record awaits before the
+	// claim, and a request that never left must not settle that: unsent still awaits the answer to
+	// the request before, from that request, with the read that marked it unanswered, so the sweep
+	// after reads back to that request again and closes the record on an OK answer GitHub listed
+	// meanwhile instead of asking again.
+	readBackFoundNone, markedAt := false, current.Unanswered
 	if !since.IsZero() && (answeredFailed || !now.Before(current.NextAttemptAt) || !current.unanswered()) {
 		switch {
 		case answeredFailed:
@@ -677,6 +685,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		default:
 			// No OK attempt of the delivery in a read back to the request, begun once its next
 			// request was due: this sweep asks, as a listing of every status would have.
+			readBackFoundNone = true
 			current.Awaiting, current.Unanswered = time.Time{}, time.Time{}
 		}
 		current.Seen = max(current.Seen, current.Delivery.ID)
@@ -719,9 +728,13 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		decision.Outcome = ClaimedElsewhere
 		return decision, false, nil
 	}
+	unsent := current
+	if readBackFoundNone {
+		unsent.Awaiting, unsent.Unanswered = since, markedAt
+	}
 	// Another process may have recorded a limit since this sweep read them; nothing is sent under it.
 	if err := s.limitHeld(ctx); err != nil {
-		s.undoClaim(guid, current, claim, claimRevision, decision)
+		s.undoClaim(guid, unsent, claim, claimRevision, decision)
 		decision.Outcome = RateLimited
 		return decision, false, err
 	}
@@ -729,7 +742,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 	var limited *githubapp.RateLimitError
 	if errors.As(err, &limited) {
 		// GitHub refused to take the request at all.
-		s.undoClaim(guid, current, claim, claimRevision, decision)
+		s.undoClaim(guid, unsent, claim, claimRevision, decision)
 		decision.Outcome = RateLimited
 		return decision, true, err
 	}
@@ -846,7 +859,10 @@ func (s *Sweeper) outcomeNotRecorded(claimedAt time.Time, decision Decision) {
 
 // undoClaim puts back the record this sweep read before it claimed the delivery, when the request
 // was never taken: nothing counts against the delivery. Where the claim was the delivery's first
-// write, that record is the zero record (readState), whose zero delivery leaves it not open.
+// write, that record is the zero record (readState), whose zero delivery leaves it not open. It
+// keeps the attempt the sweep decided the delivery from (seen), and what the record awaited before
+// the sweep's read-back found no answer, since a request that never left settles nothing about the
+// one before it (decide).
 //
 // It is the one record write that leaves the index alone. The claim's write moved the delivery's
 // entry to the claim's own key and deleted the entry before it, so the record put back here keeps

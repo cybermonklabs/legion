@@ -1080,3 +1080,123 @@ func TestTheReadAfterARequestReadsOnlySinceTheLastRead(t *testing.T) {
 		}
 	}
 }
+
+// putHold writes the hook's hold until until, as another sweep that met a rate limit strikes it.
+func (h *harness) putHold(until time.Time) {
+	h.t.Helper()
+	value, err := json.Marshal(map[string]any{"until": until, "strikes": 1, "struck_at": h.clock.Now()})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.state.Put("hold", value); err != nil {
+		h.t.Fatalf("strike the hold until %s: %v", until.Format(time.RFC3339), err)
+	}
+}
+
+// writeGate writes the App hook's gate until until, zero for a gate Dispatch closed, over revision,
+// as Dispatch writes it, and answers the revision written.
+func (h *harness) writeGate(until time.Time, revision uint64) uint64 {
+	h.t.Helper()
+	written, err := redeliver.WriteGate(h.state, "", redeliver.GateState{Until: until, Holder: "dispatch-test", Epoch: 7}, revision)
+	if err != nil {
+		h.t.Fatalf("write the gate until %s: %v", until.Format(time.RFC3339), err)
+	}
+	return written
+}
+
+// A request a sweep claims and then does not send leaves the record as it was before the sweep
+// decided it: awaiting the answer to the request before, marked unanswered by the read that found
+// none. The sweep's read-back found no answer, but GitHub may list one later, below newer attempts,
+// and a request that never left settles nothing, so the sweep after reads back to that request
+// again and closes the record on the answer. Here GitHub logs no answer to a request at 0 s, a sweep
+// at 40 s finds none, and the sweep at two minutes, the next request due, reads back, finds none,
+// claims the delivery and then does not send its request (checkpoint unsent-keeps-awaiting): a hold
+// another sweep strikes after its read, the gate Dispatch closes after its read, or GitHub answering
+// the request 429. GitHub then lists the request's OK answer, of 5 s, and the sweep at ten minutes
+// closes the record (checkpoint unsent-closed) and asks GitHub for nothing
+// (checkpoint unsent-asks-nothing).
+func TestARequestThatIsNotSentLeavesTheRecordAwaitingItsAnswer(t *testing.T) {
+	t.Parallel()
+	t.Run("a hold another sweep strikes after the read", func(t *testing.T) {
+		t.Parallel()
+		requestNotSent(t, func(h *harness) *redeliver.Sweeper {
+			stopped := h.sweeper()
+			stopped.GitHub = &afterFirstPage{GitHub: h.client, status: githubapp.Successes, then: func() {
+				h.putHold(h.clock.Now().Add(time.Minute))
+			}}
+			return stopped
+		}, func(h *harness) *redeliver.Sweeper { return h.sweeper() })
+	})
+	t.Run("the gate Dispatch closes after the read", func(t *testing.T) {
+		t.Parallel()
+		var closed uint64
+		requestNotSent(t, func(h *harness) *redeliver.Sweeper {
+			stopped := h.sweeper()
+			stopped.Gate = true
+			open := h.writeGate(h.clock.Now().Add(time.Hour), 0)
+			stopped.GitHub = &afterFirstPage{GitHub: h.client, status: githubapp.Successes, then: func() {
+				closed = h.writeGate(time.Time{}, open)
+			}}
+			return stopped
+		}, func(h *harness) *redeliver.Sweeper {
+			resumed := h.sweeper()
+			resumed.Gate = true
+			h.writeGate(h.clock.Now().Add(time.Hour), closed)
+			return resumed
+		})
+	})
+	t.Run("GitHub answers the request 429", func(t *testing.T) {
+		t.Parallel()
+		requestNotSent(t, func(h *harness) *redeliver.Sweeper {
+			h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
+			return h.sweeper()
+		}, func(h *harness) *redeliver.Sweeper {
+			h.webhook.Limit(http.MethodPost, 0, nil)
+			return h.sweeper()
+		})
+	})
+}
+
+// requestNotSent runs TestARequestThatIsNotSentLeavesTheRecordAwaitingItsAnswer with the sweep at
+// two minutes that stop makes and the sweep at ten minutes that resume makes.
+func requestNotSent(t *testing.T, stop, resume func(*harness) *redeliver.Sweeper) {
+	t.Helper()
+	h := newHarness(t)
+	h.clock.Set(time.Date(2026, time.January, 15, 10, 0, 0, 0, time.UTC))
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+	h.sweep()
+	failed := h.fail("guid-request-not-sent", http.StatusBadGateway, time.Second)
+	h.sweep()
+	requested := h.clock.Now()
+	h.clock.Advance(40 * time.Second)
+	if got := outcome(h.sweep(), failed.GUID); got != redeliver.Waiting {
+		t.Fatalf("the sweep at 40 s, which finds no answer: outcome %q, want %q", got, redeliver.Waiting)
+	}
+	marked := h.recordTime(failed.GUID, "unanswered")
+
+	h.clock.Set(requested.Add(redeliver.Interval))
+	report, err := stop(h).Sweep(context.Background())
+	if err != nil {
+		t.Fatalf("the sweep at two minutes: %v", err)
+	}
+	if got := outcome(report, failed.GUID); got != redeliver.RateLimited {
+		t.Fatalf("the sweep at two minutes: outcome %q, want %q", got, redeliver.RateLimited)
+	}
+	if awaiting, unanswered := h.recordTime(failed.GUID, "awaiting"), h.recordTime(failed.GUID, "unanswered"); !awaiting.Equal(requested) || !unanswered.Equal(marked) {
+		t.Errorf("checkpoint unsent-keeps-awaiting: the record the sweep at two minutes put back awaits %s, marked unanswered %s; want %s and %s, as before that sweep: %v",
+			awaiting.Format(time.RFC3339), unanswered.Format(time.RFC3339), requested.Format(time.RFC3339), marked.Format(time.RFC3339), h.record("", failed.GUID))
+	}
+
+	h.answerOK(failed, requested.Add(5*time.Second))
+	h.clock.Set(requested.Add(10 * time.Minute))
+	asked := len(h.requests())
+	if _, err := resume(h).Sweep(context.Background()); err != nil {
+		t.Fatalf("the sweep at ten minutes: %v", err)
+	}
+	if got := h.record("", failed.GUID)["delivered"]; got != true {
+		t.Errorf("checkpoint unsent-closed: the sweep at ten minutes left the record %v, want it delivered", h.record("", failed.GUID))
+	}
+	if got := h.requests()[asked:]; len(got) != 0 {
+		t.Errorf("checkpoint unsent-asks-nothing: the sweep at ten minutes asked GitHub to redeliver %v, want nothing", got)
+	}
+}
