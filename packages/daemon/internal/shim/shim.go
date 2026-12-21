@@ -133,6 +133,8 @@ type Config struct {
 	// the adoption rewrites the working copy of the step's task: the workspace its LEGION_WORKSPACE
 	// names, or a task's working copy beside it (runAdoption).
 	Env []string
+	// PodGitConfig opts task adoption into the issue container's Git settings.
+	PodGitConfig bool
 	// ProviderEnv is NAME=value pairs for OMP's environment only (--provider-env-dir), over Env, but
 	// for the agent preload's two names, which only the launcher and the shim set
 	// (shimwire.PreloadedAgentEnv).
