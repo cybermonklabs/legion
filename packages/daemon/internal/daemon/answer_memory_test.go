@@ -107,6 +107,49 @@ func TestAProbeThatFailsOrReadsAnotherValueRunsOhMyPiWithNoScopeAndSaysSo(t *tes
 	}
 }
 
+func TestA27BootRequiresTheSharedMemoryWarningWithoutDispatch(t *testing.T) {
+	const warning = "answers: each answer's Oh My Pi shares the daemon's memory"
+	const why = "fixture: no scope service"
+	for _, suppress := range []bool{true, false} {
+		name := "warning present"
+		if suppress {
+			name = "only warning suppressed"
+		}
+		t.Run(name, func(t *testing.T) {
+			probe, calls := fakeAnswerSystemdRun(t, "echo 'fixture: no scope service' >&2; exit 12")
+			cfg := config.Config{Answers: &config.Answers{}}
+			omp := answerOMPFixture(t)
+			lookup := environLookup([]string{"PATH=" + filepath.Dir(probe), "LEGION_OMP_PATH=" + omp})
+			var log testlog.Buffer
+			logger := slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{
+				ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+					if suppress && attr.Key == slog.MessageKey && attr.Value.String() == warning {
+						return slog.Attr{}
+					}
+					return attr
+				},
+			}))
+			w := workflowRuntime{log: logger}
+			w.checkAnswersHost(t.Context(), cfg, answerTestEnv(omp), lookup, bootprobe.ImageReport{}, answerLaunchOptions{})
+			if w.answers == nil || w.answers.host.Release != fixtureOMPVersion {
+				t.Fatalf("warning control broke the no-scope boot: %+v", w.answers)
+			}
+			if got, err := os.ReadFile(calls); err != nil || string(got) != "probe\n" {
+				t.Fatalf("no-scope probe = %q, %v; want one invocation", got, err)
+			}
+			lines := loggedMessages(t, log.String(), warning)
+			var shown bool
+			if len(lines) == 1 {
+				reason, _ := lines[0]["why"].(string)
+				shown = lines[0]["level"] == "WARN" && strings.Contains(reason, why)
+			}
+			if shown == suppress {
+				t.Fatalf("boot warning accepted = %t for %s; logs: %s", shown, name, log.String())
+			}
+		})
+	}
+}
+
 // TestWithARunnerSocketNeitherTheProbeNorTheScopeRuns leaves a scope-capable command on PATH.
 // Boot and config check must not use it, and boot still reads Oh My Pi through the relay.
 func TestWithARunnerSocketNeitherTheProbeNorTheScopeRuns(t *testing.T) {

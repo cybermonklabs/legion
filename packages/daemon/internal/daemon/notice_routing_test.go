@@ -930,13 +930,16 @@ func TestA28NoticeKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) 
 			launches := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
 			if tc.source != supervise.SuspendedByExit && !tc.bypassHold {
 				held := machine.Claim()
-				if !kept || launches != 0 || held.State != supervise.StateSuspended || held.SuspendedBy != tc.source {
+				if !kept || !lateA28HoldPreserved(held, tc.source, launches) {
 					t.Fatalf("held notice %d: kept %t, launches %d, claim %+v", id, kept, launches, held)
 				}
 				return
 			}
 			if launches != 1 || kept == tc.bypassKeep {
 				t.Fatalf("notice %d during %s: kept %t, starts %d; a start alone is not a kept receipt", id, tc.name, kept, launches)
+			}
+			if tc.bypassHold && lateA28HoldPreserved(machine.Claim(), tc.source, launches) {
+				t.Fatal("the hold-bypass control did not break the no-start assertion")
 			}
 			if tc.bypassKeep || tc.bypassHold {
 				return
