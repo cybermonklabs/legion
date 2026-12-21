@@ -22,6 +22,7 @@ spec:
       - action: Count
         onPodConditions:
           - type: DisruptionTarget
+      # daemon_go_cache_miss_pod matches the controller message for this unnamed rule.
       - action: FailJob
         onExitCodes:
           containerName: test
