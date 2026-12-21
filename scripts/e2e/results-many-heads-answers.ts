@@ -46,6 +46,9 @@ const printedTimePattern =
 /** An age a client may print beside a time: `12 minutes ago`, `3h ago`. */
 const agePattern =
   /\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|w|secs?|seconds?|mins?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago\b/g;
+/** A URL's query, which the head's and the baseline's builds of a page read write in different
+ *  orders (url.Values.Encode sorts its keys; the baseline appends them in the order it sets them). */
+const urlQueryPattern = /(https?:\/\/[^\s?"]+)\?([^\s:"]+)/g;
 
 /** One normalized value with what the normalization replaced: each id to the name it took, in the
  *  order the walk met them, and how many times it replaced. */
@@ -56,14 +59,18 @@ export interface Normalized<T> {
 }
 
 /** Replaces the generated parts of a string: each UUID with `<id:n>`, n its place among the ids
- *  `ids` has met, and each time `pattern` matches with `<time>`, or `<age> ago` for an age. */
+ *  `ids` has met, and each time `pattern` matches with `<time>`, or `<age> ago` for an age; and
+ *  sorts each URL's query parameters. */
 function normalizeString(
   text: string,
   ids: Map<string, string>,
   count: { times: number },
   patterns: readonly RegExp[]
 ): string {
-  let out = text;
+  let out = text.replace(
+    urlQueryPattern,
+    (_, address: string, query: string) => `${address}?${query.split("&").sort().join("&")}`
+  );
   for (const pattern of patterns) {
     out = out.replace(pattern, (match) => {
       count.times++;
@@ -81,9 +88,9 @@ function normalizeString(
 /** An answer with its generated ids and times replaced and its object keys sorted, so two answers
  *  of one state are equal as JSON text. A string field holding a UUID anywhere (a result's id, a
  *  document's id, a reference that carries one) takes `<id:n>`; one holding a time (`created_at`,
- *  a basis's `learned_at.at`, a retraction's time) takes `<time>`. Nothing else changes: an
- *  answer, a reason, a commit, a pull request's number, an array's order and a count all compare
- *  as they are. */
+ *  a basis's `learned_at.at`, a retraction's time) takes `<time>`, and a URL in it has its query
+ *  parameters sorted. Nothing else changes: an answer, a reason, a commit, a pull request's number,
+ *  an array's order and a count all compare as they are. */
 export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
   const ids = new Map<string, string>();
   const count = { times: 0 };
