@@ -559,14 +559,16 @@ filegroup(
 # merge group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
-# check's and actionlint's among them) and the spec-check guard
-# (//packages/envoy/cmd/spec-check:guard_repository).
+# check's and actionlint's among them), the spec-check guard
+# (//packages/envoy/cmd/spec-check:guard_repository) and the one carrier of each required check
+# (//packages/envoy/cmd/merge-bot-check:required_check_carriers_test).
 # keep
 filegroup(
     name = "github_workflows",
     srcs = glob([".github/workflows/**"]),
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/merge-bot-check:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
     ],
 )
