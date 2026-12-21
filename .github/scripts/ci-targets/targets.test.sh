@@ -219,7 +219,7 @@ GRAPH = {
     E2E_DATA: {"kind": "filegroup", "data": ["//packages/dispatch:e2e_inputs"]},
     "//packages/dispatch:e2e_inputs": {"kind": "filegroup"},
     # The two-build tests: the release route runs the two tagged release-comparison. The cacheable
-    # previous scenario holds its pinned release; the newest-release scenario, which builds the
+    # previous scenario holds its pinned release; the newest-release scenario, which runs beside the
     # release a release dispatch names, is the release comparison and leaves merge groups.
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {
         "kind": "sh_test", "tags": ["x86_64"]},

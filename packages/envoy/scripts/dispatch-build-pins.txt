@@ -1,8 +1,9 @@
 # The earlier Dispatch builds the two-build tests pin by commit, one NAME=value a line. Three readers
 # take them from here, so all name the same build:
-# - packages/envoy/scripts/dispatch-build-prepare.sh, which the two-build targets that build from
-#   git history run (//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test, the
-#   cross-build pair of //packages/dispatch and the two builders of this package);
+# - packages/envoy/scripts/dispatch-build-prepare.sh, which the targets that build from git history
+#   run (the cross-build pair and the multiprocess target of //packages/dispatch, and the two
+#   builders of this package), and which .github/scripts/ci-leg.sh prepare runs to resolve the
+#   newest release;
 # - the steps with id `builds` of .github/workflows/ci.yaml and of .github/workflows/ci-caches.yaml's
 #   dispatch-builds job, which run `dispatch-build-prepare.sh resolve` to key each build's cache entry;
 # - @dispatch_build_pins (bazel/dispatch_pins.bzl), through which this package's BUILD file fetches
@@ -13,8 +14,9 @@
 # (//packages/envoy/scripts:dispatch_previous_release). release-envoy-listener.yaml's
 # release_publish moves it to each release it tags, on the branch release-pin
 # (.github/scripts/release-push.sh push-pin). The newest release in main's history, which may be
-# newer than this pin, is resolved from git history instead (dispatch-build-prepare.sh's `previous`),
-# and the scheduled run compares this tree with it (dispatch_twobuild_newest_release_test).
+# newer than this pin, is resolved from git history instead (dispatch-build-prepare.sh's `previous`,
+# which a CI leg passes to @dispatch_build_pins as NEWEST_RELEASE_COMMIT), and the scheduled run
+# compares this tree with it (dispatch_twobuild_newest_release_test).
 PREVIOUS_RELEASE_COMMIT=62dcd0c3176ca25911611e2bb32d07d3f7bd01de
 # FIRST_ROLLOUT_COMMIT: the first-rollout build, the release tagged FIRST_ROLLOUT_TAG, the newest
 # release before the first that registers its schema numbers. That tag is lightweight and no

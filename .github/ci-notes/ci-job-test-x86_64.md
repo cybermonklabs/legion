@@ -12,13 +12,14 @@ Each leg, as every leg of the three test jobs, fetches HEAD's and main's history
 A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous and first-rollout builds from that history with packages/envoy/scripts/dispatch-build-prepare.sh.
 It restores each build by its commit and the hash of packages/envoy/scripts/build-dispatch-build.sh.
 ci-caches.yaml's dispatch-builds job fills them on main, including after a release is tagged; test legs save none.
-Wrappers copy verified cache entries into private test directories rather than writing the shared restored directories.
+The tests that prepare an earlier build copy verified cache entries into private test directories rather than writing the shared restored directories.
 Other legs do not resolve or restore those builds.
 
 A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
-Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
-Of the two-build scenarios, only `dispatch_twobuild_newest_release_test` carries that tag: it builds the previous release from git history, the one the dispatch names or else the newest in the history, and runs uncached.
-`dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` hold their earlier builds as Bazel outputs (the release `dispatch-build-pins.txt` pins, and this tree's own build), run in the sandbox with a Postgres server of their own, and Bazel reuses their result while their inputs do not change; the release workflow moves that pin ([release-pin](release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch)).
+Only `release-comparison` targets run, with the input as `TWO_BUILDS_PREVIOUS`.
+Of the two-build scenarios, `dispatch_twobuild_newest_release_test`, `dispatch_twobuild_first_rollout_gate_test` and `dispatch_basebuild_test` carry that tag.
+The newest-release scenario runs beside the release the input names: `ci-leg.sh prepare` resolves it, refusing a commit outside main's history, and Bazel builds it as a cached output (`//packages/envoy/scripts:dispatch_newest_release`); the scenario fails unless that build is of the commit resolved.
+It, `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` hold their earlier builds as Bazel outputs (that release, the release `dispatch-build-pins.txt` pins, and this tree's own build), run in the sandbox with a Postgres server of their own, and Bazel reuses their result while their inputs do not change; the release workflow moves that pin ([release-pin](release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch)).
 The newest-release scenario is also `merge-group-excluded`, so the scheduled run is where main is compared with the newest release every day.
 A merge group, train or daily run, and a dispatch of `main` or of `test-x86_64`, runs the two-build work where the graph reaches it, except the newest-release scenario in a merge group or train; a pull request leaves it out, as each scenario's timeout is eternal ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 The [release workflow notes](release-envoy-listener.md#why-release_publish-dispatches-the-release-comparison-at-the-tag-it-pushed) explain why the explicit previous release is necessary.

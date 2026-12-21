@@ -27,8 +27,8 @@ import (
 // receipt are its build link. This tree's server and CLI are built inside this test spawn, or,
 // where a Bazel target declares them (twoBuildCurrentSource), are that target's runfiles, so their
 // link is the current-build receipt the same spawn writes as it builds or opens each one
-// (twoBuildCurrentBuild), read against the GITHUB_SHA in that spawn's environment, or against the
-// commit the target declares.
+// (twoBuildCurrentBuild), read against the commit the run tested, or against the commit the target
+// declares.
 // Neither link shows which sources the compiler read. Controls describe their different inputs
 // rather than claiming an ordinary build.
 type twoBuildInput struct {
@@ -377,9 +377,8 @@ func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {
 // the receipt of the same run_id, component, path and sha256. A receipt of a build in the checkout
 // holds the commit the checkout showed and its tree status, which are what the checkout showed, not
 // a requirement: a changed checkout still builds and runs, its receipt records a non-empty status,
-// and the reader compares commit with the GITHUB_SHA in the spawn's environment, which Bazel's
-// execution log records (env_inherit in BUILD.bazel; no test reads it), and refuses a receipt with
-// a status. A declared receipt (builder bazel, declared true) names the runfile and the commit the
+// and the reader compares commit with the commit the run tested and refuses a receipt with a
+// status. A declared receipt (builder bazel, declared true) names the runfile and the commit the
 // target declares (currentCommitVariable): it reads no checkout, so it has no tree status, and the
 // sources it was built from are the target's inputs, which Bazel's key for the target holds.
 type twoBuildCurrentBuild struct {

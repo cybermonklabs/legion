@@ -37,11 +37,11 @@
 # as prepare does.
 #
 # Run it from the checkout, never a runfiles copy: build-dispatch-build.sh reads git history from
-# the repository its own path is in. A two-build target runs the checkout's copy (bazel/sh/checkout.sh
-# for a step, packages/envoy/scripts/dispatch-build-test.sh for a Go scenario). Once their
-# arguments are checked, resolve, prepare and builder read origin's release tags, and origin's main
-# unless LEGION_BASE_SHA names the release base, and fetch what the checkout lacks
-# (release_history); an origin they cannot read is refused, even when the checkout lacks nothing.
+# the repository its own path is in. A target that prepares a build runs the checkout's copy
+# (bazel/sh/checkout.sh for a step). Once their arguments are checked, resolve, prepare and builder
+# read origin's release tags, and origin's main unless LEGION_BASE_SHA names the release base, and
+# fetch what the checkout lacks (release_history); an origin they cannot read is refused, even when
+# the checkout lacks nothing.
 set -euo pipefail
 # prepare reads resolve's sha through a command substitution, where bash otherwise turns errexit
 # off: a refused build-dispatch-build.sh --resolve then ran on into resolve's next lines and printed

@@ -1,22 +1,21 @@
 #!/usr/bin/env bash
 # The runner of a two-build scenario's public test (dispatch_build_test, packages/envoy/scripts/defs.bzl):
-# it names each earlier build the scenario reads, a Bazel output the target holds or one it prepares
-# in a directory of this test's own under $TEST_TMPDIR, then runs the scenario's inner test binary
-# (the go_test compiled with the scenario's build tag, go_tagged_inner) through bazel/go/wrapper.sh,
-# the runner of every tagged or checked Go wrapper.
+# it names each earlier build the scenario reads, a Bazel output the target holds, then runs the
+# scenario's inner test binary (the go_test compiled with the scenario's build tag,
+# go_tagged_inner) through bazel/go/wrapper.sh, the runner of every tagged or checked Go wrapper.
 #
-#   dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>]
-#                          [--tool <runfile>]... --wrapper <wrapper.sh>
+#   dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--commit <VARIABLE>=<COMMIT_VARIABLE>]...
+#                          [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh>
 #                          (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>)
 #                          <inner> [<argument>...]
 #
-# --build prepares <build> (previous or first-rollout, as
-#   packages/envoy/scripts/dispatch-build-prepare.sh names them) into $TEST_TMPDIR/dispatch-<build>
-#   and exports <VARIABLE> naming that directory: DISPATCH_PREVIOUS_BUILD and
-#   DISPATCH_FIRST_ROLLOUT_BUILD are what cmd/dispatch's twobuild tests read.
 # --declare exports <VARIABLE> naming <runfile>, a path from the runfiles root ($(rlocationpath) of
 #   a file or a directory the target holds, or a path in such a directory), as its absolute path,
 #   and fails unless it exists: a build the target holds, or a file of this tree's current side.
+# --commit fails the test unless the build <VARIABLE> names (a --declare) holds a COMMIT file that
+#   reads the full sha the environment variable <COMMIT_VARIABLE> holds: the commit the build was
+#   asked to be of, which a CI leg resolves and Bazel builds from (bazel/dispatch_pins.bzl), so a
+#   build of any other commit, or an unset <COMMIT_VARIABLE>, stops the rows before they run.
 # --base-build links the server of <runfile>, a base release the target holds, as
 #   $TEST_TMPDIR/tmp/base-dispatch and runs the tests with TMPDIR=$TEST_TMPDIR/tmp, where
 #   baseRelease (previous_build_answer_test.go) reads it.
@@ -30,20 +29,18 @@
 #   (require-one-go-test-pass.sh).
 # <argument>s go to the inner after the filter.
 #
-# Only a build it prepares reads the checkout: the declared .bazelversion runfile links to the
-# checkout, whose git history the build script reads. Refuse a missing or copied runfile instead of
-# using the runfiles tree as a repository. Such a target is no-sandbox and external. The working
-# directory stays the runfiles root, from which the $(rootpath) arguments are found; rules_go
-# changes to the inner's package directory itself.
+# It reads no checkout: every build is a runfile the target holds. The working directory stays the
+# runfiles root, from which the $(rootpath) arguments are found; rules_go changes to the inner's
+# package directory itself.
 set -euo pipefail
 
 usage() {
-  echo "usage: dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
+  echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--commit <VARIABLE>=<COMMIT_VARIABLE>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
   exit 2
 }
 
-builds=()
 declared=()
+commits=()
 tools=()
 base_build=
 wrapper=
@@ -51,14 +48,14 @@ wrapper_args=()
 test=
 while (($# > 0)); do
   case "$1" in
-  --build)
-    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=(previous|first-rollout)$ ]] || usage
-    builds+=("$2")
-    shift 2
-    ;;
   --declare)
     (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=[^/].*$ ]] || usage
     declared+=("$2")
+    shift 2
+    ;;
+  --commit)
+    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=[A-Z_][A-Z0-9_]*$ ]] || usage
+    commits+=("$2")
     shift 2
     ;;
   --base-build)
@@ -110,6 +107,27 @@ for pair in ${declared[@]+"${declared[@]}"}; do
   export "${pair%%=*}=$path"
 done
 
+for pair in ${commits[@]+"${commits[@]}"}; do
+  build=${pair%%=*} asked=${pair#*=}
+  [[ " ${declared[*]+${declared[*]}} " == *" $build="* ]] || {
+    echo "dispatch-build-test.sh: --commit names $build, which no --declare exports" >&2
+    exit 2
+  }
+  want=${!asked:-}
+  [[ $want =~ ^[0-9a-f]{40}$ ]] || {
+    echo "dispatch-build-test.sh: $asked is \"$want\", not the full sha of the commit $build must be a build of: a CI leg sets it in prepare (.github/scripts/ci-leg.sh); a local run sets it and passes --repo_env=$asked" >&2
+    exit 1
+  }
+  have=$(cat "${!build}/COMMIT" 2>/dev/null) || {
+    echo "dispatch-build-test.sh: $build (${!build}) holds no COMMIT" >&2
+    exit 1
+  }
+  [[ $have == "$want" ]] || {
+    echo "dispatch-build-test.sh: $build is a build of $have, not of $want, the commit $asked asks for" >&2
+    exit 1
+  }
+done
+
 if ((${#tools[@]} > 0)); then
   mkdir -p "$TEST_TMPDIR/bin"
   for tool in "${tools[@]}"; do
@@ -130,36 +148,6 @@ if [[ -n "$base_build" ]]; then
   mkdir -p "$TEST_TMPDIR/tmp"
   ln -sfn "$TEST_SRCDIR/$base_build/envoy-dispatch" "$TEST_TMPDIR/tmp/base-dispatch"
   export TMPDIR="$TEST_TMPDIR/tmp"
-fi
-
-if ((${#builds[@]} > 0)); then
-  pin=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || {
-    echo "dispatch-build-test.sh: missing .bazelversion runfile" >&2
-    exit 2
-  }
-  root=$(dirname "$pin")
-  git_root=$(git -C "$root" rev-parse --show-toplevel) || {
-    echo "dispatch-build-test.sh: $root is not a git checkout" >&2
-    exit 2
-  }
-  [[ "$git_root" == "$root" ]] || {
-    echo "dispatch-build-test.sh: $root is not the checkout root ($git_root)" >&2
-    exit 2
-  }
-  prepare=$root/packages/envoy/scripts/dispatch-build-prepare.sh
-
-  # Each build once, however many variables name it.
-  declare -A prepared=()
-  prepare_build() {
-    if [[ -z "${prepared[$1]:-}" ]]; then
-      "$prepare" prepare "$1" "$TEST_TMPDIR/dispatch-$1"
-      prepared[$1]=1
-    fi
-  }
-  for pair in ${builds[@]+"${builds[@]}"}; do
-    prepare_build "${pair#*=}"
-    export "${pair%%=*}=$TEST_TMPDIR/dispatch-${pair#*=}"
-  done
 fi
 
 filter=()

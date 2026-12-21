@@ -155,8 +155,9 @@ fast_flags="--test_timeout_filters=short,moderate --test_tag_filters=-external"
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
-# on one line, its two image variables on the next, LEGION_ENVOY_STACK_BIN on a third and
-# LEGION_TEST_OMP on a fourth, and answers:
+# on one line, its two image variables on the next, LEGION_ENVOY_STACK_BIN on a third,
+# LEGION_TEST_OMP on a fourth, the registry variables on a fifth and DISPATCH_NEWEST_RELEASE_COMMIT
+# on a sixth, and answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
@@ -278,6 +279,7 @@ case "$command" in
     printf 'omp LEGION_TEST_OMP=%s\n' "${LEGION_TEST_OMP-unset}" >> "$STUB_LOG"
     printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
       "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
+    printf 'newest DISPATCH_NEWEST_RELEASE_COMMIT=%s\n' "${DISPATCH_NEWEST_RELEASE_COMMIT-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -472,6 +474,21 @@ if [ "$(basename "$0")" = "${STUB_FAILING_SCRIPT:-}" ]; then
 fi
 STUB
 done
+# The stand-in dispatch-build-prepare.sh logs its name and arguments to $STUB_SCRIPT_LOG, one line,
+# exits 1 when its name is $STUB_FAILING_SCRIPT, and otherwise prints $STUB_NEWEST_RELEASE, a full
+# sha where that is unset, as `resolve previous` prints the commit it resolved.
+mkdir -p "$root/packages/envoy/scripts"
+cat > "$root/packages/envoy/scripts/dispatch-build-prepare.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$(basename "$0")${*:+ $*}" >> "$STUB_SCRIPT_LOG"
+if [ "$(basename "$0")" = "${STUB_FAILING_SCRIPT:-}" ]; then
+  echo "dispatch-build-prepare: no legion-envoy-v* tag is an ancestor of the merge base" >&2
+  exit 1
+fi
+printf '%s\n' "${STUB_NEWEST_RELEASE-62dcd0c3176ca25911611e2bb32d07d3f7bd01de}"
+STUB
+chmod +x "$root/packages/envoy/scripts/dispatch-build-prepare.sh"
 
 # new_case <what it tests>: a fresh runner temporary directory, $temp, holding the targets
 # artifact's directory, a pull-request event, and no stand-in setting left from the case before.
@@ -483,8 +500,8 @@ new_case() {
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_SHALLOW STUB_BASE_MISSING STUB_ANCESTOR_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
-    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
-    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
+    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_NEWEST_RELEASE TWO_BUILDS_PREVIOUS STUB_ORDINARY_STALL \
+    STUB_CANCEL_SECONDS STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -511,12 +528,13 @@ select_leg() {
 }
 
 # leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins and no
-# image, stack or Oh My Pi variable but what the script exports; stdout in $out, stderr in $err, exit status
-# in $status, and the calls so far of Bazel in $calls, of Docker in $docker_calls, of Git in
-# $git_calls, of Go in $go_calls and of the two stand-in scripts in $script_calls.
+# image, stack, Oh My Pi or newest-release variable but what the script exports; stdout in $out,
+# stderr in $err, exit status in $status, and the calls so far of Bazel in $calls, of Docker in
+# $docker_calls, of Git in $git_calls, of Go in $go_calls and of the stand-in scripts in
+# $script_calls.
 leg() {
   status=0
-  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN -u LEGION_TEST_OMP RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
+  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN -u LEGION_TEST_OMP -u DISPATCH_NEWEST_RELEASE_COMMIT RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" CI_DAILY_PAIR="$daily_pair" \
     GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
@@ -1899,12 +1917,15 @@ omp_dir=omp-$omp_digest
 # with_omp: the jq edit of a leg's entry whose env_inherit holds LEGION_TEST_OMP, as targets.py
 # writes it where a test of the part, or a rule its data reaches, declares the variable.
 with_omp() { echo ".legs[\"$1\"][\"1\"].bun_checkout = true | .legs[\"$1\"][\"1\"].env_inherit = [\"HOME\", \"LEGION_TEST_OMP\"]"; }
-# inherits_all: STUB_INHERITS's lines for each of the three variables prepare asks about, two tests
-# for the last, and the contract order, which the merge-order wrapper's inner links.
+newest_test=//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test
+newest_sha=0123456789abcdef0123456789abcdef01234567
+# inherits_all: STUB_INHERITS's lines for each of the four variables prepare asks about, two tests
+# for the third, and the contract order, which the merge-order wrapper's inner links.
 inherits_all="ENVOY_SMOKE_IMAGE $smoke_test
 ENVOY_SMOKE_HELD_PORT_IMAGE $held_port_test
 LEGION_ENVOY_STACK_BIN $smoke_role_test
 LEGION_ENVOY_STACK_BIN $nats_stall_test
+DISPATCH_NEWEST_RELEASE_COMMIT $newest_test
 STABLE_DAEMON_CONTRACT_ORDER $merge_order_test ${merge_order_test}_inner"
 
 new_case "prepare publishes @bun_checkout, and does nothing more for a part that needs none of what it readies"
@@ -1920,6 +1941,8 @@ query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bENVOY_SMOKE_HELD_PORT_IMAGE\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query --query_file=$temp/ci-leg-part.query --output=label
+query attr(env_inherit, \"\\bDISPATCH_NEWEST_RELEASE_COMMIT\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
@@ -2282,6 +2305,73 @@ check "exits 1" "$(is "$status" 1)"
 check "names the row" "$(contains "$err" "external/omp_bad_row/ci_tools_row.txt names no sha256 of the Oh My Pi archive")"
 check "records no Oh My Pi, and lays none out" \
   "$(is "$(test -e "$temp/leg/omp" && echo record) $(compgen -G "$temp/omp-*" > /dev/null && echo directory)" " ")"
+
+new_case "prepare resolves the newest release once, for the test that inherits it, passes it to the runs in --repo_env and exports it to ordinary"
+select_leg test-x86_64 1 "[\"//:pass_test\", \"$newest_test\"]" '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_NEWEST_RELEASE=$newest_sha
+leg prepare test-x86_64 1
+check "exits 0" "$(is "$status" 0)"
+check "runs dispatch-build-prepare.sh resolve previous once" \
+  "$(is "$(grep '^dispatch-build-prepare.sh' <<<"$script_calls")" "dispatch-build-prepare.sh resolve previous")"
+check "names the commit and the test it is for" \
+  "$(is "$(grep -A1 -F 'DISPATCH_NEWEST_RELEASE_COMMIT=' <<<"$out")" "ci-leg: test-x86_64 leg 1: DISPATCH_NEWEST_RELEASE_COMMIT=$newest_sha, for:
+  $newest_test")"
+check "writes the repository variable for the service step" \
+  "$(is "$(cat "$temp/runtime.bazelrc.d/newest-release.bazelrc")" "test:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=$newest_sha")"
+check "records the variable with the test it is for" \
+  "$(is "$(cat "$temp/leg/newest-release")" "DISPATCH_NEWEST_RELEASE_COMMIT=$newest_sha $newest_test")"
+check "asks git whether the release is in main's history at the change base" \
+  "$(is "$(grep '^merge-base' <<<"$git_calls")" "merge-base --is-ancestor $newest_sha refs/remotes/origin/main")"
+leg service test-x86_64 1
+check "the service step exits 0" "$(is "$status" 0)"
+check "the frozen runtime.bazelrc passes the commit in --repo_env" \
+  "$(has "$(cat "$temp/runtime.bazelrc")" "test:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=$newest_sha")"
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-x86_64 1
+check "the ordinary run exits 0" "$(is "$status" 0)"
+check "the ordinary run's environment holds the commit, for the test that inherits it" \
+  "$(is "$(grep '^newest ' <<<"$calls")" "newest DISPATCH_NEWEST_RELEASE_COMMIT=$newest_sha")"
+check "the leg resolved the release once in all, in prepare" \
+  "$(is "$(grep '^dispatch-build-prepare.sh' <<<"$script_calls")" "dispatch-build-prepare.sh resolve previous")"
+
+new_case "a part with no test that inherits DISPATCH_NEWEST_RELEASE_COMMIT resolves no release and writes no repository variable"
+select_leg test-x86_64 1 '["//:pass_test"]' '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-x86_64 1
+check "exits 0" "$(is "$status" 0)"
+check "runs no dispatch-build-prepare.sh" "$(is "$(grep -c '^dispatch-build-prepare.sh' <<<"$script_calls" || true)" 0)"
+check "writes no option and no record" \
+  "$(is "$(test -e "$temp/runtime.bazelrc.d/newest-release.bazelrc" && echo option) $(test -e "$temp/leg/newest-release" && echo record)" " ")"
+
+new_case "a dispatch-build-prepare.sh that fails fails prepare by name"
+select_leg test-x86_64 1 "[\"$newest_test\"]" '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_FAILING_SCRIPT=dispatch-build-prepare.sh
+leg prepare test-x86_64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the test that cannot run beside it" \
+  "$(contains "$err" "resolving the newest release failed, so $newest_test cannot run beside it")"
+check "writes no option and no record" \
+  "$(is "$(test -e "$temp/runtime.bazelrc.d/newest-release.bazelrc" && echo option) $(test -e "$temp/leg/newest-release" && echo record)" " ")"
+
+new_case "an answer that is not a full sha fails prepare by name"
+select_leg test-x86_64 1 "[\"$newest_test\"]" '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_NEWEST_RELEASE=legion-envoy-v40.22.0
+leg prepare test-x86_64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the answer and the test" \
+  "$(contains "$err" "dispatch-build-prepare.sh resolve previous printed \"legion-envoy-v40.22.0\", not the full sha of a commit, for $newest_test")"
+check "writes no option and no record" \
+  "$(is "$(test -e "$temp/runtime.bazelrc.d/newest-release.bazelrc" && echo option) $(test -e "$temp/leg/newest-release" && echo record)" " ")"
+
+new_case "a release outside the history of the change base fails prepare by name, naming the dispatch's input"
+select_leg test-x86_64 1 "[\"$newest_test\"]" '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_NEWEST_RELEASE=$newest_sha STUB_ANCESTOR_EXIT=1 TWO_BUILDS_PREVIOUS=legion-envoy-v40.7.0
+leg prepare test-x86_64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the commit, the test and the input" \
+  "$(contains "$err" "the newest release $newest_sha is no commit of main in the history of the change base, so $newest_test cannot run beside it: two-builds-previous (TWO_BUILDS_PREVIOUS=legion-envoy-v40.7.0)")"
+check "writes no option and no record" \
+  "$(is "$(test -e "$temp/runtime.bazelrc.d/newest-release.bazelrc" && echo option) $(test -e "$temp/leg/newest-release" && echo record)" " ")"
 
 new_case "prepare stamps the leg's runs where a target of the part links the contract order, leaving origin/main alone"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'

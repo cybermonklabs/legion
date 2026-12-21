@@ -19,8 +19,8 @@
 #                   stops at the TERM;
 #   time spent before the inner
 #                   under deadline.sh, the inner reads as TEST_TIMEOUT the whole seconds left of
-#                   the deadline less one, after what a runner spent first (the builds
-#                   dispatch-build-test.sh prepares), so its Go alarm comes no later than the TERM;
+#                   the deadline less one, after what a runner spent first, so its Go alarm
+#                   comes no later than the TERM;
 #                   with no deadline the TEST_TIMEOUT it was given is kept, and a deadline already
 #                   past gives 1 s, never 0, which would turn Go's alarm off;
 #   plain           with no option the inner runs with its arguments alone;
@@ -208,8 +208,8 @@ check "the check never ran" "$( [ ! -e "$work/check.args" ] && echo true || echo
 check "it ended once the inner ended, not at the KILL" "$( [ $((SECONDS - start)) -lt 10 ] && echo true || echo false)"
 
 echo "time spent before the inner"
-# A runner that spends 3 s of a deadline of 30 s before it runs wrapper.sh, as
-# dispatch-build-test.sh prepares its builds: 30 s less 3 s, less the rounding and one second.
+# A runner that spends 3 s of a deadline of 30 s before it runs wrapper.sh: 30 s less 3 s, less
+# the rounding and one second.
 run spent "$deadline" 30 bash -c 'sleep 3; exec "$@"' runner "$wrapper" "$work/inner"
 left=$(timeout_of spent)
 check "it passes" "$(is "$(cat "$work/spent.status")" 0)"

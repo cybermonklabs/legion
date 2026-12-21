@@ -35,9 +35,7 @@
 // dispatch_build_test), for the reason the multiprocess suite has its own: a row waits for durable
 // hand-overs and settings polls, tens of seconds each. The cacheable targets hold their earlier
 // builds as Bazel outputs: the pinned releases, each built from its commit
-// (dispatch_release_build), or this tree's own (dispatch_tree_build). The other targets prepare
-// theirs themselves (packages/envoy/scripts/dispatch-build-prepare.sh), from a verified cache
-// entry of the commit where the leg restored one. This file carries no tag:
+// (dispatch_release_build), or this tree's own (dispatch_tree_build). This file carries no tag:
 // the task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
 // start their two builds with the same harness, so every build of the package's tests compiles it,
 // the untagged one with no caller, as block_index_lease_test.go is compiled for its two tags. A

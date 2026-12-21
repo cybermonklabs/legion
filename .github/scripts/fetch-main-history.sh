@@ -10,8 +10,9 @@
 # dispatch-browser.yaml's multiprocess job runs it before packages/envoy/scripts/build-dispatch-build.sh
 # (.github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags).
 # Its readers then fetch nothing: edited-migrations-base.sh and ci-leg.sh's validate refuse a
-# shallow checkout rather than fetch, and the two-build wrappers resolve the previous release
-# (`--previous-release`) from main's history and the tags. The shallow checkout is unshallowed, and
+# shallow checkout rather than fetch, and ci-leg.sh's prepare and the tests that prepare an earlier
+# Dispatch build resolve the previous release (`--previous-release`) from main's history and the
+# tags. The shallow checkout is unshallowed, and
 # `--filter=blob:none` leaves every file of an older commit out: the fetch makes the checkout a
 # partial clone of origin, and git fetches such a file from origin as a reader reads it.
 # Measured from a development machine on 2026-12-16, this fetch took 4.4 s and 33 MB, and the

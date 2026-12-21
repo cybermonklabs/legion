@@ -2297,10 +2297,11 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 
 ## dispatch-build-prepare.sh and the two-build scenarios
 
-A two-build target reads each earlier Dispatch build either as a Bazel output it holds or as a
-build it prepares itself from git history, in a directory of its own, so no test has to run before
-another and none shares a directory with another. The prepared builds come from
-`dispatch-build-prepare.sh`:
+A two-build target of `//packages/envoy/cmd/dispatch` reads each earlier Dispatch build as a Bazel
+output it holds, so no test has to run before another and none shares a directory with another.
+`dispatch-build-prepare.sh` resolves the releases from git history, and prepares a build in a
+directory of its caller's own for the targets that build from history (the cross-build pair and
+the multiprocess target of `//packages/dispatch`, and this package's two builders):
 
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
@@ -2356,7 +2357,17 @@ script or the tools change. The fetch is an action, not a repository rule, for t
 holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
 the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release` and `:dispatch_base_release` are
-the releases.
+the releases. `:dispatch_newest_release` is the newest-release scenario's: the release
+`NEWEST_RELEASE_COMMIT` of `@dispatch_build_pins` names, which no line of the pins file holds. A CI
+leg whose part holds a test that inherits `DISPATCH_NEWEST_RELEASE_COMMIT` resolves it with
+`dispatch-build-prepare.sh resolve previous` and passes it in
+`--repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=<sha>` (`.github/scripts/ci-leg.sh` prepare); with the
+variable unset it is the pinned previous release. Where the two commits are one,
+`:dispatch_newest_release` is an alias of `:dispatch_previous_release`, since an action's key holds
+its output path, which names its target, so the two scenarios read one cache entry. The
+newest-release scenario names the variable in `commits`, so its test fails before any row runs
+unless the release it holds is a build of the commit the variable holds: a leg that resolved one
+release and built another, or resolved none, cannot pass.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
@@ -2366,13 +2377,14 @@ tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy k
 pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
-`dispatch-build-test.sh`, which names each held build by its runfiles path and prepares each other
-build into `$TEST_TMPDIR`, then runs the scenario's inner test binary (the package's `go_test`
-compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over
-one named test, which `require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which
-holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the
-test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
-the target starts its own servers first (`bazel/go/services.bzl`).
+`dispatch-build-test.sh`, which names each held build by its runfiles path, checks the `COMMIT` of
+each build `commits` names (`--commit`), then runs the scenario's inner test binary (the package's
+`go_test` compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the tag's
+tests, or over one named test, which `require-one-go-test-pass.sh` (the target
+`:require_one_go_test_pass`, which holds the Go SDK's `test2json`, `//bazel/go:test2json`) then
+requires to have passed alone, from the test2json events it writes to
+`$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`, the target starts its own
+servers first (`bazel/go/services.bzl`).
 
 `//packages/envoy/cmd/dispatch` holds five. `dispatch_twobuild_previous_test` (this tree beside the
 pinned previous release), `dispatch_twobuild_same_test` (this tree beside its own build),
@@ -2381,14 +2393,11 @@ first-rollout release) and `dispatch_basebuild_test` (`TestNoReadReachesTheDecis
 beside the pinned base release, which `--base-build` links as `$TMPDIR/base-dispatch`) hold every
 build, run in the sandbox with a Postgres server of their own, and are cacheable.
 `dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
-the one a release dispatch names) and runs in the schedule and the release route. The two builders
+the one a release dispatch names), which it holds as `:dispatch_newest_release`, holds the rest the
+same way, runs in the sandbox with a Postgres server of its own, and is cacheable too, keyed also by
+that release's commit; it runs in the schedule and the release route. The two builders
 (`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
 reads, so they run there too.
-
-A target that prepares a build reads the checkout: the runner resolves the declared `.bazelversion`
-runfile to the checkout and verifies that it is the git root, so such a target runs outside the
-sandbox and is external. A copied runfile without a checkout is an error, not a substitute for that
-history.
 
 ## build-released-scalar-client.sh
 

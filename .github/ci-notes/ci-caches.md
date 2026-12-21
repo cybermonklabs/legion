@@ -744,7 +744,7 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 ## The two Dispatch builds
 
 The two-build targets that build an earlier Dispatch build from git history use it beside this
-tree: `dispatch_twobuild_newest_release_test` in the `test-x86_64` legs of ci.yaml, the browser
+tree: the browser
 cross-build and multiprocess targets of //packages/dispatch, and the two builders of
 //packages/envoy/scripts. The fill resolves `previous` and `first-rollout` through
 `packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in

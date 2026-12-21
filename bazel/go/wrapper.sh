@@ -31,9 +31,9 @@
 #
 # Under deadline.sh, the inner runs with TEST_TIMEOUT set to the whole seconds left of the
 # deadline (deadline.sh's LEGION_DEADLINE_END) less one, after what this script and the runner
-# that ran it spent first (the builds dispatch-build-test.sh prepares): rules_go sets the inner's
-# -test.timeout from TEST_TIMEOUT, so its alarm, and t.Deadline(), come no later than
-# deadline.sh's TERM. At least 1 s, as 0 would turn the alarm off.
+# that ran it spent first: rules_go sets the inner's -test.timeout from TEST_TIMEOUT, so its
+# alarm, and t.Deadline(), come no later than deadline.sh's TERM. At least 1 s, as 0 would turn
+# the alarm off.
 #
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at

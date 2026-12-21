@@ -110,8 +110,8 @@ wrap_graph() {
     '$(rootpath :smoke_test_inner)'
   rule //pkg:smoke_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto smoke
   rule //pkg:scenario_test sh_test x86_64,deadline:1800 //bazel/sh:deadline.sh \
-    //packages/envoy/scripts:dispatch-build-test.sh,//bazel/go:wrapper.sh,//pkg:scenario_inner - - \
-    1800 '$(rootpath //packages/envoy/scripts:dispatch-build-test.sh)' --build DISPATCH_PREVIOUS_BUILD=previous \
+    //packages/envoy/scripts:dispatch-build-test.sh,//bazel/go:wrapper.sh,//pkg:scenario_inner,//packages/envoy/scripts:dispatch_previous_release - - \
+    1800 '$(rootpath //packages/envoy/scripts:dispatch-build-test.sh)' --declare 'DISPATCH_PREVIOUS_BUILD=$(rlocationpath //packages/envoy/scripts:dispatch_previous_release)' \
     --wrapper '$(rootpath //bazel/go:wrapper.sh)' --check '$(rootpath //packages/envoy/scripts:require_one_go_test_pass)' \
     --test TestOne '$(rootpath :scenario_inner)' -test.v=test2json
   rule //pkg:scenario_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto twobuild

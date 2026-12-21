@@ -54,9 +54,10 @@ on:
         required: false
       two-builds-previous:
         description: >-
-          A commit or tag in this ref's history: run the release comparison (the tests tagged
-          release-comparison) with it as the previous build. release-envoy-listener.yaml names the
-          release before each one it tags. Not on main, and not beside job.
+          A release of main in this ref's history, as a commit or tag: run the release comparison
+          (the tests tagged release-comparison) with it as the previous build.
+          release-envoy-listener.yaml names the release before each one it tags. Not on main, and
+          not beside job.
         type: string
         required: false
   # why: .github/ci-notes/ci-job-targets.md#routes-and-events
@@ -815,7 +816,8 @@ jobs:
       LEGION_TEST_NATS_MONITOR_URL: http://127.0.0.1:8222
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
-      # The release route's previous build (the two-build wrappers' PREVIOUS); empty elsewhere.
+      # The release route's previous build, which ci-leg.sh prepare resolves for the newest-release
+      # target and dispatch-build-prepare.sh for the tests that prepare it; empty elsewhere.
       TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
     steps:
       - *checkout
@@ -858,8 +860,9 @@ jobs:
       - name: Point the darwin vet at its build cache
         if: steps.restores.outputs.go-envoy-darwin-vet == 'true'
         run: echo "LEGION_DARWIN_VET_GOCACHE=$RUNNER_TEMP/go-build-darwin" >> "$GITHUB_ENV"
-      # The two-build wrappers resolve the earlier Dispatch builds from main's history and the
-      # release tags, which the leg's history step fetched.
+      # The tests that prepare an earlier Dispatch build (the cross-build pair and the multiprocess
+      # target of //packages/dispatch, and the two builders of //packages/envoy/scripts) resolve it
+      # from main's history and the release tags, which the leg's history step fetched.
       - name: Resolve the earlier Dispatch builds
         if: steps.restores.outputs.dispatch-build-cache == 'true'
         id: builds

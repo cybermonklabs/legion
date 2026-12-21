@@ -702,7 +702,7 @@ refuses any other command there but release-push.sh tag and an echo of a ::warni
 merge reruns the tests that read the pin once; the merge group keeps no guard that refuses a stale
 pin. Until it merges, the scheduled run's
 dispatch_twobuild_newest_release_test still compares main with the newest release in its history,
-uncached, and the release dispatch below compares the release with the one before it. A refused
+and the release dispatch below compares the release with the one before it. A refused
 pin push warns and leaves the release whole: the step goes on past push-pin's ::error::, so the
 cache fill, the attestation and the GitHub release still run, and a re-run of the job writes the
 same commit and pushes it again.

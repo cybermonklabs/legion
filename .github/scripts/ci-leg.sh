@@ -134,6 +134,19 @@
 #             fails the leg by name, and so does a repository whose row names no sha256. It is
 #             recorded in leg/omp, one `LEGION_TEST_OMP=<binary>` line, which every later
 #             subcommand exports as it exports leg/images;
+#             where a test of the part inherits DISPATCH_NEWEST_RELEASE_COMMIT (the same query),
+#             the newest release it runs beside: `dispatch-build-prepare.sh resolve previous` in
+#             this checkout, the commit TWO_BUILDS_PREVIOUS names or else the newest
+#             legion-envoy-v* tag in the history of the merge base of HEAD and origin/main, a
+#             failure, an answer other than a full sha, or a commit outside the history of
+#             origin/main (which validate made the change base) failing the leg by name, written
+#             to runtime.bazelrc.d/newest-release.bazelrc as
+#             `test:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=<sha>`, which the service step adds
+#             to runtime.bazelrc, so @dispatch_build_pins gives that commit to
+#             //packages/envoy/scripts:dispatch_newest_release, whose source and build actions fetch
+#             and build it (bazel/dispatch_pins.bzl), and recorded with those tests in
+#             leg/newest-release, one `DISPATCH_NEWEST_RELEASE_COMMIT=<sha> <label>...` line, which
+#             every later subcommand exports as it exports leg/images;
 #             and, where a target of the part, or the inner test of a wrapper it holds, links the
 #             daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER, a bazel
 #             query), the stamp daemon-go's merge-order unit gave
@@ -226,10 +239,10 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images, leg/envoy-stack
-# and leg/omp record (export_prepared), which a subcommand before prepare finds none of. Bazel
-# records its client's environment in its build events, so the script unsets the token-request
-# variables before any Bazel command.
+# service, ordinary and daily do nothing. Then each exports the variables leg/images, leg/envoy-stack,
+# leg/omp and leg/newest-release record (export_prepared), which a subcommand before prepare finds
+# none of. Bazel records its client's environment in its build events, so the script unsets the
+# token-request variables before any Bazel command.
 #
 # Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
 # error.
@@ -515,6 +528,14 @@ cmd_prepare() {
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp
   fi
+  # The newest release the newest-release scenario runs beside: it holds that release as a Bazel
+  # output, whose commit only the checkout's history and the release tags decide, which the
+  # action's sandbox does not hold, so it is resolved here and passed in --repo_env.
+  local newest
+  newest=$(inheritors DISPATCH_NEWEST_RELEASE_COMMIT)
+  if [ -n "$newest" ]; then
+    newest_release "$newest"
+  fi
   # The targets whose stamp's status command runs scripts/daemon-contract-order.sh, which refuses
   # a shallow clone and reads main's first-parent line from origin/main: those that link the
   # daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test of the part
@@ -637,19 +658,30 @@ stamp_leg() {
   printf '%s\n' "$stamped" > "$legdir/stamp"
 }
 
+# prepared <record> <variable> <value> <labels, one a line> [<note>]: announces the value prepare
+# readied for the labels (with the note, where given), exports it to this subcommand's Bazel
+# commands, and records it with the labels as one `<variable>=<value> <label>...` line of
+# leg/<record>, from which each later subcommand exports it (export_prepared).
+prepared() {
+  local record=$1 variable=$2 value=$3 readers=$4 note=${5:-}
+  echo "ci-leg: $job leg $leg: $variable=$value$note, for:"
+  sed 's/^/  /' <<<"$readers"
+  export "$variable=$value"
+  mkdir -p "$legdir"
+  printf '%s=%s %s\n' "$variable" "$value" "$(paste -sd ' ' - <<<"$readers")" >> "$legdir/$record"
+}
+
 # build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the
-# labels read through the variable, by a run of its image target (the last argument), and fails
-# the leg by name when the build fails, or when Docker then holds no image of the tag, or one of a
-# platform other than linux/amd64, which every reader runs. It exports the variable to the builds
-# after it, and records it with the labels in leg/images, from which each later subcommand exports
-# it (export_prepared).
+# labels read through the variable, by a run of its image target (the last argument), which reads
+# the variable, and fails the leg by name when the build fails, or when Docker then holds no image
+# of the tag, or one of a platform other than linux/amd64, which every reader runs. Then it records
+# the variable in leg/images (prepared).
 build_image() {
   local variable=$1 tag=$2 readers=$3
   shift 3
   local target=${!#} named identity
   named=$(paste -sd ' ' - <<<"$readers")
-  echo "ci-leg: $job leg $leg: building the image $variable=$tag ($target), for:"
-  sed 's/^/  /' <<<"$readers"
+  echo "ci-leg: $job leg $leg: building the image $variable=$tag ($target)"
   export "$variable=$tag"
   bazel test --config=ci "$@" ||
     fail "building the image $variable=$tag ($target) failed, so the tests that read it cannot run: $named"
@@ -657,9 +689,7 @@ build_image() {
     fail "$target built, but Docker holds no image $tag, so the tests that read $variable cannot run: $named"
   [[ $identity =~ ^sha256:[0-9a-f]{64}\ linux/amd64$ ]] ||
     fail "the image $tag that $target built is \"$identity\", not one image ID on linux/amd64, the platform the tests that read $variable run: $named"
-  echo "ci-leg: $job leg $leg: $variable=$tag is ${identity% *}, ${identity##* }"
-  mkdir -p "$legdir"
-  printf '%s=%s %s\n' "$variable" "$tag" "$named" >> "$legdir/images"
+  prepared images "$variable" "$tag" "$readers" " is ${identity% *}, ${identity##* }"
 }
 
 # build_envoy_stack materializes the Bazel-built bundle into the leg's stable runtime directory.
@@ -718,12 +748,40 @@ prepare_omp() {
   echo "ci-leg: $job leg $leg: LEGION_TEST_OMP=$dir/bin/omp, the archive of sha256 $digest"
 }
 
-# export_prepared: exports each variable leg/images, leg/envoy-stack and leg/omp record, so this
-# subcommand's Bazel commands pass what prepare readied, an image's tag, the Envoy stack's directory
-# or Oh My Pi's path, to the tests that inherit its variable.
+# newest_release <labels, one a line>: the newest release the labels run beside, resolved in this
+# checkout by dispatch-build-prepare.sh resolve previous (the commit TWO_BUILDS_PREVIOUS names, or
+# else the newest legion-envoy-v* tag in the history of the merge base of HEAD and origin/main, from
+# the history the leg's step "Fetch HEAD's and main's history, without their files" fetched). It
+# fails the leg by name when the script fails, answers anything but a full sha, or answers a commit
+# outside the history of origin/main, which validate made the change base:
+# dispatch_release_source fetches only a release of main. It writes
+# runtime.bazelrc.d/newest-release.bazelrc, which the service step adds to runtime.bazelrc, and
+# records the variable in leg/newest-release (prepared). Both routes reach @dispatch_build_pins,
+# which reads the client environment too (bazel/dispatch_pins.bzl): the rc line puts the commit
+# Bazel fetched with into the frozen runtime.bazelrc and each command's options in the BEP, and the
+# export is what the newest-release target's commit check compares its build with
+# (dispatch-build-test.sh --commit), so a leg whose two routes disagree fails that target.
+newest_release() {
+  local readers=$1 named commit
+  named=$(paste -sd ' ' - <<<"$readers")
+  commit=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous) ||
+    fail "resolving the newest release failed, so $named cannot run beside it (dispatch-build-prepare.sh's reason is above)"
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] ||
+    fail "dispatch-build-prepare.sh resolve previous printed \"$commit\", not the full sha of a commit, for $named"
+  git merge-base --is-ancestor "$commit" refs/remotes/origin/main ||
+    fail "the newest release $commit is no commit of main in the history of the change base, so $named cannot run beside it: two-builds-previous (TWO_BUILDS_PREVIOUS=${TWO_BUILDS_PREVIOUS:-unset}) names a release of main in this ref's history"
+  mkdir -p "$rc_lines"
+  printf 'test:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=%s\n' "$commit" > "$rc_lines/newest-release.bazelrc"
+  prepared newest-release DISPATCH_NEWEST_RELEASE_COMMIT "$commit" "$readers"
+}
+
+# export_prepared: exports each variable leg/images, leg/envoy-stack, leg/omp and leg/newest-release
+# record, so this subcommand's Bazel commands pass what prepare readied, an image's tag, the Envoy
+# stack's directory, Oh My Pi's path or the newest release's commit, to the tests that inherit its
+# variable.
 export_prepared() {
   local record assignment
-  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/omp"; do
+  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/omp" "$legdir/newest-release"; do
     [ -f "$record" ] || continue
     while read -r assignment _; do
       export "${assignment?}"

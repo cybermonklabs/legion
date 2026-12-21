@@ -971,12 +971,11 @@ exports_files(
     ],
 )
 
-# What a two-build target runs to prepare an earlier Dispatch build in a directory of its own
+# What a target runs to prepare an earlier Dispatch build in a directory of its own
 # (dispatch-build-prepare.sh, the previous or the first-rollout build): the script, the build script
 # it runs, and the pins file, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads too
-# (dispatch-build-prepare.sh resolve). The newest-release scenario of
-# //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl), the cross-build pair and the
-# multiprocess target of //packages/dispatch, and the two builders below run it from the checkout.
+# (dispatch-build-prepare.sh resolve). The cross-build pair and the multiprocess target of
+# //packages/dispatch and the two builders below run it from the checkout.
 filegroup(
     name = "dispatch_build_prepare",
     srcs = [
@@ -987,7 +986,6 @@ filegroup(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/dispatch:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
 
@@ -1013,9 +1011,7 @@ sh_binary(
 # build's output variable is set (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), it builds
 # the commit the caller names (PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT) into that directory, which
 # a cache restore may already hold whole. Where it is unset, as in a test leg, the builder resolves
-# its commit itself and prepares the build into its own $TEST_TMPDIR, as every two-build scenario
-# prepares what it reads (a verified copy of a DISPATCH_BUILD_CACHE entry, else the build; the
-# previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are
+# its commit itself and prepares the build into its own $TEST_TMPDIR. Their file inputs are
 # the scripts and the pins: the commits they build are older than the checkout, and the build reads
 # their trees out of git history, not the checkout's files. release-comparison: the release route's
 # population (a two-builds-previous dispatch). merge-group-excluded: nothing reads what they
@@ -1104,6 +1100,35 @@ sh_binary(
         ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
     ]
 ]
+
+# The newest release, which //packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test runs
+# beside: NEWEST_RELEASE_COMMIT of @dispatch_build_pins, the newest release in main's history or the
+# one a release dispatch names, which a CI leg passes in --repo_env (bazel/dispatch_pins.bzl). It is
+# fetched and built as the pinned releases are. Where it is the pinned previous release, as it is
+# once the release-pin pull request has moved the pin to it, dispatch_newest_release is that
+# release's target, so both scenarios read one cache entry: each action's key holds its output's
+# path, which names its target, so a second target of the same commit would be built and cached
+# again.
+alias(
+    name = "dispatch_newest_release",
+    actual = ":dispatch_previous_release" if PINS["NEWEST_RELEASE_COMMIT"] == PINS["PREVIOUS_RELEASE_COMMIT"] else ":dispatch_newest_release_build",
+    tags = ["manual"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+dispatch_release_source(
+    name = "dispatch_newest_release_source",
+    commit = PINS["NEWEST_RELEASE_COMMIT"],
+    floor = PINS["FLOOR_COMMIT"],
+    remote = "https://github.com/cybermonklabs/legion.git",
+    tags = ["manual"],
+)
+
+dispatch_release_build(
+    name = "dispatch_newest_release_build",
+    source = ":dispatch_newest_release_source",
+    tags = ["manual"],
+)
 
 # The checks Go targets of packages/envoy run after their tests pass (their `check`,
 # bazel/go/defs.bzl), each a count taken over the target's own run: backend-count-check.sh counts
