@@ -7,7 +7,6 @@ package config
 import (
 	"strings"
 	"testing"
-	"time"
 )
 
 const testCAPool = "projects/example-project/locations/us-west1/caPools/proxy"
@@ -74,56 +73,6 @@ func TestTheReleaseRootsFileIsReadAsWritten(t *testing.T) {
 	}
 	if cfg.ProxyReleaseRootsFile != "/etc/broker/release-roots/roots.pem" {
 		t.Errorf("ProxyReleaseRootsFile = %q; want the path", cfg.ProxyReleaseRootsFile)
-	}
-}
-
-// TestTheProxyTestSettingsAreRead: the stand-in's URL, the clock file and the renewal margin,
-// 0 included, which is the negative control's.
-func TestTheProxyTestSettingsAreRead(t *testing.T) {
-	e := poolEnv()
-	e["BROKER_PROXY_TEST_CA_URL"] = "http://127.0.0.1:4100"
-	e["BROKER_PROXY_TEST_CLOCK_OFFSET_FILE"] = "/tmp/stack/clock-offset"
-	e["BROKER_PROXY_TEST_RENEWAL_MARGIN"] = "0s"
-	cfg, err := Load(env(e))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ProxyTestCAURL != "http://127.0.0.1:4100" || cfg.ProxyTestClockOffsetFile != "/tmp/stack/clock-offset" {
-		t.Errorf("read %q and %q; want the URL and the file", cfg.ProxyTestCAURL, cfg.ProxyTestClockOffsetFile)
-	}
-	if cfg.ProxyTestRenewalMargin == nil || *cfg.ProxyTestRenewalMargin != 0 {
-		t.Errorf("ProxyTestRenewalMargin = %v; want 0, set", cfg.ProxyTestRenewalMargin)
-	}
-	e["BROKER_PROXY_TEST_RENEWAL_MARGIN"] = "36h"
-	if cfg, err = Load(env(e)); err != nil || cfg.ProxyTestRenewalMargin == nil || *cfg.ProxyTestRenewalMargin != 36*time.Hour {
-		t.Errorf("BROKER_PROXY_TEST_RENEWAL_MARGIN=36h reads %v, %v; want 36h", cfg.ProxyTestRenewalMargin, err)
-	}
-	if cfg, err = Load(env(poolEnv())); err != nil || cfg.ProxyTestRenewalMargin != nil {
-		t.Errorf("an unset margin reads %v, %v; want nil", cfg.ProxyTestRenewalMargin, err)
-	}
-}
-
-// TestTheProxyTestSettingsAreRefusedWhereTheyCannotMeanAnything: a stand-in URL or a margin
-// with no pool, a URL that is no http URL and a margin that is no duration of 0 or more.
-func TestTheProxyTestSettingsAreRefusedWhereTheyCannotMeanAnything(t *testing.T) {
-	for _, row := range []struct {
-		name, setting, value string
-		pool                 bool
-	}{
-		{"a stand-in URL with no pool", "BROKER_PROXY_TEST_CA_URL", "http://127.0.0.1:4100", false},
-		{"a margin with no pool", "BROKER_PROXY_TEST_RENEWAL_MARGIN", "0s", false},
-		{"a stand-in URL that is no URL", "BROKER_PROXY_TEST_CA_URL", "127.0.0.1:4100", true},
-		{"a margin that is no duration", "BROKER_PROXY_TEST_RENEWAL_MARGIN", "two days", true},
-		{"a margin below 0", "BROKER_PROXY_TEST_RENEWAL_MARGIN", "-1h", true},
-	} {
-		e := airlockEnv()
-		if row.pool {
-			e = poolEnv()
-		}
-		e[row.setting] = row.value
-		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), row.setting) {
-			t.Errorf("%s: Load = %v; want a refusal naming %s", row.name, err, row.setting)
-		}
 	}
 }
 

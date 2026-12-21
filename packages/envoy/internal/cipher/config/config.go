@@ -4052,15 +4052,6 @@ func signInIssuerOK(issuer string) bool {
 	return false
 }
 
-// secretValue reads NAME_FILE (trimmed contents) ahead of NAME; a set-but-unreadable or blank
-// file is an error naming both, never a fallback.
-func secretValue(getenv func(string) string, name string) (string, error) {
-	if path := getenv(name + "_FILE"); path != "" {
-		return secretFile(name+"_FILE", path)
-	}
-	return getenv(name), nil
-}
-
 // secretFile reads the trimmed contents of path, the file the variable setting names; an
 // unreadable or blank file is an error naming setting and why (fileerr.Class), never the path,
 // which can be a credential pasted where it goes, nor what the file holds.

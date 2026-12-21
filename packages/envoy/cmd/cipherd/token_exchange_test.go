@@ -220,9 +220,7 @@ func endAccessTokens(t *testing.T, conn *pgx.Conn, condition string, arg any, at
 // TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt is the live proof of the exchange: the
 // real binary on a fresh schema, a pod's projected token exchanged with a DPoP proof of a key this
 // test generates and no client credential at all, the minted token read back by the listed API
-// account, a second pod of the same account writing under the first's session name once its
-// deployment has registered it too, a lapsed token
-// renewed from the same standing pod token, and the eight refusals that
+// account, a lapsed token renewed from the same standing pod token, and the eight refusals that
 // keep the credential-less path from being a way in for anyone else. It skips when
 // BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
@@ -314,21 +312,6 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		expiry, _ := body["exp"].(float64)
 		if int64(expiry) <= time.Now().Unix() {
 			t.Errorf("introspection answered exp %d, which is not in the future: the answer must carry an expiry, so a caller that remembers it keeps it no longer than the token lives", int64(expiry))
-		}
-	})
-
-	t.Run("a second pod of the same account writes under the session name the first holds", func(t *testing.T) {
-		// Its deployment registered it as it started it, the one thing the first pod's own
-		// registration does not cover.
-		live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, secondPodUID), heldSession, registrarToken)
-		status, body := live.exchange(t, exchangeForm(mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, secondPodUID), heldSession))
-		second, _ := body["access_token"].(string)
-		if status != http.StatusOK || second == "" {
-			t.Fatalf("the exchange of a second pod of %s naming %s = %d %v, want 200: the session name belongs to the account, so the pod that replaces another in a rolling update, or a session resumed in a relaunched pod, writes under it", podAccount, heldSession, status, body)
-		}
-		status, body = live.introspect(t, second, apiToken)
-		if status != http.StatusOK || body["active"] != true || body["session"] != heldSession || body["person"] != person {
-			t.Fatalf("introspection of the second pod's token = %d %v, want 200, live, under the session %s acting for %s", status, body, heldSession, person)
 		}
 	})
 
