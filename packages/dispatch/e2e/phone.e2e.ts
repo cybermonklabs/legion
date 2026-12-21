@@ -71,8 +71,7 @@ async function assertTabTrapped(page: Page, selector: string): Promise<void> {
 
 // SLOW(>=2s): two focus traps of 32 presses each, every one read back from the page, on an
 // emulated phone - the cycle is the property, and both containers hold more than eight stops.
-// @pr: The phone shell itself: the focus traps, Escape at the right nesting level, and a pinned event's own description.
-test("the phone shell traps focus, dismisses on Escape at the right nesting level, never wraps a key, and renders a pinned event's own description @phone @pr", async ({
+test("the phone shell traps focus, dismisses on Escape at the right nesting level, never wraps a key, and renders a pinned event's own description @phone", async ({
   browser,
 }, testInfo) => {
   const isPhone = testInfo.project.name === "iphone";

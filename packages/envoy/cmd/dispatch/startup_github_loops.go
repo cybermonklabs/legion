@@ -110,6 +110,22 @@ func (startup *startupState) startGitHubLoops() {
 	} else {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
+	// GitHub sends no event when a push to the base makes a pull request's head conflict, so the
+	// webhook listener records which pull requests with a subscribed session owe a read of their
+	// merge state (internal/mergestate), and this loop reads them, five to a GraphQL query, and
+	// confirms each conflict with a second read a minute later for the listener to publish. It runs
+	// in every process with no lease, since each record is claimed for its read.
+	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
+	if err != nil {
+		slog.Error("dispatch: open the merge-state reader", "error", err)
+		os.Exit(1)
+	}
+	if mergeReads != nil {
+		slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID, "interval", mergeReads.MinGap)
+		go duty.RunWoken(ctx, *mergeReads)
+	} else {
+		slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
+	}
 	// mergeWindow holds no repository without the App's key, so a mode that writes is checked
 	// against the configured list, before the switch below would only log the window off.
 	if err := mergeBotNeedsAppKey(boot, appCfg); err != nil {

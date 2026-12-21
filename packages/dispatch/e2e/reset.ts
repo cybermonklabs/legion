@@ -253,6 +253,7 @@ const tables = [
   "merge_window_decisions",
   "merge_window_dispatch_changes",
   "merge_window_events",
+  "merge_window_file_failures",
   "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
