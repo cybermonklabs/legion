@@ -1187,6 +1187,10 @@ type slowGraphQLLedger struct {
 	settled time.Duration
 }
 
+func (*slowGraphQLLedger) Wait(context.Context, string) (time.Duration, time.Time, error) {
+	return 0, time.Time{}, nil
+}
+
 func (l *slowGraphQLLedger) TakeGraphQLTime(context.Context, string, time.Time) (int64, time.Duration, error) {
 	l.clock.Advance(3 * time.Second)
 	l.takes++
