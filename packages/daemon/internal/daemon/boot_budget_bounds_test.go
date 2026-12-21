@@ -465,29 +465,35 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 //     each of which waits 18 s (three fifths of bootTimeout) in the runtime on its context
 //     (heldSuspend), so the two pass 30 s together, each inside its own bootCallBound; the second
 //     must end more than bootTimeout after the first began, as heldSuspend times them.
-//     TestBootBudgetClaimStepsLongerThanOneBoundTogetherStillStart holds the restore's loop at
-//     that scale.
-//   - two restore writes, at the seam's scale (bootCall 5 s, hold 3 s): the restore's loop writes
-//     two claims, each held on a row lock of the test's.
+//   - two restore writes, at the production scale: the restore's loop writes two claims it
+//     repairs, one after the other (supervisor.restore's PutClaim), each held on a row lock of the
+//     test's for 18 s, well inside its own bootCallBound (28 s), so the two together outlast one
+//     budget of bootTimeout.
+//   - two restore writes, at the seam's scale (bootCall 5 s, hold 3 s): the same loop, each write
+//     held on a row lock of the test's.
 //   - two steps, at the seam's scale: holdRecordedSessions' insert waits on the test's uncommitted
 //     claim_sessions row of a name it inserts (TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt's
 //     seed), then the restore's write waits on the test's row lock of the claim it repairs.
 //
-// In the two subtests at the seam's scale, the second call's statement must begin only after the
-// test let the first go, both moments read off the server's clock (requireBeganAfterLetGo): with
-// holdEachWrite's check that each still waited on its lock just before the test let it go, that
-// proves the two calls ran one after the other and each waited the whole hold, more than bootCall
-// together.
+// In the three subtests whose calls wait on the test's locks, the second call's statement must
+// begin only after the test let the first go, both moments read off the server's clock
+// (requireBeganAfterLetGo): with holdEachWrite's check that each still waited on its lock just
+// before the test let it go, that proves the two calls ran one after the other and each waited the
+// whole hold, more than one bound together. holdEachWrite reads which lock a call waits on from
+// the transaction pg_blocking_pids names, so no subtest needs an order of the claims.
 //
 // The control: one budget around both calls, or a fixed budget around the loop even with a bound
 // of its own on each call. The second call meets that budget's deadline, the boot fails, and the
-// subtest fails with run's error; at the seam's scale, a call with no bound of its own fails its
-// report.
+// subtest fails with run's error, a deadline that names the second call (`put claim <token>: …`
+// for a restore write); a call with no bound of its own fails its report.
 func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 	// Not parallel: each subtest holds each of its calls to end inside its own bound, with seconds
 	// to spare (18 s of 28 s, 3 s of 5 s), margins of real time that the load of the package's
-	// parallel tests could take.
+	// parallel tests could take. Its subtests run beside each other while it holds those tests
+	// back: each boots a daemon of its own, on a database, a port and a state directory of its own,
+	// and spends most of its time in the holds.
 	t.Run("two suspensions", func(t *testing.T) {
+		t.Parallel()
 		hold := bootTimeout * 3 / 5
 		cfg := testConfig(t)
 		takers := seedSessionTakers(t, cfg, "LEGION-901", "LEGION-902")
@@ -524,7 +530,27 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		}
 		stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 	})
+	t.Run("two restore writes at the production scale", func(t *testing.T) {
+		t.Parallel()
+		hold := bootTimeout * 3 / 5
+		cfg := testConfig(t)
+		tokens := seedUnfinishedLaunches(t, cfg, "LEGION-2", "LEGION-3")
+		st := openTestStore(t, cfg)
+		locks := holdClaimRows(t, st.Pool().Config(), tokens...)
+		o := fakeRuntime(fake.NewRuntime(), &built{})
+		calls := recordBootCalls(&o)
+		cancel, done, logs := runLogging(t, cfg, o)
+
+		writes := holdEachWrite(t, st.Pool(), done, logs, hold, locks...)
+		awaitStarted(t, done, logs)
+		requireBeganAfterLetGo(t, writes[0], writes[1])
+		for _, token := range tokens {
+			calls.requireBound(t, restoreWriteCall(token), bootCallBound())
+		}
+		stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
+	})
 	t.Run("two restore writes", func(t *testing.T) {
+		t.Parallel()
 		const bound, hold = 5 * time.Second, 3 * time.Second
 		cfg := testConfig(t)
 		tokens := seedUnfinishedLaunches(t, cfg, "LEGION-2", "LEGION-3")
@@ -544,6 +570,7 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 	})
 	t.Run("two steps", func(t *testing.T) {
+		t.Parallel()
 		const bound, hold = 5 * time.Second, 3 * time.Second
 		cfg := testConfig(t)
 		launch := seedUnfinishedLaunches(t, cfg, "LEGION-2")[0]
@@ -1022,7 +1049,10 @@ func requireStored(t *testing.T, st *store.Store, token claim.Token, state super
 func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 	// Not parallel: each row holds its blocked call to end within half a second before and a second
 	// and a half after its bound, and the boot's failure to within two and a half seconds of it,
-	// windows of real time that the load of the package's parallel tests could push it past.
+	// windows of real time that the load of the package's parallel tests could push it past. Its
+	// rows run beside each other while it holds those tests back: each boots a daemon of its own,
+	// on a database, a port and a state directory of its own, and spends most of its time waiting
+	// out its bound on the test's lock or a runtime call.
 
 	// bound is the bootCall of a row whose call is a step's own; inside is that of a store call
 	// inside a Handle.
@@ -1304,6 +1334,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 		}},
 	} {
 		t.Run(row.row+" "+row.name, func(t *testing.T) {
+			t.Parallel()
 			row.run(t)
 		})
 	}
