@@ -1,0 +1,212 @@
+{
+  "answered": "33f135f9-9bc3-4452-b4dd-c3a6ed072a62",
+  "cited": "CORE-1",
+  "done": "reply:67f18901-c183-4abf-a5a7-932c35652f31",
+  "rows": [
+    {
+      "key": "CORE-2",
+      "priority": "P0",
+      "status": "In progress",
+      "title": "Review sequence 1: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "id": "e0e4a6c5-796e-474b-a9f6-b078847b4c0e",
+      "kind": "question",
+      "text": "Which service moves first in sequence 1: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "Blocking"
+    },
+    {
+      "key": "CORE-3",
+      "priority": "P1",
+      "status": "Todo",
+      "title": "Review sequence 2: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "id": "d3fab25e-cacb-4684-acff-498adb4f0970",
+      "kind": "question",
+      "text": "Which service moves first in sequence 2: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "High"
+    },
+    {
+      "key": "CORE-4",
+      "priority": "P2",
+      "status": "Backlog",
+      "title": "Review sequence 3: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "id": "449f3285-ae87-4797-8eab-d6ff69ed9d51",
+      "kind": "question",
+      "text": "Which service moves first in sequence 3: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "Medium"
+    },
+    {
+      "key": "CORE-5",
+      "priority": "P3",
+      "status": "Triage",
+      "title": "Review sequence 4: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "id": "7ffa772a-8084-48da-ac26-cf561f1402a6",
+      "kind": "question",
+      "text": "Which service moves first in sequence 4: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "Low"
+    },
+    {
+      "key": "CORE-6",
+      "status": "In progress",
+      "title": "Review sequence 5: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "id": "3ff03dd3-40ed-48d1-ad4c-b6a2fd7e4f5b",
+      "kind": "question",
+      "text": "Which service moves first in sequence 5: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "Medium"
+    },
+    {
+      "key": "CORE-7",
+      "priority": "P0",
+      "status": "Todo",
+      "title": "Review sequence 6: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "id": "2b558568-f356-46cc-8255-8bf953b98baa",
+      "kind": "question",
+      "text": "Which service moves first in sequence 6: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "High"
+    },
+    {
+      "id": "b01467ae-b4c8-431a-be4f-3d404d490b7e",
+      "key": "Runbook",
+      "kind": "document",
+      "text": "Does the runbook keep the old restart order: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "Low"
+    },
+    {
+      "key": "CORE-11",
+      "priority": "P1",
+      "status": "Todo",
+      "title": "Runbook draft 1: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Awaiting approval",
+      "id": "3b0e0943-2ef4-4730-a466-6e50d17d8cca",
+      "kind": "approval",
+      "text": "Approve spec.md (version 1)? Review runbook draft 1: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "High"
+    },
+    {
+      "key": "CORE-12",
+      "priority": "P2",
+      "status": "Backlog",
+      "title": "Runbook draft 2: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Awaiting approval",
+      "id": "1af3d25d-dfbc-4ed4-bbeb-0611e222d57b",
+      "kind": "approval",
+      "text": "Approve spec.md (version 1)? Review runbook draft 2: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "High"
+    },
+    {
+      "key": "GATE-1",
+      "priority": "P3",
+      "status": "Triage",
+      "title": "Runbook draft 3: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Spec · Awaiting approval",
+      "id": "b17b4e45-de47-4f98-8ed3-28a4504b7b3a",
+      "kind": "approval",
+      "text": "Approve spec.md (version 1)? Review runbook draft 3: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "High"
+    },
+    {
+      "key": "GATE-1",
+      "priority": "P3",
+      "status": "Triage",
+      "title": "Runbook draft 3: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Spec · Awaiting approval",
+      "id": "45c8595a-9eca-401b-9172-dc2fb10fe7a7",
+      "kind": "question",
+      "text": "May replay start before sign-off: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "High"
+    },
+    {
+      "key": "GATE-2",
+      "priority": "P2",
+      "status": "Backlog",
+      "title": "Audit step for rotation: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Spec · Not requested",
+      "id": "653610e6-6d64-4abb-a8f1-167533eb94f0",
+      "kind": "question",
+      "text": "Should the audit wait for the spec: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "Medium"
+    },
+    {
+      "key": "CORE-13",
+      "priority": "P1",
+      "status": "Todo",
+      "title": "Please review the clock test 1: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "id": "reply:5e8879fa-6937-4b4a-babe-d555c55fc0b2",
+      "kind": "reply",
+      "text": "The clock test 1 passed: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off."
+    },
+    {
+      "key": "CORE-14",
+      "priority": "P2",
+      "status": "Backlog",
+      "title": "Please review the clock test 2: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "id": "reply:83622a85-d7f1-4eb8-aeb9-e7aaab75c19b",
+      "kind": "reply",
+      "text": "The clock test 2 passed: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off."
+    },
+    {
+      "key": "CORE-15",
+      "priority": "P3",
+      "status": "Triage",
+      "title": "Please review the clock test 3: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "id": "reply:274c4ee6-e0fd-4275-aa7c-15d2ed9811f3",
+      "kind": "reply",
+      "text": "The clock test 3 passed: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off."
+    },
+    {
+      "id": "agent:7b09402a-a7c5-45a8-b00a-1e1aa26de370",
+      "kind": "agent",
+      "text": "Green on mirror 1: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "title": "What is the rollout status on mirror 1?: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off."
+    },
+    {
+      "id": "agent:22c8f902-8aeb-41ab-9ba9-abaea64a25bf",
+      "kind": "agent",
+      "text": "Green on mirror 2: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "title": "What is the rollout status on mirror 2?: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off."
+    },
+    {
+      "key": "CORE-8",
+      "priority": "P0",
+      "status": "In progress",
+      "title": "Replay cutoff 1: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "kind": "decision",
+      "text": "Which host moves first for change 1: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "Medium",
+      "author": "alice",
+      "id": "7fa8258f-eec1-4d46-881a-221ab9692c45"
+    },
+    {
+      "key": "CORE-9",
+      "priority": "P1",
+      "status": "Todo",
+      "title": "Replay cutoff 2: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "kind": "decision",
+      "text": "Which host moves first for change 2: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "Blocking",
+      "author": "alice",
+      "id": "6a49e7e0-8de0-4a47-88b0-fde2a539b19e"
+    },
+    {
+      "key": "CORE-10",
+      "priority": "P2",
+      "status": "Backlog",
+      "title": "Replay cutoff 3: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "approval": "Not requested",
+      "kind": "decision",
+      "text": "Which host moves first for change 3: the mirror replays the ledger twice before it is trusted, the clocks drift by a few seconds an hour, and the audit reads both before it signs the window off.",
+      "urgency": "Low",
+      "author": "alice",
+      "id": "de9ff885-c9c2-4afa-b340-aa5a041376eb"
+    }
+  ]
+}
