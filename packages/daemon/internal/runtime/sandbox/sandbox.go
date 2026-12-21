@@ -1145,6 +1145,14 @@ func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 // waited on: a connected launcher's, and the reconnect of one of a pod past its init containers
 // that dials this daemon's stream.
 func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
+	return r.stop(ctx, loc, false)
+}
+
+func (r *Runtime) StopWriters(ctx context.Context, loc runtime.Locator) error {
+	return r.stop(ctx, loc, true)
+}
+
+func (r *Runtime) stop(ctx context.Context, loc runtime.Locator, fast bool) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
 	}
@@ -1177,9 +1185,15 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 			return fmt.Errorf("suspend %s: its launcher is not connected and dials a stream this daemon has moved from (%s), so no stop can reach its process, which may still run", loc.Claim, moved)
 		}
 	}
+	command := r.stopFrame(loc.Sandbox.Generation)
+	if fast {
+		command.ID = "freeze-" + strconv.FormatUint(loc.Sandbox.Generation, 10)
+		// The launcher enforces this grace locally, even if the daemon disconnects.
+		command.GraceMs = min(command.GraceMs, 2000)
+	}
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.stopBound())
 	defer cancel()
-	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
+	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)

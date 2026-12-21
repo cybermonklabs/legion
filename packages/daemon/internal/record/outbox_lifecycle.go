@@ -206,10 +206,18 @@ type IssueSuspend struct {
 	TreeGeneration uint64     `json:"treeGeneration"`
 	TurnStart      *time.Time `json:"turnStart,omitempty"`
 	PodUID         string     `json:"podUid,omitempty"`
-	BacklogAt      *time.Time `json:"backlogAt,omitempty"`
 }
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
+
+// BacklogStop does not wait behind a launch on the issue's lifecycle lane.
+type BacklogStop struct {
+	Tree       string    `json:"tree"`
+	Generation uint64    `json:"generation"`
+	At         time.Time `json:"at"`
+}
+
+func (BacklogStop) OutboxKind() OutboxKind { return OutboxKindBacklogStop }
 
 // IssueWorkspaceCheck reads whether the workspace every role of the issue shares holds work that no
 // branch or tag on origin holds (runtime.WorkspaceWorkReader), before an act that deletes it. A

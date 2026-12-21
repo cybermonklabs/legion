@@ -1231,7 +1231,6 @@ type TaskView struct {
 	GivenEntry     int64            `json:"givenEntry,omitempty"`
 	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`
 	HoldReason     string           `json:"holdReason,omitempty"`
-	StoppedReason  string           `json:"stoppedReason,omitempty"`
 	Wait           string           `json:"wait,omitempty"`
 	WaitsFor       *AgentStepView   `json:"waitsFor,omitempty"`
 	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`

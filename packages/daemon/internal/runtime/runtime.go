@@ -763,6 +763,12 @@ type IssueSuspender interface {
 	SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error
 }
 
+// WriterStopper ends a locator without waiting for the normal session shutdown grace.
+// Backlog stops must not leave a writer running on the ordinary shutdown allowance.
+type WriterStopper interface {
+	StopWriters(context.Context, Locator) error
+}
+
 // IssueReleaser stops an issue's pod for a release, which leaves the issue in the workflow: the
 // release of a pod no claim of the issue can use. It is named apart from
 // Runtime.Release, which ends one claim's process. It stops the pod once authorize, called under

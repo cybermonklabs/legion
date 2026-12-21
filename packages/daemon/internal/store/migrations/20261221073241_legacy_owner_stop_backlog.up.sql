@@ -4,6 +4,9 @@
 -- The way back removes the queue of conversions that boot has not consumed. It cannot restore
 -- converted stops: work keeps the place it now has, and Dispatch keeps any backlog move it took.
 -- begin;
+-- alter table plan_tasks drop constraint if exists plan_tasks_state_check;
+-- alter table plan_tasks add constraint plan_tasks_state_check
+--   check (state in ('waiting', 'running', 'held', 'passed', 'done', 'stopped', 'left'));
 -- drop table if exists stopped_task_backlogs;
 -- delete from schema_version where version = 20261221073241;
 -- commit;
@@ -38,6 +41,12 @@ update plan_tasks t set
   hold_origin_unknown = false,
   stopped_reason = ''
 from issues i where t.issue = i.key and t.state = 'stopped';
+
+update plan_tasks set state = 'left', hold_origin_unknown = false where state = 'stopped';
+
+alter table plan_tasks drop constraint plan_tasks_state_check;
+alter table plan_tasks add constraint plan_tasks_state_check
+  check (state in ('waiting', 'running', 'held', 'passed', 'done', 'left'));
 
 update issues set phase = coalesce(held_from, 'admitted'), held_from = null, hold_reason = null
 where phase = 'held' and hold_reason = 'task-stopped';

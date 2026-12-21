@@ -165,6 +165,9 @@ func (r *outbox) Run(ctx context.Context) {
 		r.permits = newLanePermits(laneBound(r.pool))
 		r.permits.observe = r.laneCount
 	}
+	if r.backlogPermits == nil {
+		r.backlogPermits = newLanePermits(laneBound(r.pool))
+	}
 	r.running, r.laneCtx = true, ctx
 	if r.lanes == nil {
 		r.lanes = map[record.LaneKey]*outboxLane{}
@@ -259,18 +262,25 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 		r.nudgeLaneLocked(lane)
 		return
 	}
-	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.permits.ask()}
+	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.permitsFor(key.Lane).ask()}
 	r.lanes[key] = lane
 	nudge(lane.wake)
 	r.wg.Add(1)
 	go r.runLane(r.laneCtx, lane)
 }
 
+func (r *outbox) permitsFor(lane record.OutboxLane) *lanePermits {
+	if lane == record.LaneBacklog {
+		return r.backlogPermits
+	}
+	return r.permits
+}
+
 // nudgeLaneLocked reserves a place when an idle lane wakes, before another
 // wake can pass it. A running lane already has a permit; its wake is coalesced.
 func (r *outbox) nudgeLaneLocked(lane *outboxLane) {
 	if lane.waiting {
-		lane.permit = r.permits.ask()
+		lane.permit = r.permitsFor(lane.key.Lane).ask()
 		lane.waiting = false
 	}
 	nudge(lane.wake)
@@ -315,7 +325,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	for {
 		select {
 		case <-ctx.Done():
-			r.permits.cancel(lane.permit)
+			r.permitsFor(lane.key.Lane).cancel(lane.permit)
 			return
 		case <-lane.permit:
 		}
@@ -326,7 +336,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		r.mu.Lock()
 		select {
 		case <-lane.wake:
-			lane.permit = r.permits.ask()
+			lane.permit = r.permitsFor(lane.key.Lane).ask()
 			r.mu.Unlock()
 			continue
 		default:
@@ -342,7 +352,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		case <-ctx.Done():
 			r.mu.Lock()
 			if !lane.waiting {
-				r.permits.cancel(lane.permit)
+				r.permitsFor(lane.key.Lane).cancel(lane.permit)
 			}
 			r.mu.Unlock()
 			return
@@ -357,7 +367,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 // the drain finished and whether a later row is now armed, and whether the lane goroutine must
 // stop because ctx ended; next holds the armed timer across the loop's iterations.
 func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []record.OutboxKind, clock supervise.Clock, next *supervise.Cancel) (drained, later, stop bool) {
-	defer r.permits.release()
+	defer r.permitsFor(lane.key.Lane).release()
 	if ctx.Err() != nil {
 		return false, false, true
 	}

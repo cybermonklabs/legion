@@ -52,17 +52,7 @@ func (e *Engine) stopForBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 		return err
 	}
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil {
-		return err
-	}
-	treeGeneration := issue.TreeRun()
-	if root != nil {
-		treeGeneration = root.TreeRun()
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{
-		Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: treeGeneration, BacklogAt: &at,
-	})
+	return e.enqueue(ctx, tx, issue.Key, record.BacklogStop{Tree: issue.Tree, Generation: issue.Generation, At: at})
 }
 
 // ReturnFromBacklog is reached only from admission, after the previous processes have ended.
@@ -86,6 +76,13 @@ func (e *Engine) ReturnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.
 	for _, current := range claims {
 		if current.Role != claim.RoleArchitect {
 			continue // The open steps' owners come back through startQueuedOwners.
+		}
+		run, err := e.store.RoleRun(ctx, tx, current.Token, issue, current.Role)
+		if err != nil {
+			return err
+		}
+		if run.StartQueued() {
+			continue
 		}
 		token, err := record.SuperviseClaimNamed(project, issue.Key, current.Role, current.Token)
 		if err != nil {

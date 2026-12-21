@@ -404,3 +404,117 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	// holds the cleared binding of the controller_p0 boot.
 	requireSession("")
 }
+
+func TestBrokerBootConvertsOnlyTheLegacyOwnersLatestStop(t *testing.T) {
+	t.Parallel()
+	r := newDispatchBrokerRig(t, 15*time.Minute)
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	const migrationID = 20261221073241
+	if _, err := pool.Exec(ctx, headerWayBack(t, migrationID), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatal(err)
+	}
+	type item struct {
+		key, reason, status, state string
+		last                       int64
+	}
+	owner := r.createIssue(rigP, "Historic owner stop", "")
+	reentered := r.createIssue(rigP, "Historic owner stop later superseded", "")
+	failed := r.createIssue(rigP, "Historic automatic stop", "")
+	lostRole := r.createIssue(rigP, "Historic unavailable role", "")
+	closed := r.createIssue(rigP, "Historic inactive task", "")
+	items := []item{
+		{key: owner, reason: "task a of " + owner + " was stopped by its owner", status: "in_progress", state: "stopped"},
+		{key: reentered, reason: "task a of " + reentered + " was stopped by its owner", status: "in_progress", state: "stopped"},
+		{key: failed, reason: "step 1 (tester) failed and no earlier step of the type implementation can take the work", status: "in_progress", state: "stopped"},
+		{key: lostRole, reason: "step 1 names the role formatter, which the deployment no longer defines", status: "in_progress", state: "stopped"},
+		{key: closed, reason: "task a of " + closed + " was stopped by its owner", status: "done", state: "left"},
+	}
+	subject, _ := r.daemonSubject()
+	client, transport := r.daemonClient(subject)
+	personStatus := func(key, status string) {
+		t.Helper()
+		r.call(http.MethodPatch, "/api/v1/issues/"+key, true, map[string]any{"status": status}, http.StatusOK, nil)
+	}
+	for i := range items {
+		item := &items[i]
+		personStatus(item.key, "todo")
+		personStatus(item.key, "in_progress")
+		if item.key == closed {
+			personStatus(item.key, "done")
+		}
+		issue, err := client.IssueRow(ctx, item.key)
+		if err != nil || issue.Status != item.status {
+			t.Fatalf("seed %s: got %+v, %v, want %s", item.key, issue, err, item.status)
+		}
+		item.last = issue.LastSeq
+		if _, err := pool.Exec(ctx, `insert into issues
+			(key, tree, project, title, phase, generation, status, dispatch_status, rank, last_dispatch_seq)
+			values ($1, $1, $2, $1, case when $3 = 'done' then 'done' else 'implementing' end,
+			        1, $3, $3, 'A', $4)`, item.key, rigP, item.status, item.last); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ($1, 1, 1, 'owner', 'old-plan', 'legacy-owner', now())`, item.key); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `insert into plan_tasks
+			(issue, generation, task, plan_version, block_text, needs, merges, state, running_kind, position, stopped_reason)
+			values ($1, 1, 'a', 1, 'Keep the work.', '{}', false, $2, 'step', 1, $3)`, item.key, item.state, item.reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	personStatus(reentered, "todo")
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	project, err := claim.ProjectToken(rigP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true, StateDir: t.TempDir(),
+		AdmissionCap: 1, Projects: map[string]config.Project{rigP: {}}}
+	boot := func() {
+		t.Helper()
+		tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
+		w, err := openWorkflow(ctx, cfg, st, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
+			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.stop()
+	}
+	boot()
+	for _, item := range items {
+		issue, err := client.IssueRow(ctx, item.key)
+		want := item.status
+		switch item.key {
+		case owner:
+			want = "backlog"
+		case reentered:
+			want = "todo"
+		}
+		if err != nil || issue.Status != want {
+			t.Errorf("%s after the upgraded boot = %s, %v, want %s", item.key, issue.Status, err, want)
+		}
+		var position int
+		var state string
+		if err := pool.QueryRow(ctx, `select position, state from plan_tasks where issue = $1`, item.key).Scan(&position, &state); err != nil {
+			t.Fatal(err)
+		}
+		if want := "running"; position != 1 || (item.key == closed && state != "left") || (item.key != closed && state != want) {
+			t.Errorf("%s's task changed place or kept a stop: %s at step %d", item.key, state, position)
+		}
+	}
+	personStatus(owner, "todo")
+	boot()
+	issue, err := client.IssueRow(ctx, owner)
+	if err != nil || issue.Status != "todo" {
+		t.Fatalf("second boot reapplied the owner stop: status %s, err %v", issue.Status, err)
+	}
+}

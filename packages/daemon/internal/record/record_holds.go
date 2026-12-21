@@ -53,15 +53,7 @@ const HoldTaskStopped HoldReason = "task-stopped"
 // holds no slot: the retro starts once none of them holds it.
 const HoldForChildren HoldReason = "children"
 
-// TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
-// and whose state is state: at itself, and for a held task held from at for its hold's reason
-// (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
-// (HoldTaskStopped). originUnknown is PlanTask.HoldOriginUnknown: a held or stopped task whose
-// hold came from no phase the record knows is held from no phase (Hold.From ""), for the same
-// reason, never from the admitted its place at no act derives. It is the one reading of a task's
-// own standing: where one task stands starts from it (StandingOfTask), which keeps the issue's own
-// states in the cases it lists; and the derivation of an issue's phase from its tasks ranks it
-// (workflow's issuePhaseOfTasks).
+// TaskStanding overlays the task's recorded hold on the phase of its current place.
 func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnknown bool) (phase.Phase, *Hold) {
 	from := at
 	if originUnknown {
@@ -70,8 +62,6 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 	switch state {
 	case TaskHeld:
 		return phase.Held, &Hold{From: from, Reason: reason}
-	case TaskStopped:
-		return phase.Held, &Hold{From: from, Reason: HoldTaskStopped}
 	}
 	return at, nil
 }
@@ -148,8 +138,7 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 		if at != phase.Held || hold == nil {
 			continue
 		}
-		held = append(held, HeldTask{Task: task.Task, From: hold.From, Reason: hold.Reason, Role: PlaceRoleAt(steps, task.Place),
-			Stopped: task.State == TaskStopped})
+		held = append(held, HeldTask{Task: task.Task, From: hold.From, Reason: hold.Reason, Role: PlaceRoleAt(steps, task.Place)})
 	}
 	return held
 }
