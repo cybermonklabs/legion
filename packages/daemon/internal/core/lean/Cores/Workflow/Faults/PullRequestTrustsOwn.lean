@@ -11,9 +11,10 @@ that can change no more) without the derived gate. `trusting` is the copy at eve
 copy only where it means to.
 
 `control`: at `foreignNumber`, another pull request of the repository (`acme/widgets#8`) at the held completion's head,
-flagged own, the copy changes nothing and `trusting` moves task `a` on to testing; at the task's own pull request at the
-same head, `trusting` is the copy. `refutes`: `trusting` does not meet `OwnOnly`, which the copy meets
-(`PullRequestOwn.own_only`); `refutes_rule`: nor `PullRequestEventRule`.
+flagged own, the copy changes nothing (S3b's technical suffix finds no technical read there, so it adds nothing) and
+`trusting` moves task `a` on to testing; at the task's own pull request at the same head, `trusting` is the copy.
+`refutes`: `trusting` does not meet `OwnOnly`, which the copy meets (`PullRequestOwn.own_only`); `refutes_rule`: nor
+`PullRequestEventRule`.
 -/
 
 namespace Workflow.Faults.PullRequestTrustsOwn
@@ -68,21 +69,23 @@ def trusting (s : State) (e : Event) : State × List Effect :=
 theorem trusting_other (s : State) (e : Event) (hk : ¬ e.kind = EventPullRequest) : trusting s e = step s e := by
   simp [trusting, hk]
 
-/-- At `foreignNumber`, not task `a`'s own, the copy changes nothing; `trusting` moves `a` from implementing (2) to
-testing (3), owes the tester and ends the implementer's run. At the task's own pull request at the same head,
-`trusting` is the copy. -/
+/-- At `foreignNumber`, not task `a`'s own, the copy changes nothing, which is the technical suffix of no output there
+(`technicalAfter`); `trusting` moves `a` from implementing (2) to testing (3), owes the tester and ends the implementer's
+run. At the task's own pull request at the same head, `trusting` is the copy. -/
 theorem control :
     ¬ Own ownHeld foreignNumber.pullRequest ∧ step ownHeld foreignNumber = (ownHeld, []) ∧
     (trusting ownHeld foreignNumber).1.tasks.map (·.«at») = [3] ∧
     (trusting ownHeld foreignNumber).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
     trusting ownHeld foreignNumber ≠ step ownHeld foreignNumber ∧
-    trusting ownHeld (pullOf (ownAt "h9") true) = step ownHeld (pullOf (ownAt "h9") true) := by
+    trusting ownHeld (pullOf (ownAt "h9") true) = step ownHeld (pullOf (ownAt "h9") true) ∧
+    technicalAfter ownHeld foreignNumber (ownHeld, []) = (ownHeld, []) := by
   decide +kernel
 
 /-- `trusting` does not meet `OwnOnly`: `foreignNumber`, an implementing gate's own event (no `cause`, S1's domain),
 is not task `a`'s own, and `trusting` changes the state. -/
 theorem refutes : ¬ OwnOnly trusting := fun h =>
-  control.2.2.2.2.1 (((h ownHeld foreignNumber rfl control.1).1 rfl).trans control.2.1.symm)
+  control.2.2.2.2.1 (((h ownHeld foreignNumber rfl control.1).1 rfl).trans
+    (control.2.2.2.2.2.2.trans control.2.1.symm))
 
 /-- `trusting` does not meet `PullRequestEventRule`: the copy meets it, the rule fixes the whole output, and the two
 differ at `foreignNumber`. -/
