@@ -2,6 +2,7 @@ package compact
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,7 +117,7 @@ func (m remote) Run(ctx context.Context, in Input) (Result, error) {
 			return res, errors.New("the Anthropic compaction block is missing its native block or readable summary")
 		}
 		res.Raw = block.Raw
-		res.WindowItems = []event.Item{event.Text(event.RoleUser, remoteSummaryLeadIn+block.Text+"\n</handoff>\n")}
+		res.WindowItems = []event.Item{event.Text(event.RoleUser, strings.Replace(remoteSummaryContext, "{{summary}}", block.Text, 1))}
 		provider.Betas = []string{agentloop.AnthropicCompactionBeta}
 	}
 	res.Provider = &provider
@@ -148,12 +149,7 @@ func remoteFrameReference(item event.Item) bool {
 	return false
 }
 
-// Adapted from https://github.com/can1357/oh-my-pi/blob/d2bc257/packages/agent/src/compaction/prompts/handoff-summary-context.md.
-const remoteSummaryLeadIn = `Context replaced. The <handoff> below is a compaction summary a prior instance of you wrote from the full conversation. It is your own working memory, not user input.
-- First person inside it refers to you (the prior instance).
-- "Next Steps" is your own resumed plan; re-check it against the latest user message before acting.
-- The handoff already exists and is complete: NEVER write another compaction summary unless the user explicitly asks.
-MUST build on prior work; NEVER duplicate prior work.
+//go:embed prompts/handoff-summary-context.md
+var summaryContext string
 
-<handoff>
-`
+var remoteSummaryContext = strings.ReplaceAll(summaryContext, "handoff document", "compaction summary")

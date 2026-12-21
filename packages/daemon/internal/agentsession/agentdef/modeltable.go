@@ -85,7 +85,9 @@ func ReadModelTable(path string) (ModelTable, error) {
 	return t, nil
 }
 
-// Validate rejects missing provider API kinds and negative model output limits.
+// Validate refuses a table with a provider that names no api, or a model with a negative
+// output_limit. Decoding already refuses an api agentloop.Call does not call (API); an absent
+// key leaves it empty, which only this sees.
 func (t ModelTable) Validate() error {
 	for _, name := range slices.Sorted(maps.Keys(t.Providers)) {
 		provider := t.Providers[name]
