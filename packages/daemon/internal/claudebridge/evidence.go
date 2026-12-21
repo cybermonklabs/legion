@@ -789,7 +789,7 @@ func (b *bridge) awaitsEcho(a JournalAttempt) bool {
 // came waits on for that echo's take record (provesRowTake).
 func (b *bridge) clearStep() {
 	rowTaken := b.input.rowTaken
-	b.input = nativeStep{}
+	b.clear()
 	if rowTaken.uuid != "" {
 		b.publishReceipts()
 	}

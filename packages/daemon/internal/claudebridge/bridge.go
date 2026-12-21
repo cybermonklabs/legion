@@ -388,13 +388,8 @@ type bridge struct {
 	seeding bool
 	held    [][]byte
 
-	// A nonempty input.uuid is a step the bridge wrote and has not finished. A turn Claude Code
-	// starts by itself has no such step, and its result ends that turn and releases queued input.
-	turn  string // nonempty from agent_start through agent_end
-	input nativeStep
-	// foreignTurn is a turn of another input, or one Claude Code started by itself, running while
-	// the step's input waits: its init came during the step and its result has not (systemInit).
-	foreignTurn     bool
+	turn string // nonempty from agent_start through agent_end
+	stepState
 	initializeBound <-chan time.Time
 	claudeExited    bool
 	pendingStop     *turnStop
@@ -429,26 +424,6 @@ type bridge struct {
 	// has not run that prompt.
 	turnOwn    ownResult
 	hasTurnOwn bool
-	// command is the command_uuid of the newest `started` row, for a slash command Claude Code runs
-	// for a mod of the plugin's ($.command.run). A row of that same non-empty command_uuid in
-	// any state but `started` clears it to "", and a later `started` row replaces it, except a row
-	// whose command_uuid is the open step's input or a frame the bridge wrote, which changes nothing
-	// and owes nothing; nothing else changes it, so it stays set when the closing row never comes
-	// (commandLifecycle). A command writes a block of its own on the same stream — a `system`
-	// `init` of its own and a `result` of its own, between the `command_lifecycle` rows that open
-	// and close it — and neither is a turn's. Its `started` row owes one allowance for each
-	// (commandInit, commandResult), and the command's init and result each spend one: that init
-	// starts no turn (systemInit), and that result ends no step and no turn (result). Once an
-	// allowance is spent, a later line of its kind is handled as any other is, even when the
-	// closing row never comes.
-	command string
-	// commandInit and commandResult are that block's own `init` and its own `result`, still
-	// owed: a `started` row that replaces command owes one of each, since the recorded block holds
-	// exactly one of each between its two rows (testdata/command-block.jsonl), and the first such
-	// line after it spends it. The row that closes the block, of the same command_uuid and any
-	// state but `started` (commandLifecycle), spends both. This is the whole of what a block whose
-	// closing row never came costs the bridge: one init and one result, not every one after them.
-	commandInit, commandResult bool
 	// queue is the Envoy deliveries waiting for the next step or turn, in the order they came,
 	// those that wait for the native transcript's read among them (sendable); taking is those sent
 	// to Claude Code that it has yet to re-emit, each answered when it does.
@@ -1511,7 +1486,7 @@ func (b *bridge) handTo(d delivery, line []byte, input string, written func()) {
 			b.refused[d.id] = r
 		}
 	}
-	b.input = nativeStep{uuid: input, models: b.captureHolds.modelRequests()}
+	b.begin(input, b.captureHolds.modelRequests())
 	b.toClaude.putThen(line, "", written)
 }
 
@@ -1659,58 +1634,62 @@ func (b *bridge) beginRun(prompt string) {
 
 // step sends one user message of the turn running under the native identity input.
 func (b *bridge) step(message string, blocks []json.RawMessage, input string) {
-	b.input = nativeStep{uuid: input}
+	b.begin(input, 0)
 	b.writeUser(message, blocks, input)
 }
 
-func (b *bridge) stepping() bool { return b.input.uuid != "" }
+// nativeHead is what the bridge reads of a stream-json line of Claude Code's but its message
+// (fromClaude).
+type nativeHead struct {
+	Type             string          `json:"type"`
+	Subtype          string          `json:"subtype"`
+	IsReplay         bool            `json:"isReplay"`
+	UUID             json.RawMessage `json:"uuid"`
+	UserMessageUUID  json.RawMessage `json:"user_message_uuid"`
+	UserMessageUUIDs json.RawMessage `json:"user_message_uuids"`
+	NumTurns         json.RawMessage `json:"num_turns"`
+	// ParentToolUseID names the tool call an assistant line of a subagent serves; a line of
+	// the main conversation carries null ("Follow subagent messages" of Claude Code's headless
+	// docs). A subagent can run on a model of its own, so its lines name no model of the worker.
+	ParentToolUseID string   `json:"parent_tool_use_id"`
+	RequestID       string   `json:"request_id"`
+	IsError         bool     `json:"is_error"`
+	Errors          []string `json:"errors"`
+	CommandUUID     string   `json:"command_uuid"`
+	State           string   `json:"state"`
+	// TerminalReason is what a result says ended the turn: the prompt_result carries an
+	// error only for the one value a provider failure takes, `api_error` (result). It is a
+	// member of the result line itself, measured on the pinned Claude Code
+	// (testdata/api-error-529.jsonl:5, testdata/refusal-turn.jsonl:5).
+	TerminalReason string `json:"terminal_reason"`
+	// APIErrorStatus is the HTTP status of the provider request a result failed on, read raw
+	// because it is `null` on a result that did not fail
+	// (testdata/background-turn.jsonl:12) and because a value of an unexpected shape must
+	// cost the status alone: a result line the decode refused whole would be a turn whose
+	// end the daemon never learns.
+	APIErrorStatus json.RawMessage `json:"api_error_status"`
+	// Model is what an init line names: the model the launch runs on (systemInit).
+	Model string `json:"model"`
+	// PromptSubmitOutcome is what a system notice says a UserPromptSubmit hook did with a
+	// prompt (Claude Code 2.1.310 and 2.1.311: prompt_submit_outcome on the notice of a block).
+	PromptSubmitOutcome struct {
+		Kind       string `json:"kind"`
+		PromptKept bool   `json:"prompt_kept"`
+	} `json:"prompt_submit_outcome"`
+	Response struct {
+		RequestID string `json:"request_id"`
+		Subtype   string `json:"subtype"`
+		// Body is the answer's own response object, read raw: only a cancel's is read
+		// (cancelAnswered), and an answer of another shape must cost nothing else of the line.
+		Body json.RawMessage `json:"response"`
+	} `json:"response"`
+}
 
 // fromClaude acts on one stream-json line of Claude Code's.
 func (b *bridge) fromClaude(line []byte) {
 	var head struct {
-		Type             string          `json:"type"`
-		Subtype          string          `json:"subtype"`
-		Message          json.RawMessage `json:"message"`
-		IsReplay         bool            `json:"isReplay"`
-		UUID             json.RawMessage `json:"uuid"`
-		UserMessageUUID  json.RawMessage `json:"user_message_uuid"`
-		UserMessageUUIDs json.RawMessage `json:"user_message_uuids"`
-		NumTurns         json.RawMessage `json:"num_turns"`
-		// ParentToolUseID names the tool call an assistant line of a subagent serves; a line of
-		// the main conversation carries null ("Follow subagent messages" of Claude Code's headless
-		// docs). A subagent can run on a model of its own, so its lines name no model of the worker.
-		ParentToolUseID string   `json:"parent_tool_use_id"`
-		RequestID       string   `json:"request_id"`
-		IsError         bool     `json:"is_error"`
-		Errors          []string `json:"errors"`
-		CommandUUID     string   `json:"command_uuid"`
-		State           string   `json:"state"`
-		// TerminalReason is what a result says ended the turn: the prompt_result carries an
-		// error only for the one value a provider failure takes, `api_error` (result). It is a
-		// member of the result line itself, measured on the pinned Claude Code
-		// (testdata/api-error-529.jsonl:5, testdata/refusal-turn.jsonl:5).
-		TerminalReason string `json:"terminal_reason"`
-		// APIErrorStatus is the HTTP status of the provider request a result failed on, read raw
-		// because it is `null` on a result that did not fail
-		// (testdata/background-turn.jsonl:12) and because a value of an unexpected shape must
-		// cost the status alone: a result line the decode refused whole would be a turn whose
-		// end the daemon never learns.
-		APIErrorStatus json.RawMessage `json:"api_error_status"`
-		// Model is what an init line names: the model the launch runs on (systemInit).
-		Model string `json:"model"`
-		// PromptSubmitOutcome is what a system notice says a UserPromptSubmit hook did with a
-		// prompt (Claude Code 2.1.310 and 2.1.311: prompt_submit_outcome on the notice of a block).
-		PromptSubmitOutcome struct {
-			Kind       string `json:"kind"`
-			PromptKept bool   `json:"prompt_kept"`
-		} `json:"prompt_submit_outcome"`
-		Response struct {
-			RequestID string `json:"request_id"`
-			Subtype   string `json:"subtype"`
-			// Body is the answer's own response object, read raw: only a cancel's is read
-			// (cancelAnswered), and an answer of another shape must cost nothing else of the line.
-			Body json.RawMessage `json:"response"`
-		} `json:"response"`
+		nativeHead
+		Message json.RawMessage `json:"message"`
 	}
 	if err := json.Unmarshal(line, &head); err != nil {
 		b.log.Printf("ignoring a line from Claude Code that is not JSON (%d bytes)", len(line))
@@ -1888,30 +1867,17 @@ func providerFailed(res resultLine) bool {
 func (b *bridge) commandLifecycle(command, state string) {
 	reads := b.reads
 	b.frameLifecycle(command, state)
-	if command != "" && command == b.input.uuid {
-		switch state {
-		case "started":
-			b.input.started = true
-			b.seekRow()
-		case "completed", "cancelled", "discarded", "refused":
-			b.inputEnded(reads)
-		}
-		return
+	_, offered := b.offered[command]
+	switch b.lifecycle(command, state, offered) {
+	case rowInputStarted:
+		b.seekRow()
+	case rowInputEnded:
+		b.inputEnded(reads)
+	case rowCommand:
+		// A frame queued behind the block waits on it (turnRuns): its bound stops, or starts at
+		// the block's end.
+		b.paceQueued()
 	}
-	if _, input := b.offered[command]; state == "started" && input {
-		return
-	}
-	switch {
-	case state == "started":
-		b.command, b.commandInit, b.commandResult = command, true, true
-	case command == b.command && command != "":
-		b.command, b.commandInit, b.commandResult = "", false, false
-	default:
-		return
-	}
-	// A frame queued behind the block waits on it (turnRuns): its bound stops, or starts at the
-	// block's end.
-	b.paceQueued()
 }
 
 // inputEnded reads the end of the open step's input: its final row, or its drop at a stop's cancel
@@ -1919,12 +1885,12 @@ func (b *bridge) commandLifecycle(command, state string) {
 // otherwise with the next result, whatever it names (anotherTurns). reads is the count of reads of
 // the transcript when the end was read (readStepUndecided).
 func (b *bridge) inputEnded(reads uint64) {
-	b.input.ended = true
-	if !b.input.hasDeferred || b.input.taken {
+	res, ends := b.inputEnds()
+	if !ends {
 		return
 	}
 	running := b.foreignTurn
-	b.finishStep(b.input.deferred, true, reads)
+	b.finishStep(res, true, reads)
 	if running && b.turn == "" {
 		b.log.Printf("Claude Code's turn of its own runs on after the step it ended")
 		b.beginRun("")
@@ -1957,25 +1923,17 @@ func (b *bridge) systemInit(model string, users []string) {
 		b.setModelNamed = true
 		b.emit(shimwire.LegionSetModel{Provider: "anthropic", ID: model})
 	}
-	if b.commandInit && !slices.Contains(users, b.input.uuid) {
-		b.commandInit = false
+	kind := b.init(users)
+	if kind == initOfCommand {
 		b.log.Printf("ignoring the init of the command Claude Code is running")
 		return
 	}
-	own := b.stepping() && (slices.Contains(users, b.input.uuid) || b.input.started && len(users) == 0)
-	if !own {
+	if kind != initOfStep {
 		b.ownTurnStarts()
 	}
-	switch {
-	case own:
-		b.input.initialized = true
-		b.input.started = true
-		if p := b.pendingStop; p != nil && p.retry {
-			p.retry = false
-			b.interrupt()
-		}
-	case b.stepping():
-		b.foreignTurn = true
+	if p := b.pendingStop; kind == initOfStep && p != nil && p.retry {
+		p.retry = false
+		b.interrupt()
 	}
 	if b.turn != "" || b.holdingStartup() {
 		return
@@ -2057,9 +2015,7 @@ func (b *bridge) echoed(uuid, evidence string) {
 	if uuid == "" {
 		return
 	}
-	if uuid == b.input.uuid {
-		b.input.started, b.input.taken = true, true
-	}
+	b.echo(uuid)
 	for _, ds := range [][]delivery{b.taking, b.unechoed, b.pending, b.undecided} {
 		if i := slices.IndexFunc(ds, func(d delivery) bool { return d.uuid == uuid }); i >= 0 {
 			b.takenDuringStop(ds[i])
@@ -2174,8 +2130,7 @@ func (b *bridge) result(res resultLine) (another bool) {
 		b.releaseStartup()
 		return false
 	}
-	if b.commandResult && !b.namesInput(res.user, res.inputs.named) {
-		b.commandResult = false
+	if b.commandsResult(res) {
 		b.log.Printf("ignoring the %s result of the command Claude Code is running", res.subtype)
 		return false
 	}
@@ -2185,7 +2140,7 @@ func (b *bridge) result(res resultLine) (another bool) {
 		b.log.Printf("ignoring a %s result outside any turn", res.subtype)
 		return false
 	}
-	if b.anotherTurns(res.user, res.inputs.named) {
+	if b.anotherTurns(res.user, res.inputs.named, b.claudeVersion) {
 		b.anotherTurnsResult(res)
 		return true
 	}
@@ -2194,29 +2149,6 @@ func (b *bridge) result(res resultLine) (another bool) {
 	}
 	b.finishStep(res, false, reads)
 	return false
-}
-
-// namesInput is whether a line naming user (user_message_uuid) and users (user_message_uuids)
-// names the open step's input.
-func (b *bridge) namesInput(user string, users []string) bool {
-	return b.input.uuid != "" && (user == b.input.uuid || slices.Contains(users, b.input.uuid))
-}
-
-// anotherTurns is whether a result naming user and users is another turn's while the step is
-// open: it names other inputs and not the step's, or names none before the input started. A hook
-// may remove an input before any echo; once its final row has come (nativeStep.ended), the next
-// result ends the step whatever it names. A Claude Code that predates command_lifecycle rows
-// (writesLifecycle) never reports its input started, so a result of its that names no input is the
-// step's own.
-func (b *bridge) anotherTurns(user string, users []string) bool {
-	if !b.stepping() || b.namesInput(user, users) || b.input.ended {
-		return false
-	}
-	if user != "" || len(users) > 0 {
-		return true
-	}
-	writes, known := writesLifecycle(b.claudeVersion)
-	return !b.input.started && (writes || !known)
 }
 
 // endUndecidedStep ends the open step of input, a frame its bound has just left undecided with no
@@ -2256,10 +2188,7 @@ func (b *bridge) anotherTurnsResult(res resultLine) {
 		b.turnOwn.sequence = b.reports.reserve()
 	}
 	b.reports.turnEnded(0, refusal, res.httpStatus, false)
-	b.foreignTurn = false
-	if !b.input.hasDeferred {
-		b.input.deferred, b.input.hasDeferred = res, true
-	}
+	b.anotherTurnEnded(res)
 	b.ownTurnEnds()
 	// A stop that already waits no more for its cancels' answers settles now, as at their lapse.
 	if p := b.pendingStop; p != nil && p.cancelsLapsed && b.stoppedAnotherTurn(p) {
@@ -2292,7 +2221,6 @@ func (b *bridge) showFailure(res resultLine) (failure, refusal string) {
 func (b *bridge) finishStep(res resultLine, reported bool, reads uint64) {
 	stepped := b.stepping()
 	b.clearStep()
-	b.foreignTurn = false
 	// Each delivery the step ended unechoed waits for a read of the transcript from here, and its
 	// bound starts now, whether the stop holds it or unechoed does. A frame the evidence rule
 	// takes (stepEnded) is no stop's: a stop is no evidence of whether Claude Code took it, so it
