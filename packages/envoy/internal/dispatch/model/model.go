@@ -4802,8 +4802,10 @@ type StepPlanDocument struct {
 // AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
 // or review step of the Legion daemon gave on the work of one task (PUT
 // /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
-// both serve, writes it). The key includes both task incarnations when the daemon knows them.
-// Step is the attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
+// both serve, writes it). The key names the issue and the plan's generation, the attested
+// and attesting task slugs, and the place of the attesting step in its task. The optional
+// TaskBlockID and AttesterBlockID distinguish tasks that reuse those slugs. Step is the
+// attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
 // the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
 // (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
 // null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
@@ -4826,9 +4828,11 @@ type AttestationRecord struct {
 	WrittenAt       time.Time `json:"written_at"`
 }
 
-// IssueAttestations answers each generation's attestations of the tasks in its registered plan,
-// ordered by generation, attested task, attesting task and place. An issue with no current
-// evidence answers [].
+// IssueAttestations is GET /issues/{key}/attestations on /api/v1 and /api/v2. It orders visible
+// verdicts by generation, attested task, attesting task and place. If the latest plan of a
+// generation gives any task a block ID, a verdict needs both block IDs and both must match.
+// If that plan has no block IDs or has not arrived, only verdicts without block IDs are visible.
+// An issue with no matching evidence answers [].
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`
