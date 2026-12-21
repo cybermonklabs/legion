@@ -43,33 +43,26 @@ func (s *session) callModel(e core.CallModel) error {
 	if s.setupErr != nil {
 		return s.failReply(e, s.setupErr)
 	}
-	firstRoute := s.routes[0]
-	var first modelcall.Request
+	routes := s.routes
+	var prepared modelcall.Request
 	var current event.WindowHead
-	firstSeq := int64(-1)
-	buildFirst := func() (modelcall.Request, error) {
-		if firstSeq == s.fed {
-			return first, nil
-		}
+	var buildErrors []error
+	prepare := func() int {
+		buildErrors = buildErrors[:0]
 		current = reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
-		req, err := reqctx.Build(current, s.window, s.target(firstRoute))
-		if err == nil {
-			first, firstSeq = req, s.fed
+		for _, route := range routes {
+			req, err := reqctx.Build(current, s.window, s.target(route))
+			if err == nil {
+				prepared = req
+				return s.requestTokens(req, route.Model.Endpoint.Kind)
+			}
+			buildErrors = append(buildErrors, err)
 		}
-		return req, err
+		return 0
 	}
-	var estimated int
-	estimatedSeq := int64(-1)
-	estimateFirst := func() int {
-		if estimatedSeq != s.fed {
-			estimated, estimatedSeq = s.requestTokens(first), s.fed
-		}
-		return estimated
-	}
-	if _, err := buildFirst(); err != nil {
-		return s.failReply(e, fmt.Errorf("build the request: %w", err))
-	}
-	if err := s.compactIfFull(estimateFirst); err != nil {
+	preparedAt := s.fed
+	size := prepare()
+	if err := s.compactIfFull(size); err != nil {
 		return err
 	}
 	if !s.stillCalling(e) {
@@ -93,22 +86,23 @@ func (s *session) callModel(e core.CallModel) error {
 		}
 		return req
 	}
-	firstReq, err := buildFirst()
-	if err != nil {
-		return s.failReply(e, fmt.Errorf("build the request: %w", err))
+	if preparedAt != s.fed {
+		size = prepare()
 	}
-	size := estimateFirst()
-	firstReq = finishRequest(firstReq)
+	firstBuilt := len(buildErrors)
+	if firstBuilt < len(routes) {
+		prepared = finishRequest(prepared)
+	}
 	ctx, cancel := context.WithCancel(s.ctx())
 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
 	s.model = run
 	client := s.client()
 	// A route whose known context window cannot hold the request is skipped with no call.
-	routes, done := s.routes, s.modelDone
+	done := s.modelDone
 	go func() {
 		request := func(route modelcall.Route) (modelcall.Request, error) {
-			if route.Route == firstRoute.Route {
-				return firstReq, nil
+			if firstBuilt < len(routes) && route.Route == routes[firstBuilt].Route {
+				return prepared, nil
 			}
 			req, err := reqctx.Build(current, window, s.target(route))
 			if err != nil {
@@ -136,7 +130,7 @@ func (s *session) callModel(e core.CallModel) error {
 				live.AttemptFailed(sid, turn, step, fmt.Sprintf("%s failed (%s); the next model is tried", a.Route.Route, a.Code))
 			}
 			return nil
-		})
+		}, buildErrors...)
 		done <- modelResult{run: run, seqs: written, out: out, err: err}
 	}()
 	return nil
@@ -230,9 +224,9 @@ func (s *session) client() modelcall.Client {
 
 // compactIfFull tells Step the context is full when the next request would pass the compaction
 // size, and carries out the compaction it asks for before the request is sent.
-func (s *session) compactIfFull(estimate func() int) error {
+func (s *session) compactIfFull(size int) error {
 	at := s.compactAt()
-	if at <= 0 || s.state.Compacting || estimate() <= at {
+	if at <= 0 || s.state.Compacting || size <= at {
 		return nil
 	}
 	effects := s.apply(core.ContextFull{})

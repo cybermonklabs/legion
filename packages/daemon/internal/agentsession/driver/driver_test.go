@@ -1841,13 +1841,33 @@ func checkRemoteCheckpointSize(t *testing.T, modelID string, contextWindow int, 
 	}
 }
 
+func TestOpenAILowDetailItemCountsTheImageSent(t *testing.T) {
+	t.Parallel()
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewGray(image.Rect(0, 0, 768, 1024))); err != nil {
+		t.Fatal(err)
+	}
+	item := event.Item{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{
+		{Type: "input_image", ImageURL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngData.Bytes()), Detail: "low"},
+	}}
+	if got := itemTokens([]event.Item{item}, agentloop.OpenAIResponses); got != 765 {
+		t.Fatalf("the sent 768×1024 OpenAI image estimates %d tokens; want 765", got)
+	}
+}
+
 func TestBuildErrorAfterCheckpointEndsTheTurn(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name      string
 		compactAt int
 		fallback  bool
-	}{{"automatic compaction off", 0, false}, {"automatic compaction on", 200, false}, {"unbuildable fallback", 200, true}} {
+		firstBad  bool
+	}{
+		{"automatic compaction off", 0, false, false},
+		{"automatic compaction on", 200, false, false},
+		{"unbuildable fallback", 200, true, false},
+		{"unbuildable first with valid fallback", 200, true, true},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -1857,8 +1877,15 @@ func TestBuildErrorAfterCheckpointEndsTheTurn(t *testing.T) {
 				routes = append(routes, "fake/m2")
 				nativeModel, wantCalls = "m2", 1
 			}
+			wantCode := event.CodeProviderError
+			if c.firstBad {
+				nativeModel, wantCode = "m1", event.CodeDone
+			}
 			r.agent("coder", "You code.", routes...)
-			r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if c.firstBad && req.model == "m2" {
+					return say("eligible fallback answered"), nil
+				}
 				return failed("first provider unavailable"), nil
 			}
 			sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
@@ -1880,11 +1907,22 @@ func TestBuildErrorAfterCheckpointEndsTheTurn(t *testing.T) {
 			if err := r.log.Release(ctx, sid, epoch); err != nil {
 				t.Fatal(err)
 			}
-			r.start("driver", func(cfg *Config) { cfg.CompactAt = c.compactAt })
+			r.start("driver", func(cfg *Config) {
+				cfg.CompactAt = c.compactAt
+				if c.firstBad {
+					fake := cfg.Deployment.Providers["fake"]
+					fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 1}, "m2": {ContextWindow: 300}}
+					cfg.Deployment.Providers["fake"] = fake
+				}
+			})
 			r.send(sid, "wake", "continue")
 			ended := decode[event.TurnEnded](t, r.await(sid, "the resumed turn to end", turnEnded(1)))
-			if ended.Code != event.CodeProviderError || len(r.model.seen()) != wantCalls {
-				t.Fatalf("turn ended %s after %d model calls; want provider_error after %d calls", ended.Code, len(r.model.seen()), wantCalls)
+			calls := r.model.seen()
+			if ended.Code != wantCode || len(calls) != wantCalls {
+				t.Fatalf("turn ended %s after %d model calls; want %s after %d calls", ended.Code, len(calls), wantCode, wantCalls)
+			}
+			if c.firstBad && (calls[0].model != "m2" || !strings.Contains(calls[0].userText(), "fallback")) {
+				t.Fatalf("the usable fallback did not receive the readable request: %+v", calls[0])
 			}
 			reply := decode[event.ModelReply](t, r.await(sid, "the build failure to be recorded", func(ev event.Event) bool {
 				return ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Model == nativeModel

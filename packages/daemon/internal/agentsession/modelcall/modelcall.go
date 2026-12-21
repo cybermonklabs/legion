@@ -137,7 +137,9 @@ var ErrContextWindow = errors.New("the request is larger than this model's conte
 // Refusals, provider failures and requests a route cannot render (such as unsupported tool
 // changes) fall through to the next route. If no route answers, the last attempt supplies the
 // turn code.
-func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build func(Route) (Request, error), record func(Attempt) error) (Outcome, error) {
+// buildErrors holds consecutive preflight failures from the start of routes. They are replayed
+// in order before applying context-window checks, which use the first buildable request's size.
+func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build func(Route) (Request, error), record func(Attempt) error, buildErrors ...error) (Outcome, error) {
 	if len(routes) == 0 {
 		return Outcome{}, errors.New("modelcall: no route to call")
 	}
@@ -150,17 +152,24 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		tracer = otel.Tracer(tracerName)
 	}
 	var out Outcome
-	for _, route := range routes {
+	for i, route := range routes {
+		var buildErr error
+		if i < len(buildErrors) {
+			buildErr = buildErrors[i]
+		}
 		window := route.Entry.ContextWindow
-		skip := window > 0 && inputTokens > window
+		skip := buildErr == nil && window > 0 && inputTokens > window
 		var a Attempt
 		if skip {
 			a = Attempt{Route: route, Code: event.CodeContextOverflow,
 				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, inputTokens, window)}
 		} else {
-			req, err := build(route)
-			if err != nil {
-				a = Attempt{Route: route, Err: fmt.Errorf("build the request: %w", err)}
+			var req Request
+			if buildErr == nil {
+				req, buildErr = build(route)
+			}
+			if buildErr != nil {
+				a = Attempt{Route: route, Err: fmt.Errorf("build the request: %w", buildErr)}
 				a.Code = code(ctx, a)
 			} else {
 				a = c.attempt(ctx, tracer, call, route, req)
