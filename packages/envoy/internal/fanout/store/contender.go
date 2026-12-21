@@ -55,6 +55,17 @@ type Config struct {
 // (bus.ReadSubjectMessage, bus.CreateIfAbsent).
 const guardWriter = "fanout"
 
+// RegisterUnreadableSeries exports unreadable's series of each stream fan-out's guard reads, under
+// writer guardWriter, at 0 until its first count (bus.JetStreamAPI.RegisterUnreadableSeries):
+// envoy_fanout's stream, ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES. A replica calls it at its start,
+// before it contends for anything, and each contender again at its own.
+func RegisterUnreadableSeries(unreadable *metrics.Counter) {
+	api := bus.JetStreamAPI{Unreadable: unreadable}
+	for _, stream := range []string{stateStream, bus.Stream, native.MailboxStream} {
+		api.RegisterUnreadableSeries(stream, guardWriter)
+	}
+}
+
 // maxAttempts is how often a contender writes a key or a fence version again after the stream
 // refused it because the key or subject moved since the contender's read, each time reading
 // again first.
@@ -81,7 +92,7 @@ type handles struct {
 }
 
 // open opens the handles on conn, and exports the guard's series of each stream fan-out writes at
-// 0 (bus.JetStreamAPI.RegisterUnreadableSeries).
+// 0 (RegisterUnreadableSeries).
 func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew, unreadable *metrics.Counter) (handles, error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
@@ -99,10 +110,8 @@ func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew, unreadable *met
 	if livenessErr != nil {
 		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutLivenessBucket, livenessErr)
 	}
+	RegisterUnreadableSeries(unreadable)
 	api := bus.JetStreamAPI{Requests: conn, Unreadable: unreadable}
-	for _, stream := range []string{stateStream, bus.Stream, native.MailboxStream} {
-		api.RegisterUnreadableSeries(stream, guardWriter)
-	}
 	return handles{js: js, client: &bus.Client{Conn: conn}, api: api, state: state, liveness: liveness, skew: skew}, nil
 }
 
@@ -256,7 +265,7 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 		}
 		base := len(fences)
 		reads.Go(func() {
-			c.openingCheckpoint, errs[base] = readCheckpoint(ctx, c.h.client, logger(c.cfg), c.cfg.Partition)
+			c.openingCheckpoint, errs[base] = readCheckpoint(ctx, c.h, logger(c.cfg), c.cfg.Partition)
 		})
 		reads.Go(func() { c.openingNotifications, errs[base+1] = c.h.status(ctx, bus.Stream, "") })
 		reads.Go(func() { c.openingMailboxes, errs[base+2] = c.h.status(ctx, native.MailboxStream, "") })

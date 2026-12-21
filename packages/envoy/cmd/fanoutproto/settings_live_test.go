@@ -3,6 +3,9 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,6 +13,11 @@ import (
 	"testing"
 
 	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func prototypeEnvironment(t *testing.T) []string {
@@ -42,7 +50,7 @@ func TestTheBatchSettingBoundsEachPartitionsUnsettledSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := armConfig(v, nil, nil).Batch; got != 256 {
+	if got := armConfig(v, nil, nil, nil).Batch; got != 256 {
 		t.Fatalf("the arm's Batch with %s unset is %d, want 256", batchSetting, got)
 	}
 	for _, value := range []string{"1", "3", "4096"} {
@@ -50,7 +58,7 @@ func TestTheBatchSettingBoundsEachPartitionsUnsettledSources(t *testing.T) {
 		if err != nil {
 			t.Fatalf("readSettings with %s=%s: %v", batchSetting, value, err)
 		}
-		if got := armConfig(v, nil, nil).Batch; strconv.Itoa(got) != value {
+		if got := armConfig(v, nil, nil, nil).Batch; strconv.Itoa(got) != value {
 			t.Fatalf("the arm's Batch with %s=%s is %d", batchSetting, value, got)
 		}
 	}
@@ -58,5 +66,34 @@ func TestTheBatchSettingBoundsEachPartitionsUnsettledSources(t *testing.T) {
 		if _, err := readSettings(append(prototypeEnvironment(t), batchSetting+"="+value)); err == nil || !strings.Contains(err.Error(), batchSetting) {
 			t.Fatalf("readSettings with %s=%q: %v; want an error naming that setting", batchSetting, value, err)
 		}
+	}
+}
+
+// The program exports envoy_unreadable_subject_total at 0 for each stream fan-out's expect-empty
+// guard reads, under writer fanout, from its start: its started line, logged before its arm
+// contends for anything, carries the series of envoy_fanout's stream, ENVOY_NOTIFICATIONS and
+// ENVOY_MAILBOXES at 0, in either layout. Its context has ended before it starts, so it drains at
+// once and contends for nothing.
+func TestTheProgramExportsEachGuardedStreamsUnreadableSeriesAtZeroAtStart(t *testing.T) {
+	want := map[string]any{"KV_" + topology.FanoutStateBucket: float64(0), bus.Stream: float64(0), native.MailboxStream: float64(0)}
+	for _, layout := range []string{layoutScan, layoutRouter} {
+		t.Run(layout, func(t *testing.T) {
+			environ := prototypeEnvironment(t)
+			environ[0] = layoutSetting + "=" + layout
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			var stdout, stderr bytes.Buffer
+			code := run(ctx, nil, environ, &stdout, &stderr)
+			started, ok := logtest.LineWhere(logtest.JSONLines(t, stderr.String()), func(line map[string]any) bool {
+				return line["msg"] == "fan-out prototype started"
+			})
+			if !ok {
+				t.Fatalf("the program logged no start (exit %d):\n%s", code, stderr.String())
+			}
+			series, _ := started[unreadableTotal].(map[string]any)
+			if !maps.Equal(series, want) {
+				t.Fatalf("the program's started line carries %s %v, want %v", unreadableTotal, started[unreadableTotal], want)
+			}
+		})
 	}
 }

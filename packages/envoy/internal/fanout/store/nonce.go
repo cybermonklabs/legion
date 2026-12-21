@@ -131,12 +131,12 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64
 		case errors.Is(err, bus.ErrUnreadableSubject):
 			return "", keyUnavailable(o.log, stateStream, key, err)
 		case errors.Is(err, bus.ErrSubjectExists):
-			msg, err := o.h.client.LastBySubject(ctx, stateStream, stateSubject(key))
-			if errors.Is(err, bus.ErrNoMessage) {
-				continue
-			}
+			msg, found, err := readLast(ctx, o.h, o.log, stateStream, stateSubject(key), key)
 			if err != nil {
 				return "", fmt.Errorf("store: read partition %d's nonce key %s: %w", o.cfg.Partition, key, err)
+			}
+			if !found {
+				continue
 			}
 			held, ok, err := heldNonce(msg)
 			if err != nil {
@@ -148,11 +148,11 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64
 				return held.nonce, nil
 			}
 		case wrongStateRevision(err):
-			owner, ownerErr := o.h.client.LastBySubject(ctx, stateStream, ownerSubject)
+			owner, found, ownerErr := readLast(ctx, o.h, o.log, stateStream, ownerSubject, OwnerKey(o.cfg.Partition))
 			if ownerErr != nil {
 				return "", ownerErr
 			}
-			if owner.Sequence != o.revision {
+			if !found || owner.Sequence != o.revision {
 				return "", o.stopLocked(ErrStateWriteRefused, ErrSuperseded)
 			}
 		default:

@@ -741,7 +741,7 @@ func (a *AuthorityWriter) validate(ctx context.Context, subject string) (*bus.Su
 	for range maxAttempts {
 		var last *bus.SubjectMessage
 		var expected uint64
-		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject)
+		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject)
 		switch {
 		case err != nil:
 			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
