@@ -1,0 +1,34 @@
+diff --git a/packages/dispatch/web/src/features/conversation/held-sends.ts b/packages/dispatch/web/src/features/conversation/held-sends.ts
+index a1947e8110..5858545f39 100644
+--- a/packages/dispatch/web/src/features/conversation/held-sends.ts
++++ b/packages/dispatch/web/src/features/conversation/held-sends.ts
+@@ -212,7 +212,8 @@ export type HeldSendOutcome =
+  * caches it is named by its own request. An Inbox reply shares the completion with its host. */
+ function refreshAfter(
+   client: QueryClient,
+-  { detail: { focus, mutationKey, request } }: Write<ComposerSend>
++  { detail: { focus, mutationKey, request } }: Write<ComposerSend>,
++  answer: unknown
+ ): Promise<void> | void {
+   const { anchor, owner } = request;
+   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
+@@ -230,11 +231,14 @@ function refreshAfter(
+       void readAfterOwnEdit(client, comments, request.edit.id);
+     }
+     if (request.replyTo !== null) {
+-      keys.push(
+-        request.replyTo.parentKind === "message" && owner.kind === "issue"
+-          ? ["issue-message", owner.issueKey, request.replyTo.id]
+-          : ["comment", request.replyTo.id]
+-      );
++      if (request.replyTo.parentKind === "message" && owner.kind === "issue") {
++        keys.push(["issue-message", owner.issueKey, request.replyTo.id]);
++      } else if (answer !== null && typeof answer === "object") {
++        client.setQueryData<{ readonly replies: readonly unknown[] | null }>(
++          ["comment", request.replyTo.id],
++          (read) => (read === undefined ? read : { ...read, replies: [...(read.replies ?? []), answer] })
++        );
++      }
+     }
+     if (!inInbox) keys.push(inboxQuery().queryKey);
+     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);

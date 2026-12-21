@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -993,7 +993,7 @@
+   ).length;
+   // Above the target with no time: only its side of the target reaches the 90th percentile.
+   const lowerBound = presses.filter((press) => press.byLowerBound).length;
+-  const above = lowerBound + attempts;
++  const above = lowerBound;
+   const noFigure = counted.filter((press) => press.noFigure !== null).length;
+   const unknown = presses.length - values.length - above - noFigure;
+   const aboveTarget = Array<number>(above).fill(Number.POSITIVE_INFINITY);
