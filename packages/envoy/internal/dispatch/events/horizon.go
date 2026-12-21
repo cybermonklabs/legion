@@ -36,9 +36,10 @@
 // covers every other route by which an event id could be drawn, or events_id_seq moved, outside
 // that default.
 //
-// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault fails when it reads no migration
-// file, and otherwise parses each one with libpg_query (eventidtest.Analyze), which reads SQL text
-// as PostgreSQL does under its default settings. It walks each statement's tree, with the bodies
+// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault reads the migrations the store runs,
+// each *.up.sql. It fails when it reads none, and otherwise parses each one with libpg_query
+// (eventidtest.Analyze), which reads SQL text as PostgreSQL does under its default settings. It
+// walks each statement's tree, with the bodies
 // of SQL and PL/pgSQL routines and DO blocks (each PL/pgSQL expression read as SQL), constant
 // EXECUTE strings, the statement an EXECUTE's integer format() call (defined below) runs, read
 // with 0 in each %s and '0' in each %L, and the constant query of a direct ts_stat or ts_rewrite
@@ -156,11 +157,13 @@
 // deletes the events and restarts their sequence between browser scenarios
 // (packages/dispatch/e2e/reset.ts). An operator's log reset, truncate events restart identity,
 // restarts it the same way, and the readers of packages/envoy/internal/dispatch/events/reset.go
-// tell either reset from a quiet log. Go statements must keep the same writer invariant and
-// id-draw rule. The Go insert guard (api.TestOnlyTheBrokerInsertsEvents) counts INSERT spelling,
-// not COPY or UPDATE; Go review also covers indirect writer forms outside the SQL guards' stated
-// coverage. LatestEventID reads the insert's currval through pg_catalog's own functions and draws
-// nothing.
+// tell either reset from a quiet log. A migration's down file (*.down.sql) is a rollback an
+// operator runs by hand, which the store never runs (pgmigrate keeps it as text alone), so it is
+// outside these checks too, and review covers it. Go statements must keep the same writer
+// invariant and id-draw rule. The Go insert guard (api.TestOnlyTheBrokerInsertsEvents) counts
+// INSERT spelling, not COPY or UPDATE; Go review also covers indirect writer forms outside the SQL
+// guards' stated coverage. LatestEventID reads the insert's currval through pg_catalog's own
+// functions and draws nothing.
 //
 // Every insert holds RowExclusiveLock even if its transaction also holds a stronger lock; a
 // maintenance lock of another mode alone holds no event id. A lock whose transaction id is not
