@@ -18,9 +18,14 @@ import (
 // (joinLiveWrite) then takes over the slot the reservation holds and flushes nothing again. The
 // transaction therefore holds the room from its start rather than from its first write's fork
 // read (readFork), and the slot from before it began. A transaction that writes several documents
-// of one owner reserves them together (LiveWriteReservations), and holds their steps one document
-// after another in the order it writes them (WriteIssueAskStates writes an issue's documents in
-// IssueDocuments' order).
+// of one owner reserves them together (LiveWriteReservations): its hold flushes and takes the slot
+// of each document in the order it writes them (WriteIssueAskStates writes an issue's documents in
+// IssueDocuments' order), then holds every room in one step (store.HoldRooms), whose tries take
+// them all in one round trip in the rooms' order. That order can differ from the order the
+// transaction writes them, and the rooms come after every slot, which the transaction alone takes
+// one document after another: the owner is held throughout, every writer that takes two rooms or a
+// room and a slot of one owner's documents takes that owner first, and a durable writer holds one
+// room and waits for no slot, so neither difference closes a cycle.
 
 // LiveWriteReservation is one live write's writer slot, taken before its transaction begins, and
 // the flush before it. It is made for one document and one transaction attempt
@@ -78,28 +83,59 @@ func (s *Service) ReserveLiveWrites(artifactIDs []string) *LiveWriteReservations
 	return reserved
 }
 
-// Steps is each reservation's steps (LiveWriteReservation.Steps), one document after another in
-// the order reserved. A document whose room gives its slot to no one outside a transaction -
-// reloading, failed, or shutting down - refuses the hold with the refusal the transaction's write
-// of it meets in that state, rather than ending the hold there (store.ErrHoldEnds): an ended hold
-// would leave every document after it to be flushed, reserved and locked inside the transaction,
-// and a room that reloads or recovers before the transaction reaches it lets the transaction on
-// to those documents, to wait for their rooms inside it. Nothing begins; the caller answers the
-// refusal, as the write it stands for answers it. A read of a document's form hold that fails
-// (LiveWriteReservation.Steps) answers that failure, and no step.
+// Steps is the flush and writer slot of each reservation, one document after another in the order
+// reserved, in one check (LiveWriteReservations.flushAndReserve), then every reserved document's
+// room in one step (store.HoldRooms), then each document's form hold (Service.carryHold). A
+// document whose room gives its slot to no one outside a transaction - reloading, failed, or
+// shutting down - refuses the hold with the refusal the transaction's write of it meets in that
+// state, rather than ending the hold there (store.ErrHoldEnds): an ended hold would leave every
+// document after it to be flushed, reserved and locked inside the transaction, and a room that
+// reloads or recovers before the transaction reaches it lets the transaction on to those documents,
+// to wait for their rooms inside it. Nothing begins; the caller answers the refusal, as the write
+// it stands for answers it. A read of a document's form hold that fails answers that failure, and
+// no step.
 func (r *LiveWriteReservations) Steps(ctx context.Context) ([]store.HoldStep, error) {
-	if r == nil {
+	if r == nil || len(r.order) == 0 {
 		return nil, nil
 	}
-	steps := make([]store.HoldStep, 0, 3*len(r.order))
+	rooms := make([]string, 0, len(r.order))
+	var carries []store.HoldStep
 	for _, reservation := range r.order {
-		reserved, err := reservation.Steps(ctx)
+		carry, err := reservation.service.carryHold(ctx, reservation.artifactID)
 		if err != nil {
 			return nil, err
 		}
-		steps = append(steps, reserved...)
+		rooms = append(rooms, reservation.artifactID)
+		carries = append(carries, carry...)
 	}
-	return steps, nil
+	steps := []store.HoldStep{store.HoldKeys().Then(r.flushAndReserve)}
+	steps = append(steps, store.HoldRooms(rooms...))
+	return append(steps, carries...), nil
+}
+
+// flushAndReserve is the check of a hold of several documents: on the held connection, which holds
+// the owner and no document's room, one read of the processes to flush every document's rooms on
+// (readRoomQueryMembersOf), and then for each document in the order reserved its flush of the
+// other processes' rooms and its writer slot (LiveWriteReservation.flushThenReserve). The read is
+// the processes' listeners, the same for every document, so one read stands for each document's.
+func (r *LiveWriteReservations) flushAndReserve(ctx context.Context, q store.Queryer) error {
+	rooms := make([]string, len(r.order))
+	for index, reservation := range r.order {
+		rooms[index] = reservation.artifactID
+	}
+	reads, err := readRoomQueryMembersOf(ctx, q, rooms)
+	if err != nil {
+		return err
+	}
+	for index, reservation := range r.order {
+		if err := reservation.flushThenReserve(ctx, func() error {
+			_, _, _, err := reservation.service.roomQueries.askRead(ctx, reads[index], reservation.artifactID, roomQueryFlush)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Context is ctx carrying every reservation of r, for the transaction's document operations
@@ -147,11 +183,17 @@ func (r *LiveWriteReservation) Steps(ctx context.Context) ([]store.HoldStep, err
 // connection, which holds the owner and no lock of the document's room, and then the writer
 // slot, waited for while the owner is held, as a transaction's write waits for it.
 func (r *LiveWriteReservation) flushAndReserve(ctx context.Context, q store.Queryer) error {
+	return r.flushThenReserve(ctx, func() error { return r.service.flushOtherRooms(ctx, q, r.artifactID) })
+}
+
+// flushThenReserve refuses a room that gives its slot to no one, then runs flush, the flush of the
+// other processes' rooms of the document, and takes the writer slot.
+func (r *LiveWriteReservation) flushThenReserve(ctx context.Context, flush func() error) error {
 	s := r.service
 	if refusal := r.roomUnavailable(); refusal != nil {
 		return r.unavailable(refusal)
 	}
-	if err := s.flushOtherRooms(ctx, q, r.artifactID); err != nil {
+	if err := flush(); err != nil {
 		return err
 	}
 	write, err := s.reserveLiveWrite(ctx, r.artifactID, false)

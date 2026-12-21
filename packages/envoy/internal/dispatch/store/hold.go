@@ -92,15 +92,17 @@ type AdvisoryKey struct {
 
 // HoldStep is one lock call of a hold, in the order the transaction makes its calls: owners, taken
 // in owner_lock's order (HoldOwners, HoldOwnersShared), or other advisory keys, in the order given
-// (HoldKeys), and then a check that runs once the step's keys are held (Then). A step's keys are
-// waited for as long as the caller's context lasts, or for at most a budget (Within).
+// (HoldKeys), or several document rooms tried together (HoldRooms), and then a check that runs once
+// the step's keys are held (Then). A step's keys are waited for as long as the caller's context
+// lasts, or for at most a budget (Within).
 type HoldStep struct {
-	owners []Owner
-	shared bool
-	keys   []AdvisoryKey
-	rows   []rowWait
-	then   func(ctx context.Context, q Queryer) error
-	budget time.Duration
+	owners   []Owner
+	shared   bool
+	keys     []AdvisoryKey
+	together bool
+	rows     []rowWait
+	then     func(ctx context.Context, q Queryer) error
+	budget   time.Duration
 }
 
 // HoldOwners holds owners' exclusive owner locks, the keys LockOwners takes, in its order.
@@ -375,8 +377,9 @@ func admitHeld(ctx context.Context, level *ownerLockLevel, owners []Owner) error
 // It takes a connection of the pool and marks ctx as holding it for the whole wait, so a pooled
 // read made under that mark is refused (poolguard.ErrNestedAcquire), and a step's check reads through the
 // connection it is handed. For each step in order it waits for each key in tries of SessionLockTry
-// (WaitForSessionLock) and then runs the step's check. Several owners of one step are held in
-// owner_lock's order, read in one round trip before the first wait (ownerHoldOrder). A key two
+// (WaitForSessionLock), or for a step of several rooms for all of them in each try (HoldRooms,
+// waitForSessionLocksUntil), and then runs the step's check. Several owners of one step are held
+// in owner_lock's order, read in one round trip before the first wait (ownerHoldOrder). A key two
 // steps name is held once, at its first step, and an owner held shared that a later step asks for
 // exclusive is refused (ErrHoldIncomplete), since that later wait would wait on the hold's own
 // fellow holders. Then it begins on that connection, and in the transaction's first round trip
@@ -645,15 +648,27 @@ waits:
 		if step.budget > 0 {
 			deadline = time.Now().Add(step.budget)
 		}
-		for _, key := range keys[index] {
-			if held, err := waitForSessionLockUntil(ctx, r.conn, deadline, name, key.Session, key.Unlock, key.Args...); err != nil {
+		switch {
+		case step.together && len(keys[index]) > 1:
+			if held, err := waitForSessionLocksUntil(ctx, r.conn, deadline, name, keys[index]); err != nil {
 				if held {
-					r.held = append(r.held, key)
+					r.held = append(r.held, keys[index]...)
 				}
 				r.free()
-				return nil, fmt.Errorf("hold %s: %w", key.What, err)
+				return nil, err
 			}
-			r.held = append(r.held, key)
+			r.held = append(r.held, keys[index]...)
+		default:
+			for _, key := range keys[index] {
+				if held, err := waitForSessionLockUntil(ctx, r.conn, deadline, name, key.Session, key.Unlock, key.Args...); err != nil {
+					if held {
+						r.held = append(r.held, key)
+					}
+					r.free()
+					return nil, fmt.Errorf("hold %s: %w", key.What, err)
+				}
+				r.held = append(r.held, key)
+			}
 		}
 		for _, owner := range ownersOf[index] {
 			r.owners[owner.LockKey()] = step.shared
@@ -791,16 +806,7 @@ func (r *holdRun) takeOver(ctx context.Context, tx pgx.Tx, rows []rowWait) error
 		}
 	}
 	for _, key := range r.held {
-		batch.Queue(key.Unlock, key.Args...).QueryRow(func(row pgx.Row) error {
-			var freed bool
-			if err := row.Scan(&freed); err != nil {
-				return fmt.Errorf("give back the hold of %s: %w", key.What, err)
-			}
-			if !freed {
-				return fmt.Errorf("give back the hold of %s: the session did not hold it", key.What)
-			}
-			return nil
-		})
+		queueGiveBack(batch, key)
 	}
 	return tx.SendBatch(ctx, batch).Close()
 }

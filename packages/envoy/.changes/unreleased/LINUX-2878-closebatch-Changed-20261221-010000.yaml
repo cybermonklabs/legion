@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  An issue's close and reopen, a closed issue's ask sweep, the ask repair and the decisions step's
+  restore read which processes to flush the issue's documents' rooms on in one statement, and take
+  the room locks of all those documents in one round trip, before their transaction, in the
+  documents' id order: a room another session holds gives back every room the try took, and the
+  write waits for that room alone, outside any transaction, then tries them all again. A write
+  that reads several documents before its transaction reads all their stored updates in one
+  snapshot of two statements, and its transaction brings them all to the store's state in one
+  read. The round trips these writes add for their holds no longer grow with the number of
+  documents: closing an issue of 50 documents no other process holds sends 256 round trips to the
+  database rather than 893, and one of 10 sends 96.
+time: 2026-12-21T01:00:00Z
+custom:
+    Issue: LINUX-2878

@@ -575,16 +575,17 @@ func (s *server) beginAskStatesWrite(ctx context.Context, issueKey string, hold 
 // askStatesHold is the hold of a write of issueKey's ask states (docs.WriteIssueAskStates), in the
 // order its transaction takes its locks: the issue's owner lock, then for each of the issue's
 // documents, in the order the write writes them (docs.IssueDocuments), the flush of the other
-// processes' rooms of it, its writer slot and its room's lock (docs.LiveWriteReservations). The
-// write writes those documents alone, a copy of an ask among them: it reads a copy's source row
-// and writes the copy's block in the issue's document that holds it. The documents are read on
-// the pool, and again on the held connection once the owner is held: every write that creates,
-// retires or removes a document of the issue holds its owner, so that read is the one the write's
-// own read under the lock makes, and a list that moved since the first answers store.ErrHoldStale.
-// An issue with no documents, or none at all, holds the owner alone, and the transaction answers
-// it as it does with no hold. A document whose room is reloading or failed, or which the service
-// is shutting down, refuses the hold with the refusal the write of it meets in that state
-// (docs.LiveWriteReservations.Steps), which the begin answers before anything begins.
+// processes' rooms of it and its writer slot, then every document's room's lock in one step
+// (docs.LiveWriteReservations). The write writes those documents alone, a copy of an ask among
+// them: it reads a copy's source row and writes the copy's block in the issue's document that
+// holds it. The documents are read on the pool, and again on the held connection once the owner is
+// held: every write that creates, retires or removes a document of the issue holds its owner, so
+// that read is the one the write's own read under the lock makes, and a list that moved since the
+// first answers store.ErrHoldStale. An issue with no documents, or none at all, holds the owner
+// alone, and the transaction answers it as it does with no hold. A document whose room is
+// reloading or failed, or which the service is shutting down, refuses the hold with the refusal
+// the write of it meets in that state (docs.LiveWriteReservations.Steps), which the begin answers
+// before anything begins.
 func (s *server) askStatesHold(ctx context.Context, issueKey string) ([]store.HoldStep, *docs.LiveWriteReservations, error) {
 	pool, err := s.readyPool()
 	if err != nil {

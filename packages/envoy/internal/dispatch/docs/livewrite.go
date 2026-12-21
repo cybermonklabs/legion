@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -890,6 +891,9 @@ type preparedDocument struct {
 	err         error
 	verify      *preparedMark
 	rebuild     *preparedRebuild
+	// delta is what the store holds past the stored read, read beside another document's
+	// (preparedDeltaOf), kept for this document's own catch-up while its stamp is the one read.
+	delta *preparedDelta
 	// adopted says a fork of the transaction took the stored read up since the last preparation
 	// (adoptPrepared). keepBase says an attempt needed that fork again after an operation
 	// abandoned it (rebuildFork, staleUnread): from then on a fork takes up a copy of the read and
@@ -976,7 +980,7 @@ func (d *preparedDocument) staleUnread(why string) error {
 
 // dropStored lets go of the document's stored read, which nothing then holds.
 func (d *preparedDocument) dropStored() {
-	d.stored, d.doc, d.stamp, d.err = false, nil, DocumentStamp{}, nil
+	d.stored, d.doc, d.stamp, d.err, d.delta = false, nil, DocumentStamp{}, nil, nil
 }
 
 // WithPrepared runs one document-mutation transaction at a time. The attempt owns its transaction
@@ -1124,11 +1128,8 @@ func (p *Preparation) Again(ctx context.Context) error {
 	for {
 		// Each read folds through the store's own bounded row buffer, spool and fold slots
 		// (LoadDocument); a stamp that moves after it is the transaction's to take up or refuse.
-		for _, d := range stored {
-			s.loadPrepared(ctx, d)
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+		if err := s.loadPreparedAll(ctx, stored); err != nil {
+			return err
 		}
 		before := p.admitted
 		// History may have grown during the folds. A larger grant drops every old document
@@ -1252,6 +1253,54 @@ func (s *Service) loadPrepared(ctx context.Context, d *preparedDocument) {
 	d.stored, d.doc, d.stamp, d.err = true, doc, loaded.Stamp, nil
 }
 
+// loadPreparedAll is loadPrepared of each of docs. Several are first read together in one snapshot
+// (PgVersioned.readStoredTogether), in two statements however many there are, and each load then
+// folds its document from that read; a document the read leaves out - one with guarded markers, or
+// whose rows the fold buffer holds no room for beside the others' - is read alone once the others'
+// loads have let go of their fold slot. A read together that fails is the read of each of docs.
+// Fewer than two documents are read alone. Only ctx's end is an error.
+func (s *Service) loadPreparedAll(ctx context.Context, docs []*preparedDocument) error {
+	if len(docs) < 2 {
+		for _, d := range docs {
+			s.loadPrepared(ctx, d)
+		}
+		return ctx.Err()
+	}
+	rooms := make([]string, len(docs))
+	for index, d := range docs {
+		rooms[index] = d.artifactID
+	}
+	reads, err := s.persistence.pgVersioned().readStoredTogether(ctx, rooms)
+	if err != nil {
+		for _, d := range docs {
+			d.dropStored()
+			d.stored, d.err = true, err
+		}
+		return ctx.Err()
+	}
+	together := withStoredReads(ctx, reads)
+	var alone []*preparedDocument
+	for _, d := range docs {
+		if !reads.holds(d.artifactID) {
+			alone = append(alone, d)
+			continue
+		}
+		s.loadPrepared(together, d)
+		if err := ctx.Err(); err != nil {
+			reads.release()
+			return err
+		}
+	}
+	reads.release()
+	for _, d := range alone {
+		s.loadPrepared(ctx, d)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // storedReadFailure is what a read of artifactID's stored document that failed with err answers:
 // err itself where its context ended, and otherwise, once failRoom has failed the document's room,
 // err where the history does not decode (ErrDocumentUnloadable) and ErrServiceUnavailable for any
@@ -1331,6 +1380,84 @@ const preparedDeltaStatement = `
 	from (` + documentStampSQL + `
 	) s`
 
+// preparedDeltasStatement is preparedDeltaStatement for each document of $1 read at the version at
+// its place in $2, by its place in $1.
+var preparedDeltasStatement = `
+	select documents.place, delta.*
+	from unnest($1::uuid[], $2::bigint[]) with ordinality as documents(artifact_id, read_version, place)
+	cross join lateral (` + strings.NewReplacer("$1", "documents.artifact_id", "$2", "documents.read_version").Replace(preparedDeltaStatement) + `
+	) delta
+	order by documents.place`
+
+// preparedDelta is preparedDeltaStatement's answer for a stored read that stood at against: the
+// store's DocumentStamp, the xmin of the row at against's version, and the bytes of the rows past
+// it through that stamp's version.
+type preparedDelta struct {
+	against DocumentStamp
+	head    DocumentStamp
+	rowAt   string
+	bytes   int64
+}
+
+// preparedDeltaOf reads what the store holds past d's stored read (preparedDeltaStatement) through
+// q, the transaction holding d's room. A transaction that began holding d's room (reservedRoom)
+// makes that read for every document of d's preparation whose room it began holding and whose
+// stored read the preparation holds, in one statement (preparedDeltasStatement), and keeps each
+// other document's answer for that document's own read (preparedDocument.delta). A kept answer
+// stands for the rest of the transaction's read phase: no writer but the transaction stores to a
+// room it holds, the transaction's own appends wait for its write phase (write), and no read of
+// that phase takes a preparation up (preparedDocumentFor).
+func (s *Service) preparedDeltaOf(ctx context.Context, q store.Queryer, d *preparedDocument) (preparedDelta, error) {
+	if kept := d.delta; kept != nil {
+		d.delta = nil
+		if kept.against == d.stamp {
+			return *kept, nil
+		}
+	}
+	read := []*preparedDocument{d}
+	if prepared, _ := ctx.Value(preparationContextKey{}).(*Preparation); prepared != nil && prepared.active() && reservedRoom(ctx, d.artifactID) {
+		for _, artifactID := range prepared.order {
+			other := prepared.documents[artifactID]
+			if other != d && other.stored && other.err == nil && other.delta == nil && reservedRoom(ctx, artifactID) {
+				read = append(read, other)
+			}
+		}
+	}
+	if len(read) == 1 {
+		delta := preparedDelta{against: d.stamp}
+		err := q.QueryRow(ctx, preparedDeltaStatement, d.artifactID, d.stamp.Version).Scan(&delta.head.Version, &delta.head.Row, &delta.rowAt, &delta.bytes)
+		return delta, err
+	}
+	ids := make([]string, len(read))
+	versions := make([]int64, len(read))
+	for index, document := range read {
+		ids[index], versions[index] = document.artifactID, document.stamp.Version
+	}
+	rows, err := q.Query(ctx, preparedDeltasStatement, ids, versions)
+	if err != nil {
+		return preparedDelta{}, err
+	}
+	deltas := make([]preparedDelta, len(read))
+	for rows.Next() {
+		var place int64
+		var delta preparedDelta
+		if err := rows.Scan(&place, &delta.head.Version, &delta.head.Row, &delta.rowAt, &delta.bytes); err != nil {
+			rows.Close()
+			return preparedDelta{}, err
+		}
+		delta.against = read[place-1].stamp
+		deltas[place-1] = delta
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return preparedDelta{}, err
+	}
+	for index, other := range read[1:] {
+		other.delta = &deltas[index+1]
+	}
+	return deltas[0], nil
+}
+
 // preparedRowsStatement reads room $1's rows past $2 through $3, oldest first, each with its xmin.
 const preparedRowsStatement = `
 	select version, update, xmin::text from doc_updates
@@ -1350,16 +1477,15 @@ const preparedRowsStatement = `
 // applied to cleanly is dropped. A compaction that folded rows below d's version leaves the row at
 // it and the state it reads as is. Only a read that fails is an error.
 func (s *Service) currentPrepared(ctx context.Context, q store.Queryer, d *preparedDocument) (bool, error) {
-	var head DocumentStamp
-	var rowAt string
-	var bytes int64
-	if err := q.QueryRow(ctx, preparedDeltaStatement, d.artifactID, d.stamp.Version).Scan(&head.Version, &head.Row, &rowAt, &bytes); err != nil {
+	delta, err := s.preparedDeltaOf(ctx, q, d)
+	if err != nil {
 		return false, fmt.Errorf("read the document's stored state against the read prepared of it: %w", err)
 	}
+	head := delta.head
 	if head == d.stamp {
 		return true, nil
 	}
-	if head.Version < d.stamp.Version || (d.stamp.Version > 0 && rowAt != d.stamp.Row) || bytes > roomAppendBatchBytes {
+	if head.Version < d.stamp.Version || (d.stamp.Version > 0 && delta.rowAt != d.stamp.Row) || delta.bytes > roomAppendBatchBytes {
 		return false, nil
 	}
 	rows, err := q.Query(ctx, preparedRowsStatement, d.artifactID, d.stamp.Version, head.Version)

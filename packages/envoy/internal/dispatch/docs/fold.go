@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -334,21 +335,202 @@ type storedLog struct {
 	marked bool
 }
 
-func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
-	var stored storedLog
-	if err := tx.QueryRow(ctx, `
+// storedLogStatement is readStoredLog's read of the room $1.
+const storedLogStatement = `
 		select s.version, s.row_xmin, r.updates, r.bytes,
 			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version)
-		from (`+documentStampSQL+`
+		from (` + documentStampSQL + `
 		) s
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
-			from doc_updates d where d.artifact_id = $1 and d.version >= `+historyFloor+` and d.version <= s.version
+			from doc_updates d where d.artifact_id = $1 and d.version >= ` + historyFloor + ` and d.version <= s.version
 		) r
-	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked); err != nil {
+	`
+
+func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
+	var stored storedLog
+	if err := tx.QueryRow(ctx, storedLogStatement, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	return stored, nil
+}
+
+// storedLogsStatement is storedLogStatement for each room of $1, by its place in $1.
+var storedLogsStatement = `
+	select rooms.place, logged.*
+	from unnest($1::uuid[]) with ordinality as rooms(artifact_id, place)
+	cross join lateral (` + strings.ReplaceAll(storedLogStatement, "$1", "rooms.artifact_id") + `) logged
+	order by rooms.place`
+
+// storedRowsStatement reads the rows of each room of $1 at or below the version at its place in
+// $2, as updatesThroughSQL reads one room's: by the room's place in $1, then oldest first.
+var storedRowsStatement = `
+	select rooms.place, d.update
+	from unnest($1::uuid[], $2::bigint[]) with ordinality as rooms(artifact_id, through, place)
+	join doc_updates d on d.artifact_id = rooms.artifact_id
+		and d.version >= ` + historyFloorOf("rooms.artifact_id") + ` and d.version <= rooms.through
+	order by rooms.place, d.version`
+
+// storedReads is what several rooms' loads read in one snapshot (readStoredTogether): each room's
+// storedLog and, for a room with rows to fold, its rows. A load of one of those rooms under a
+// context that carries it (withStoredReads) folds that read in place of a read of its own
+// (loadStored), once. It holds one of the store's fold slots from before it reads the rows until
+// release, so its rooms' folds, made one after another, count as one fold in the slots' bound
+// (foldsAtOnce), and the rows it holds total at most foldBuffer. Only the goroutine that made it
+// uses it.
+type storedReads struct {
+	p     *PgVersioned
+	rooms map[string]*storedRead
+	slot  bool
+}
+
+// storedRead is one room's part of a storedReads: its log and the rows at or below its head.
+type storedRead struct {
+	stored storedLog
+	rows   [][]byte
+}
+
+// readStoredTogether reads the stored logs of rooms in one repeatable-read read-only transaction
+// on the rooms pool (storedLogsStatement), and in the same transaction the rows of every room with
+// rows to fold whose bytes still fit the fold buffer beside the rooms before it, in one statement
+// (storedRowsStatement): BEGIN, two statements and COMMIT, however many rooms there are. A room
+// with a guarded marker at or below its head, whose rows would be cut by its markers, and a room
+// whose rows do not fit are left out, for a load of their own. It takes a fold slot as foldRead
+// does: a free one inside the transaction, and where none is free it ends the transaction having
+// read no row, waits for one holding no connection and reads again.
+func (p *PgVersioned) readStoredTogether(ctx context.Context, rooms []string) (*storedReads, error) {
+	pool, err := p.store.Pool.Rooms()
+	if err != nil {
+		return nil, err
+	}
+	reads := &storedReads{p: p}
+	for {
+		err := reads.read(ctx, pool, rooms)
+		if !errors.Is(err, errNoFoldSlot) {
+			if err != nil {
+				reads.release()
+				return nil, err
+			}
+			return reads, nil
+		}
+		if p.waitingForFoldSlot != nil {
+			p.waitingForFoldSlot(rooms[0])
+		}
+		select {
+		case p.foldSlots <- struct{}{}:
+			reads.slot = true
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// read is one transaction of readStoredTogether, which answers errNoFoldSlot, having rolled back,
+// where it has rows to read and neither holds a fold slot nor finds one free.
+func (r *storedReads) read(ctx context.Context, pool *pgxpool.Pool, rooms []string) error {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return fmt.Errorf("begin a load of several documents: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	logs, err := tx.Query(ctx, storedLogsStatement, rooms)
+	if err != nil {
+		return fmt.Errorf("read the documents' stored updates: %w", err)
+	}
+	r.rooms = make(map[string]*storedRead, len(rooms))
+	left := r.p.foldBuffer()
+	var folded []string
+	var through []int64
+	for logs.Next() {
+		var place int
+		var stored storedLog
+		if err := logs.Scan(&place, &stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked); err != nil {
+			logs.Close()
+			return fmt.Errorf("read the documents' stored updates: %w", err)
+		}
+		room := rooms[place-1]
+		switch {
+		case stored.marked:
+		case stored.stamp.Version == 0:
+			r.rooms[room] = &storedRead{stored: stored}
+		case stored.bytes <= left:
+			left -= stored.bytes
+			r.rooms[room] = &storedRead{stored: stored, rows: make([][]byte, 0, stored.rows)}
+			folded, through = append(folded, room), append(through, stored.stamp.Version)
+		}
+	}
+	logs.Close()
+	if err := logs.Err(); err != nil {
+		return fmt.Errorf("read the documents' stored updates: %w", err)
+	}
+	if len(folded) > 0 {
+		if !r.slot {
+			select {
+			case r.p.foldSlots <- struct{}{}:
+				r.slot = true
+			default:
+				return errNoFoldSlot
+			}
+		}
+		rows, err := tx.Query(ctx, storedRowsStatement, folded, through)
+		if err != nil {
+			return fmt.Errorf("read document updates: %w", err)
+		}
+		for rows.Next() {
+			var place int
+			var update []byte
+			if err := rows.Scan(&place, &update); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan document update: %w", err)
+			}
+			read := r.rooms[folded[place-1]]
+			read.rows = append(read.rows, update)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read document updates: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit a load of several documents: %w", err)
+	}
+	return nil
+}
+
+// holds says whether r holds room's read, which a load of room under it folds (withStoredReads).
+func (r *storedReads) holds(room string) bool {
+	return r != nil && r.rooms[room] != nil
+}
+
+// release gives back r's fold slot and the reads no load took.
+func (r *storedReads) release() {
+	if r == nil {
+		return
+	}
+	if r.slot {
+		<-r.p.foldSlots
+		r.slot = false
+	}
+	r.rooms = nil
+}
+
+type storedReadsKey struct{}
+
+// withStoredReads is ctx carrying reads for the loads made with it (loadStored).
+func withStoredReads(ctx context.Context, reads *storedReads) context.Context {
+	return context.WithValue(ctx, storedReadsKey{}, reads)
+}
+
+// takeStoredRead is the read of room that the storedReads ctx carries holds for p, which it gives
+// up, or nil for none.
+func takeStoredRead(ctx context.Context, p *PgVersioned, room string) *storedRead {
+	reads, _ := ctx.Value(storedReadsKey{}).(*storedReads)
+	if reads == nil || reads.p != p {
+		return nil
+	}
+	read := reads.rooms[room]
+	delete(reads.rooms, room)
+	return read
 }
 
 // errUnfoldable marks a stored update the fold's document could not apply.

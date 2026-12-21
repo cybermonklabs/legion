@@ -45,10 +45,12 @@ type writePathCount struct {
 // A write that waits for a lock another process can hold waits before its transaction begins
 // (store.Pool.BeginHolding), so its row counts what that wait sends: the reads on the pool that name
 // the keys it holds, and the database's time where its read mark is the time before the wait; each
-// try of a key under its lock bound (store.SessionLockTry); the reads that check what the hold was
-// built from once it holds; and the transaction's first round trip, which takes each key again at
-// transaction level and gives the session's hold back. A close also counts the reads of its
-// documents that it prepares before its transaction (docs.Preparation).
+// try of a key under its lock bound (store.SessionLockTry), a close's document rooms all in one try
+// (store.HoldRooms); the reads that check what the hold was built from once it holds; and the
+// transaction's first round trip, which takes each key again at transaction level and gives the
+// session's hold back. A close also counts the reads of its documents that it prepares before its
+// transaction (docs.Preparation), every document's in one snapshot of two statements, and the one
+// read inside its transaction that brings every prepared document to the store's state.
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
@@ -68,7 +70,8 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"close-asks-0":   {84, 107},
 		"close-asks-5":   {96, 145},
 		"close-asks-20":  {111, 235},
-		"close-docs-50":  {893, 1252},
+		"close-docs-10":  {96, 175},
+		"close-docs-50":  {256, 615},
 	}
 	got := writePathWrites(t)
 	maps.Copy(got, writePathCloses(t))
@@ -205,14 +208,15 @@ func writePathWrites(t *testing.T) map[string]writePathCount {
 	return counts
 }
 
-// writePathCloseDocuments is how many documents the close-docs-50 row's issue holds.
-const writePathCloseDocuments = 50
+// writePathCloseDocuments is how many documents the issue of each close-docs row holds, in the
+// order the rows are measured.
+var writePathCloseDocuments = []int{50, 10}
 
 // writePathCloses measures, once each on a server of its own, a person's close of an issue that
-// holds 0, 5 and 20 open asks an agent opened, and of an issue that holds 50 documents of which
+// holds 0, 5 and 20 open asks an agent opened, and of issues that hold 50 and 10 documents of which
 // none owes a settlement and none is loaded in a room. The document service unloads a room a
 // minute after its last use, by the wall clock, so whether the uploads' rooms are still loaded at
-// the close would turn on the runner's speed; the row unloads them first (Evict), as
+// the close would turn on the runner's speed; each such row unloads them first (Evict), as
 // TestExpertPressStatementCounts does for its one document, and so measures the close on unloaded
 // rooms every time.
 func writePathCloses(t *testing.T) map[string]writePathCount {
@@ -231,9 +235,21 @@ func writePathCloses(t *testing.T) map[string]writePathCount {
 		counts[name], _ = rig.measure(t, name, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, http.StatusOK)
 	}
 
-	key := rig.createAsSession(t, "s2", map[string]any{"project": "PRESS", "title": "Close with fifty documents",
-		"spec": "A spec for the close with fifty documents."})
-	for i := 2; i <= writePathCloseDocuments; i++ {
+	for _, size := range writePathCloseDocuments {
+		name := "close-docs-" + strconv.Itoa(size)
+		counts[name] = writePathCloseOfDocuments(t, rig, size)
+	}
+	return counts
+}
+
+// writePathCloseOfDocuments measures the close of an issue of size documents, its spec and
+// size-1 uploads, settled and unloaded first (writePathCloses).
+func writePathCloseOfDocuments(t *testing.T, rig *writePathRig, size int) writePathCount {
+	t.Helper()
+	name := "close-docs-" + strconv.Itoa(size)
+	key := rig.createAsSession(t, "s2", map[string]any{"project": "PRESS", "title": "Close with " + strconv.Itoa(size) + " documents",
+		"spec": "A spec for the close with " + strconv.Itoa(size) + " documents."})
+	for i := 2; i <= size; i++ {
 		if response := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{
 			"name":    fmt.Sprintf("notes-%02d.md", i),
 			"content": fmt.Sprintf("# Notes %d\n\nThe write path's document number %d.\n", i, i),
@@ -254,9 +270,8 @@ func writePathCloses(t *testing.T) map[string]writePathCount {
 	`, key).Scan(&documents, &owing); err != nil {
 		t.Fatalf("count the documents of %s: %v", key, err)
 	}
-	if documents != writePathCloseDocuments || owing != 0 {
-		t.Fatalf("%s holds %d documents, %d of them owing a settlement; want %d and 0", key, documents, owing,
-			writePathCloseDocuments)
+	if documents != size || owing != 0 {
+		t.Fatalf("%s holds %d documents, %d of them owing a settlement; want %d and 0", key, documents, owing, size)
 	}
 	documentRows, err := rig.database.Pool.Query(t.Context(),
 		`select id::text from artifacts where issue_key = $1 and kind = 'doc'`, key)
@@ -277,9 +292,8 @@ func writePathCloses(t *testing.T) map[string]writePathCount {
 	}) {
 		t.Fatalf("a room of %s's documents is still loaded after its eviction: %v", key, resident)
 	}
-	counts["close-docs-50"], _ = rig.measure(t, "close-docs-50", http.MethodPatch, "/api/v1/issues/"+key,
-		map[string]any{"status": "done"}, http.StatusOK)
-	return counts
+	count, _ := rig.measure(t, name, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, http.StatusOK)
+	return count
 }
 
 // writePathRig is a server on a database of its own whose pool, and the cookie lookup's, count

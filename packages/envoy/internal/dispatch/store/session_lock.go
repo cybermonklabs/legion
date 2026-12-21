@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -195,14 +196,8 @@ func waitForSessionLockUntil(ctx context.Context, conn *pgxpool.Conn, deadline t
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		timeout := sessionLockTryTimeout
-		if !deadline.IsZero() {
-			if left := max(time.Until(deadline), time.Millisecond); left < SessionLockTry {
-				timeout = strconv.FormatInt(left.Milliseconds(), 10)
-			}
-		}
 		try := &pgx.Batch{}
-		try.Queue(sessionLockTryBound, timeout)
+		try.Queue(sessionLockTryBound, tryTimeout(deadline))
 		if name != "" {
 			try.Queue(sessionLockTryName, name)
 		}
@@ -234,4 +229,116 @@ func waitForSessionLockUntil(ctx context.Context, conn *pgxpool.Conn, deadline t
 			return false, tryErr
 		}
 	}
+}
+
+// tryTimeout is the lock_timeout of a wait's next try: SessionLockTry, or less where deadline,
+// where one is given, is nearer, at least a millisecond, since a lock_timeout of 0 waits for ever.
+func tryTimeout(deadline time.Time) string {
+	if !deadline.IsZero() {
+		if left := max(time.Until(deadline), time.Millisecond); left < SessionLockTry {
+			return strconv.FormatInt(left.Milliseconds(), 10)
+		}
+	}
+	return sessionLockTryTimeout
+}
+
+// waitForSessionLocksUntil takes every key of keys at session level on conn, in the order given,
+// each try one batch: sessionLockTryBound, the try's name where name is not empty
+// (sessionLockTryName), and each key's lock. Keys no one holds cost one round trip however many
+// there are. The batch is one implicit transaction, under one lock_timeout for each key's wait.
+//
+// A try Postgres ends at a key's lock_timeout (SQLSTATE 55P03) gives the whole set back before it
+// waits again, in one round trip: the keys granted before the refused one, which a session-level
+// lock keeps past the try's abort, and the refused key where its read finds the grant the try kept
+// (the comment above WaitForSessionLock), which takes a second round trip. It then waits for the
+// refused key alone (waitForSessionLockUntil), holding no key of the set, gives that key back once
+// it holds it, and tries the set again. So no wait of it holds a key of the set, and keys given in
+// one order every holder of several of them shares (HoldRooms) close no cycle.
+//
+// deadline and name are waitForSessionLockUntil's. It answers nil once conn holds every key.
+// Otherwise held says whether conn may hold any of them: false only where an unlock was refused
+// before any try, or ctx or deadline ended a wait once the set had been given back.
+func waitForSessionLocksUntil(ctx context.Context, conn *pgxpool.Conn, deadline time.Time, name string, keys []AdvisoryKey) (held bool, err error) {
+	reads := make([]string, len(keys))
+	for index, key := range keys {
+		if reads[index], err = heldReadOf(key.Unlock); err != nil {
+			return false, fmt.Errorf("hold %s: %w", key.What, err)
+		}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		try := &pgx.Batch{}
+		try.Queue(sessionLockTryBound, tryTimeout(deadline))
+		if name != "" {
+			try.Queue(sessionLockTryName, name)
+		}
+		granted := 0
+		for _, key := range keys {
+			try.Queue(key.Session, key.Args...).Exec(func(pgconn.CommandTag) error {
+				granted++
+				return nil
+			})
+		}
+		tryErr := conn.SendBatch(ctx, try).Close()
+		if tryErr == nil {
+			return true, ctx.Err()
+		}
+		failed := keys[min(granted, len(keys)-1)]
+		if !IsLockNotAvailable(tryErr) || granted == len(keys) {
+			return true, fmt.Errorf("hold %s: %w", failed.What, tryErr)
+		}
+		if err := giveBackRefusedTry(ctx, conn, keys[:granted], failed, reads[granted]); err != nil {
+			return true, fmt.Errorf("hold %s: %w", failed.What, err)
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return false, fmt.Errorf("hold %s: %w", failed.What, tryErr)
+		}
+		if held, err := waitForSessionLockUntil(ctx, conn, deadline, name, failed.Session, failed.Unlock, failed.Args...); err != nil {
+			return held, fmt.Errorf("hold %s: %w", failed.What, err)
+		}
+		back := &pgx.Batch{}
+		queueGiveBack(back, failed)
+		if err := conn.SendBatch(ctx, back).Close(); err != nil {
+			return true, err
+		}
+	}
+}
+
+// giveBackRefusedTry gives back what a try of several keys that refused took: each of granted,
+// whose unlocks must answer true, and refused only where read, its heldReadOf, finds the grant the
+// try kept.
+func giveBackRefusedTry(ctx context.Context, conn *pgxpool.Conn, granted []AdvisoryKey, refused AdvisoryKey, read string) error {
+	back := &pgx.Batch{}
+	for _, key := range granted {
+		queueGiveBack(back, key)
+	}
+	var kept bool
+	back.Queue(read, refused.Args...).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&kept); err != nil {
+			return fmt.Errorf("read whether a try ended at its lock_timeout kept its grant: %w", err)
+		}
+		return nil
+	})
+	if err := conn.SendBatch(ctx, back).Close(); err != nil || !kept {
+		return err
+	}
+	back = &pgx.Batch{}
+	queueGiveBack(back, refused)
+	return conn.SendBatch(ctx, back).Close()
+}
+
+// queueGiveBack queues key's unlock on batch, which must answer true: the session held the key.
+func queueGiveBack(batch *pgx.Batch, key AdvisoryKey) {
+	batch.Queue(key.Unlock, key.Args...).QueryRow(func(row pgx.Row) error {
+		var freed bool
+		if err := row.Scan(&freed); err != nil {
+			return fmt.Errorf("give back the hold of %s: %w", key.What, err)
+		}
+		if !freed {
+			return fmt.Errorf("give back the hold of %s: the session did not hold it", key.What)
+		}
+		return nil
+	})
 }
