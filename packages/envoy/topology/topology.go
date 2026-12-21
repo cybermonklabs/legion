@@ -101,7 +101,7 @@ type Store struct {
 	Object *nats.ObjectStoreConfig
 	// Consumers are the stream's declared consumers, each a durable.
 	Consumers []Consumer
-	// Owner is the issue whose decision the row's values are.
+	// Owner identifies the rule or component that owns the row's values.
 	Owner string
 	// Source is where the row's settings come from.
 	Source string
@@ -114,7 +114,7 @@ type Store struct {
 type Consumer struct {
 	// Config is the consumer's declared configuration. Its Durable names it.
 	Config nats.ConsumerConfig
-	// Owner is the issue whose decision the consumer's values are.
+	// Owner identifies the rule or component that owns the consumer's values.
 	Owner string
 	// Source is where the consumer's settings come from.
 	Source string

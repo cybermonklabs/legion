@@ -7720,4 +7720,4 @@ Its body-stream message-get and purge calls are stream-wide because NATS cannot 
 The receiver restricts their use to its own attempt objects.
 Its one subscription is `_INBOX_envoy._intake_receiver.>`.
 The grant has no stream creation/update, delivery read, notification or CI-store permission.
-This wrapper creates no deployment or topology; provision the stores separately from `internal/intake/stores.Declared` (or, for test and harness clusters, `go run ./internal/intake/stores/testdata/provision` from `packages/envoy`).
+This wrapper creates no deployment or topology. Provision the canonical `topology.Intake` stores with `envoy-infra topology apply`. For test and harness clusters, run `go run ./internal/intake/stores/testdata/provision` from `packages/envoy`.
