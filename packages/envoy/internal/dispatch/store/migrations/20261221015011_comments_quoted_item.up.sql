@@ -1,6 +1,6 @@
 -- pgmigrate:non-transactional
 -- The comments quoting a block of one item, by that item's id (comment_quoted_item,
--- 20261218021151), which comment_list_mark_scope reads on every write that marks a comment: each
+-- 20261221015005), which comment_list_mark_scope reads on every write that marks a comment: each
 -- comment whose scope reads a marked item, the item whose block it quotes among them, is marked
 -- too. Without it each such write reads every comment that quotes any block.
 --

@@ -1,4 +1,4 @@
--- 20261218021151_comment_list_scope_marks.up.sql
+-- 20261221015005_comment_list_scope_marks.up.sql
 --
 -- A row of a comment list names the document its body and the block it quotes resolve against
 -- for the reader (question_document, api's comment_list_rows.go), and that document is decided
@@ -45,7 +45,7 @@ set local lock_timeout = '500ms';
 -- replies_to_block as refs.replyBlockHolder reads it (`<kind>/<uuid>#<block>`), and null where
 -- that part is no uuid, as an id ScopeOf cannot read names none. A cast that fails is caught
 -- rather than tested with pg_input_is_valid, which is stable, so the function is immutable and an
--- index can hold it: comments_quoted_item (20261218052022), built concurrently in a migration of
+-- index can hold it: comments_quoted_item (20261221015011), built concurrently in a migration of
 -- its own, by which comment_list_mark_scope finds the comments quoting a block of one item.
 create function public.comment_quoted_item(replies_to_block text) returns uuid
 language plpgsql immutable strict as $$
