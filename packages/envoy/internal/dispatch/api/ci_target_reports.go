@@ -52,12 +52,12 @@ type ciReportStored struct {
 // A present empty configuration means plain; an absent or null configuration is invalid.
 type ciTargetReportBody struct {
 	citarget.TargetReportInput
-	Configuration *string `json:"configuration" required:"true" nullable:"false"`
+	Configuration *string `json:"configuration" nullable:"false"`
 }
 
 type ciSelectionReportBody struct {
 	citarget.SelectionReportInput
-	Configuration *string `json:"configuration" required:"true" nullable:"false"`
+	Configuration *string `json:"configuration" nullable:"false"`
 }
 
 type ciTargetReportsQuery struct {

@@ -4,10 +4,8 @@ package api
 // with `permissions: id-token: write` asks GitHub for. Deps.ActionsTokens checks it, GitHub's
 // issuer and keys, Dispatch's audience and the token's expiry, in the one place Dispatch checks an
 // OIDC token (internal/oidc); what is here is the refusal of a token it does not take and the
-// reading of the run the token names. The credential is results-only
-// (model.Credential.ResultsOnly), so the limited-token gate holds it to the routes that state
-// ResultsScope (refuseLimitedToken), and the results route holds a result it writes to the run
-// (recordActionsTokenResult).
+// reading of the run the token names. The credential is results-only: the limited-token gate
+// admits it on legacy ResultsScope and v2 ActionsReport writes, which bind reports to the run.
 
 import (
 	"errors"

@@ -45,8 +45,7 @@
     "universe",
     "reached",
     "not_selected",
-    "producer",
-    "configuration"
+    "producer"
   ],
   "type": "object"
 }

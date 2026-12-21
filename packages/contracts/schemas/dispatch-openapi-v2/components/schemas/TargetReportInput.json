@@ -35,8 +35,7 @@
     "commit",
     "unit",
     "configuration",
-    "invocation",
-    "configuration"
+    "invocation"
   ],
   "type": "object"
 }

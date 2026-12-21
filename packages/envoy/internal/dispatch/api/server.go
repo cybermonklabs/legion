@@ -2285,20 +2285,20 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 //     optionalActor would resolve as one. Every layer behind it then reads that result rather
 //     than looking the token up again, so a token that did not resolve is answered by the layer
 //     that answers it today, with the same refusal.
-//   - A CI job's own GitHub Actions token, results-only wherever it verifies, is resolved there
-//     the same way, by the same classifier (credentialActionsToken), so it is held to the routes
-//     that state ResultsScope as a broker's results token is.
+//   - The same classifier resolves a CI job's GitHub Actions token as results-only. It may call
+//     legacy ResultsScope writes and v2 ActionsReport writes; broker results tokens cannot call
+//     ActionsReport writes.
 //   - A cookie, the deployment's shared token and a service-account JWT are never limited, so
 //     the gate resolves none of them: a cookie request costs it a context read and a look at an
 //     Authorization header it does not carry, and the gate writes no people row.
 //
 // A route that states CallerIntrospection runs next for every caller once the limitable bearer is
 // resolved, so its handler sees the caller as any route does and answers with no cut. On every
-// other route, a caller whose credential is results-only, a broker's results token or a GitHub
-// Actions token, is answered 403 RESULTS_ONLY_TOKEN on every route that does not state
-// ResultsScope (apiRoute.ResultsScope), and one whose credential is approve-only, a broker-issued
-// token's alone, 403 APPROVE_ONLY_TOKEN on every route the approve list does not name
-// (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
+// other route, a results-only credential is refused with 403 RESULTS_ONLY_TOKEN unless the route
+// states ResultsScope or the credential is a GitHub Actions token and the route states ActionsReport.
+// An approve-only credential is refused with 403 APPROVE_ONLY_TOKEN on every route the approve
+// list does not name (apiRoute.ApproveOnly). Both refusals apply to GET /ws/live, and next does
+// not run. Then a caller
 // whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
 // and carries a cut (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut
 // and the row, on GET /ws/live and on every read of kind asOfNoHistory, and next does not run:
@@ -2387,12 +2387,9 @@ func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
 
 // resultsOnlyRequest reports whether decideBrokerToken, or the limited-token gate for a GitHub
 // Actions token (resolveLimitableBearer), resolved r's caller to a results credential
-// (model.Credential.ResultsOnly), read as approveOnlyRequest reads an approve-only one. The
-// limited-token gate admits such a caller on routes that state ResultsScope, and a broker's
-// results token on routes that state CallerIntrospection too (refuseLimitedToken): Dispatch reads
-// a GitHub Actions token only on /api/v1 (credentialOf), where no route states
-// CallerIntrospection. On a results write, the project check holds it to the one project its run
-// writes the results of (withinProjectScope).
+// (model.Credential.ResultsOnly). The limited-token gate admits it on ResultsScope routes and
+// CallerIntrospection routes. It also admits a GitHub Actions token on v2 ActionsReport routes,
+// the only v2 routes that resolve that token. Project scope is checked independently.
 func resultsOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ResultsOnly

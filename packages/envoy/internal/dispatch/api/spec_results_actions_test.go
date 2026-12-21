@@ -797,8 +797,8 @@ func (r *actionsResultsRig) holds(t *testing.T, want int) {
 // as a broker's results token is: every other route of /api/v1, a read of the results among them,
 // and GET /ws/live answer it 403 RESULTS_ONLY_TOKEN before its handler, with one message that names
 // the results route and, of the caller-introspection routes, only the public ones, which answer
-// the token's caller as they answer anyone. /api/v2 serves no results route and answers none of
-// the token's codes, so there the token is a JWT bearer, which the service-token verifier refuses.
+// the token's caller as they answer anyone. On v2, only ActionsReport routes classify the bearer
+// as an Actions token; the service-token verifier refuses it on /api/v2/me.
 func TestActionsTokenIsHeldToTheResultsRoute(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
@@ -850,8 +850,8 @@ func TestActionsTokenIsHeldToTheResultsRoute(t *testing.T) {
 
 // TestActionsTokenRefusalNamesNoRouteThatReadsTheToken: on a route table that also holds the
 // caller-introspection routes that read a credential (futureIntrospectionRoutes), the refusal a
-// GitHub Actions token gets names the results route and none of them, since Dispatch reads the
-// token only on /api/v1, while the broker results token's names them, since that token reaches them.
+// GitHub Actions token gets names the allowed writes but no private caller-introspection route,
+// since only v2 ActionsReport routes classify that token. A broker results token reaches them.
 func TestActionsTokenRefusalNamesNoRouteThatReadsTheToken(t *testing.T) {
 	t.Parallel()
 	future := futureIntrospectionRoutes()
