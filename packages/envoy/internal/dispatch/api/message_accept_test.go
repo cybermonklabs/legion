@@ -530,16 +530,18 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 	const key = "50ea8ecd-8c18-4e56-a11a-c8a13aba3364"
 	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	for _, row := range []struct {
-		name, code string
-		status, reads int
-		fresh, connectedOnly, v2 bool
-		receiptAge time.Duration
-		change string
+		name, code                       string
+		status, reads                    int
+		fresh, connectedOnly, v2, quoted bool
+		receiptAge                       time.Duration
+		change                           string
 	}{
 		{name: "fresh bypasses the bus", status: http.StatusOK, fresh: true},
 		{name: "stale with first handling", status: http.StatusOK, reads: 1},
 		{name: "v2 stale with first handling", status: http.StatusOK, reads: 1, v2: true},
-		{name: "old receipt", status: http.StatusConflict, code: "ACCEPT_STALE", reads: 1, receiptAge: 61*time.Second},
+		{name: "stale with a quoted request key", status: http.StatusOK, reads: 1, quoted: true},
+		{name: "v2 stale with a quoted request key", status: http.StatusOK, reads: 1, v2: true, quoted: true},
+		{name: "old receipt", status: http.StatusConflict, code: "ACCEPT_STALE", reads: 1, receiptAge: 61 * time.Second},
 		{name: "future receipt", status: http.StatusConflict, code: "ACCEPT_STALE", reads: 1, receiptAge: -time.Minute},
 		{name: "connected only stays expired", status: http.StatusConflict, code: "ACCEPT_STALE", connectedOnly: true},
 		{name: "failed during lookup", status: http.StatusConflict, code: "ACCEPT_FAILED", reads: 1, change: "failed"},
@@ -608,7 +610,11 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 			request := httptest.NewRequest(method, path, bytes.NewReader(raw))
 			request.Header.Set("Authorization", "Bearer agent-token")
 			request.Header.Set("Content-Type", "application/json")
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			header := key
+			if row.quoted {
+				header = `"` + header + `"`
+			}
+			request.Header.Set(contracts.IdempotencyKeyHeader, header)
 			answer := httptest.NewRecorder()
 			handler.ServeHTTP(answer, request)
 			if answer.Code != row.status || responseCode(t, answer) != row.code || reads != row.reads {
