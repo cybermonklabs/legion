@@ -288,6 +288,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// that one runs the memory guard, or in a microVM pod the guest watch in its place, and the
 	// lock sweep above, and any other logs a line instead.
 	trim := serveVolumeTrim(ctx, managers[0], pids)
+	moving := serveWorkspaceMoves(ctx, cfg, managers)
 	var running sync.WaitGroup
 	for _, m := range managers {
 		running.Add(1)
@@ -310,6 +311,7 @@ func Run(ctx context.Context, cfg Config) error {
 	<-trim
 	<-locks
 	<-watching
+	<-moving
 	return ctx.Err()
 }
 
@@ -628,6 +630,14 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 			answer = m.stop(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
+		case shimwire.WorkspaceMove:
+			if m.workspaceMove == nil {
+				return true, errors.New("workspace move requested in a non-virtual pod")
+			}
+			answer, err = m.workspaceMove.execute(ctx)
+			if err != nil {
+				return true, err
+			}
 		case shimwire.WorkspaceWork:
 			// The read answers on this connection when it is done, from a goroutine of its own,
 			// so this role's starts and stops do not wait behind jj (readWorkspace).
@@ -1018,19 +1028,20 @@ func (c *child) release() {
 // container's stderr, in an issue pod's container the role's own writer of log, which gives each
 // generation writers of its own too.
 type manager struct {
-	cfg        Config
-	role       string
-	token      string
-	private    string
-	namespaced bool
-	launcherID string
-	stderr     io.Writer
-	log        *roleLog
-	writer     *shimwire.Writer
-	mu         sync.Mutex
-	child      *child
-	lastExit   *shimwire.LauncherExit
-	requests   map[string]request
+	cfg            Config
+	role           string
+	token          string
+	private        string
+	namespaced     bool
+	launcherID     string
+	stderr         io.Writer
+	log            *roleLog
+	writer         *shimwire.Writer
+	movesSupported bool
+	mu             sync.Mutex
+	child          *child
+	lastExit       *shimwire.LauncherExit
+	requests       map[string]request
 	// credentialRead, where a test sets it, is called after each read of the role's gh files that
 	// a start's wait makes (awaitGitHubCredential), with whether the read found the start's token,
 	// once the wait has asked its mark for the last time: a case waits on it for a read it must
@@ -1059,7 +1070,8 @@ type manager struct {
 	// not the container's first process (serveGitLockSweep); learn, its one use, takes a nil
 	// sweep for one with nothing to learn. The controller's roles-dir form, under a writer
 	// audience, holds a sweep that never finds a clone (newGitLockSweep).
-	gitLocks *gitLockSweep
+	gitLocks      *gitLockSweep
+	workspaceMove *workspaceMover
 	// check is the launcher process's one install of the shared public leak check, which every
 	// role manager of the container shares as it shares gitLocks.
 	check *checkInstall
@@ -1132,6 +1144,7 @@ func (m *manager) applyAck(writer *shimwire.Writer, ack shimwire.LauncherHelloAc
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writer = writer
+	m.movesSupported = ack.WorkspaceMoves
 	m.volumeTrimSettings = ack.VolumeTrim
 	m.volumeTrimRuns = ack.VolumeTrim != nil && len(refusedTrimSettings(*ack.VolumeTrim)) == 0
 	if !m.applied {
@@ -1225,6 +1238,13 @@ func (m *manager) state() error {
 // (mark.stopped), or at the end of the connection that read it (mark.connectionEnded), and start
 // asks all three once more before the child (credentialEnded, awaitGitHubCredential).
 func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mark startMark) shimwire.LauncherStartResult {
+	if m.workspaceMove != nil {
+		m.workspaceMove.barrier.RLock()
+		defer m.workspaceMove.barrier.RUnlock()
+		if m.workspaceMove.failed != nil {
+			return shimwire.LauncherStartResult{ID: command.ID, Error: m.workspaceMove.failed.Error()}
+		}
+	}
 	if err := command.Validate(); err != nil {
 		return shimwire.LauncherStartResult{ID: command.ID, Error: err.Error()}
 	}

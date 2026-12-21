@@ -258,7 +258,7 @@ func keptVolumeSince(s *sandbox) time.Time {
 // hello moves no other member of the answer, and the controller pod's launcher is handed
 // controller_pod's settings whatever its hello says.
 func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) shimwire.LauncherHelloAck {
-	ack := shimwire.LauncherHelloAck{KernelKills: true}
+	ack := shimwire.LauncherHelloAck{KernelKills: true, WorkspaceMoves: r.launchers.workspaceMove != nil}
 	switch kind.(type) {
 	case issuePod:
 		ack.MemoryGuard = r.earlierMemoryGuard

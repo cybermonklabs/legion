@@ -140,6 +140,27 @@ A virtual workspace runs no file monitor.
 The pod's launcher serves no watchman: where the workspace it was told is under `/vws/workspaces`, it writes `launcher: watchman: off reason=the workspace "<dir>" is a virtual workspace, whose working copy runs no file monitor` and tells no role `WATCHMAN_SOCK` (`serveWatchman`, `internal/launcher/watchman.go`).
 A crawl would walk the tree through vwsd's mount, and the `vws` working copy reads only the paths it was told changed, so watchman ([Watchman in the pod](watchman-in-the-pod.md)) runs in checkout pods alone.
 
+## Following main
+
+A virtual pod's launcher polls vwsd's `Status` every 60 seconds.
+When the issue workspace's upper layer holds at least 10,000 entries, it asks the daemon for a `workspace_move_window`.
+Below that threshold, jj follows main by writing changed paths into the existing upper layer.
+A checkout fallback asks for no move.
+
+The daemon grants `workspace_move` only when no role of the pod is in a turn or sending a prompt.
+It holds every role's next decision until the launcher reports `workspace_moved`.
+The launcher ends every role generation, giving each its full stop grace, before it runs `jj status` and then `jj workspace vws-status --json`.
+If `fork_point` equals `base_commit`, the base stays as it is.
+Otherwise, the launcher asks vwsd to move the workspace to `fork_point`, carrying the untracked and ignored paths jj names in `carry`, and runs `jj workspace update-base --base <fork_point>` as uid 1000.
+Every jj command runs behind the same secret and admin-socket covers as a role.
+
+A successful move writes `launcher: workspace moved to <commit> in <s>s (<n> carried)` and reports the commit, duration and carried count in `workspace_moved`.
+The daemon resumes the roles after that report, including when the base was already the fork point or vwsd refused the move with `BUSY`.
+A `BUSY` refusal leaves the mount unchanged, and the launcher's log names the holder vwsd reported.
+If the move's outcome is unknown, or the lower layer moved but jj could not update its base, the launcher refuses new starts rather than run roles against an inconsistent workspace.
+Its log names that failure; the pod needs replacement to recover.
+An older daemon that advertises no move-window support is sent no move request.
+
 ## The warm pool
 
 `runtime.kubernetes.sandbox.virtual.warm_pool` (`owner/name: N`) has the daemon keep N pods of each repository it names started with no issue, so a new issue's first answer waits on no pod's placement and start.

@@ -103,7 +103,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr), newWorkspaceMoveJJCommand(stdout, stderr))
 	return cmd
 }
 
@@ -340,6 +340,21 @@ func newWatchmanCommand(stdout, stderr io.Writer) *cobra.Command {
 		}); err != nil {
 			fmt.Fprintln(own, err)
 			return launcher.WatchmanSetupFailedExit
+		}
+		return 0
+	})
+	return cmd
+}
+
+func newWorkspaceMoveJJCommand(stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{Use: launcher.WorkspaceMoveJJSubcommand + " --workspace <dir> -- <jj args>", Hidden: true}
+	cover := launcher.RoleCoverFlags(cmd.Flags())
+	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	dir := cmd.Flags().String("workspace", "", "the virtual workspace")
+	cmd.RunE = runs(func(_ context.Context, args []string) int {
+		if err := launcher.WorkspaceMoveJJ(cover(), *microVM, *dir, args, stdout, redact.Writer(stderr)); err != nil {
+			fmt.Fprintln(redact.Writer(stderr), err)
+			return 1
 		}
 		return 0
 	})

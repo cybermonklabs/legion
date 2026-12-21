@@ -1,0 +1,274 @@
+package launcher
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
+)
+
+const workspaceMoveEntries = 10000
+const workspaceMoveBudget = 5 * time.Minute
+const WorkspaceMoveJJSubcommand = "workspace-move-jj"
+
+type moveClient interface {
+	Status(context.Context) (*vwsv1.StatusResult, error)
+	MoveBase(context.Context, *vwsv1.MoveBaseRequest) (*vwsv1.MoveBaseResult, error)
+}
+
+type workspaceMover struct {
+	client   moveClient
+	dir      string
+	managers []*manager
+	logf     func(string, ...any)
+	jj       func(context.Context, ...string) (string, error)
+	// A reconnect may send starts while the old connection is still moving the mount.
+	barrier sync.RWMutex
+	failed  error
+}
+
+func serveWorkspaceMoves(ctx context.Context, cfg Config, managers []*manager) <-chan struct{} {
+	done := make(chan struct{})
+	if _, virtual := inVirtualRoot(cfg.Workspace); !virtual {
+		close(done)
+		return done
+	}
+	// The checkout fallback is a link, not a mount whose lower layer can move.
+	if cfg.Workspace != fallbackCheckout(cfg.Workspace) {
+		close(done)
+		return done
+	}
+	m := &workspaceMover{client: vwsclient.New(filepath.Dir(vwsAdminDir)), dir: cfg.Workspace, managers: managers, logf: managers[0].logf}
+	m.jj = func(ctx context.Context, args ...string) (string, error) {
+		return moveJJInNamespace(ctx, managers[0], args)
+	}
+	for _, role := range managers {
+		role.workspaceMove = m
+	}
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(60 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				m.poll(ctx)
+			}
+		}
+	}()
+	return done
+}
+
+func (m *workspaceMover) poll(ctx context.Context) {
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	status, err := m.client.Status(bounded)
+	if err != nil {
+		m.logf("launcher: workspace move status: %v", err)
+		return
+	}
+	if status.GetState() != vwsv1.StatusResult_READY {
+		return
+	}
+	for _, mount := range status.GetMounts() {
+		if mount.GetWorkspacePath() != m.dir || mount.GetUpperEntries() < workspaceMoveEntries {
+			continue
+		}
+		owner := m.managers[0]
+		owner.mu.Lock()
+		writer, supported := owner.writer, owner.movesSupported
+		owner.mu.Unlock()
+		if writer == nil || !supported {
+			return
+		}
+		issue := strings.ToUpper(filepath.Base(m.dir))
+		if err := writer.WriteFrame(shimwire.WorkspaceMoveWindow{Issue: issue, UpperEntries: mount.GetUpperEntries()}); err != nil {
+			m.logf("launcher: request workspace move window: %v", err)
+		}
+		return
+	}
+}
+
+func (m *workspaceMover) execute(ctx context.Context) (shimwire.WorkspaceMoved, error) {
+	m.barrier.Lock()
+	defer m.barrier.Unlock()
+	if m.failed != nil {
+		return shimwire.WorkspaceMoved{}, m.failed
+	}
+	started := time.Now()
+	var stopped sync.WaitGroup
+	failures := make(chan error, len(m.managers))
+	for _, role := range m.managers {
+		stopped.Add(1)
+		go func() {
+			defer stopped.Done()
+			role.mu.Lock()
+			active := role.child
+			role.mu.Unlock()
+			if active != nil {
+				failures <- role.endGeneration(active, role.cfg.StopGrace)
+			}
+		}()
+	}
+	stopped.Wait()
+	close(failures)
+	for err := range failures {
+		if err != nil {
+			m.failed = fmt.Errorf("workspace move could not end every role; roles stay stopped: %w", err)
+			m.logf("launcher: workspace move: %v", m.failed)
+			return shimwire.WorkspaceMoved{}, m.failed
+		}
+	}
+	bounded, cancel := context.WithTimeout(ctx, workspaceMoveBudget)
+	defer cancel()
+	result, err := m.move(bounded)
+	result.Seconds = time.Since(started).Seconds()
+	if err != nil {
+		m.logf("launcher: workspace move: %v", err)
+		if m.failed != nil {
+			return result, m.failed
+		}
+	}
+	return result, nil
+}
+
+func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, error) {
+	started := time.Now()
+	if _, err := m.jj(ctx, "status"); err != nil {
+		return shimwire.WorkspaceMoved{}, err
+	}
+	body, err := m.jj(ctx, "workspace", "vws-status", "--json")
+	if err != nil {
+		return shimwire.WorkspaceMoved{}, err
+	}
+	var status struct {
+		Base  string   `json:"base_commit"`
+		Fork  string   `json:"fork_point"`
+		Carry []string `json:"carry"`
+	}
+	if err := json.Unmarshal([]byte(body), &status); err != nil {
+		return shimwire.WorkspaceMoved{}, fmt.Errorf("read jj vws-status: %w", err)
+	}
+	commit, err := hex.DecodeString(status.Fork)
+	if err != nil || len(commit) != 20 {
+		return shimwire.WorkspaceMoved{}, fmt.Errorf("jj vws-status gave no fork point commit: %q", status.Fork)
+	}
+	if status.Fork == status.Base {
+		return shimwire.WorkspaceMoved{Commit: status.Base}, nil
+	}
+	carry := make([][]byte, len(status.Carry))
+	for i, path := range status.Carry {
+		carry[i] = []byte(path)
+	}
+	moved, err := m.client.MoveBase(ctx, &vwsv1.MoveBaseRequest{WorkspacePath: m.dir, CommitId: commit, CarryPaths: carry})
+	if err != nil {
+		var refused *vwsclient.Error
+		if !errors.As(err, &refused) || (refused.Code != vwsv1.Error_BUSY && refused.Code != vwsv1.Error_UNAVAILABLE) {
+			m.failed = fmt.Errorf("the base move has an unknown outcome; roles stay stopped: %w", err)
+		}
+		return shimwire.WorkspaceMoved{}, err
+	}
+	if _, err := m.jj(ctx, "workspace", "update-base", "--base", status.Fork); err != nil {
+		m.failed = fmt.Errorf("the lower layer moved to %s but jj could not update its base; roles stay stopped: %w", status.Fork, err)
+		return shimwire.WorkspaceMoved{}, m.failed
+	}
+	seconds := time.Since(started).Seconds()
+	m.logf("launcher: workspace moved to %s in %.3fs (%d carried)", status.Fork, seconds, moved.GetCarried())
+	return shimwire.WorkspaceMoved{Commit: status.Fork, Seconds: seconds, Carried: moved.GetCarried()}, nil
+}
+
+// Each jj runs behind the role covers, without the launcher's tokens or admin socket. The admin
+// call stays in the launcher; jj reads role-written configuration and must never inherit it.
+func moveJJInNamespace(ctx context.Context, m *manager, args []string) (string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	argv := append([]string{"launcher", WorkspaceMoveJJSubcommand}, m.cfg.cover().flags()...)
+	if m.cfg.MicroVM {
+		argv = append(argv, "--"+MicroVMFlag)
+	}
+	argv = append(argv, "--workspace", m.cfg.Workspace, "--")
+	argv = append(argv, args...)
+	attr, err := roleNamespaceAttr(m.cfg.MicroVM)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, self, argv...)
+	cmd.SysProcAttr = attr
+	cmd.WaitDelay = workspaceReadSetup
+	stdout, stderr := newAnswerBuffer(workspaceReadAnswerBytes), newAnswerBuffer(workspaceReadAnswerBytes)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if _, err := m.guard.start(cmd); err != nil {
+		return "", err
+	}
+	defer m.guard.done(cmd.Process.Pid)
+	var user *os.File
+	if m.cfg.MicroVM {
+		user, err = holdRoleNamespace(cmd.Process.Pid)
+		if err != nil {
+			_ = endUnheldRoleInit(cmd.Process.Pid)
+			_ = cmd.Wait()
+			return "", err
+		}
+		defer user.Close()
+	}
+	waited := cmd.Wait()
+	if user != nil {
+		waited = errors.Join(waited, sweepUserNamespace(user))
+	}
+	if waited != nil {
+		return "", fmt.Errorf("jj %v: %w: %s", args, waited, stderr.buf.String())
+	}
+	if stdout.over() || stderr.over() {
+		return "", errors.New("workspace move jj exceeded the answer size")
+	}
+	return stdout.buf.String(), nil
+}
+
+// WorkspaceMoveJJ is the contained child of the launcher. uid 1000 in the nested namespace is
+// the workspace owner; locked covers prevent commands named by jj configuration reaching secrets.
+func WorkspaceMoveJJ(cover RoleCover, microVM bool, dir string, args []string, out, stderr io.Writer) error {
+	if err := cover.validate(WorkspaceMoveJJSubcommand); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(dir) {
+		return errors.New("workspace move needs an absolute workspace")
+	}
+	if err := requireLaunched(WorkspaceMoveJJSubcommand, microVM); err != nil {
+		return err
+	}
+	home, release, err := containWorkspaceRead(cover, dir, microVM)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := guardRead(dir); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(home, readUserConfig), nil, 0600); err != nil {
+		return err
+	}
+	cmd := exec.Command("jj", append(append([]string{}, launcherReadConfig...), args...)...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, launcherReadEnv(home), out, stderr
+	done, err := nestedReadStarter(cmd)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return cmd.Wait()
+}

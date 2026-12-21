@@ -12,6 +12,7 @@ go_library(
         "shimargv.go",
         "totals.go",
         "workspace_answer.go",
+        "workspace_move.go",
         "writer.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/shimwire",

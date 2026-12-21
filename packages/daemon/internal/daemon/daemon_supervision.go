@@ -492,6 +492,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 // so a field set here reaches the fixtures as it reaches the daemon's state.
 func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runtime, sup *supervisor, claims []supervise.Claim,
 	reports []capabilities.Report) *supervision {
+	if mover, ok := rt.(interface {
+		SetWorkspaceMoveHandler(func(context.Context, string, string, func(context.Context) error) (bool, error))
+	}); ok {
+		mover.SetWorkspaceMoveHandler(sup.workspaceMove)
+	}
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),

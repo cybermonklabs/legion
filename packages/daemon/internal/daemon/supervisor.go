@@ -1178,3 +1178,41 @@ func (b *inbox) close() {
 	b.mu.Unlock()
 	b.signal()
 }
+
+// workspaceMove keeps membership fixed while the machines grant the generation boundary.
+// Runtime observations and worker frames wait on the machines, not on the launcher's reader.
+func (s *supervisor) workspaceMove(ctx context.Context, issue, pod string, move func(context.Context) error) (bool, error) {
+	s.mu.RLock()
+	held := true
+	defer func() {
+		if held {
+			s.mu.RUnlock()
+		}
+	}()
+	if s.stopped {
+		return false, nil
+	}
+	var machines []*supervise.Machine
+	for _, m := range s.supervised() {
+		c := m.Published()
+		if c.Issue != issue {
+			continue
+		}
+		if c.Locator != nil && (c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != pod) {
+			return false, nil
+		}
+		machines = append(machines, m)
+	}
+	return supervise.WithWorkspaceMove(ctx, machines, func(ctx context.Context) error {
+		for _, m := range machines {
+			c := m.Published()
+			if c.Locator != nil && (c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != pod) {
+				return errors.New("the workspace move's pod changed before the idle boundary")
+			}
+		}
+		err := move(ctx)
+		held = false
+		s.mu.RUnlock()
+		return err
+	})
+}

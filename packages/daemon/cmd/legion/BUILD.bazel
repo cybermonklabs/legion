@@ -160,6 +160,7 @@ LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuar
 go_test(
     name = "legion_test",
     srcs = [
+        "vwsmove_test.go",
         "admission_rank_line_test.go",
         "bounds_test.go",
         "branch_refused_test.go",
