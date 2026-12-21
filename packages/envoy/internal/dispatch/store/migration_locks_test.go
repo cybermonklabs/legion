@@ -224,8 +224,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"graph_nodes":  {"RowExclusiveLock"},
 			"graph_tuples": {"RowExclusiveLock"},
 		},
-		"20261220122548_window_file_failures": {},
-		"20261220170000_doc_history_floors":   {},
+		"20261220122548_window_file_failures":         {},
+		"20261220170000_doc_history_floors":           {},
+		"20261221060000_server_process_batched_flush": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

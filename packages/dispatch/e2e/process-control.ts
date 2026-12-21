@@ -117,7 +117,8 @@ export async function deregisterKilledProcess(target: DispatchProcess): Promise<
   await sql(
     `with gone as (delete from server_processes where instance = '${instance}' returning instance),
       keywords as (delete from server_process_keyword_spec_vectors k using gone where k.instance = gone.instance),
-      excerpts as (delete from server_process_excerpts_owed_by_document e using gone where e.instance = gone.instance)
+      excerpts as (delete from server_process_excerpts_owed_by_document e using gone where e.instance = gone.instance),
+      flushes as (delete from server_process_batched_flush f using gone where f.instance = gone.instance)
     select count(*) from gone`
   );
 }

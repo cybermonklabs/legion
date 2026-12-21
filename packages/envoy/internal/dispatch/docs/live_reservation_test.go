@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,9 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -799,6 +804,262 @@ func TestTwoHoldsOfOverlappingDocumentsInOppositeOrdersBothBegin(t *testing.T) {
 	}
 	if longest >= storetest.HeldWaitTransactionBound {
 		t.Errorf("a room try's transaction was open %v, want under %v", longest, storetest.HeldWaitTransactionBound)
+	}
+}
+
+// beginHoldOf reserves documents through service as a close of issue holds them, issue's owner
+// first (LiveWriteReservations), and answers begin, which takes the hold, begins, rolls back at once
+// and answers how long the hold took to begin and its error. begin may run on a goroutine of the
+// test's own.
+func beginHoldOf(t *testing.T, service *Service, database *store.Store, issue string, documents []string) (begin func() (time.Duration, error)) {
+	t.Helper()
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	reserved := service.ReserveLiveWrites(documents)
+	testcleanup.Add(t, reserved.Release)
+	steps := append([]store.HoldStep{store.HoldOwners(store.IssueOwner(issue))}, stepsOf(t)(reserved.Steps(ctx))...)
+	return func() (time.Duration, error) {
+		started := time.Now()
+		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, steps...)
+		waited := time.Since(started)
+		if err == nil {
+			err = tx.Rollback(ctx)
+		}
+		reserved.Release()
+		return waited, err
+	}
+}
+
+// roomsNamed is how many rooms flushes name between them.
+func roomsNamed(flushes []roomQuery) int {
+	named := 0
+	for _, flush := range flushes {
+		named += len(flush.Rooms)
+		if flush.Room != "" {
+			named++
+		}
+	}
+	return named
+}
+
+// A hold of several documents, as a close takes it, flushes the other processes' rooms of all of
+// them with one query and waits for it once (roomQueries.flushRooms): beside a member that never
+// answers - a process stalled, or one that has just died - a hold of 50 documents waits one
+// roomQueryWait, where one query for each document, each waited for in turn, waits 25 s.
+func TestAHoldOfFiftyDocumentsWaitsOnceForAMemberThatNeverAnswersItsFlush(t *testing.T) {
+	// Not parallel: it holds the hold to a bound of ten roomQueryWait, 500 ms each.
+	database := storetest.Open(t)
+	documents := make([]string, 50)
+	for index := range documents {
+		documents[index] = createIssueDocument(t, database, 1, fmt.Sprintf("Paragraph %d.\n", index))
+	}
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	service.roomQueries.wait = roomQueryWait
+	runRoomSync(t, newRoomSync(service))
+	heard := witnessRoomSync(t, database, ListenerApplicationPrefix+uuid.NewString(), nil)
+
+	waited, err := beginHoldOf(t, service, database, "DOC-1", documents)()
+	t.Logf("the hold of %d documents began after %v beside a member that never answers", len(documents), waited)
+	if err != nil {
+		t.Fatalf("hold the documents: %v", err)
+	}
+	flushes := flushQueriesOf(t, heardBefore(t, database, heard, documentQueryChannel), service.ProcessID())
+	if len(flushes) != 1 || !slices.Equal(flushes[0].Rooms, documents) {
+		t.Fatalf("the hold sent %d flush queries naming %d rooms between them; want one naming its %d documents, waited for once", len(flushes), roomsNamed(flushes), len(documents))
+	}
+	if bound := 10 * roomQueryWait; waited < roomQueryWait || waited >= bound {
+		t.Fatalf("the hold began after %v; want one wait of %v for the member that never answers: at least that, and less than %v", waited, roomQueryWait, bound)
+	}
+}
+
+// A hold of several documents begins only once every other process has stored what its rooms of
+// them had applied: task B holds rooms of three of the four documents, each with an edit whose
+// append waits at task B's gate, and answers the hold's one flush once, when all three are stored.
+// A holds query the test sends after the flush reaches task B's query lane after it, so task B's
+// answer to it says task B has handled the flush: it has asked each of the three rooms' appends,
+// and the hold has not begun while the gate holds them. Once the gate opens the hold begins, every
+// edit stored.
+func TestAHoldOfSeveralDocumentsBeginsOnceTheOtherProcessHasStoredEachOfThem(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	documents := make([]string, 4)
+	for index := range documents {
+		documents[index] = createIssueDocument(t, database, 1, fmt.Sprintf("Paragraph %d.\n", index))
+	}
+	taskA := newTestServiceOn(t, database)
+	taskA.settle = time.Hour
+	taskB, gateB := newGatedServiceInstance(t, storetest.SecondProcess(t, database))
+	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
+	runRoomSync(t, newRoomSync(taskA))
+	runRoomSync(t, newRoomSync(taskB))
+	heard := witnessRoomSync(t, database, "dispatch-test-flush-witness", nil)
+	ctx := context.Background()
+	held := documents[:3]
+	for index, document := range held {
+		seedServiceText(t, taskB, document, fmt.Sprintf("Paragraph %d.\n", index))
+		if err := taskB.warmLiveDocument(ctx, document); err != nil {
+			t.Fatalf("load task B's room of %s: %v", document, err)
+		}
+	}
+	gateB.hold()
+	for index, document := range held {
+		editAsPeer(t, taskB, document, appendBlocks(t, fmt.Sprintf("Bob's paragraph %d.\n", index)))
+		if stored := storedMarkdown(t, database, document); strings.Contains(stored, "Bob's paragraph") {
+			t.Fatalf("the store holds bob's edit of %s while task B's appends wait at its gate, so nothing here is tested", document)
+		}
+	}
+	begin := beginHoldOf(t, taskA, database, "DOC-1", documents)
+	began := make(chan error, 1)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, err := begin()
+		began <- err
+	}()
+	testcleanup.Add(t, func() {
+		gateB.release()
+		testwait.Receive(t, "the hold of the documents to end", ended)
+	})
+
+	var flush roomQuery
+	for flush.ID == "" {
+		notification := testwait.Receive(t, "the hold's flush query", heard)
+		if flushes := flushQueriesOf(t, []*pgconn.Notification{notification}, taskA.ProcessID()); len(flushes) > 0 {
+			flush = flushes[0]
+		}
+	}
+	if !slices.Equal(flush.Rooms, documents) {
+		t.Fatalf("the hold's flush names %v and %q, want its documents %v", flush.Rooms, flush.Room, documents)
+	}
+	after := roomQuery{ID: "after-" + uuid.NewString(), Sender: "dispatch-test", Room: uuid.NewString(), Kind: roomQueryHolds}
+	payload, err := json.Marshal(after)
+	if err != nil {
+		t.Fatalf("encode the holds query: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentQueryChannel, string(payload)); err != nil {
+		t.Fatalf("send the holds query: %v", err)
+	}
+	for answered := false; !answered; {
+		notification := testwait.Receive(t, "task B's answer to the holds query sent after the flush", heard)
+		var answer roomAnswerPart
+		answered = notification.Channel == documentAnswerChannel && json.Unmarshal([]byte(notification.Payload), &answer) == nil &&
+			answer.ID == after.ID && answer.Process == taskB.ProcessID()
+	}
+	for _, document := range held {
+		state := taskB.lockExistingState(document)
+		asked := state != nil && state.appendWaiters > 0
+		if state != nil {
+			taskB.unlockState(document, state)
+		}
+		if !asked {
+			t.Fatalf("task B handled the hold's flush without asking the appends of its room of %s, which the flush names", document)
+		}
+	}
+	select {
+	case err := <-began:
+		t.Fatalf("the hold began (%v) while task B's appends of the documents it holds waited at its gate", err)
+	default:
+	}
+
+	gateB.release()
+	if err := testwait.Receive(t, "the hold to begin once task B's gate opened", began); err != nil {
+		t.Fatalf("hold the documents: %v", err)
+	}
+	for index, document := range held {
+		if stored := storedMarkdown(t, database, document); !strings.Contains(stored, fmt.Sprintf("Bob's paragraph %d.", index)) {
+			t.Fatalf("the store reads %q of %s once the hold began, without bob's edit task B's room applied before the flush", stored, document)
+		}
+	}
+	testwait.Until(t, "task B's flush to end", func() (string, bool) {
+		for _, document := range held {
+			state := taskB.lockExistingState(document)
+			if state == nil {
+				continue
+			}
+			waiters := state.appendWaiters
+			taskB.unlockState(document, state)
+			if waiters > 0 {
+				return fmt.Sprintf("the appends of task B's room of %s asked %d times", document, waiters), false
+			}
+		}
+		return "", true
+	})
+	answers := 0
+	for _, notification := range heardBefore(t, database, heard, documentAnswerChannel) {
+		var answer roomAnswerPart
+		if notification.Channel == documentAnswerChannel && json.Unmarshal([]byte(notification.Payload), &answer) == nil &&
+			answer.ID == flush.ID && answer.Process == taskB.ProcessID() {
+			answers++
+		}
+	}
+	if answers != 1 {
+		t.Fatalf("task B answered the hold's flush in %d notifications, want one for the %d documents it holds", answers, len(held))
+	}
+}
+
+// A process of a build before the flush of several rooms registers in server_processes and writes
+// no row in server_process_batched_flush, and its room sync answers a flush of one room and drops
+// one naming several, unanswered, as those builds' query handler does. While such a process is
+// live (processes.EarlierBatchedFlush), a hold of several documents flushes each document with a
+// query of its own, one after another: that process, and this build's task B beside it, answer
+// each, and the hold waits on no silence of theirs.
+func TestAHoldOfSeveralDocumentsBesideAProcessOfAnEarlierBuildFlushesEachWithAQueryOfItsOwn(t *testing.T) {
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelWarn)
+	database := storetest.Open(t)
+	documents := make([]string, 3)
+	for index := range documents {
+		documents[index] = createIssueDocument(t, database, 1, fmt.Sprintf("Paragraph %d.\n", index))
+	}
+	taskA := newTestServiceOnTo(t, database, logger)
+	taskA.settle = time.Hour
+	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
+	runRoomSync(t, newRoomSync(taskA))
+	runRoomSync(t, newRoomSync(taskB))
+	ctx := context.Background()
+	var registered string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, schema_version,
+			schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake)
+		values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4, $5)
+		returning instance::text`,
+		[]string{"earlier-build"}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol,
+		processes.LegionStateIntake).Scan(&registered); err != nil {
+		t.Fatalf("register a server process of the earlier build: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, registered); err != nil {
+			t.Errorf("deregister the server process of the earlier build: %v", err)
+		}
+	})
+	if earlierLive, err := processes.EarlierBatchedFlush(ctx, database.Pool); err != nil || !earlierLive {
+		t.Fatalf("the fleet's reading of a live process that answers no flush of several rooms = %t, %v; want true", earlierLive, err)
+	}
+	earlier := uuid.NewString()
+	heard := witnessRoomSync(t, database, ListenerApplicationPrefix+earlier, func(ctx context.Context, conn *pgx.Conn, notification *pgconn.Notification) error {
+		var query roomQuery
+		if notification.Channel != documentQueryChannel || json.Unmarshal([]byte(notification.Payload), &query) != nil || query.ID == "" || query.Room == "" {
+			return nil
+		}
+		answer, err := json.Marshal(roomAnswerPart{ID: query.ID, Process: earlier, Last: true})
+		if err != nil {
+			return err
+		}
+		_, err = conn.Exec(ctx, `select pg_notify($1, $2)`, documentAnswerChannel, string(answer))
+		return err
+	})
+	mark := logs.Len()
+
+	if _, err := beginHoldOf(t, taskA, database, "DOC-1", documents)(); err != nil {
+		t.Fatalf("hold the documents: %v", err)
+	}
+	flushes := flushQueriesOf(t, heardBefore(t, database, heard, documentQueryChannel), taskA.ProcessID())
+	if !slices.EqualFunc(flushes, documents, func(flush roomQuery, document string) bool { return flush.Room == document && len(flush.Rooms) == 0 }) {
+		t.Fatalf("the hold sent %d flush queries naming %d rooms between them, %+v; want one for each of its %d documents, in their order", len(flushes), roomsNamed(flushes), flushes, len(documents))
+	}
+	if unanswered := linesHolding(logs.String()[mark:], "did not answer a document room query"); unanswered != "" {
+		t.Fatalf("a member left the hold's flush unanswered:\n%s", unanswered)
 	}
 }
 

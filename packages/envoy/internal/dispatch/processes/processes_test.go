@@ -376,6 +376,35 @@ func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(
 	requireByRow("a live row of the release before as well", true)
 }
 
+// EarlierBatchedFlush answers whether a live process's build answers no document room flush that
+// names several rooms: one that registers no row in server_process_batched_flush. A process of
+// this build, which writes that row in admit, leaves it false, and so does a row of an earlier
+// build whose heartbeat has lapsed; a live row of an earlier build makes it true.
+func TestEarlierBatchedFlushIsTrueOnlyWhileAProcessOfABuildBeforeTheRegistrationIsLive(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	registration := mustRegister(t, database, "this-build", "K0")
+	if _, _, _, flush := registryRows(t, database.Pool, registration.ID); !flush {
+		t.Fatalf("a process of this build registered no row in server_process_batched_flush")
+	}
+	requireEarlier := func(fleet string, want bool) {
+		t.Helper()
+		earlier, err := EarlierBatchedFlush(ctx, database.Pool)
+		if err != nil {
+			t.Fatalf("read whether %s answers no flush of several rooms: %v", fleet, err)
+		}
+		if earlier != want {
+			t.Errorf("EarlierBatchedFlush with %s = %t, want %t", fleet, earlier, want)
+		}
+	}
+	requireEarlier("a process of this build alone", false)
+	insertEarlierBuildProcess(t, database, time.Hour)
+	requireEarlier("a process of this build and a lapsed row of the release before", false)
+	insertEarlierBuildProcess(t, database, 0)
+	requireEarlier("a live row of the release before as well", true)
+}
+
 // Live is measured on the database's clock: a heartbeat 14 seconds before the database's now() is
 // live, one 16 seconds before it is not, whatever this process's clock says.
 func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T) {

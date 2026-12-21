@@ -10,6 +10,14 @@ body: |-
   read. The round trips these writes add for their holds no longer grow with the number of
   documents: closing an issue of 50 documents no other process holds sends 256 round trips to the
   database rather than 893, and one of 10 sends 96.
+
+  Such a write also asks the other processes to store their rooms of all its documents with one
+  question, waited for 500 ms at most in all, where it asked one question per document and waited
+  up to 500 ms for each: beside a process that does not answer, closing an issue of 50 documents
+  waits 500 ms rather than 25 s. Each process registers that it answers that question in
+  server_process_batched_flush (migration 20261221060000), beside its server_processes row; while
+  a live process of an earlier build, which has no such row, serves, the write asks one question
+  per document as before.
 time: 2026-12-21T01:00:00Z
 custom:
     Issue: LINUX-2878

@@ -290,17 +290,18 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-// registryRows reports in one read whether the process and both registration tables hold id.
-func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword bool) {
+// registryRows reports in one read whether the process and each of its registration tables hold id.
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, flush bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
 			exists (select from server_process_excerpts_owed_by_document where instance = $1),
-			exists (select from server_process_keyword_spec_vectors where instance = $1)`,
-		id).Scan(&process, &excerpt, &keyword); err != nil {
+			exists (select from server_process_keyword_spec_vectors where instance = $1),
+			exists (select from server_process_batched_flush where instance = $1)`,
+		id).Scan(&process, &excerpt, &keyword, &flush); err != nil {
 		t.Fatalf("read process %s's registry rows: %v", id, err)
 	}
-	return process, excerpt, keyword
+	return process, excerpt, keyword, flush
 }
 
 // rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
@@ -416,8 +417,8 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 
 // TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll checks, on fresh and
 // upgraded schemas, that rolled-back admission, deregistration and prune leave the process's
-// server_processes, excerpt and keyword rows as they were, and a committed change writes or
-// deletes all three.
+// server_processes row and its excerpt, keyword and batched flush rows as they were, and a
+// committed change writes or deletes all of them.
 func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -432,9 +433,9 @@ func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *tes
 			}
 			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
-				process, excerpt, keyword := registryRows(t, q, id)
-				if process != want || excerpt != want || keyword != want {
-					t.Fatalf("%s: process=%t excerpt=%t keyword=%t, want all %t", what, process, excerpt, keyword, want)
+				process, excerpt, keyword, flush := registryRows(t, q, id)
+				if process != want || excerpt != want || keyword != want || flush != want {
+					t.Fatalf("%s: process=%t excerpt=%t keyword=%t flush=%t, want all %t", what, process, excerpt, keyword, flush, want)
 				}
 			}
 
