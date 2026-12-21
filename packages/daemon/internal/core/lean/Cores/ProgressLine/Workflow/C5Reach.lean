@@ -434,6 +434,13 @@ theorem tellEnded_tasks (st : Stepping) (n : Notice) : (tellEnded st n).s.tasks 
 theorem mootOwed_tasks (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
     (mootOwed st m by_).s.tasks = st.s.tasks := (SettleFrame.same_mootOwed st m by_).1
 
+theorem leftFrom_tasks (st : Stepping) (t : Task) (dest : Int64) :
+    (leftFrom st t dest).s.tasks = st.s.tasks := by
+  unfold Workflow.leftFrom
+  split
+  · exact mootOwed_tasks _ _ _
+  · rfl
+
 theorem owe_tasks (st : Stepping) (k : EffectKind) (o : Owe) : (owe st k o).s.tasks = st.s.tasks :=
   (SettleFrame.same_owe st k o).1
 
@@ -617,7 +624,7 @@ theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : 
   · have hw := hc rfl
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
-    all_goals (try simp only [emit_tasks, tellEnded_tasks, forget_tasks])
+    all_goals (try simp only [emit_tasks, tellEnded_tasks, forget_tasks, mootOwed_tasks])
     all_goals first
       | (refine waits_enter ?_ (WaitOK.of_wait (by dsimp only; rw [hw]; decide))
          dsimp only [putTask]
@@ -707,6 +714,7 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
     subst hP
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
+    all_goals (try simp only [leftFrom_tasks])
     all_goals repeat' (first
       | with_reducible exact h
       | with_reducible refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) ?_ (fun _ _ q hq => hq)
@@ -714,7 +722,7 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
       | (intro _ _ q hq; exact hq)
       | with_reducible refine waits_enter ?_ (by waitok)
       | with_reducible refine Waits.set' ?_ (fun _ => by waitok)
-      | simp only [emit_tasks, putTask])
+      | simp only [emit_tasks, putTask, leftFrom_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
@@ -875,6 +883,7 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
     subst hP
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
+    all_goals (try simp only [leftFrom_tasks])
     all_goals repeat' (first
       | with_reducible rfl
       | with_reducible refine forIn_keep' (fun q : Stepping => ids q.s.tasks = ids P.s.tasks) ?_ ?_
@@ -883,7 +892,7 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
       | (with_reducible refine ids_put ?_ ?_; id_same)
       | (with_reducible refine found_put ?_ hti; id_same)
       | (with_reducible refine nodup_put ?_ hN; id_same)
-      | simp only [emit_tasks])
+      | simp only [emit_tasks, leftFrom_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
