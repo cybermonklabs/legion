@@ -35,8 +35,8 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 			return err
 		}
 		if _, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs,
-			merges, steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, '{}', false, $6, 'waiting', '', '', 0, 0, 0, 0, '{}', 0)`,
+			merges, steps_by_default, state, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
+			values ($1, $2, $3, $4, $5, '{}', false, $6, 'waiting', '', 0, 0, 0, 0, '{}', 0)`,
 			key, int64(generation), task, version, text, stepsByDefault); err != nil {
 			return err
 		}

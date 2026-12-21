@@ -179,42 +179,6 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			t.Fatalf("the implementer's starts of %s after d's join = %+v, want d's one", root.Key, starts)
 		}
 	})
-	t.Run("a start again waits for its join, and its step is told why and moves back", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Implementing)
-		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		seedTasks(t, pool, root.Key, root.Generation,
-			planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "x", steps: []string{"tester:x"}, agents: []claim.Agent{"test-x"}, state: record.TaskDone, place: stepPlace(1)})
-		seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
-		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
-		stopTasks(t, pool, root.Key, root.Generation, "c")
-
-		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			roleBlock("a", "reviewer", ""), roleBlock("c", "implementer", " Again.", "x"), roleBlock("x", "tester", ""))))
-
-		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"c at 1"}) {
-			t.Fatalf("the task_branch rows of %s after version 2 = %v, want c's one", root.Key, rows)
-		}
-		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitJoin)
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 0 {
-			t.Fatalf("the implementer's starts of %s = %+v, want none: c's step waits for its join", root.Key, starts)
-		}
-
-		joinEnds(t, pool, engine, root.Key, "c")
-
-		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitNone)
-		run := entryOf(t, pool, root.Key, claim.RoleImplementer)
-		if run.Ref.Place() != stepPlace(1).StepPlace("c") || run.Entry.Entry == 0 || !run.Entry.MovedBack {
-			t.Fatalf("the implementer's run after c's join is %+v, want c's first step with an entry raised as a move back: the start again asks for the work again", run)
-		}
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
-			t.Fatalf("the implementer's starts of %s after c's join = %+v, want c's one", root.Key, starts)
-		}
-	})
 	t.Run("a move back to a first step joins nothing", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)

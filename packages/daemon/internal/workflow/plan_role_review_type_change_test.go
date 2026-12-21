@@ -43,7 +43,6 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 			if got := rowNowOf(t, pool, key, "critic").ReviewedHead; got != stepCommitX {
 				t.Fatalf("the review recorded %q, want %s", got, stepCommitX)
 			}
-			mustTake(t, "stop the review task", apply("stop-review", ownersStop(t, root, "a")))
 			give(2, tc.typ)
 			standing := planStandingOf(t, pool, engine, key, generation)
 			if got := stepsOfTask(standing.plan, "a"); !slices.Contains(got, tc.wantStep) {
@@ -58,7 +57,7 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 				strings.Contains(second.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
 				t.Errorf("the non-review step received review history: %s", second.EntryTask)
 			}
-			mustTake(t, "stop the non-review task", apply("stop-non-review", ownersStop(t, root, "a")))
+			// The task stands at its implementer's step, so version 3 changes the critic's step.
 			give(3, plan.TypeReview)
 			reportsAtEntry(t, pool, engine, "impl-3", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 			third := roleEntryRowOf(t, pool, engine, key, "critic")
@@ -90,7 +89,6 @@ func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.
 	reportsAtEntry(t, pool, engine, "impl-one", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
 	first := roleEntryRowOf(t, pool, engine, key, "critic")
 	reportsAtEntry(t, pool, engine, "review-one", key, generation, "critic", "fail", stepCommitX, first.Entry)
-	mustTake(t, "stop one", applyFacts(t, pool, engine)("stop-one", ownersStop(t, root, "a")))
 	give(2, plan.TypeTesting, "two")
 	reportsAtEntry(t, pool, engine, "impl-two", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 	testing := roleEntryRowOf(t, pool, engine, key, "critic")
@@ -102,7 +100,6 @@ func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.
 		t.Fatalf("the testing agent received a review sentence: %s", testing.EntryTask)
 	}
 	reportsAtEntry(t, pool, engine, "testing-two", key, generation, "critic", "fail", stepCommitY, testing.Entry)
-	mustTake(t, "stop two", applyFacts(t, pool, engine)("stop-two", ownersStop(t, root, "a")))
 	give(3, plan.TypeReview, "two")
 	reportsAtEntry(t, pool, engine, "impl-three", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 	reviewing := roleEntryRowOf(t, pool, engine, key, "critic")

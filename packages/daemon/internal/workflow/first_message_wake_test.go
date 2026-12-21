@@ -47,7 +47,7 @@ func TestAFirstMessageWakeStartsOnlyAKeptAssignedLiveRole(t *testing.T) {
 		{name: "kept and assigned", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, kept: true, state: record.TaskRunning, wantStarts: 1},
 		{name: "unkept", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning},
 		{name: "role not in task", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, kept: true, state: record.TaskRunning},
-		{name: "task stopped", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, kept: true, state: record.TaskStopped},
+		{name: "task left the workflow", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, kept: true, state: record.TaskLeft},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {

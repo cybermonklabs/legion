@@ -29,7 +29,7 @@ import (
 // This package's rows are Engine.suspend (a suspend row per claim of the role, claimTargets), the
 // admission pass's retire_task (StopForChildren names the step worker's claim) and the
 // re-admission its hold keeps (queuedReadmission reads the held start of the step worker's claim),
-// step_stop (stopTask names the stopped step's worker), the production check's look start, its
+// the production check's look start, its
 // retirement and the check's close (lookStart, retireLook, closeCheck name the claim that works the
 // checking role's step), the end of the retro after the issue's close, which spares that claim
 // where it is the retro's agent (stopIssueAfterRetro), and the old tree's suspend of a left issue
@@ -50,7 +50,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"Engine.suspend names the second claim of a role in a suspend row", suspendReachesSecondClaim},
 		{"the retire_task of the admission pass names the second claim that works the step", retireTaskReachesSecondClaim},
 		{"queuedReadmission keeps the re-admission of the second claim's held start", queuedReadmissionReachesSecondClaim},
-		{"step_stop names the second claim that works the stopped step", stepStopReachesSecondClaim},
 		{"lookStart names the second claim that works the check's step in its start row", lookStartReachesSecondClaim},
 		{"retireLook names the second claim that works the check's step in its retire_look row", lookRetirementReachesSecondClaim},
 		{"closeCheck names the second claim that works the check's step in its issue_close row", checkCloseReachesSecondClaim},
@@ -268,29 +267,7 @@ func queuedReadmissionReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// stepStopReachesSecondClaim stops a task at testing whose tester step a numbered agent works, and
-// checks that stopTask's step_stop names that claim. A read narrowed to the role's own token would
-// name it in no row, and the numbered agent's process would run on.
-func stepStopReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	second := walkSecondAgent(t, root.Key, claim.RoleTester)
-	run := entryOf(t, pool, root.Key, claim.RoleTester)
-	seedRunAt(t, pool, root.Key, root.Generation, run.Ref.Place(), second, run.Entry, run.StartedAt, true)
-	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-	}
-	if !rowNamesClaim(t, pool, root.Key, "step_stop", second) {
-		t.Fatalf("no step_stop row of %s names the second claim %s: the stop must name the claim that works the step", root.Key, second)
-	}
-}
-
-// lookLifeSecondAgent seeds a merging child whose ended tester run names its numbered
+// lookLifeSecondAgent seeds a merging child (LEGION-209) whose ended tester run names its numbered
 // agent, then applies its merge and close to open a production check. The look's start, retirement
 // and check close must each reach that ended run's claim, not the tester's own token. The numbered
 // run is the latest run of the tester's place: it starts after the runs the merging seed wrote

@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -64,51 +62,15 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 	})
 }
 
-// A failed step with no step of the type implementation before it stops its task, and the stop
-// names the step that failed by where it stands: in `critic linter implementer` the linter at
-// step 2 fails, and the critic at step 1, of the type review, cannot take the work back, so task a
-// stops naming step 2 (linter), the issue is held from step for the stopped task, and the owner is
-// told once, in a notice that names the linter. The critic itself, at step 1, has no step before
-// it at all, so the table holds no row of its fail, and its fail stops the task the same way.
-func TestAStepWithNoImplementationBeforeItStopsNamingItsPlace(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		at   int
-		role claim.Role
-	}{{"the linter at step 2", 2, "linter"}, {"the critic at step 1", 1, "critic"}} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stepRoot(t, pool, phase.Step)
-			seedStepsAt(t, pool, root.Key, root.Generation, tc.at, map[string]string{"critic": "review", "linter": "testing"}, "critic", "linter", "implementer")
-
-			move(t, pool, engine, root.Key, TriggerStepFailed, record.TaskPlace{}, record.PhaseRow{})
-
-			why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", tc.at, tc.role)
-			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(tc.at) {
-				t.Fatalf("task a of %s = %s at %+v stopped with %q, want stopped at step %d with %q", root.Key, task.State, task.Place, task.StoppedReason, tc.at, why)
-			}
-			want := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
-			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) {
-				t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
-			}
-			if roles := rolesOf(noticesOf(t, pool, root.Key, "task-stopped")); !reflect.DeepEqual(roles, []claim.Role{tc.role}) {
-				t.Fatalf("the task-stopped notices name %v, want the %s once", roles, tc.role)
-			}
-		})
-	}
-}
-
-// A missing place of the failed phase is an error, not the valid stop of a step with no earlier
-// implementation. This direct input exercises returnOf's guard without an inconsistent seed.
+// A missing place of the failed phase is an error: every failed step has a place to return to,
+// an earlier step of the type implementation or the step itself (Walk.returnTarget). This direct
+// input exercises returnOf's guard without an inconsistent seed.
 func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 	t.Parallel()
 	steps := []record.PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}}
 	w := Walk{Stored: true, Task: "a", Steps: steps, Line: record.Line(steps, true), Merges: true}
-	_, stops, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{})
-	if err == nil || stops {
-		t.Fatalf("the return of a missing testing place = stop %t, %v; want an error and no stop", stops, err)
+	if _, _, err := w.returnOf("LEGION-208", phase.Testing, TriggerTesterFailed, record.TaskPlace{}, Row{}, Snapshot{}); err == nil {
+		t.Fatal("the return of a missing testing place took no error, want one")
 	}
 }
 

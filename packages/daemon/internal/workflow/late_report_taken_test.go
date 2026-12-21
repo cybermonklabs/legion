@@ -163,23 +163,6 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 		assertFirstReportTaken(t, pool, engine, root.Key, reviewer, phase.Accepting, accepting, "a", 2)
 	})
 
-	t.Run("control: a stopped task still refuses TASK_STOPPED", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root, reviewer := ownerAtReviewing(t, pool, engine)
-		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-		}
-		before := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true)
-		result := applyFacts(t, pool, engine)("after-stop", reportOf(claim.RoleReviewer, reviewer, "review-1"))
-		if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" {
-			t.Fatalf("the reviewer's completion of a stopped task = %+v, want TASK_STOPPED", result.Refusal)
-		}
-		if after := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true); !reflect.DeepEqual(after.issue, before.issue) || !reflect.DeepEqual(after.task, before.task) {
-			t.Fatalf("the refused completion moved %s: before %+v, after %+v", root.Key, before, after)
-		}
-	})
-
 	t.Run("control: the report of a superseded entry does not complete the next entry", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()

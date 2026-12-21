@@ -24,9 +24,6 @@ func personsTodo(key string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo", Title: "root", Rank: "U"}
 }
 
-// restartedBy is the reason the worker of the first step of a task a todo starts again is told.
-const restartedBy = "Reason: the issue was set to todo while its task was stopped."
-
 // loggedEngine is returnEngine logging into a buffer the test reads.
 func loggedEngine() (*Engine, *bytes.Buffer) {
 	engine := returnEngine()
@@ -35,110 +32,8 @@ func loggedEngine() (*Engine, *bytes.Buffer) {
 	return engine, logged
 }
 
-// stoppedAtTesting is LEGION-208 walking the plan `implementer tester`, its task a stopped by its
-// owner at step 2, so the root is held from testing for the stopped task.
-func stoppedAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-	t.Helper()
-	return stopsAtTesting(t, pool, engine, stepRoot(t, pool, phase.Admitted))
-}
-
-// stopsAtTesting walks root, standing at admitted, through the plan `implementer tester` to its
-// step 2, where its owner stops its task a, so the root is held from testing for the stopped task.
-func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) record.Issue {
-	t.Helper()
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-	}
-	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
-		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task since the engine's %s",
-			root.Key, held.Phase, held.Hold, engine.now())
-	}
-	return held
-}
-
-// A person's todo on a root held because its owner stopped its task starts the task again at its
-// first step, in one transaction (startAtFirstStep): the hold is cleared, the task runs at step 1 with
-// its stop's reason gone, the issue stands in the phase of step 1, and that step's role is
-// started at a raised entry with a task that names why; the task's pass rises by one, and no
-// pair, round or hook is counted. The step the stop ended is not ended again, and the start of
-// step 1 is written. The Dispatch status of step 1's phase is written over the todo Dispatch
-// shows. A todo on a root held for the issues beneath it leaves the hold, writes back over the todo
-// the status the record keeps, and one log line says why. A task that is done, or left the workflow
-// with its issue, after a person moved its stopped root to done or to backlog has nothing left to
-// start: a todo on it is refused nothing and starts nothing. The twin: a todo on a root with no plan
-// rows that a failed claim holds puts back the phase the hold is from and starts its role, as today.
-func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
+func TestATodoPreservesAChildWaitAndReleasesAFailedClaimHold(t *testing.T) {
 	t.Parallel()
-	t.Run("a task stopped at testing starts again at step 1", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		root := stoppedAtTesting(t, pool, engine)
-		stopped := taskOf(t, pool, engine, root.Key)
-		entry := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry
-		writes, statuses, prompts := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key)), len(hookPrompts(t, pool))
-		logged.Reset()
-
-		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-			t.Fatalf("the todo was refused: %+v", result.Refusal)
-		}
-
-		issue := issueOf(t, pool, engine, root.Key)
-		if issue.Phase != phase.Implementing || issue.Hold != nil {
-			t.Fatalf("%s after the todo stands in %s with hold %+v, want implementing, the phase of step 1, with no hold", root.Key, issue.Phase, issue.Hold)
-		}
-		if issue.Status != "in_progress" || issue.DispatchStatus != "todo" || issue.LastDispatchSeq != 2 {
-			t.Fatalf("%s after the todo has status %q, Dispatch at %q and sequence %d, want in_progress, todo and 2", root.Key, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq)
-		}
-		task := taskOf(t, pool, engine, root.Key)
-		if task.State != record.TaskRunning || task.StoppedReason != "" || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-			t.Fatalf("task a after the todo is %s (%q) at %+v, want running at step 1 with no stop reason", task.State, task.StoppedReason, task.Place)
-		}
-		want := stopped.Counts
-		want.Pass++
-		if !sameReturnCounts(task.Counts, want) {
-			t.Fatalf("task a counts %+v after the todo, want %+v: the pass raised by one, no pair and no round", task.Counts, want)
-		}
-		if got := len(hookPrompts(t, pool)); got != prompts {
-			t.Fatalf("the todo fired %d hook prompts, want none", got-prompts)
-		}
-		run := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer)
-		if run.Entry.Entry != entry+1 || !run.Entry.MovedBack || !strings.Contains(run.Entry.Task, restartedBy) {
-			t.Fatalf("the implementer's run has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task holds %q",
-				run.Entry.Entry, run.Entry.MovedBack, run.Entry.Task, entry+1, restartedBy)
-		}
-		starts := superviseRowsOf(t, pool, root.Key, "start")
-		if start := starts[len(starts)-1]; start.Role != claim.RoleImplementer || start.Phase != phase.Implementing || start.Entry != run.Entry.Entry || start.Task != run.Entry.Task {
-			t.Fatalf("the last start = %+v, want the implementer's start of implementing at entry %d with its run's task", start, run.Entry.Entry)
-		}
-		// The implementer's step of the plan `implementer tester` is step 1 of task a, which the
-		// gate's opening started once: the restart is that place's second run.
-		added := stepWrites(t, pool, root.Key)[writes:]
-		if len(added) != 1 || !isStart(added[0]) || added[0].Role != "implementer" || added[0].ID != StepID(root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, 2) {
-			t.Fatalf("the todo wrote the step records %+v, want only the start of the second run of task a's step 1", added)
-		}
-		var ends []string
-		for _, write := range stepWrites(t, pool, root.Key) {
-			if isEnd(write) && write.Role == "tester" {
-				ends = append(ends, resultOf(write))
-			}
-		}
-		if !reflect.DeepEqual(ends, []string{"stopped"}) {
-			t.Fatalf("the tester's step record ends %v, want the one end of the stop, stopped", ends)
-		}
-		if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
-			t.Fatalf("the todo queued the status writes %+v, want the one of implementing over the todo Dispatch shows", got)
-		}
-		line := logged.String()
-		if strings.Count(line, "workflow: a stopped task starts again at its first step") != 1 || !strings.Contains(line, "act=task_restarted") ||
-			!strings.Contains(line, "the issue was set to todo while its task was stopped") || strings.Contains(line, "workflow: a held phase is released") {
-			t.Fatalf("the log of the todo = %q, want one line of the task restarted, act task_restarted, naming the todo, and no release of a held phase", line)
-		}
-	})
-
 	t.Run("a todo on a root held for its children leaves the hold and says why", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
@@ -177,63 +72,6 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		}
 	})
 
-	// A task done, or left the workflow with its issue, after its owner stopped it: a person's move
-	// of the root to done, or to backlog, ends the stopped task with its run where it stands
-	// (leave, leaveState), and a left task keeps its stop's reason (record.Store.MoveTask). A
-	// person's todo after it has nothing of that task to start: it is refused nothing, the root
-	// stays done at its generation (a closed root's re-admission is admission's, a stub here), the
-	// task keeps its state, its place and its reason, the implementer's entry stands, no start of the
-	// implementer is queued, and no step record or status is written.
-	for _, tc := range []struct {
-		name, status string
-		state        record.TaskState
-		reason       string
-	}{
-		{"a task that is done", "done", record.TaskDone, ""},
-		{"a task that left the workflow with its issue", "backlog", record.TaskLeft, stopsBy},
-	} {
-		t.Run(tc.name+" starts nothing at a todo", func(t *testing.T) {
-			pool := migratedPool(t)
-			engine, _ := loggedEngine()
-			root := stoppedAtTesting(t, pool, engine)
-			apply := applyFacts(t, pool, engine)
-			moved := personsTodo(root.Key)
-			moved.Status = tc.status
-			if result := apply("move", moved); result.Refusal != nil {
-				t.Fatalf("the person's move to %s was refused: %+v", tc.status, result.Refusal)
-			}
-			task := taskOf(t, pool, engine, root.Key)
-			if task.State != tc.state || task.StoppedReason != tc.reason || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
-				t.Fatalf("task a after the move to %s is %s (%q) at %+v, want %s at step 2 with the reason %q", tc.status, task.State, task.StoppedReason, task.Place, tc.state, tc.reason)
-			}
-			entry := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry
-			writes, statuses := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key))
-			starts := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
-			todo := personsTodo(root.Key)
-			todo.Seq = 3
-
-			if result := apply("todo", todo); result.Refusal != nil {
-				t.Fatalf("the todo after the move to %s was refused: %+v", tc.status, result.Refusal)
-			}
-
-			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Done || issue.Generation != root.Generation {
-				t.Fatalf("%s after the todo stands in %s at generation %d, want done at %d: nothing of its run starts again", root.Key, issue.Phase, issue.Generation, root.Generation)
-			}
-			if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
-				t.Fatalf("task a after the todo = %+v, want %+v as it stood", after, task)
-			}
-			if got := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry; got != entry {
-				t.Fatalf("the implementer's entry is %d after the todo, want %d", got, entry)
-			}
-			if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != starts {
-				t.Fatalf("the todo queued %d starts of the implementer, want none", got-starts)
-			}
-			if w, s := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key)); w != writes || s != statuses {
-				t.Fatalf("the todo wrote %d step records and %d status writes, want none", w-writes, s-statuses)
-			}
-		})
-	}
-
 	t.Run("the twin: a root on today's plan that a failed claim holds is released as today", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
@@ -261,126 +99,14 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 	})
 }
 
-// stoppedWithItsGateOpen is stoppedAtTesting on a root whose gate stands open at version 3 of its
-// spec from the start.
-func stoppedWithItsGateOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-	t.Helper()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
-	return stopsAtTesting(t, pool, engine, root)
-}
-
-// restartsAtStepOne is a person's todo on key, a root held for its stopped task, which restarts
-// the task at step 1, in implementing.
-func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-	t.Helper()
-	if result := applyFacts(t, pool, engine)("todo", personsTodo(key)); result.Refusal != nil {
-		t.Fatalf("the todo was refused: %+v", result.Refusal)
-	}
-	assertWalksAt(t, pool, engine, key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-}
-
-// A todo on a root held for its stopped task starts the task again at its first step whatever role
-// that step names, a role the deployment defines among them: of the plan `critic implementer`, the
-// critic's step runs as step, the gate's opening starts the critic there, the owner stops task a at
-// it, and the person's todo restarts a at step 1, starting the critic again with the restart's
-// reason. The gate's start of the critic was never sent, so the restart's start takes its place in
-// the queue (Store.EnqueueStart): the one start of the critic left is the restart's, of step at
-// entry 2. The role is read on the task's walk at its first step (startAtFirstStep,
-// Walk.endingRole), the step's own role.
-//
-// The fault it catches is a restart that starts no worker where the first step's phase names no
-// role (its control: startAtFirstStep reading the role of the phase alone, recordtest.LineRole(first),
-// which is none at step, so the restart starts nothing, the one start of the critic is the gate's,
-// at entry 1 with no restart reason, and the test fails).
-func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing.T) {
-	t.Parallel()
-	const critic = claim.Role("critic")
-	pool := migratedPool(t)
-	engine := returnEngine()
-	// The deployment defines the critic, so its step is no step of a role the deployment lost.
-	engine.cfg.Deployment = checkerAndCriticDeployment()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")
-	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
-		t.Fatalf("store the type of the critic: %v", err)
-	}
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
-	if starts := roleStartsOf(t, pool, root.Key, critic); len(starts) != 1 {
-		t.Fatalf("the critic's starts at the gate's opening = %+v, want one", starts)
-	}
-	apply := applyFacts(t, pool, engine)
-	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-	}
-	if held := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
-		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from step for the stopped task since the engine's %s",
-			root.Key, held.Phase, held.Hold, engine.now())
-	}
-
-	if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
-		t.Fatalf("the todo was refused: %+v", result.Refusal)
-	}
-
-	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
-	if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil {
-		t.Fatalf("%s after the todo holds %+v, want no hold", root.Key, issue.Hold)
-	}
-	// The gate's start of the critic was never sent, so the restart's start takes its place in the
-	// queue (Store.EnqueueStart): the one start that stands is the restart's.
-	starts := roleStartsOf(t, pool, root.Key, critic)
-	if len(starts) != 1 {
-		t.Fatalf("the critic's starts after the todo = %+v, want one: the restart's, in place of the gate's start, which was never sent", starts)
-	}
-	if start := starts[0]; start.Phase != phase.Step || start.Entry != 2 || !strings.Contains(start.Task, restartedBy) {
-		t.Fatalf("the critic's start after the todo = %+v, want the restart's: a start of step at entry 2 whose task holds %q", start, restartedBy)
-	}
-}
-
-// A restart takes the issue out of held into the phase of step 1, as a move takes an issue into a
-// phase (transition), so after its start it acts on the pull request's merge forward as a move
-// does there (startAtFirstStep, mergeForwardOnEntry): a move into implementing drops the record's ask,
-// since the implementer works the head there, so an ask made before the stop no longer holds back
-// a later ask of that head (mergeForward asks once for each head). The news a restart queues is
-// TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing's. The deployment gates the
-// spec of each root, and the root's gate stands open at version 3 from the start.
-func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
-	t.Parallel()
-	t.Run("an ask of the merge forward made before the stop is dropped", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := gatedStepEngine(config.DesignGateRootIssues, nil)
-		root := stoppedWithItsGateOpen(t, pool, engine)
-		pr := recordedPR(t, pool, root.Key)
-		pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
-			Why: record.ConflictCheckNotGreen, AskedAt: stepClock}
-		seedPR(t, pool, pr)
-		if mf := recordedPR(t, pool, root.Key).MergeForward; mf == nil || mf.Head != pr.HeadSHA {
-			t.Fatalf("before the restart the record's merge forward = %+v, want the ask seeded for %s: the check after the restart would prove nothing", mf, pr.HeadSHA)
-		}
-
-		restartsAtStepOne(t, pool, engine, root.Key)
-
-		if mf := recordedPR(t, pool, root.Key).MergeForward; mf != nil {
-			t.Fatalf("after the restart into implementing the record's merge forward = %+v, want none, as a move into implementing leaves it", mf)
-		}
-	})
-}
-
 // Each release out of held puts the issue back in a phase and, after the start of that phase's
 // worker, queues the reconcile of the tree's news as a move does (queueMovedNews): a hold owes the
 // issue nothing (record.OwedNews names a held issue UntoldHeld), so a version of the design
 // approved while it was held would reach the holder of the phase entered with no change set
-// recorded, which that start cannot carry. The three releases are the restart of a stopped task
-// at step 1 (startAtFirstStep); the retry of any other hold back into the phase it is from
-// (retryPhase), here a person's todo on a root on today's plan that a failed claim holds; and
-// the start of a parent's retro once nothing beneath it has work still to happen (StartHeldRetro,
-// record.WorkBeneath), for a parent walking `implementer reviewer`. Each is crossed with its
-// control, a holder that took the approved version, which is owed nothing and queues no
-// reconcile. The holder each release starts is the implementer, and what it took is its own
-// record: the restart and the retro bring it back to its task, where it keeps the record its first
-// entry wrote and is owed what that record lacks, and the retry, with no record of its own, starts
-// from the issue's. The deployment gates the spec of each root, and no reconcile stands queued
+// recorded, which that start cannot carry. A failed claim is retried at its phase. A parent's
+// retro starts once its children no longer have work to do. In each case the worker that already
+// took the approved version owes no reconcile.
+// The deployment gates the spec of each root, and no reconcile stands queued
 // before the release, so the count is the release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
@@ -391,7 +117,6 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 		// release takes key out of held and checks where it then stands.
 		release func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 	}{
-		{name: "the restart of a stopped task", held: stoppedWithItsGateOpen, release: restartsAtStepOne},
 		{
 			name: "the retry of a held phase",
 			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -464,206 +189,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 	}
 }
 
-// A restart of a stopped task names one pull request at its start: the one its new run records.
-// Task a of the plan `implementer tester` works the issue's own branch, where #42 stands open onto
-// release/a at head-x before the gate opens, so the implementer's run of step 1 names #42 from its
-// start to its end; the owner then stops a at step 2. After the stop, #46 opens on the same branch
-// onto main, the issue's default branch, at head-y: the ranking of the task's own pull request
-// prefers it (record.Store.PullRequestOfTask), while the ended runs keep #42, the pull request
-// they worked on. A person's todo restarts a at step 1 (startAtFirstStep), and the run that start
-// opens records #46 (record.Store.PullRequestOfRun). So the run's entry task and the implementer's
-// queued start each name sjawhar/legion#46 and no other pull request, the run and its step's start
-// record each start at head-y, and the ended implementer run still names #42. Each outcome is read
-// where it is kept, in a subtest of its own, so one that fails hides none of the others.
-//
-// The fault it catches is a restart that composes its task and its start commit on the pull
-// request an ended run names while its new run records the one its branch ranks first (its
-// control: startAtFirstStep handing its start the pull request the guard of open children read
-// from the latest run of the stopped place, childrenHoldingTaskStart, under which the task names
-// #42 and both start commits are head-x, while the run records #46).
-func TestARestartNamesThePullRequestItsNewRunRecords(t *testing.T) {
-	t.Parallel()
-	const (
-		repo         = "sjawhar/legion"
-		x, y         = 42, 46
-		headX, headY = "head-x", "head-y"
-	)
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	branch := claim.IssueBranch(root.Key)
-	// stepRoot's #42 stands on the issue's own branch, which task a works: before the gate opens it
-	// stands onto a base of its own at head-x, so each run of a names it from its start.
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x, Branch: branch,
-		Base: "release/a", HeadSHA: headX, Failing: []string{}})
-	root = stopsAtTesting(t, pool, engine, root)
-
-	// numberOf is the number of the pull request the run ref records, as the store reads it
-	// (record.Store.PullRequestOfRun): 0 for none, or for one of another repository than repo.
-	numberOf := func(t *testing.T, ref record.StepRef) int {
-		t.Helper()
-		var pr *record.PullRequest
-		seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-			pr, err = record.NewStore().PullRequestOfRun(t.Context(), tx, ref)
-			return err
-		})
-		if pr == nil || pr.Repo != repo {
-			return 0
-		}
-		return pr.Number
-	}
-
-	ended := latestStepOneRun(t, pool, root.Key, "a")
-	if ended.Mark != record.RunEnded || ended.Ref.Starts() != 1 || ended.Branch != branch {
-		t.Fatalf("task a's step 1 after the stop holds run %d on %q, %s; want its first run, on %s, ended", ended.Ref.Starts(), ended.Branch, ended.Mark, branch)
-	}
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: y, Branch: branch,
-		Base: "main", HeadSHA: headY, Failing: []string{}})
-	if got := numberOf(t, ended.Ref); got != x {
-		t.Fatalf("once #%d opened, the ended run of task a's step 1 records #%d of %s (0: none), want #%d: the premise of the case", y, got, repo, x)
-	}
-	if own := ownTaskPullRequest(t, pool, "a"); own.Repo != repo || own.Number != y {
-		t.Fatalf("the ranked pull request of task a is %s#%d, want %s#%d onto main: the premise of the case", own.Repo, own.Number, repo, y)
-	}
-	writes := len(stepWrites(t, pool, root.Key))
-
-	restartsAtStepOne(t, pool, engine, root.Key)
-
-	run := latestStepOneRun(t, pool, root.Key, "a")
-	if run.Mark != record.RunOpen || run.Ref.Starts() != ended.Ref.Starts()+1 {
-		t.Fatalf("task a's step 1 after the todo holds run %d, %s; want run %d, the restart's, open", run.Ref.Starts(), run.Mark, ended.Ref.Starts()+1)
-	}
-	starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-	if len(starts) == 0 || starts[len(starts)-1].Entry != run.Entry.Entry {
-		t.Fatalf("the implementer's starts after the todo = %+v, want the last at entry %d, the restart's run's", starts, run.Entry.Entry)
-	}
-	start := starts[len(starts)-1]
-	added := stepWrites(t, pool, root.Key)[writes:]
-	var began *record.StepRecord
-	for i := range added {
-		if isStart(added[i]) && added[i].ID == StepID(root.Key, root.Generation, run.Ref.Place(), run.Ref.Starts()) {
-			began = &added[i]
-		}
-	}
-
-	t.Run("the run's entry names the pull request the run records", func(t *testing.T) {
-		namesOnce(t, "restarted run's entry", run.Entry.Task, y)
-	})
-	t.Run("the queued start names the pull request the run records", func(t *testing.T) {
-		namesOnce(t, "queued restart", start.Task, y)
-	})
-	t.Run("the run starts at the head of the pull request it records", func(t *testing.T) {
-		if run.StartCommit != headY {
-			t.Fatalf("the restart's run of task a's step 1 starts at %q, want %s, the head of #%d", run.StartCommit, headY, y)
-		}
-	})
-	t.Run("the step's start record starts at that head", func(t *testing.T) {
-		if began == nil {
-			t.Fatalf("the todo wrote the step records %+v, want the start of run %d of task a's step 1", added, run.Ref.Starts())
-		}
-		var commit string
-		if began.StartCommit != nil {
-			commit = *began.StartCommit
-		}
-		if commit != headY {
-			t.Fatalf("the start record of the restart's run names the start commit %q, want %s, the head of #%d", commit, headY, y)
-		}
-	})
-	t.Run("the run records the pull request its branch ranks first", func(t *testing.T) {
-		if got := numberOf(t, run.Ref); got != y {
-			t.Fatalf("the restart's run records #%d of %s (0: none), want #%d", got, repo, y)
-		}
-	})
-	t.Run("the ended run keeps the pull request it worked on", func(t *testing.T) {
-		if got := numberOf(t, ended.Ref); got != x {
-			t.Fatalf("after the restart the ended run of task a's step 1 records #%d of %s (0: none), want #%d", got, repo, x)
-		}
-	})
-}
-
-// A restart held on open children keeps the pull request selected when its task was composed.
-// Opening a preferred branch peer during the wait changes neither the kept bytes nor the head
-// and identity of the run the return starts. The negative control is the return selecting a
-// fresh branch row instead of the saved snapshot: its text still names X, but its run names Y.
-func TestAReturnFromChildrenKeepsThePullRequestOfItsSavedStart(t *testing.T) {
-	t.Parallel()
-	const (
-		repo         = "sjawhar/legion"
-		x, y         = 42, 46
-		headX, headY = "head-x", "head-y"
-	)
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	branch := claim.IssueBranch(root.Key)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
-		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
-	root = stopsAtTesting(t, pool, engine, root)
-	ended := latestStepOneRun(t, pool, root.Key, "a")
-	if ended.Mark != record.RunEnded || !ended.PullRequest.Names(repo, x) {
-		t.Fatalf("the earlier run = %+v, want an ended run naming %s#%d", ended, repo, x)
-	}
-	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
-	if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-		t.Fatalf("the restart was refused: %+v", result.Refusal)
-	}
-	waiting := storedIssue(t, pool, root.Key)
-	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
-		t.Fatalf("the restart left %+v, want its start held on open children", waiting)
-	}
-	wait := *waiting.ChildrenWait
-	if want := (record.PullRequestSnapshot{Known: true, Repo: repo, Number: x}); wait.TaskPull != want {
-		t.Fatalf("the kept selection = %+v, want %+v", wait.TaskPull, want)
-	}
-	kept := wait.Task
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: y,
-		Branch: branch, Base: "main", HeadSHA: headY, Failing: []string{}})
-	if own := ownTaskPullRequest(t, pool, "a"); own.Repo != repo || own.Number != y {
-		t.Fatalf("the fresh branch selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
-	}
-	writes := len(stepWrites(t, pool, root.Key))
-
-	returnsFromChildren(t, pool, engine, root.Key)
-
-	run := latestStepOneRun(t, pool, root.Key, "a")
-	if run.Mark != record.RunOpen || run.Ref.Starts() != ended.Ref.Starts()+1 {
-		t.Fatalf("the return's run = %+v, want the next run open", run)
-	}
-	t.Run("the run sends the kept bytes", func(t *testing.T) {
-		if run.Entry.Task != kept || run.Entry.Given != kept {
-			t.Fatalf("the return's task = %q, given = %q, want the kept bytes %q", run.Entry.Task, run.Entry.Given, kept)
-		}
-		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-		if len(starts) == 0 || starts[len(starts)-1].Entry != run.Entry.Entry || starts[len(starts)-1].Task != kept {
-			t.Fatalf("the implementer's starts = %+v, want the return's entry %d with the kept task %q", starts, run.Entry.Entry, kept)
-		}
-	})
-	t.Run("the run starts at X's head", func(t *testing.T) {
-		if run.StartCommit != headX {
-			t.Fatalf("the return's start commit = %q, want %s", run.StartCommit, headX)
-		}
-	})
-	t.Run("the step start records X's head", func(t *testing.T) {
-		startRecordsHead(t, pool, root, run, writes, headX)
-	})
-	t.Run("the new run records X and the ended run keeps its identity", func(t *testing.T) {
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			for ref, want := range map[record.StepRef]int{run.Ref: x, ended.Ref: x} {
-				pr, err := record.NewStore().PullRequestOfRun(t.Context(), tx, ref)
-				if err != nil {
-					return err
-				}
-				if pr == nil || pr.Repo != repo || pr.Number != want {
-					t.Fatalf("run %+v records %+v, want %s#%d", ref, pr, repo, want)
-				}
-			}
-			return nil
-		})
-	})
-}
-
-// latestStepOneRun is the latest stored run of task's first step on key; it fails where none is
-// stored.
+// latestStepOneRun reads the most recent recorded run of the task's first step.
 func latestStepOneRun(t *testing.T, pool *pgxpool.Pool, key, task string) record.Run {
 	t.Helper()
 	var run record.Run
@@ -877,7 +403,7 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 }
 
 // A carried waiting start keeps the explicit first-start marker with the rest of its work.
-// A fresh generation, a move and a stop each leave no such provenance behind.
+// A fresh generation or a move leaves no such provenance behind.
 func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -916,11 +442,9 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 	for i, tc := range []struct {
 		name    string
 		carried bool
-		stop    bool
 	}{
-		{"a carried wait ends at a move", true, false},
-		{"a carried wait ends at a stop", true, true},
-		{"a fresh generation", false, false},
+		{"a carried wait ends at a move", true},
+		{"a fresh generation", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			generation := root.Generation + uint64(i) + 1
@@ -933,9 +457,6 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 					t.Fatalf("the carried wait = %+v, want the original start %+v", copied, original.WaitedStart)
 				}
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					if tc.stop {
-						return record.NewStore().StopTask(t.Context(), tx, copied.ID, "the owner stops the waiting task")
-					}
 					return record.NewStore().MoveTask(t.Context(), tx, copied.ID, stepPlace(1), record.TaskRunning)
 				})
 			}

@@ -177,12 +177,9 @@ func ownerAndSibling(t *testing.T, pool *pgxpool.Pool) (record.Issue, record.Chi
 // work at the same phase as the start the wait holds, is given no start beyond the ones it had,
 // and b's implementer starts once (ReturnFromChildren, ownerStart). Its subcases:
 //
-//   - owner-disposition-and-reuse: a later version that removes the running owner is refused
-//     (plan.RunningChange) and changes nothing; the architect's stop_task of the owner while a runs
-//     ends the wait in the stop's transaction and starts nothing in its place; and a later version
-//     that gives task b again, by the same name, starts b at its first step as any changed stopped
-//     task starts, while the child is still open, holding no wait, so the return starts nothing
-//     more: a removed owner's wait reaches neither another task nor a same-name task.
+//   - owner-disposition: a later version that removes the running owner is refused
+//     (plan.RunningChange) and changes nothing: the wait stands as it stood, and a starts nothing.
+//     No write of the daemon removes a running task, so the wait's owner stays the plan's.
 //   - missing-owner: the owner's row is gone from the plan, which no write of the daemon does: the
 //     return refuses, naming the issue and the owner, writes nothing, and starts nobody, neither the
 //     owner nor the task a fallback would choose.
@@ -218,7 +215,7 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 			t.Fatalf("%s after the return stands in %s holding %+v, want implementing holding nothing", root.Key, back.Phase, back.ChildrenWait)
 		}
 	})
-	t.Run("owner-disposition-and-reuse", func(t *testing.T) {
+	t.Run("owner-disposition", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -234,50 +231,8 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 		if got := storedIssue(t, pool, root.Key); !sameOwnedWait(got.ChildrenWait, &wait) {
 			t.Fatalf("%s after the refused version holds %+v, want the wait as it stood, %+v", root.Key, got.ChildrenWait, wait)
 		}
-
-		if result := apply("stop-b", ownersStop(t, root, "b")); result.Refusal != nil {
-			t.Fatalf("the owner's stop of b while a runs was refused: %+v", result.Refusal)
-		}
-		stopped := issueOf(t, pool, engine, root.Key)
-		if stopped.ChildrenWait != nil || stopped.Phase != phase.Implementing {
-			t.Errorf("%s after the stop of b stands in %s holding %+v, want implementing, a's, with no wait", root.Key, stopped.Phase, stopped.ChildrenWait)
-		}
-		if b := tasksOf(t, pool, engine, root.Key)["b"]; b.State != record.TaskStopped {
-			t.Fatalf("task b after its owner's stop is %s, want stopped", b.State)
-		}
-		if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "b"); len(starts) != 0 {
-			t.Fatalf("b's starts after its stop = %+v, want none: the disposal starts nothing in its place", starts)
-		}
 		if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before {
-			t.Fatalf("a's implementer's starts after b's stop = %d, want the %d it had", after, before)
-		}
-
-		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "b", " Again.", []string{"implementer:b"}),
-			keyed(t, "c", "", []string{"tester"}, "a", "b"))))
-
-		reused := issueOf(t, pool, engine, root.Key)
-		if reused.ChildrenWait != nil {
-			t.Errorf("%s after a later task of b's name holds %+v, want no wait: the reuse inherits none", root.Key, reused.ChildrenWait)
-		}
-		onTask(t, pool, engine, root.Key, "b", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
-			if s.at() == phase.AwaitingChildren {
-				t.Error("the later task b stands in awaiting_children, want it to inherit no wait")
-			}
-			return nil
-		})
-		starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "b")
-		if len(starts) != 1 || strings.HasPrefix(starts[0].Task, cwOwnedTask) {
-			t.Errorf("the later b's starts while the child is open = %+v, want its own one start, with nothing of the old wait's task", starts)
-		}
-
-		returnsFromChildren(t, pool, engine, root.Key)
-
-		if got := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "b")); got != 1 {
-			t.Errorf("b's starts after the return = %d, want the one it had: no wait stood, and no start is sent again", got)
-		}
-		if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before {
-			t.Fatalf("a's implementer's starts after the return = %d, want the %d it had", after, before)
+			t.Fatalf("a's implementer's starts after the refused version = %d, want the %d it had", after, before)
 		}
 	})
 	t.Run("missing-owner", func(t *testing.T) {
