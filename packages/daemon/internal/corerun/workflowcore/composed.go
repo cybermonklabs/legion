@@ -27,15 +27,17 @@ func Event(issue string, event workflow.Event) composed.WorkflowEvent {
 }
 
 // composedCore adapts the owner's composed workflow step. Its project state is locked and stored
-// once per project, not once per issue. step is that composed step (stepWorkflow); its output's
-// owed identities are bound (bindOwedIdentities) whatever step produced it.
+// once per project, not once per issue. step is that composed step (stepWorkflow, or RunnerUnder's
+// under its limits); its output's owed identities are bound (bindOwedIdentities) whatever step
+// produced it.
 type composedCore struct {
 	Core
 	step func(composed.WorkflowState, composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect)
 }
 
-// stepWorkflow is the composed step of every production runner: the owner's workflow core and
-// obligation table under the default limits.
+// stepWorkflow is Runner's composed step: the owner's workflow core and obligation table under
+// the default limits. The daemon's own runner (RunnerUnder) steps the same composed.StepWorkflow
+// under the limits it is given, the default ones in production.
 func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
 	return composed.StepWorkflow(composed.DefaultLimits(), s, e)
 }
@@ -136,6 +138,19 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	case composed.PartWorkflow, composed.PartTable:
 	default:
 		return composed.WorkflowState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
+	}
+	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
+		// The start the step owes on the report it applies reads it where the core read it
+		// (appliedRow): the step may clear the row it completes from it (a return to the place the
+		// task stands at), so the record holds no completion of it.
+		var site workflow.ReportSite
+		sited := false
+		for _, issue := range state.Issues {
+			if issue.Issue == event.Issue {
+				site, sited = workflow.ReportSiteOf(issue, event.Workflow.Report)
+			}
+		}
+		keepReport(ctx, event.Issue, event.Workflow.At, event.Workflow.Report, site, sited)
 	}
 	next, effects := c.step(state, event)
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {

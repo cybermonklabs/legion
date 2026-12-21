@@ -16,13 +16,14 @@ export const machineLoginsQuery = () =>
  *  person's pod login, `<service> on <host>` for a service's login (the Legion daemon's), and
  *  the host alone for one of the viewer's own machines.
  *
- *  A person's pod login is the login of a pod whose Kubernetes account the broker's
- *  BROKER_POD_OPERATORS maps to a person, and the broker's `person` names that person. Only that
- *  person's list holds the login, so the person is the viewer. The broker also sets its
- *  `service`, the login service the account logs in as, so `person` is read first: the row is
- *  the viewer's own and must not read as a service's login. `person` is absent from a looked-up
- *  record, which is never a pod's login, and from a broker older than the field; both read as no
- *  person. */
+ *  A person's pod login is the token login of a pod that acts for a person: one whose Kubernetes
+ *  account the broker's BROKER_POD_OPERATORS maps to that person, or one of a role namespace
+ *  (BROKER_PERSON_ROSTER_GROUPS) whose owner label named that person at its login. The broker's
+ *  `person` names that person. Only that person's list holds the login, so the person is the
+ *  viewer. The broker also sets its `service`, the login service the account logs in as, so
+ *  `person` is read first: the row is the viewer's own and must not read as a service's login.
+ *  `person` is absent from a looked-up record, which is never a pod's login, and from a broker
+ *  older than the field; both read as no person. */
 export function machineName({
   host,
   person,

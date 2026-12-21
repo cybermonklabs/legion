@@ -336,8 +336,9 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 	// out. The two cases differ in nothing but the deadline against the moment the pass reads the
 	// record (record.LineFacts.Now), and they are here because that moment is the one fact of the
 	// ladder a clock decides: every park arms a linger (the workflow's beginLinger) and nothing
-	// but a re-admission clears it, so a word that read Issue.Lingers instead would give every
-	// parked tree's member tree_closed for ever and leave tree_parked unreachable.
+	// but a re-admission or a request on the root clears it, so a word that read Issue.Lingers
+	// instead would give every parked tree's member tree_closed for ever and leave tree_parked
+	// unreachable.
 	parkedWithLinger := func(until time.Time) projectionStore {
 		root := treeRoot("LEGION-1", "backlog", phase.Admitted)
 		root.LingerUntil = &until

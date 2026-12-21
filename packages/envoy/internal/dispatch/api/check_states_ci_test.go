@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/checks-settlement/listener-rules.json TestEachCIRecordCaseGivesItsState reads the two check names past 2,048 runes that the listener's rules key by a cut and a digest
-
 import (
 	"context"
 	"encoding/json"

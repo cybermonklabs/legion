@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -48,6 +50,7 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
 		WebDist:               env.get("DISPATCH_WEB_DIST"),
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
+		LargeFileStorage:      strings.TrimSpace(env.get(largeFileStorageVariable)),
 		DevSignInSharedKey:    env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
 		InsecureCookie:        env.get("DISPATCH_INSECURE_COOKIE") != "",
 		EnvoyToken:            env.get("ENVOY_TOKEN"),
@@ -75,6 +78,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
+	}
+	if err := largeFileStorageRefusal(boot.LargeFileStorage); err != nil {
+		return bootConfig{}, err
 	}
 	var err error
 	if boot.GitHubLink, err = readGitHubLink(env); err != nil {
@@ -130,6 +136,31 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	return boot, nil
+}
+
+// largeFileStorageVariable is the setting that names where the deployment keeps a file larger than
+// an upload may be (bootConfig.LargeFileStorage).
+const largeFileStorageVariable = "DISPATCH_LARGE_FILE_STORAGE"
+
+// largeFileStorageMaxBytes bounds DISPATCH_LARGE_FILE_STORAGE, so the refusal that ends with it
+// stays one line of about 300 bytes.
+const largeFileStorageMaxBytes = 200
+
+// largeFileStorageRefusal is why value, DISPATCH_LARGE_FILE_STORAGE trimmed, refuses the boot, or
+// nil: one that is not UTF-8, one that holds a control character (a line break, a terminal escape,
+// NUL), or one longer than largeFileStorageMaxBytes, any of which the refusal of an upload would
+// carry into every answer, and the CLI print to the agent's terminal as written. The refusal names
+// the setting and the length, never the value.
+func largeFileStorageRefusal(value string) error {
+	switch {
+	case !utf8.ValidString(value):
+		return fmt.Errorf("%s is not UTF-8 text", largeFileStorageVariable)
+	case strings.IndexFunc(value, unicode.IsControl) >= 0:
+		return fmt.Errorf("%s holds a control character; it must be one line of text with none", largeFileStorageVariable)
+	case len(value) > largeFileStorageMaxBytes:
+		return fmt.Errorf("%s holds %d bytes; it may hold at most %d", largeFileStorageVariable, len(value), largeFileStorageMaxBytes)
+	}
+	return nil
 }
 
 // credentialURLRefusal is why raw, the value of the setting named setting, is refused as a URL

@@ -7,12 +7,24 @@
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
 
+- Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, a required CI check (`//.github/scripts:check_biome_sleeps`) reports each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
+  `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
+  The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
+  `.github/ci-notes/ci-job-lint.md`, "The sleep rule of the TypeScript tests", gives each form, each check and each exit status.
+
+  Move a timer of the code under test to Bun's fake clock.
+  Wait for a fact with `until` or `settled`, or with `turnsUntil` under fake timers.
+  A file that keeps a reported sleep needs an entry in `.github/biome/bun-sleep-allowlist.json`: an outside process or server, or a span of time that is the test's subject, and a reason of at least eight words.
+  Only a path of the fixed boundary in `.github/scripts/check-biome-sleeps.ts` can have one, so a new test file converts its sleeps, and a removed entry cannot come back once the list at the base leaves it out.
+
 - Under `jest.useFakeTimers()`, wait for a fact in real time while fake time stays still.
   For one fact, use `turnsUntil(what, done, { state, each, turn })` (`@legion/test-fixtures/fake-clock`), which takes no duration.
   It turns the real event loop until its fact holds and ends at the row's deadline, read in real time on an alarm armed at each mark of the row-deadline preload, since the fake clock holds every clock the row could read (`packages/test-fixtures/src/deadline.ts`).
   For a race of a fact's outcomes, race them against `realTimeDeadline` (`@legion/test-fixtures/deadline`), which reads the row's deadline in real time.
   Neither path may take a duration of its own.
   A wait for a fact moves no fake time: keep an advance of the clock only where the test's scenario needs it.
+  `turnsUntil` also serves under real timers, through its `turn` option, where a wait must read its fact after each turn rather than poll it on an interval: `settleReads` (`packages/dispatch/web/src/features/issue-page/shared-controls-fixture.tsx`, through `onRealTurns`) turns the event loop one turn at a time.
+  A wait for a paint the page builds over zero-delay tasks steps those tasks instead (`stepPageTasks`, `packages/dispatch/web/src/__tests__/page-tasks.ts`), so the wait takes the paint's own time and not one timer turn of the machine for each task.
 
 - On either clock path, for a fact a promise carries, observe its fulfilment and its rejection immediately, and track completion separately from its value.
   A falsy value or a rejection must not leave the wait pending.
@@ -38,6 +50,7 @@
   Tests written before this rule still set guards of their own (`git grep -n setDefaultTimeout -- '*.ts'` lists the files);
   each moves to its command's guard as it is carried to the shared wait, unless the migration must preserve its existing guard.
   A preserved guard is declared with `useRowGuard` and kept unchanged in the native row or hook timeout.
+  A hook with a native timeout of its own whose work waits through the shared wait, such as an `afterEach` whose stops wait for a server's processes to end, calls `useRowGuard` with that timeout as its first statement: the preload's mark at the end of the row's body forgets the row's guard, so without it the hook's waits end by the command's guard, after Bun's kill of the hook, and name nothing (`packages/claude-envoy/tests/codex-shared.test.ts`).
 
 - The guard belongs on the command line, because Bun 1.4.4 gives no other way to raise it across a whole non-parallel run.
   It reads no `[test] timeout` from `bunfig.toml`, and a `setDefaultTimeout` from a preload holds only for the first file of a non-parallel (shared-process) `bun test`:

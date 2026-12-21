@@ -7,7 +7,7 @@
 
 import { expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { signedIn, signInPath, writeSignIn } from "../../test/sign-ins";
@@ -235,6 +235,69 @@ test("a sign-in client is both variables or neither", async () => {
   expect(
     (await signInFlow({ ...configured, [SIGNIN_ISSUER_VAR]: " http://127.0.0.1:5556// " }))?.issuer
   ).toBe("http://127.0.0.1:5556");
+});
+
+test("an environment that names no sign-in client takes the settings file's, whole, and one that names a client reads no file", async () => {
+  const home = makeDirectory();
+  const settings = join(home, ".config", "agent-secrets", "config");
+  const secretFile = join(makeDirectory(), "client-secret");
+  await writeFile(secretFile, `${CLIENT_SECRET}\n`, { mode: 0o600 });
+  // No file under HOME: no sign-in client, as before the file was read.
+  expect(await signInFlow({ HOME: home })).toBeUndefined();
+  await mkdir(dirname(settings), { recursive: true });
+  await writeFile(
+    settings,
+    [
+      "# the machine's sign-in client",
+      `${SIGNIN_CLIENT_ID_VAR}=file-client`,
+      ` ${SIGNIN_CLIENT_SECRET_FILE_VAR} = ${secretFile} `,
+      "",
+      `${SIGNIN_ISSUER_VAR}=http://127.0.0.1:5556/`,
+      "AGENT_SECRETS_URL=https://broker.example",
+      "",
+    ].join("\r\n"),
+    { mode: 0o600 }
+  );
+  expect(await signInFlow({ HOME: home })).toEqual({
+    issuer: "http://127.0.0.1:5556",
+    clientId: "file-client",
+    clientSecret: CLIENT_SECRET,
+  });
+  // A blank variable is unset; an issuer the environment names wins over the file's.
+  expect(
+    await signInFlow({
+      HOME: home,
+      [SIGNIN_CLIENT_ID_VAR]: " ",
+      [SIGNIN_ISSUER_VAR]: "http://127.0.0.1:5557",
+    })
+  ).toEqual({
+    issuer: "http://127.0.0.1:5557",
+    clientId: "file-client",
+    clientSecret: CLIENT_SECRET,
+  });
+  // The client comes whole from one place: half of one in the environment is refused as before,
+  // never completed with the file's other half, which may be another client's.
+  expect(
+    (await refusalOf(() => signInFlow({ HOME: home, [SIGNIN_CLIENT_ID_VAR]: "env-client" })))
+      ?.message
+  ).toBe(
+    `a person's sign-in needs both ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}; this machine has one of them`
+  );
+  // An environment that names a whole client reads no file: its issuer is its own or the default,
+  // and a settings file the rules refuse stops nothing that renewed without it.
+  await writeFile(settings, `${fixtureSecret("noequals")}\n`, { mode: 0o600 });
+  expect(
+    await signInFlow({
+      HOME: home,
+      [SIGNIN_CLIENT_ID_VAR]: "env-client",
+      [SIGNIN_CLIENT_SECRET_FILE_VAR]: secretFile,
+    })
+  ).toEqual({ issuer: DEFAULT_SIGNIN_ISSUER, clientId: "env-client", clientSecret: CLIENT_SECRET });
+  expect((await refusalOf(() => signInFlow({ HOME: home })))?.message).toBe(
+    "~/.config/agent-secrets/config line 1 is not KEY=value"
+  );
+  // An environment that names no HOME reads no settings file.
+  expect(await signInFlow({})).toBeUndefined();
 });
 
 test("a secret file that cannot be read is refused naming the variable, never its path or the secret", async () => {
