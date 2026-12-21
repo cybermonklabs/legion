@@ -2560,6 +2560,9 @@ type identifierRoleStack struct {
 	// compactionNotes are the documents a settle noted on the compaction queue of the stack's
 	// serving process itself (compactionReading).
 	compactionNotes identifierCompactionNotes
+	// inFlight counts the requests the harness has sent the stack on HTTPClient or DirectHTTP whose
+	// answer's body is not yet closed (identifierCountedTransport).
+	inFlight *atomic.Int64
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -2696,6 +2699,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	t.Cleanup(pool.Close)
 	stack.Pool = pool
 	stack.DirectHTTP = identifierDirectClient()
+	stack.countRequests(stack.DirectHTTP)
 	stack.startupDur = time.Since(t0)
 	registerR4WindowStack(t, stack)
 
@@ -2780,6 +2784,7 @@ func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 	s.Process = proc
 	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
 	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
+	s.countRequests(s.HTTPClient)
 }
 
 // relaunch stops the stack's Dispatch process by its own shutdown, calls beforeLaunch with it once
@@ -7875,6 +7880,49 @@ func doHTTPRequestWithTE(t testing.TB, client *http.Client, method, target, host
 		t.Fatalf("%s %s read body: %s", method, target, identifierCallError(err))
 	}
 	return httpAnswer{status: resp.StatusCode, header: resp.Header, body: data}, slices.Clone(resp.TransferEncoding)
+}
+
+// countRequests counts, in s.inFlight, each request c sends until its answer's body is closed.
+func (s *identifierRoleStack) countRequests(c *http.Client) {
+	if s.inFlight == nil {
+		s.inFlight = new(atomic.Int64)
+	}
+	next := c.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	c.Transport = identifierCountedTransport{next: next, inFlight: s.inFlight}
+}
+
+// identifierCountedTransport counts, in inFlight, each request it sends through next from its send
+// until its answer's body is closed, or until the send fails.
+type identifierCountedTransport struct {
+	next     http.RoundTripper
+	inFlight *atomic.Int64
+}
+
+func (c identifierCountedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.inFlight.Add(1)
+	resp, err := c.next.RoundTrip(r)
+	if err != nil {
+		c.inFlight.Add(-1)
+		return nil, err
+	}
+	resp.Body = &identifierCountedBody{ReadCloser: resp.Body, inFlight: c.inFlight}
+	return resp, nil
+}
+
+// identifierCountedBody is an answer's body that ends its request's count once it is closed.
+type identifierCountedBody struct {
+	io.ReadCloser
+	once     sync.Once
+	inFlight *atomic.Int64
+}
+
+func (b *identifierCountedBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(func() { b.inFlight.Add(-1) })
+	return err
 }
 
 // identifierDirectClient is the client the harness sends a process's requests on straight to its
