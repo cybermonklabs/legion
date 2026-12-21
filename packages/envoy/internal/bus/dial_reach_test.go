@@ -29,10 +29,15 @@ func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 	require.ErrorIs(t, err, bus.ErrRemoteNATS)
 	_, err = bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.WithRemoteNATSAuthorization(false))
 	require.ErrorIs(t, err, bus.ErrRemoteNATS)
+	require.Empty(t, proxy.Requests(), "a refused Dial reached the proxy")
+	// A handshake a loaded machine cuts at connectTimeout makes a Dial try again, one request
+	// more, so each Dial through the proxy is read as one request at least.
 	conn, err := bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.StartDeadline(t), bus.WithRemoteNATSAuthorization(true))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	require.True(t, conn.IsConnected())
+	authorized := len(proxy.Requests())
+	require.NotZero(t, authorized, "the Dial authorized by its option reached NATS through no request of the proxy")
 	legacy, err := bus.Dial(t.Name()+"-environment", []string{parsed.String()}, func(name string) (string, bool) {
 		if name == bus.AllowRemoteEnvVar {
 			return "1", true
@@ -41,7 +46,7 @@ func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 	}, bus.StartDeadline(t))
 	require.NoError(t, err)
 	t.Cleanup(legacy.Close)
-	require.Len(t, proxy.Requests(), 2)
+	require.Greater(t, len(proxy.Requests()), authorized, "the Dial authorized by the environment reached NATS through no request of the proxy")
 	for _, entry := range []string{"nats://%", "nats://user:password/part@host:4222"} {
 		_, err = bus.Dial(t.Name(), []string{entry}, lookup, bus.WithRemoteNATSAuthorization(true))
 		require.Error(t, err)

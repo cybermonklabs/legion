@@ -20,7 +20,7 @@ func (pk *pkgIndex) natsType(t ast.Expr, depth int) string {
 			return ""
 		}
 		for _, f := range pk.files {
-			if f.ast == nil || t.Pos() < f.ast.Pos() || t.End() > f.ast.End() {
+			if t.Pos() < f.ast.Pos() || t.End() > f.ast.End() {
 				continue
 			}
 			for _, imp := range f.ast.Imports {
@@ -58,9 +58,6 @@ func (pk *pkgIndex) natsType(t ast.Expr, depth int) string {
 
 func (pk *pkgIndex) p23Lines(f *srcFile) map[int]bool {
 	lines := map[int]bool{}
-	if f.ast == nil {
-		return lines
-	}
 	ast.Inspect(f.ast, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {

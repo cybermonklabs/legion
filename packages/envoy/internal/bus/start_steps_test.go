@@ -12,20 +12,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// startTriesOf counts the connections server took from the client named name, open and closed, as
-// its settled record of them lists them (testnats.Server.Connections): one for each try of that
-// client's start. A start ends right after it closes its last try's connection, and one read of the
-// server's listing at that moment can find that connection on neither its list of open connections
-// nor its list of closed ones, and so count a try too few.
-func startTriesOf(t *testing.T, server *testnats.Server, name string) int {
+// startTriesOf reads the connections server took from the client named name, open and closed, in
+// the order it took them, as its settled record of them lists them (testnats.Server.Connections):
+// one for each try of that client's start. It answers how many there were, and the places in that
+// order of those that sent the server a message (ConnInfo.InMsgs), as the try whose stream ensure
+// sent its requests did. A start ends right after it closes its last try's connection, and one
+// read of the server's listing at that moment can find that connection on neither its list of open
+// connections nor its list of closed ones, and so count a try too few.
+func startTriesOf(t *testing.T, server *testnats.Server, name string) (tries int, sent []int) {
 	t.Helper()
-	tries := 0
 	for _, connection := range server.Connections(t) {
-		if connection.Name == name {
-			tries++
+		if connection.Name != name {
+			continue
 		}
+		if connection.InMsgs > 0 {
+			sent = append(sent, tries)
+		}
+		tries++
 	}
-	return tries
+	return tries, sent
 }
 
 // A start that waits out refusals of its credential (WithCredentialWait) ends at once on an ensure
@@ -33,9 +38,11 @@ func startTriesOf(t *testing.T, server *testnats.Server, name string) int {
 // server refusing three copies of the stream, as the deployment's ENVOY_NATS_REPLICAS=3 is refused
 // by a hub that is no cluster. Trying again cannot change that answer, and the start's hang guard
 // (startHangGuard), the other way an ensure fails, has already waited out its whole bound. So the
-// server takes one connection of the start, the start reports no refusal to its caller, and its
-// error names the ensure's own failure and not the credential wait. The start once tried such an
-// ensure again a second later, ten times, and ended saying the credential wait ran out.
+// try whose ensure the server refused is the start's last, and the only one that sent the server
+// a message; the start reports no refusal to its caller, and its error names the ensure's own
+// failure and not the credential wait. A try before it whose handshake a loaded machine cut at
+// connectTimeout sent nothing, so the row counts no tries. A start that tried such an ensure again
+// sends its requests on a later try too, and the row fails naming those tries.
 func TestAnEnsureThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
@@ -49,7 +56,7 @@ func TestAnEnsureThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T
 		client.Close()
 		t.Fatalf("a start whose ensure the server refused for its replica count started, after %s", took)
 	}
-	tries := startTriesOf(t, server, name)
+	tries, sent := startTriesOf(t, server, name)
 	t.Logf("the start ended %s after it began, after %d tries: %v", took, tries, err)
 	if err == nil || !strings.Contains(err.Error(), "ENVOY_NATS_REPLICAS=3") {
 		t.Fatalf("the start ended with %v, want the ensure's own failure, naming ENVOY_NATS_REPLICAS=3", err)
@@ -57,8 +64,8 @@ func TestAnEnsureThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T
 	if strings.Contains(err.Error(), "credential wait") || credentialRefusal(err) {
 		t.Fatalf("the start ended with %q, which names the credential wait or reads as a refusal of the credential, though nothing refused it", err)
 	}
-	if tries != 1 {
-		t.Fatalf("the server took %d connections of the start, want 1: the ensure's failure ends the start at its first try", tries)
+	if len(sent) != 1 || sent[0] != tries-1 {
+		t.Fatalf("of the start's %d tries, those at %v (from 0) sent the server a message, want the last alone: the ensure's failure ends the start at the try that made it", tries, sent)
 	}
 	if n := refused.Load(); n != 0 {
 		t.Fatalf("the start reported %d refusals of its credential, want none", n)

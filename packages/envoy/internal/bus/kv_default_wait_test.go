@@ -16,28 +16,26 @@ import (
 )
 
 // A bucket write made under a context with no deadline waits for its answer up to the request wait
-// of the client that owns the handle's connection (RequestTimeout, 10 s, on a client that set no
-// WithRequestWait), as the stores' own docs say, rather than the jetstream package's own default of
-// 5 s: the write goes through the bucket's jetstream handle (bus.KeyValue.PutWithin, which the
-// session registry's PutWithin makes), and the bus opens that handle with the client's request wait
-// as its default timeout. The relay holds the write's publish to the session's key and passes it
-// on 7 s after the write began, so the hub answers it then; the client and the session registry run
-// on their production defaults. The span is the row's subject, a hub slower than 5 s and quicker
-// than the wait, so it runs on the wall clock: the bound starts within the send the relay then
-// holds, so the row times its hold from before that send and leaves the rest of the wait, about
-// 3 s, for the relay and the hub.
+// of the client that owns the handle's connection, as the stores' own docs say, rather than the
+// jetstream package's own default of 5 s: the write goes through the bucket's jetstream handle
+// (bus.KeyValue.PutWithin, which the session registry's PutWithin makes), and the bus opens that
+// handle with the client's request wait as its default timeout. The client's request wait here is
+// the time left to the test's give-up (bustest.AnsweredWait), so the write's own deadline is there;
+// the row below reads the production wait, RequestTimeout, on a client that sets none. The relay
+// holds the write's publish to the session's key and passes it on 7 s after the relay has seen it,
+// past the jetstream package's 5 s however late the send began, so the hub answers it then. The
+// hold is the row's subject, a hub slower than 5 s, and a loaded machine only lengthens it: no span
+// of the row ends the write before the give-up.
 //
 // The control is the handle opened with the jetstream package's defaults: the write ends at 5 s
 // with context deadline exceeded, and the row fails at its read of the answer.
 func TestABucketWriteWithNoDeadlineWaitsTheClientsRequestWait(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_write_answered_late"
-	sessions, _, relay := sessionRegistryThroughRelay(t, sessionID)
+	sessions, _, relay := sessionRegistryThroughRelay(t, sessionID, bus.WithRequestWait(bustest.AnsweredWait(t)))
 	release := make(chan struct{})
 	relay.HoldNext(release)
 	answered := make(chan error, 1)
-	began := time.Now()
-	time.AfterFunc(7*time.Second, func() { close(release) })
 	go func() {
 		_, err := sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID})
 		answered <- err
@@ -46,8 +44,10 @@ func TestABucketWriteWithNoDeadlineWaitsTheClientsRequestWait(t *testing.T) {
 		sent := relay.Sent()
 		return sent, sent == 1
 	})
+	held := time.Now()
+	time.AfterFunc(7*time.Second, func() { close(release) })
 	if err := testwait.Receive(t, "the write's answer", answered); err != nil {
-		t.Fatalf("a registration write the hub answered 7 s after it began returned %v after %s, want it stored: a write with no deadline waits the client's request wait (%s)", err, time.Since(began).Round(100*time.Millisecond), bus.RequestTimeout)
+		t.Fatalf("a registration write the hub answered 7 s after the relay held it returned %v after %s, want it stored: a write with no deadline waits the client's request wait, not the jetstream package's 5 s", err, time.Since(held).Round(100*time.Millisecond))
 	}
 	if relay.Sent() != 1 {
 		t.Fatalf("control: the relay saw %d sends of the write, want the one it held", relay.Sent())
@@ -84,13 +84,14 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 }
 
 // sessionRegistryThroughRelay is a session registry on its production defaults over a client that
-// keeps the bus's own request wait, which the rows read, with its start deadline and the bound of the
-// bucket reads the bus bounds itself at the test's give-up, and the client itself, whose connection
-// reaches the hub through a relay that counts, holds and drops the client's sends on sessionID's key.
-func sessionRegistryThroughRelay(t *testing.T, sessionID string) (*session.SessionRegistry, *bus.Client, *testnats.UnansweredRelay) {
+// keeps the bus's own request wait, which the rows read, unless options set another, with its start
+// deadline and the bound of the bucket reads the bus bounds itself at the test's give-up, and the
+// client itself, whose connection reaches the hub through a relay that counts, holds and drops the
+// client's sends on sessionID's key.
+func sessionRegistryThroughRelay(t *testing.T, sessionID string, options ...bus.ConnectOption) (*session.SessionRegistry, *bus.Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
-	options := []bus.ConnectOption{bus.StartDeadline(t)}
+	options = append([]bus.ConnectOption{bus.StartDeadline(t)}, options...)
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		options = append(options, bus.WithBucketReadTimeout(time.Until(end)))
 	}

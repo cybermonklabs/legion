@@ -21,8 +21,11 @@ import (
 // freshSubjectsClient creates ENVOY_NOTIFICATIONS with this build's subjects, as a deployment of
 // this build left it, and connects a client that owns no stream to it, whose own refresh of the
 // deployed subjects is an hour away: every read of them the row sees after the connect's is one
-// the row makes itself or a judgement or publish of the row makes. It returns the client and a raw
-// JetStream context the row plays another build's process with.
+// the row makes itself or a judgement or publish of the row makes. The client holds a read of them
+// made at its connect: the connect reads them once more itself, waiting for the answer up to the
+// test's give-up (untilGiveUp), since the start's own read ends at firstStreamSubjectsRead (2 s)
+// on the wall clock and keeps nothing a loaded server answers later. It returns the client and a
+// raw JetStream context the row plays another build's process with.
 func freshSubjectsClient(t *testing.T, options ...ConnectOption) (*Client, nats.JetStreamContext, string) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -46,6 +49,13 @@ func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOp
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	conn := client.ConnectedConn()
+	if conn == nil {
+		t.Fatal("the client the connect returned is not connected")
+	}
+	if !client.readDeployedSubjects(context.Background(), conn, untilGiveUp(t)) {
+		t.Fatal("the client's read of the stream's subjects was refused")
+	}
 	return client, js
 }
 
@@ -126,6 +136,14 @@ func lastReread(client *Client) (started, ended time.Time) {
 	client.subjectsRereadMu.Lock()
 	defer client.subjectsRereadMu.Unlock()
 	return client.subjectsRereadStarted, client.subjectsRereadAt
+}
+
+// rereadInFlight is the channel the end of the client's read of the subjects again in flight
+// closes (subjectsRereading, startRereadLocked), nil when none is in flight.
+func rereadInFlight(client *Client) chan struct{} {
+	client.subjectsRereadMu.Lock()
+	defer client.subjectsRereadMu.Unlock()
+	return client.subjectsRereading
 }
 
 // A burst of judgements of a topic no stream captures, asked before any read of the deployed
@@ -334,27 +352,29 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 // them again before it judges its transport (PublishReportingDuplicateWithin,
 // PublishTakesJetStream), not on the subjects the client holds, which the row proves stale right
 // before the publish, with no read of them since the newer build added its subject. Inside that
-// gap, or while a read younger than firstStreamSubjectsRead is in flight, the transport reads
-// nothing and answers on the subjects held. The stream stores the envelope under its Nats-Msg-Id,
-// and keeps one copy of a repeat of the publish, which it reports a duplicate.
+// gap, or while a read younger than subjectsRereadWait is in flight, the transport reads nothing
+// and answers on the subjects held. The stream stores the envelope under its Nats-Msg-Id, and
+// keeps one copy of a repeat of the publish, which it reports a duplicate.
 //
-// Before a publish read the subjects again before judging a topic core, it sent this one over core
-// NATS on the stale subjects (UsesCoreTransport): the stream stored that copy too, as it stores
-// any publish on a subject it captures, but under no Nats-Msg-Id and with no acknowledgement, so
-// the repeat was stored again and neither store was confirmed to the publisher.
+// A publish that judged its transport on the stale subjects would go over core NATS
+// (UsesCoreTransport): the stream stores that copy too, as it stores any publish on a subject it
+// captures, but under no Nats-Msg-Id, and the row fails at the stored copy's id. Each publish
+// waits for its answer up to the test's give-up: its context is the give-up's (testwait.Context),
+// its acknowledgement deadline runs on a fake moved there, and its read of the subjects waits the
+// client's request wait (subjectsRereadWait), which answered sets there too.
 func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic
 	requireOnlyNewerCaptures(t)
-	client, js, uri := freshSubjectsClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	client, js, uri := freshSubjectsClient(t, answered(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	reads := streamInfoReads(t, client, uri)
 	addNewerSubject(t, js)
 	kept := client.deployedSubjects.Load()
 	if kept == nil {
-		t.Fatal("the client holds no read of the stream's subjects; the row needs the one it made at its connect")
+		t.Fatal("the client holds no read of the stream's subjects; the row needs the one made at its connect")
 	}
 	if slices.Contains(kept.subjects, newerSubject) || !client.UsesCoreTransport(topic) {
-		t.Fatalf("the client holds %v and judges %s core %t before the publish; the row needs the subjects it read at its connect, without notifications.x.>",
+		t.Fatalf("the client holds %v and judges %s core %t before the publish; the row needs the subjects read at its connect, without notifications.x.>",
 			kept.subjects, topic, client.UsesCoreTransport(topic))
 	}
 	if n := reads(); n != 0 {
@@ -372,9 +392,7 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 	}
 	publish := func() bool {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), publishBound)
-		defer cancel()
-		duplicate, err := client.PublishReportingDuplicateWithin(ctx, envelope)
+		duplicate, err := client.PublishReportingDuplicateWithin(testwait.Context(t), envelope)
 		if err != nil {
 			t.Fatalf("publish on %s: %v", topic, err)
 		}
@@ -407,30 +425,37 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 // A publish's transport answers on the subjects the client holds while a read of them is in flight
 // and unanswered, and does not wait for that read (PublishTakesJetStream): a fresh judgement
 // (SubjectsAsk.Uncaptured) of a topic no stream captures starts a read, which the relay leaves
-// unanswered for its whole firstStreamSubjectsRead (2 s); a publish of that topic then returns
-// within 100 ms, sending no read of its own, while that judgement still waits. The judgement whose
-// read went unanswered answers the topic captured: no read made after it asked said otherwise.
+// unanswered; a publish of that topic then returns while that read is still in flight, sending no
+// read of its own, and while that judgement still waits. The read's bound, firstStreamSubjectsRead
+// (2 s), runs on the client's reread clock (WithSubjectsRereadClock), a fake the row holds, so the
+// read stays in flight however late the machine runs the publish; once the row has read that, it
+// moves the fake past the bound, and the judgement whose read went unanswered answers the topic
+// captured: no read made after it asked said otherwise.
 //
-// Before the transport answered on the subjects held during a read in flight, it joined that read
-// as every other fresh judgement does, so a core publish of a topic no stream captures - a delivery
-// exception on a github, dispatch, slack or legion lane - waited the read out, up to 2 s.
+// A transport that joined that read, as a fresh judgement does, would return only once the read
+// had ended, and the row fails naming it. The publish waits for its answer up to the test's
+// give-up: its context is the give-up's (testwait.Context), and its bound runs on the client's
+// clock, a fake moved there.
 func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
-	// Not parallel: it requires the publish to return within 100 ms while a read of the stream's
-	// subjects is in flight.
-	const (
-		uncaptured = "notifications.nostream.inflight"
-		bound      = 100 * time.Millisecond
-	)
+	// Not parallel: once the row has moved the reread clock, the judgement must end within the
+	// window the last check below gives it on the wall clock.
+	const uncaptured = "notifications.nostream.inflight"
 	if StreamCaptures(uncaptured) {
 		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic no stream captures", uncaptured)
 	}
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	client, _ := freshSubjectsClientVia(t, uri, relay.URL(), WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	rereadStart := time.Now()
+	rereads := clocktest.New(rereadStart)
+	client, _ := freshSubjectsClientVia(t, uri, relay.URL(), WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), WithSubjectsRereadClock(rereads))
 	relay.Arm(1)
 	waiting := make(chan bool, 1)
 	go func() { waiting <- client.AskDeployedSubjects().Uncaptured(context.Background(), uncaptured) }()
 	awaitRelaySent(t, relay, 1)
+	inFlight := rereadInFlight(client)
+	if inFlight == nil {
+		t.Fatal("the judgement's read of the stream's subjects reached the relay and is not in flight; the row needs it in flight")
+	}
 
 	envelope := contracts.Envelope{
 		EventID:        "evt-transport-in-flight",
@@ -441,14 +466,11 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 		PayloadSummary: "a topic no stream captures, published while a read of the subjects goes unanswered",
 		TraceID:        "trace-transport-in-flight",
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), publishBound)
-	defer cancel()
-	began := time.Now()
-	if _, err := client.PublishReportingDuplicateWithin(ctx, envelope); err != nil {
+	if _, err := client.PublishReportingDuplicateWithin(testwait.Context(t), envelope); err != nil {
 		t.Fatalf("publish on %s: %v", uncaptured, err)
 	}
-	if took := time.Since(began); took > bound {
-		t.Fatalf("the publish on %s took %s, over %s: its transport waited on the unanswered read of the stream's subjects in flight", uncaptured, took.Round(time.Millisecond), bound)
+	if rereadInFlight(client) != inFlight {
+		t.Fatalf("the judgement's read of the stream's subjects ended before the publish on %s returned: its transport waited on the unanswered read in flight", uncaptured)
 	}
 	select {
 	case answer := <-waiting:
@@ -458,6 +480,9 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	if sent := relay.Sent(); sent != 1 {
 		t.Fatalf("the stream's subjects were read %d times, want only the one in flight: the publish's transport read them again", sent)
 	}
+	readBound := rereadStart.Add(firstStreamSubjectsRead)
+	rereads.AwaitArmedAt(t, "the bound of the judgement's read, on the reread clock (WithSubjectsRereadClock)", readBound)
+	rereads.Set(readBound)
 	select {
 	case answer := <-waiting:
 		if answer {

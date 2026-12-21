@@ -560,17 +560,18 @@ func WithDialClock(c clock.Clock) DialOption {
 
 // WithStartDeadline has a start in the foreground, Dial's or a client constructor's, try until end
 // rather than connectTries times: it dials under a context with that deadline, waits
-// connectRetryWait on its dial clock after each try that fails, as before, and ends at end with
-// context.DeadlineExceeded, cutting a try still in its dial or handshake (connectTrying). Each try
-// keeps connectTimeout, or what remains of end when that is less: nats.go keeps a connection's
-// timeout for every reconnect handshake it makes later, so a longer one would hold each of those.
-// A start that waits out refusals of its credential (WithCredentialWait) stops counting the tries
-// that failed otherwise, and ends at end too (waitOutCredentialRefusals). A zero end is no
-// deadline. A start in the background (WithConnectInBackground) dials nothing in the foreground and
-// ignores it, and so does a recovery's replacement dial (ensureConnWithContext), which its
-// caller's context bounds. A test's start gives it the test's give-up, so a server that answers its
-// handshake late fails no start the give-up is still far from, and one that never answers ends the
-// start at the give-up; no deployment sets it, and a production start keeps its connectTries tries.
+// connectRetryWait on its dial clock after each try that fails, as a start without it does, and
+// ends at end with context.DeadlineExceeded, cutting a try still in its dial or handshake
+// (connectTrying). Each try keeps connectTimeout, or what remains of end when that is less:
+// nats.go keeps a connection's timeout for every reconnect handshake it makes later, so a longer
+// one would hold each of those. A start that waits out refusals of its credential
+// (WithCredentialWait) stops counting the tries that failed otherwise, and ends at end too
+// (waitOutCredentialRefusals). A zero end is no deadline. A start in the background
+// (WithConnectInBackground) dials nothing in the foreground and ignores it, and so does a
+// recovery's replacement dial (ensureConnWithContext), which its caller's context bounds. A test's
+// start gives it the test's give-up, so a server that answers its handshake late fails no start
+// the give-up is still far from, and one that never answers ends the start at the give-up; no
+// deployment sets it, and a production start keeps its connectTries tries.
 func WithStartDeadline(end time.Time) DialOption {
 	return func(o *connectOpts) { o.startDeadline = end }
 }
@@ -3554,8 +3555,10 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 // It returns the channel its end closes and its number, recorded before the request is sent.
 // It also records the start time (subjectsRereadStarted) before the connection-lock wait.
 // A publish's transport uses that time to decide whether to join it (rereadForTransport).
-// nats.go starts its request timer before the request waits for the connection lock.
-// The subjectsRereadWait request timeout excludes the preceding connection-lock wait.
+// The read's bound, subjectsRereadWait, is a deadline on the client's reread clock
+// (WithSubjectsRereadClock), shown to nats.go (clock.WithShownTimeout), which ends the request
+// when that deadline's context ends: it starts after the status read below, so it excludes a
+// connection-lock hold already in progress, and the request still waits for the lock inside it.
 // An unanswered reconnect handshake can hold the lock. The status read waits out only a hold already
 // in progress. It does not wait for a successful connection: a failed reconnect attempt leaves
 // conn reconnecting, so the request can still fail. A reconnect after the status read can also
@@ -3567,7 +3570,9 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, c.rereadClock().Now()
 	go func() {
 		conn.Status()
-		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
+		ctx, cancel := clock.WithShownTimeout(c.rereadClock(), context.Background(), c.subjectsRereadWait())
+		c.readDeployedSubjectsAs(ctx, conn, c.subjectsRereadWait(), seq)
+		cancel()
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
 		c.subjectsRereadAt = c.rereadClock().Now()
@@ -3577,8 +3582,8 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	return reading, seq
 }
 
-// subjectsRereadWait is a judgement's request timeout after the connection-lock wait
-// (startRereadLocked), not a timeout for the whole background read.
+// subjectsRereadWait is the bound of a judgement's read after the connection-lock wait, on the
+// client's reread clock (startRereadLocked), not a timeout for the whole background read.
 // It is also the join-age threshold for a publish's transport (rereadForTransport).
 // Its value is the client's request wait (WithRequestWait), or firstStreamSubjectsRead for a
 // client that set none, so every deployed client keeps 2 s.
@@ -3604,8 +3609,9 @@ func (c *Client) SubjectsRereadEnded() time.Time {
 // clocktest.Fake that nothing moves until the test has added the subject, and then moves it past
 // the gap, so a loaded machine's slow update of the stream cannot carry the subject past the gap on
 // the machine's clock. A publish transport's judgement measures a read in flight's age on c too
-// (rereadForTransport), while the read's own bound runs on the machine's clock, so under a c that
-// stands still such a judgement never joins a read in flight. It is exported for those tests, as
+// (rereadForTransport), and the read's own bound runs on c (startRereadLocked): under a c that
+// stands still such a judgement never joins a read in flight, and a read the server leaves
+// unanswered ends only once the test moves c past that bound. It is exported for those tests, as
 // WithPullClock is: no deployment sets it, and no caller outside a test may.
 func WithSubjectsRereadClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.subjectsRereadClock = c })

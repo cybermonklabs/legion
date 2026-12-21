@@ -3,9 +3,11 @@ package bus
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -86,16 +88,24 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 			t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
 		}
 
-		// The start runs with no keeper period of its own, so the keeper's first pass is a
-		// defaultKeepInterval away, 30 seconds, and the cap read below is the start's own write.
-		client, err := ConnectOwningStream([]string{uri}, answered(t)...)
+		// The keeper's period runs on a fake nothing moves, so no keeper pass runs before the
+		// cap is read, and the cap read is the start's own write: the row waits for the keeper's
+		// first period armed on that fake, which shows the period is on it, and after the read
+		// requires that no pass has run.
+		kept := time.Now()
+		keepClock := clocktest.New(kept)
+		client, err := ConnectOwningStream([]string{uri}, answered(t, WithKeepClock(keepClock))...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
 		t.Cleanup(client.Close)
+		keepClock.AwaitArmedAt(t, "the keeper's first period, on the keeper's clock (WithKeepClock)", kept.Add(defaultKeepInterval))
 
 		if capped := deployedStream(t, js); capped.Config.MaxConsumers != streamMaxConsumers {
 			t.Fatalf("the stream's consumer cap after the start = %d, want %d", capped.Config.MaxConsumers, streamMaxConsumers)
+		}
+		if passes := client.keepPasses.Load(); passes != 0 {
+			t.Fatalf("the keeper ran %d passes before the row read the cap; the row needs the start's own write", passes)
 		}
 	})
 

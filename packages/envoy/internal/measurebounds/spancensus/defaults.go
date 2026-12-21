@@ -133,9 +133,6 @@ func (f *srcFile) pkgPath() string {
 
 // importPath is the path of the package that name denotes in f, or "".
 func (f *srcFile) importPath(name string) string {
-	if f.ast == nil {
-		return ""
-	}
 	for _, imp := range f.ast.Imports {
 		p, _ := strconv.Unquote(imp.Path.Value)
 		alias := path.Base(p)
@@ -471,7 +468,7 @@ func (pk *pkgIndex) fallbacks(field string) []spanSource {
 		}
 	}
 	for _, f := range pk.files {
-		if f.scope || f.ast == nil {
+		if f.scope {
 			continue
 		}
 		for _, decl := range f.ast.Decls {

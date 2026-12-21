@@ -105,19 +105,17 @@ func (f *srcFile) identities() {
 	for i := range f.functions {
 		f.functions[i] = "<package>"
 	}
-	if f.ast != nil {
-		for _, decl := range f.ast.Decls {
-			d, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
-			}
-			name := d.Name.Name
-			if d.Recv != nil && len(d.Recv.List) > 0 {
-				name = baseName(d.Recv.List[0].Type) + "." + name
-			}
-			for line := f.tf.Line(d.Pos()); line <= f.tf.Line(d.End()) && line <= len(f.lines); line++ {
-				f.functions[line-1] = name
-			}
+	for _, decl := range f.ast.Decls {
+		d, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		name := d.Name.Name
+		if d.Recv != nil && len(d.Recv.List) > 0 {
+			name = baseName(d.Recv.List[0].Type) + "." + name
+		}
+		for line := f.tf.Line(d.Pos()); line <= f.tf.Line(d.End()) && line <= len(f.lines); line++ {
+			f.functions[line-1] = name
 		}
 	}
 	type equalLine struct{ function, text string }

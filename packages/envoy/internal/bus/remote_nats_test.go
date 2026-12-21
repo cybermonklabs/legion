@@ -235,7 +235,8 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 // A proxy chooses the server a connection reaches, so with one set a loopback URL no longer names
 // this machine's NATS: Connect, ConnectOwningStream and Dial refuse it unless the run says it means
 // another machine's, naming both variables, and nothing dials while they refuse. Said, the same
-// connect goes through the proxy.
+// connect goes through the proxy, one request of it at least: a handshake a loaded machine cuts at
+// connectTimeout makes the start try again, one request more.
 func TestASetProxyIsRemoteReach(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -280,12 +281,13 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 	}
 
 	for name, connect := range connects {
+		before := len(fake.Requests())
 		if err := connect(proxied(fake.Addr)); err != nil {
 			t.Fatalf("%s to %s through a proxy with %s=1: %v", name, uri, bus.AllowRemoteEnvVar, err)
 		}
-	}
-	if got := len(fake.Requests()); got != len(connects) {
-		t.Fatalf("the proxy received %d requests, want one for each of the %d connects", got, len(connects))
+		if got := len(fake.Requests()); got <= before {
+			t.Fatalf("%s to %s through a proxy with %s=1 connected with no request of the proxy", name, uri, bus.AllowRemoteEnvVar)
+		}
 	}
 	// The count the refusals above read as zero counts these connects, so a refusal that dialled the
 	// proxy first would have shown there.

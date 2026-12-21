@@ -9,7 +9,9 @@
 // process, and changes nothing in the repository. Each mode exits 2 when
 // packages/envoy/go.mod at the commit requires a nats.go other than
 // v1.56.1-0.20261214110948-3817e088bf1f, whose lines P23 and the defaults
-// D1 through D4 name.
+// D1 through D4 name, and, before it prints anything, when a .go file of a
+// scope directory, test or not, does not parse: each such file's error goes
+// to stderr.
 //
 // THE RULE, as this program applies it:
 //
@@ -103,13 +105,19 @@
 // Each top-level declaration, and each outer function literal in a
 // package-level declaration, is scanned with the function literals inside it.
 //
-// P9 also follows struct fields by name. F contains every field name set by
-// x.F = v or a keyed composite literal T{F: v} from a value containing E in
-// a scope function. A literal written map[K]V{...} does not contribute.
-// Comparison (i) also counts an operand containing any selector .F in F.
-// The names collide across types, so unrelated same-named fields count too.
-// Field assignment takes the corresponding right-hand expression, or the
-// only expression. A selected method name can also match F.
+// P9 also follows struct fields by their declaration. F contains every field
+// declaration set by x.F = v or a keyed composite literal T{F: v} from a value
+// containing E in a scope function. Comparison (i) also counts an operand
+// containing a selector x.F whose declaration is in F. A selector's
+// declaration is the field of that name in the struct of x's shown type, read
+// as a call's receiver below, or in a directory struct it embeds; where x's
+// type is not shown, it is the one field of that name among the directory's
+// named struct types, and none where several declare it. A literal's key is
+// the field of the literal's struct type, the type an array, slice or map
+// literal elides for it included. A struct type is a directory type declared
+// as one, a local type declared as one, or a struct type written out. A
+// selector on an imported package names no field. Field assignment takes the
+// corresponding right-hand expression, or the only expression.
 //
 // P23. At the nats.go version pinned by packages/envoy/go.mod,
 // v1.56.1-0.20261214110948-3817e088bf1f, these exported request methods take
@@ -185,8 +193,10 @@
 // calls not spelling the listed text, indirect calls and method values,
 // cross-package elapsed results, elapsed values passed through maps,
 // channels, unkeyed literals, op=, chains of local copies or fields copied
-// into locals. Indexed assignments are followed by base name, so unrelated
-// indexes and other results of a multi-result call can give false matches.
+// into locals, and fields of a receiver whose type is not shown where several
+// directory structs declare the name. Indexed assignments are followed by
+// base name, so unrelated indexes and other results of a multi-result call
+// can give false matches.
 // P9 is not a type check. P23 cannot see an opaque imported factory's
 // connection result or a request dispatched through an interface. Pacing
 // tickers and span-bearing APIs not in the pattern set or the default table
@@ -402,7 +412,7 @@ type pkgIndex struct {
 	vars          map[string]varRef
 	fields        map[string][]ast.Expr
 	clockCache    map[*ast.FuncDecl]map[*ast.Object]bool
-	elapsedFields map[string]bool
+	elapsedFields map[fieldKey]bool
 	elapsedFuncs  map[*funcDecl]bool
 }
 
@@ -447,19 +457,18 @@ func main() {
 	fset := token.NewFileSet()
 	pkgs := map[string]*pkgIndex{}
 	var dirs []string
-	parseErrors := 0
+	parseFailed := false
 	for _, p := range paths {
 		f := &srcFile{path: p, dir: path.Dir(p), scope: strings.HasSuffix(p, "_test.go"), src: blobs[p]}
 		af, err := parser.ParseFile(fset, p, f.src, 0)
-		if err != nil && f.scope {
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "census: parse error: %v\n", err)
-			parseErrors++
+			parseFailed = true
+			continue
 		}
-		if af != nil {
-			f.ast = af
-			f.tf = fset.File(af.Pos())
-			f.pkgName = af.Name.Name
-		}
+		f.ast = af
+		f.tf = fset.File(af.Pos())
+		f.pkgName = af.Name.Name
 		pk := pkgs[f.dir]
 		if pk == nil {
 			pk = &pkgIndex{dir: f.dir, funcs: map[string][]*funcDecl{}, types: map[string]*ast.TypeSpec{},
@@ -469,12 +478,15 @@ func main() {
 		}
 		pk.files = append(pk.files, f)
 	}
+	if parseFailed {
+		os.Exit(2)
+	}
 	sort.Strings(dirs)
 	for _, d := range dirs {
 		pk := pkgs[d]
 		pk.index()
 		pk.elapsedFuncs = pk.elapsedFunctions()
-		pk.elapsedFields = pk.elapsedFieldNames()
+		pk.elapsedFields = pk.elapsedFieldDecls()
 		for _, f := range pk.files {
 			if f.scope {
 				f.matchLines(map[string]map[int]bool{"P9": pk.p9Lines(f), "P23": pk.p23Lines(f)})
@@ -507,9 +519,6 @@ func main() {
 			}
 		}
 		fmt.Printf("# counts wrappers=%d\n", n)
-		if parseErrors > 0 {
-			os.Exit(2)
-		}
 		return
 	}
 
@@ -520,9 +529,6 @@ func main() {
 	}
 	if *defaultsMode {
 		printDefaults(table)
-		if parseErrors > 0 {
-			os.Exit(2)
-		}
 		return
 	}
 
@@ -541,15 +547,13 @@ func main() {
 					taken[i+1] = true
 				}
 			}
-			if f.ast != nil {
-				calls := pk.calls(f)
-				for _, e := range calls {
-					taken[e.line] = true
-				}
-				out = append(out, calls...)
-				out = append(out, pk.defaultCalls(f, table)...)
-				out = append(out, pk.forms(f, names, taken)...)
+			calls := pk.calls(f)
+			for _, e := range calls {
+				taken[e.line] = true
 			}
+			out = append(out, calls...)
+			out = append(out, pk.defaultCalls(f, table)...)
+			out = append(out, pk.forms(f, names, taken)...)
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -628,14 +632,8 @@ func main() {
 	for _, st := range []string{"left", "set", "unseen"} {
 		fmt.Fprintf(w, " default:%s=%d", st, byState[st])
 	}
-	if parseErrors > 0 {
-		fmt.Fprintf(w, " parse-errors=%d", parseErrors)
-	}
 	fmt.Fprintln(w)
 	w.Flush()
-	if parseErrors > 0 {
-		os.Exit(2)
-	}
 }
 
 func fail(format string, args ...any) {
@@ -797,9 +795,6 @@ func unwrapCallee(e ast.Expr) ast.Expr {
 
 func (pk *pkgIndex) index() {
 	for _, f := range pk.files {
-		if f.ast == nil {
-			continue
-		}
 		for _, decl := range f.ast.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
@@ -1003,19 +998,14 @@ func (pk *pkgIndex) typeOfObj(id *ast.Ident, depth int) ast.Expr {
 			if !ok || li.Name != id.Name {
 				continue
 			}
+			if r, ok := d.Rhs[0].(*ast.UnaryExpr); ok && len(d.Rhs) == 1 && r.Op == token.RANGE {
+				return pk.elem(pk.typeOf(r.X, depth), i)
+			}
 			if len(d.Lhs) == len(d.Rhs) {
 				return pk.typeOf(d.Rhs[i], depth)
 			}
-			if len(d.Rhs) != 1 {
-				return nil
-			}
-			switch r := d.Rhs[0].(type) {
-			case *ast.CallExpr:
+			if r, ok := d.Rhs[0].(*ast.CallExpr); ok && len(d.Rhs) == 1 {
 				return pk.resultType(r, i, depth)
-			case *ast.UnaryExpr:
-				if r.Op == token.RANGE {
-					return pk.elem(pk.typeOf(r.X, depth), i)
-				}
 			}
 			return nil
 		}
@@ -1039,41 +1029,123 @@ func (pk *pkgIndex) typeOfSpec(s *ast.ValueSpec, i, depth int) ast.Expr {
 }
 
 func (pk *pkgIndex) fieldType(t, name string, depth int) ast.Expr {
-	if depth > 12 {
-		return nil
+	if field := pk.declaredField(pk.namedStruct(t), name, depth); field != nil {
+		return field.Type
 	}
-	ts := pk.types[t]
-	if ts == nil {
-		return nil
-	}
-	st, ok := ts.Type.(*ast.StructType)
-	if !ok {
+	return nil
+}
+
+// fieldKey is a field's declaration in its struct type: the field and the
+// name it declares there, an embedded field's being its type's name.
+type fieldKey struct {
+	field *ast.Field
+	name  string
+}
+
+// declaredField is the field of st that declares name, or else of a
+// directory struct st embeds.
+func (pk *pkgIndex) declaredField(st *ast.StructType, name string, depth int) *ast.Field {
+	if depth > 12 || st == nil {
 		return nil
 	}
 	for _, field := range st.Fields.List {
-		for _, nm := range field.Names {
-			if nm.Name == name {
-				return field.Type
-			}
-		}
-		if len(field.Names) == 0 {
-			short := baseName(field.Type)
-			if i := strings.LastIndex(short, "."); i >= 0 {
-				short = short[i+1:]
-			}
-			if short == name {
-				return field.Type
-			}
+		if declares(field, name) {
+			return field
 		}
 	}
 	for _, field := range st.Fields.List {
 		if len(field.Names) == 0 {
-			if ft := pk.fieldType(baseName(field.Type), name, depth+1); ft != nil {
-				return ft
+			if found := pk.declaredField(pk.namedStruct(baseName(field.Type)), name, depth+1); found != nil {
+				return found
 			}
 		}
 	}
 	return nil
+}
+
+// declares reports whether field declares name: as one of its names or, an
+// embedded field, as its type's name.
+func declares(field *ast.Field, name string) bool {
+	for _, nm := range field.Names {
+		if nm.Name == name {
+			return true
+		}
+	}
+	if len(field.Names) > 0 {
+		return false
+	}
+	short := baseName(field.Type)
+	if i := strings.LastIndex(short, "."); i >= 0 {
+		short = short[i+1:]
+	}
+	return short == name
+}
+
+func (pk *pkgIndex) namedStruct(t string) *ast.StructType {
+	if ts := pk.types[t]; ts != nil {
+		if st, ok := ts.Type.(*ast.StructType); ok {
+			return st
+		}
+	}
+	return nil
+}
+
+// structOf is the struct type that t names, through pointers, parentheses and
+// type arguments: one written out, a local type declared as one, which only
+// go/parser's object names, or a directory type declared as one.
+func (pk *pkgIndex) structOf(t ast.Expr) *ast.StructType {
+	for {
+		switch x := t.(type) {
+		case *ast.ParenExpr:
+			t = x.X
+		case *ast.StarExpr:
+			t = x.X
+		case *ast.IndexExpr:
+			t = x.X
+		case *ast.IndexListExpr:
+			t = x.X
+		case *ast.StructType:
+			return x
+		case *ast.Ident:
+			if x.Obj != nil {
+				if ts, ok := x.Obj.Decl.(*ast.TypeSpec); ok {
+					st, _ := ts.Type.(*ast.StructType)
+					return st
+				}
+			}
+			return pk.namedStruct(x.Name)
+		default:
+			return nil
+		}
+	}
+}
+
+// fieldOf is the declaration of the field sel selects, as P9 reads it.
+func (pk *pkgIndex) fieldOf(sel *ast.SelectorExpr) (fieldKey, bool) {
+	if pk.isPackage(sel.X) {
+		return fieldKey{}, false
+	}
+	name := sel.Sel.Name
+	if t := pk.typeOf(sel.X, 0); t != nil {
+		field := pk.declaredField(pk.structOf(t), name, 0)
+		return fieldKey{field, name}, field != nil
+	}
+	var only *ast.Field
+	for _, ts := range pk.types {
+		st, ok := ts.Type.(*ast.StructType)
+		if !ok {
+			continue
+		}
+		for _, field := range st.Fields.List {
+			if declares(field, name) {
+				if only != nil {
+					return fieldKey{}, false
+				}
+				only = field
+			}
+		}
+	}
+	return fieldKey{only, name}, only != nil
 }
 
 func (pk *pkgIndex) method(t, name string, depth int) *funcDecl {
@@ -1449,16 +1521,17 @@ func functions(file *ast.File) []ast.Node {
 	return fns
 }
 
-func (pk *pkgIndex) elapsedFieldNames() map[string]bool {
-	names := map[string]bool{}
+func (pk *pkgIndex) elapsedFieldDecls() map[fieldKey]bool {
+	fields := map[fieldKey]bool{}
 	for _, f := range pk.files {
-		if !f.scope || f.ast == nil {
+		if !f.scope {
 			continue
 		}
 		for _, fn := range functions(f.ast) {
 			isElapsed := func(c *ast.CallExpr) bool { return pk.isElapsed(c, f) }
 			elapsed := assignedFrom(fn, isElapsed)
 			sets := func(v ast.Expr) bool { return v != nil && holds(v, isElapsed, elapsed) }
+			elided := map[*ast.CompositeLit]ast.Expr{}
 			ast.Inspect(fn, func(n ast.Node) bool {
 				switch x := n.(type) {
 				case *ast.AssignStmt:
@@ -1476,21 +1549,31 @@ func (pk *pkgIndex) elapsedFieldNames() map[string]bool {
 						} else if len(x.Rhs) == 1 {
 							v = x.Rhs[0]
 						}
-						if sets(v) {
-							names[sel.Sel.Name] = true
+						if !sets(v) {
+							continue
+						}
+						if key, ok := pk.fieldOf(sel); ok {
+							fields[key] = true
 						}
 					}
 				case *ast.CompositeLit:
-					if _, isMap := x.Type.(*ast.MapType); isMap {
-						return true
+					t := x.Type
+					if t == nil {
+						t = elided[x]
 					}
+					pk.elide(x, t, elided)
+					st := pk.structOf(t)
 					for _, el := range x.Elts {
 						kv, ok := el.(*ast.KeyValueExpr)
 						if !ok {
 							continue
 						}
-						if k, ok := kv.Key.(*ast.Ident); ok && sets(kv.Value) {
-							names[k.Name] = true
+						k, ok := kv.Key.(*ast.Ident)
+						if !ok || !sets(kv.Value) {
+							continue
+						}
+						if field := pk.declaredField(st, k.Name, 0); field != nil {
+							fields[fieldKey{field, k.Name}] = true
 						}
 					}
 				}
@@ -1498,7 +1581,39 @@ func (pk *pkgIndex) elapsedFieldNames() map[string]bool {
 			})
 		}
 	}
-	return names
+	return fields
+}
+
+// elide records in elided, for each element of lit written as a literal with
+// its type elided, the type that t, lit's type, gives it: an array's or
+// slice's element type, a map's key or value type. ast.Inspect visits lit
+// before its elements, so an element finds its type recorded.
+func (pk *pkgIndex) elide(lit *ast.CompositeLit, t ast.Expr, elided map[*ast.CompositeLit]ast.Expr) {
+	mark := func(e, given ast.Expr) {
+		if c, ok := e.(*ast.CompositeLit); ok && c.Type == nil && given != nil {
+			elided[c] = given
+		}
+	}
+	key, value := pk.elem(t, 0), pk.elem(t, 1)
+	for _, el := range lit.Elts {
+		if kv, ok := el.(*ast.KeyValueExpr); ok {
+			mark(kv.Key, key)
+			el = kv.Value
+		}
+		mark(el, value)
+	}
+}
+
+func (pk *pkgIndex) holdsElapsedField(e ast.Node) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if s, ok := n.(*ast.SelectorExpr); ok {
+			key, ok := pk.fieldOf(s)
+			found = ok && pk.elapsedFields[key]
+		}
+		return !found
+	})
+	return found
 }
 
 func assignedFrom(fn ast.Node, is func(*ast.CallExpr) bool) varSet {
@@ -1554,9 +1669,6 @@ func assignedFrom(fn ast.Node, is func(*ast.CallExpr) bool) varSet {
 
 func (pk *pkgIndex) p9Lines(f *srcFile) map[int]bool {
 	lines := map[int]bool{}
-	if f.ast == nil {
-		return lines
-	}
 	for _, fn := range functions(f.ast) {
 		isElapsed := func(c *ast.CallExpr) bool { return pk.isElapsed(c, f) }
 		elapsed := assignedFrom(fn, isElapsed)
@@ -1567,7 +1679,7 @@ func (pk *pkgIndex) p9Lines(f *srcFile) map[int]bool {
 				switch x.Op {
 				case token.LSS, token.GTR, token.LEQ, token.GEQ:
 					if holds(x.X, isElapsed, elapsed) || holds(x.Y, isElapsed, elapsed) ||
-						holdsField(x.X, pk.elapsedFields) || holdsField(x.Y, pk.elapsedFields) {
+						pk.holdsElapsedField(x.X) || pk.holdsElapsedField(x.Y) {
 						lines[f.tf.Line(x.OpPos)] = true
 					}
 				}
