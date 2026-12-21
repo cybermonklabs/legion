@@ -160,7 +160,7 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 		r.logger.Warn("dispatch: merge window: read the delivery durable", "error", err)
 		return false
 	}
-	return consumer.Bound && (consumer.AckFloor >= through.seq || consumer.Pending == 0 && consumer.AckPending == 0)
+	return consumer.Bound && consumer.AckFloor >= through.seq // PLANTED FAULT: the floor alone decides
 }
 
 // Repair is one repair pass over the repositories (sweep): each repository's cold start or slow
