@@ -115,11 +115,11 @@ func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfi
 
 // refuseAzureEmbedValues names, beside a refused setting under which a fix may make the place
 // azure or another, what every fix refuses among the DISPATCH_AZURE_EMBED_* settings that are
-// set: an endpoint or a quota of the wrong shape, and a key beside a set row of the shared Azure
-// sign-in, which the azure place refuses since it takes one credential, and which every other
-// place refuses as set. Whether any other setting is read or needed waits for the fix, so none is
-// named as missing or as set beside a place that does not read it. A key file that cannot be read
-// is collectConfig's to name.
+// set: an endpoint or a quota of the wrong shape, and a key every fix leaves (azureEmbedKey)
+// beside a set row of the shared Azure sign-in, which the azure place refuses since it takes one
+// credential, and which every other place refuses as set. Whether any other setting is read or
+// needed waits for the fix, so none is named as missing or as set beside a place that does not
+// read it. A key file that cannot be read is collectConfig's to name.
 func refuseAzureEmbedValues(env settingValues, problems *settingProblems) {
 	_, err := azureEmbedEndpoint(env)
 	problems.invalid(azureEmbedEndpointSetting, err)
@@ -133,13 +133,17 @@ func refuseAzureEmbedValues(env settingValues, problems *settingProblems) {
 }
 
 // azureEmbedKey is the setting that holds DISPATCH_EMBEDDER=azure's key, its _FILE form where that
-// is set, and whether either is set.
+// is set, and whether every fix of the two leaves a key. A key file fileSetting refuses is refused
+// itself, and its fix to unset leaves DISPATCH_AZURE_EMBED_KEY's own value, so it counts only
+// beside one. It reads the key file, so only the judgments beside a refused embedder setting or a
+// key file fileSetting refuses call it.
 func azureEmbedKey(env settingValues) (string, bool) {
 	const name = "DISPATCH_AZURE_EMBED_KEY"
+	key, err := fileSetting(env, name)
 	if strings.TrimSpace(env.get(name+"_FILE")) != "" {
-		return name + "_FILE", true
+		return name + "_FILE", err == nil || strings.TrimSpace(env.get(name)) != ""
 	}
-	return name, strings.TrimSpace(env.get(name)) != ""
+	return name, key != ""
 }
 
 // azureEmbedEndpoint is DISPATCH_AZURE_EMBED_ENDPOINT trimmed, or why its value is refused: one
@@ -268,7 +272,15 @@ func collectAzureEmbedder(env settingValues, problems *settingProblems) embedder
 	key, keyErr := fileSetting(env, keySetting)
 	if keyErr != nil {
 		problems.file(keyErr)
-		return cfg // The credential choice cannot be checked until the file can be read.
+		// Which credential is set waits for the file's fix, unless every fix leaves a key: its fix
+		// to unset leaves DISPATCH_AZURE_EMBED_KEY's own value, so each set row of the keyless
+		// sign-in is beside a key whatever the file is fixed to.
+		if _, keySet := azureEmbedKey(env); keySet {
+			if signIn := readAzureSignIn(env); len(signIn.set) > 0 {
+				problems.group("conflict", fmt.Errorf("DISPATCH_EMBEDDER=azure takes one credential, and both are set: the key (%s) and the keyless sign-in (%s set)", azureKeyNames, strings.Join(signIn.set, ", ")), signIn.set...)
+			}
+		}
+		return cfg
 	}
 	cfg.AzureKey = key
 	signIn := readAzureSignIn(env)

@@ -96,7 +96,14 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 		return
 	}
 	if boot.SignInGroup != "" && boot.SignInDomain != "" {
-		problems.group("conflict", errors.New("DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain"), group, domain)
+		err := errors.New("DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain")
+		// A domain that is no lowercase DNS name is refused itself, and its fix to unset leaves
+		// the group alone, which cookie identity takes, so the group is named only beside a
+		// domain that is one.
+		if checkDomainShape(boot.SignInDomain) == nil {
+			problems.add(group, "conflict", err)
+		}
+		problems.add(domain, "conflict", err)
 	}
 	if len(set) > 0 {
 		var missing []string
@@ -135,14 +142,18 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 // resolveIdentity refuses, which a fix may make cookie, iap or header identity. Each identity
 // needs, takes or refuses the sign-in settings otherwise, so it names none as missing, and none as
 // set beside an identity that does not read it. It names what every identity refuses: a domain
-// that is not a lowercase DNS name, and a group beside a domain or under Google's issuer, which
-// cookie identity refuses and iap and header identity refuse whatever is beside it. The issuer's
-// own refusal is checkSignInSettings'.
+// that is not a lowercase DNS name, and a group beside a domain that is a lowercase DNS name or
+// under Google's issuer, which cookie identity refuses and iap and header identity refuse whatever
+// is beside it. A domain that is no lowercase DNS name is refused itself, and beside its fix to
+// unset cookie identity takes the group. The issuer's own refusal is checkSignInSettings'.
 func checkSignInSettingsBesideRefusedIdentity(boot bootConfig, problems *settingProblems) {
+	domainTaken := false
 	if boot.SignInDomain != "" {
-		problems.invalid("DISPATCH_SIGNIN_DOMAIN", checkDomainShape(boot.SignInDomain))
+		err := checkDomainShape(boot.SignInDomain)
+		problems.invalid("DISPATCH_SIGNIN_DOMAIN", err)
+		domainTaken = err == nil
 	}
-	if boot.SignInGroup != "" && (boot.SignInDomain != "" || boot.SignInIssuer == googleIssuer) {
+	if boot.SignInGroup != "" && (domainTaken || boot.SignInIssuer == googleIssuer) {
 		problems.add("DISPATCH_SIGNIN_GROUP", "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is refused by every DISPATCH_IDENTITY beside DISPATCH_SIGNIN_DOMAIN or %s: cookie identity takes a Cognito pool's group alone, with no domain and from no Google token, and iap and header identity take no group", googleIssuer))
 	}
 }

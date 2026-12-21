@@ -55,11 +55,11 @@ type answererConfig struct {
 // without the test hooks, testHooksEnabled). A deployment may embed on Bedrock and answer on
 // Azure, or run only a model group on Azure, and the three are then read by whichever reads them.
 // Where a refused embedder setting leaves open whether a fix makes the embedder azure,
-// embedderPlace "", a set row of the sign-in is refused where DISPATCH_AZURE_EMBED_KEY is set and
-// nothing else reads the sign-in, since every fix refuses it then. It calls nothing and reads no
-// file, so a model service that is down, or a token file that is not written yet, never refuses
-// boot. Beside a DISPATCH_ANSWERER it refuses, it names what every fix of it refuses among the
-// settings of the two places (refuseChatValues).
+// embedderPlace "", a set row of the sign-in is refused where every fix leaves an Azure embedding
+// key (azureEmbedKey) and nothing else reads the sign-in, since every fix refuses it then. It
+// calls nothing, and reads a file only there, the key file, so a model service that is down, or a
+// token file that is not written yet, never refuses boot. Beside a DISPATCH_ANSWERER it refuses,
+// it names what every fix of it refuses among the settings of the two places (refuseChatValues).
 func resolveAnswerer(env settingValues, embedderPlace string, testHooksEnabled bool, problems *settingProblems) answererConfig {
 	place := strings.TrimSpace(env.get("DISPATCH_ANSWERER"))
 	switch place {
@@ -77,15 +77,16 @@ func resolveAnswerer(env settingValues, embedderPlace string, testHooksEnabled b
 		if set := settingsSet(env, azureChatSettingPrefix); len(set) > 0 {
 			problems.group("conflict", fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_CHAT_* settings are read only with DISPATCH_ANSWERER=azure", strings.Join(set, ", "), chosen), set...)
 		}
-		_, keySet := azureEmbedKey(env)
 		var unread error
 		switch {
 		case embedderPlace != "" && embedderPlace != embed.PlaceAzure:
 			unread = errors.New("neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group")
-		case embedderPlace == "" && keySet:
-			// Every fix of the embedder refuses the sign-in beside the key: the azure place takes
+		case embedderPlace == "":
+			// Every fix refuses the sign-in beside a key every fix leaves: the azure place takes
 			// one credential, and every other place reads no sign-in.
-			unread = fmt.Errorf("a refused embedder setting leaves the embedder's place open, DISPATCH_ANSWERER is not azure and no model group's kind is azure: DISPATCH_EMBEDDER=azure takes the sign-in or %s alone, and no other place reads it", azureKeyNames)
+			if _, keySet := azureEmbedKey(env); keySet {
+				unread = fmt.Errorf("a refused embedder setting leaves the embedder's place open, DISPATCH_ANSWERER is not azure and no model group's kind is azure: DISPATCH_EMBEDDER=azure takes the sign-in or %s alone, and no other place reads it", azureKeyNames)
+			}
 		}
 		if unread != nil && !modelGroupsReadSignIn(env, testHooksEnabled, problems.firstOnly) {
 			if set := readAzureSignIn(env).set; len(set) > 0 {

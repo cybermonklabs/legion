@@ -379,6 +379,9 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"taken by cookie identity without dev sign-in, and refused as set by iap and header identity, and by dev sign-in beside a sign-in issuer"},
 	"DISPATCH_SIGNIN_CLIENT_SECRET": {[]string{"DISPATCH_IDENTITY", "DISPATCH_DEV_SIGNIN"}, map[string]string{"DISPATCH_IDENTITY": "cookie"},
 		"taken by cookie identity without dev sign-in, and refused as set by iap and header identity, and by dev sign-in beside a sign-in issuer"},
+	"DISPATCH_SIGNIN_GROUP": {[]string{"DISPATCH_IDENTITY", "DISPATCH_SIGNIN_DOMAIN", "DISPATCH_SIGNIN_ISSUER", "DISPATCH_DEV_SIGNIN"},
+		map[string]string{"DISPATCH_IDENTITY": "cookie", "DISPATCH_SIGNIN_DOMAIN": "", "DISPATCH_SIGNIN_ISSUER": "https://issuer.example"},
+		"taken by cookie identity beside no domain and an issuer other than Google's, and refused by it beside a domain of its shape or Google's issuer, as set by iap and header identity, and by dev sign-in beside an issuer"},
 	"DISPATCH_IDENTITY_HEADER_TRUSTED": {[]string{"DISPATCH_IDENTITY"}, map[string]string{"DISPATCH_IDENTITY": "cookie"},
 		"read by header identity alone, which refuses any value but 1, and left unread by the others"},
 	"DISPATCH_LISTEN_HOST": {[]string{"DISPATCH_DEV_SIGNIN", "DISPATCH_LISTEN_FD"}, map[string]string{"DISPATCH_DEV_SIGNIN": "", "DISPATCH_LISTEN_FD": ""},
@@ -1023,13 +1026,18 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 // in; a read timeout no longer than any lock timeout's statement timeout; a sign-in group beside a
 // domain or under Google's issuer, which every identity refuses; and a RUM intake origin that no
 // local fixture takes, and any origin where no fix makes the fixture local: beside a refused
-// identity or port on a listener of every interface. A loopback origin, which dev sign-in or
-// header identity on a loopback listener takes, is not named beside a refused flag, nor beside a
-// refused identity on a loopback listener, nor beside header identity and a refused descriptor,
-// whose fix may name a socket on a loopback address whatever host is set, or a refused port on a
-// loopback host. A cancel App set in part names each setting left unset and, in the same run, each
-// set one that is wrong, as does a whole one. Each command names those settings alone and
-// connects to nothing.
+// identity or port on a listener of every interface. Beside an Azure embedding key file that
+// cannot be read, which a fix may unset, the rows of the keyless sign-in are not named for it,
+// unless DISPATCH_AZURE_EMBED_KEY is set too, which the file's fix to unset leaves, so that the
+// azure place names each set row beside a key whatever the file is fixed to; and beside a domain
+// that is no lowercase DNS name, which a fix may unset, a sign-in group is not named for the
+// domain, under a refused identity and under cookie identity alike. A loopback
+// origin, which dev sign-in or header identity on a loopback listener takes, is not named beside a
+// refused flag, nor beside a refused identity on a loopback listener, nor beside header identity
+// and a refused descriptor, whose fix may name a socket on a loopback address whatever host is
+// set, or a refused port on a loopback host. A cancel App set in part names each setting left
+// unset and, in the same run, each set one that is wrong, as does a whole one. Each command names
+// those settings alone and connects to nothing.
 func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	t.Parallel()
 	least, _ := leastCharged(t)
@@ -1093,6 +1101,22 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 		{"a place of no form beside an Azure key and the keyless sign-in an azure group reads",
 			azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_EMBEDDER: invalid"}},
+		{"a place of no form beside an Azure key file that cannot be read and the keyless sign-in",
+			withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY_FILE": filepath.Join(t.TempDir(), "no-such-key")}),
+			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_EMBEDDER: invalid"}},
+		{"a place of no form beside an Azure key file and the keyless sign-in",
+			withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY_FILE": keyFile}), []string{
+				"DISPATCH_AZURE_CLIENT_ID: conflict", "DISPATCH_AZURE_EMBED_KEY_FILE: conflict", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: conflict",
+				"DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_EMBEDDER: invalid",
+			}},
+		{"the azure place beside an Azure key, a key file that cannot be read and a row of the keyless sign-in", map[string]string{
+			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100",
+			"DISPATCH_AZURE_EMBED_KEY": "embed-key", "DISPATCH_AZURE_EMBED_KEY_FILE": filepath.Join(t.TempDir(), "no-such-key"), "DISPATCH_AZURE_TENANT_ID": "tenant-id",
+		}, []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_AZURE_TENANT_ID: conflict"}},
+		{"the azure place beside a key file that cannot be read and a row of the keyless sign-in", map[string]string{
+			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100",
+			"DISPATCH_AZURE_EMBED_KEY_FILE": filepath.Join(t.TempDir(), "no-such-key"), "DISPATCH_AZURE_TENANT_ID": "tenant-id",
+		}, []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist"}},
 		{"a place of no form beside an Azure key alone",
 			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"},
 			[]string{"DISPATCH_EMBEDDER: invalid"}},
@@ -1140,6 +1164,20 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 		{"an identity of no form beside a sign-in group under Google's issuer",
 			map[string]string{"DISPATCH_IDENTITY": "oauth", "DISPATCH_SIGNIN_ISSUER": googleIssuer, "DISPATCH_SIGNIN_GROUP": "admins"},
 			[]string{"DISPATCH_IDENTITY: invalid", "DISPATCH_SIGNIN_GROUP: conflict"}},
+		{"an identity of no form beside a sign-in group and a domain of another shape",
+			map[string]string{"DISPATCH_IDENTITY": "oauth", "DISPATCH_SIGNIN_GROUP": "admins", "DISPATCH_SIGNIN_DOMAIN": "Example.COM"},
+			[]string{"DISPATCH_IDENTITY: invalid", "DISPATCH_SIGNIN_DOMAIN: invalid"}},
+		{"an identity of no form beside a sign-in group and a domain of its shape",
+			map[string]string{"DISPATCH_IDENTITY": "oauth", "DISPATCH_SIGNIN_GROUP": "admins", "DISPATCH_SIGNIN_DOMAIN": "example.com"},
+			[]string{"DISPATCH_IDENTITY: invalid", "DISPATCH_SIGNIN_GROUP: conflict"}},
+		{"a cookie sign-in's group beside a domain of another shape", map[string]string{
+			"DISPATCH_SIGNIN_ISSUER": "https://issuer.example", "DISPATCH_SIGNIN_CLIENT_ID": "client", "DISPATCH_SIGNIN_CLIENT_SECRET": "secret",
+			"DISPATCH_SIGNIN_GROUP": "admins", "DISPATCH_SIGNIN_DOMAIN": "Example.COM",
+		}, []string{"DISPATCH_SIGNIN_DOMAIN: invalid"}},
+		{"a cookie sign-in's group beside a domain of its shape", map[string]string{
+			"DISPATCH_SIGNIN_ISSUER": "https://issuer.example", "DISPATCH_SIGNIN_CLIENT_ID": "client", "DISPATCH_SIGNIN_CLIENT_SECRET": "secret",
+			"DISPATCH_SIGNIN_GROUP": "admins", "DISPATCH_SIGNIN_DOMAIN": "example.com",
+		}, []string{"DISPATCH_SIGNIN_DOMAIN: conflict", "DISPATCH_SIGNIN_GROUP: conflict"}},
 		{"a dev sign-in flag of no form beside a loopback RUM intake origin",
 			rum(map[string]string{"DISPATCH_DEV_SIGNIN": "yes", "DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://127.0.0.1:9"}),
 			[]string{"DISPATCH_DEV_SIGNIN: invalid"}},
