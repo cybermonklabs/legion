@@ -63,10 +63,14 @@ func wantBehind(t *testing.T, h *harness, m *Machine, err error) {
 // works) or run generation. It does not wait where it is the parked start's own row run again,
 // another row of the same work (a fence that names no role is the claim's own role), a work-free
 // start that brings a reported join worker back, or a start that owns no work; nor does any start
-// over a parked launch whose stored start owns no work, which the claim's task keeps alive.
+// over a parked launch whose stored start owns no work, which the claim's task keeps alive. A start
+// that names an entry and no phase, as a root architect's does, owns no work either: the launch gate
+// judges such a launch at no work of its own (admitTry), so it neither waits nor holds a start back.
 //
 // The negative control is startWaitsBehindLaunch answering false: every case that waits then
-// records row 8 and installs task b over task a (releaseHeld), and fails wantBehind.
+// records row 8 and installs task b over task a (releaseHeld), and fails wantBehind. The second is
+// StartWork.ownsWork counting an entry alone as work: the two cases of an entry with no phase then
+// wait, and fail.
 func TestAStartOfOtherWorkWaitsBehindAnotherStartsUnfinishedLaunch(t *testing.T) {
 	t.Parallel()
 	taskB := workWith(func(w *StartWork) { w.PlanTask, w.Fence.Entry = "b", 2 })
@@ -96,6 +100,10 @@ func TestAStartOfOtherWorkWaitsBehindAnotherStartsUnfinishedLaunch(t *testing.T)
 			parked: parkedWork, start: StartRow{ID: 8}},
 		{name: "a start over a parked launch whose start owns no work does not wait",
 			parked: StartWork{Generation: 1}, start: StartRow{ID: 8, Work: taskB}},
+		{name: "a start that names an entry and no phase does not wait",
+			parked: parkedWork, start: StartRow{ID: 8, Work: StartWork{Generation: 1, Fence: StartFence{Entry: 2}}}},
+		{name: "a start over a parked launch whose start names an entry and no phase does not wait",
+			parked: StartWork{Generation: 1, Fence: StartFence{Entry: 3}}, start: StartRow{ID: 8, Work: taskB}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

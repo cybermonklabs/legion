@@ -409,11 +409,11 @@ const (
 // start its worker twice for one piece of work, and no fence of the outbox's ends the second.
 // That pair is what the held phase's retry writes (restart, which sends the entry its row
 // already names), while the first start is still queued. The one row is claimable the moment it
-// commits, since no slot holds it back, and the outbox's own phase, generation and entry fences
-// still end a stale one.
+// commits, since no slot holds it back, and the outbox's own generation and run fences still end
+// a stale one.
 //
 // A start that waits for a slot and one that waits for none take each other out nowhere, and
-// need not: the phase, generation and entry fences end a stale row. If a binding ends without a
+// need not: the outbox's generation and run fences end a stale row. If a binding ends without a
 // phase change, ClearSlotBinding removes the mark from every queued start of the issue in
 // accepting, retro and merging.
 // What keeping the two waits apart keeps is the waiting line, whose place belongs to the row
@@ -423,15 +423,15 @@ const (
 //
 // A start with no task or no phase is refused here, before the mark. The two guards that would
 // otherwise catch it both read the mark or the phase: record.validateOutboxPayload asks a task
-// and a phase of a marked row alone, and the outbox's phase fence holds a row that names a phase
-// alone (daemon's outbox, "serves a phase the issue has left"). While every start was marked,
-// validation refused such a row; an unmarked one would now reach a worker with no work and no
-// phase to fence it on. Every start the daemon writes here is built by Engine.started, which
-// writes the phase the issue stands in and a task its caller composed, so the refusal rejects no
-// start the daemon writes today. The task and the phase are also what tells a phase worker's
-// start from the issue's other supervise starts, which is how Store.EnqueueStart finds the one
-// row an issue holds for a wait (record's pendingPhaseStart), so a start written without them
-// would stand beside that row rather than in its place.
+// and a phase of a marked row alone, and the outbox's run fence holds only a row that names a
+// phase to its run (daemon's outboxStartStands, "outbox start's run no longer stands"). While
+// every start was marked, validation refused such a row; an unmarked one would now reach a worker
+// with no work and no phase to fence it on. Every start the daemon writes here is built by
+// Engine.started, which writes the phase the issue stands in and a task its caller composed, so
+// the refusal rejects no start the daemon writes today. The task and the phase are also what tells
+// a phase worker's start from the issue's other supervise starts, which is how Store.EnqueueStart
+// finds the one row an issue holds for a wait (record's pendingPhaseStart), so a start written
+// without them would stand beside that row rather than in its place.
 //
 // The row is written through Store.EnqueueStart, the one statement that takes out the start the
 // issue already owes the same task and writes this one in its place: a start of a run with plan

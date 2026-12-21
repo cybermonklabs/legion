@@ -3596,11 +3596,13 @@ func (m *Machine) StartedBy(ctx context.Context, start StartRow) error {
 //
 // Four starts wait behind nothing. A start that owns no work hands the claim no work a refusal of
 // that launch could take. A work-free start that brings a reported join worker back
-// (StartFence.ReportedJoin) hands it none either. A launch whose stored start owns no work is let
-// through on the task the claim holds (pendingWorkHolds), which this start's own task then keeps
-// alive. And the start of a re-admission the claim has not taken (readmissionNew) that meets a
-// launch held for its failed launches (waitsOutLaunchFailures) takes that held launch over with
-// its own row and work, as a person's retry does (retryHeldLaunch).
+// (StartFence.ReportedJoin) hands it none either. A launch whose stored start owns no work — a
+// root architect's start, which names an entry and no phase, among them — is judged at no work of
+// its own (admitTry): it goes on, and where its issue has left the workflow it goes on only for the
+// task the claim holds (pendingWorkHolds), so this start's own task goes with it. And the start of
+// a re-admission the claim has not taken (readmissionNew) that meets a launch held for its failed
+// launches (waitsOutLaunchFailures) takes that held launch over with its own row and work, as a
+// person's retry does (retryHeldLaunch).
 func (m *Machine) startWaitsBehindLaunch(start StartRow) bool {
 	from, waiting := m.claim.LaunchFrom, m.claim.Start
 	switch {

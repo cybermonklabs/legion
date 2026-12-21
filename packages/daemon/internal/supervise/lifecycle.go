@@ -72,11 +72,17 @@ func (start StartWork) kept() StartWork {
 	return start
 }
 
-// ownsWork is whether start names the work it was raised for: a special authority, or a phase
-// task, plan task or entry. A workflow launch that owns work is judged only at that work and
-// cannot be traded for another task the claim holds (relaunchRefused).
+// ownsWork is whether start names work the launch gate judges it at (admitTry): a special
+// authority, which its own record judges (specialStartHolds), or a phase, whose run the start's
+// task, role and entry select (TryFacts.StartStands). A start that names a plan task or an entry
+// and no phase, as a root architect's names its entry, is judged at no work of its own, since a
+// delivery of no phase is never put to the step's answer (stepStands): the gate lets its launch go
+// on for the task the claim holds. A workflow launch that owns work is judged only at that work
+// and cannot be traded for another task the claim holds (relaunchRefused), and a start of other
+// work waits behind its unfinished launch (startWaitsBehindLaunch); a launch that owns none is
+// neither.
 func (start StartWork) ownsWork() bool {
-	return start.Fence.Special != "" || start.Phase != "" || start.PlanTask != "" || start.Fence.Entry != 0
+	return start.Fence.Special != "" || start.Phase != ""
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue

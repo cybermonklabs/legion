@@ -214,15 +214,16 @@ const phaseStartRow = `kind = 'supervise'
 // starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
-// one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
-// serves a phase the issue has left, an older generation, or an entry a later entry of the same
-// role has passed; what no fence reaches is two rows that serve the phase the issue stands in,
-// at its own generation and at one entry, which is the pair the held phase's retry writes
-// (workflow's restart sends the entry its row already names, marked ResendEntry) while the
-// first start is still queued. While every start of a phase worker was marked for the slot, the
-// mark could stand for the row's shape; some starts of accepting, retro or merging carry none,
-// so the shape is read from the row itself, and a retro's or a merger's retry is written over
-// the queued row as an implementer's is.
+// one piece of work, and that is what this keeps to one row. The outbox's fences end a row of an
+// older generation, and a row whose own run no longer stands: its claim runs no open run of the
+// row's phase, plan task, role and entry at the issue's generation, or that run's task is held or
+// stopped (daemon's outboxStartStands, "outbox start's run no longer stands"). What no fence
+// reaches is two rows that serve one run that still stands, at its own generation and at one
+// entry, which is the pair the held phase's retry writes (workflow's restart sends the entry its
+// row already names, marked ResendEntry) while the first start is still queued. While every start
+// of a phase worker was marked for the slot, the mark could stand for the row's shape; some starts
+// of accepting, retro or merging carry none, so the shape is read from the row itself, and a
+// retro's or a merger's retry is written over the queued row as an implementer's is.
 //
 // The mark is part of what the row must match, because a start that waits for a slot and one
 // that waits for none are two different waits and neither may be taken out for the other. A
@@ -235,7 +236,7 @@ const phaseStartRow = `kind = 'supervise'
 // that row, a close's end_session among them (admit's promotion of a re-admitted tree queues its own
 // start behind that end_session, so the worker comes back after the stop rather than before it).
 // If a binding ends without a move, ClearSlotBinding removes the mark from the queued start.
-// The outbox's phase, generation and entry fences end stale starts, as admission's repair
+// The outbox's generation and run fences end stale starts, as admission's repair
 // does where a row waits in the line.
 //
 // The row written carries the replaced row's created_at because the waiting line is ordered on
