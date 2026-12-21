@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -25,6 +24,9 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 	var mu sync.Mutex
 	var events []workerevent.Event
 	first, stall, stalled := "", make(chan struct{}), make(chan string, 1)
+	laterResult := make(chan string, 1)
+	releaseStall := sync.OnceFunc(func() { close(stall) })
+	t.Cleanup(releaseStall)
 	h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
 		mu.Lock()
 		if first == "" && event.Kind == workerevent.Prompt {
@@ -40,6 +42,12 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 		mu.Lock()
 		defer mu.Unlock()
 		events = append(events, event)
+		if event.Kind == workerevent.PromptResult && event.Send != first {
+			select {
+			case laterResult <- event.Send:
+			default:
+			}
+		}
 		return nil
 	}
 	recorded := func() []workerevent.Event {
@@ -53,14 +61,6 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	until := func(what string, done func() bool) {
-		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("waited 10s for %s; events %+v", what, recorded())
-			}
-		}
-	}
 	c := queuedClaim()
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
@@ -72,23 +72,29 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 	handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
 	handle(StreamLateRefusal{Claim: h.token, DeliveryID: runtime.SendDelivery(earlier), SendID: earlier, Error: "agent busy",
 		Outcome: runtime.OutcomeAgentBusy, ConnSequence: h.conn.Sequence()})
+	relaunched := make(chan string, 1)
+	h.store.mu.Lock()
+	h.store.onPut = func(c Claim) {
+		if c.State == StateLaunching && c.Locator != nil {
+			select {
+			case relaunched <- string(c.Token):
+			default:
+			}
+		}
+	}
+	h.store.mu.Unlock()
 	handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
-	until("the relaunch to record its process", func() bool { c := h.m.Claim(); return c.State == StateLaunching && c.Locator != nil })
+	waitFor(t, "the relaunch to record its process", relaunched)
+	if c := h.m.Claim(); c.State != StateLaunching || c.Locator == nil {
+		t.Fatalf("after relaunch: claim state %s, locator %v", c.State, c.Locator)
+	}
 	h.conns.Register(h.token, h.conn)
 	handle(StreamHello{Claim: h.token, Generation: h.generation()})
 	handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
 		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
 	handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
-	later := ""
-	until("the later send's result", func() bool {
-		for _, e := range recorded() {
-			if e.Kind == workerevent.PromptResult && e.Send != earlier {
-				later = e.Send
-			}
-		}
-		return later != ""
-	})
-	close(stall)
+	later := waitFor(t, "the later send's result", laterResult)
+	releaseStall()
 	h.m.Wait()
 	got := recorded()
 	at := func(send string) int {
