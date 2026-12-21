@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // keeper checks the keeper consumer the rig's stream holds: `keeper -consumer <file>` reads the
@@ -58,5 +60,11 @@ func keeperFilters(info []byte) ([]string, error) {
 // keeperLeavesOutCI reports whether filters holds at least one filter and none that some CI copy's
 // subject matches, and the filters that one does.
 func keeperLeavesOutCI(filters []string) ([]string, bool) {
-	return nil, true
+	var reaching []string
+	for _, filter := range filters {
+		if bus.SubjectsOverlap(filter, ciCopyFilter) {
+			reaching = append(reaching, filter)
+		}
+	}
+	return reaching, len(filters) > 0 && len(reaching) == 0
 }

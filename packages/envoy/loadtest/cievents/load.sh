@@ -175,11 +175,9 @@ stream_holds() {
   generation=$(jq -r '.config.metadata["dispatch.stream-generation"] // empty' "$file")
   for keeper in "keep-to-max-age-g$generation" keep-to-max-age; do
     if nats consumer info ENVOY_NOTIFICATIONS "$keeper" --json > "$file.keeper" 2> /dev/null; then
-      # No filter of the keeper may reach notifications.github.<owner>.<repo>.ci.<event>.<token>.
-      jq -e '[.config.filter_subjects[]?, .config.filter_subject] | map(select(. != null and . != "")) as $f | ($f | length) > 0 and
-        ($f | map(split(".")) | any(. == [">"] or (.[0] == "notifications" and (.[1] == ">" or (.[1] == "github" or .[1] == "*") and
-          ((length <= 4 and .[-1] == ">") or (length > 4 and (.[4] == "ci" or .[4] == "*" or .[4] == ">")))))) | not)' \
-        "$file.keeper" > /dev/null
+      # No filter of the keeper may reach notifications.github.<owner>.<repo>.ci.<event>.<token>: the
+      # replay tool weighs each against the observer's CI pattern with bus.SubjectsOverlap.
+      "$DATA/bin/replay" keeper -consumer "$file.keeper" > "$file.keeper-check" 2>&1
       return
     fi
   done
