@@ -1864,11 +1864,13 @@ The broker evaluates every name
   The refusal names the pending request, the session that made it (including its Envoy title
   when available), its reason, and whether it is the asking session's own (`this_session`).
   Only the session that made the request may cancel it (`agent-secrets cancel`) and ask again.
-  Any other session waits for the decision. On this refusal, the use form
-  (`agent-secrets NAME -- <command>`) waits on the named request without joining it. It uses
-  the decision if this machine's note says the request asks for the same names and target
-  under the same sign-in; otherwise it asks again after the decision. The one exception is a
-  pending request whose record is signed for another broker address, another
+  Any other session waits for the decision. Before asking, the use form
+  (`agent-secrets NAME -- <command>`) checks this machine's notes for pending requests under
+  the same sign-in. If the broker instead refuses the ask with `REQUEST_PENDING`, the use form
+  reads the request named in the refusal. In either case, it sends no new ask while it waits.
+  It uses the decision if the note says the request asks for the same names and target.
+  Otherwise it waits without joining the request and asks again after the decision.
+  The one exception is a pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
   its names, the broker ends it, cancelled by the broker with a detail that says the broker moved,
