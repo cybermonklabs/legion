@@ -58,6 +58,9 @@ type Partition struct {
 	authority  *store.AuthorityWriter
 	// identity is ENVOY_NOTIFICATIONS' identity as the recovery read it, every source's StreamID.
 	identity string
+	// control is ENVOY_CONTROL's identity as the owner read it at its activation or after its last
+	// writer hold (readControl), which the core takes with each source.
+	control string
 	// restore is the last restore whose boundary the partition's rebuild passed, which each
 	// checkpoint names; zero before any.
 	restore listenerwire.RecoveryLink
@@ -388,6 +391,14 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		}
 	}
 	p.identity = rec.Chain.Identity
+	for {
+		if err = p.readControl(ctx); err == nil {
+			break
+		}
+		if err = p.undecided(ctx, "the takeover's read of "+topology.ControlStream+"'s identity", err); err != nil {
+			return nil, err
+		}
+	}
 	p.saved = kept
 	state.Applied = rec.After
 	if p.core, err = protocol.New(protocol.Config{
@@ -495,6 +506,9 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if p.rebuild != nil {
 		return false, nil
 	}
+	if err := p.readControl(ctx); err != nil {
+		return false, err
+	}
 	restored, err := p.cw.Restored(ctx)
 	if err != nil || !restored {
 		return false, err
@@ -560,6 +574,18 @@ func (p *Partition) readHeads(ctx context.Context) error {
 		return err
 	}
 	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log, Unreadable: p.cfg.Unreadable}, epoch)
+	return nil
+}
+
+// readControl reads ENVOY_CONTROL's identity at its leader through its recovery records
+// (store.StreamRecords), the identity the core takes with each source: a pass decides only where it
+// names it.
+func (p *Partition) readControl(ctx context.Context) error {
+	chain, err := store.StreamRecords(p.client).Read(ctx, topology.ControlStream)
+	if err != nil {
+		return err
+	}
+	p.control = chain.Identity
 	return nil
 }
 
@@ -800,7 +826,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	}
 	if pass := state.state.LastPass; pass != nil {
 		seq := pass.Seq
-		checkpoint.PassStreamID, checkpoint.LastPassSeq, checkpoint.LastPassAt = identity, &seq, pass.At
+		checkpoint.PassStreamID, checkpoint.LastPassSeq, checkpoint.LastPassAt = cmp.Or(pass.Notifications, identity), &seq, pass.At
 	}
 	if presence := state.presence; presence.StreamID != "" {
 		seq := presence.Seq
@@ -1315,6 +1341,7 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	if changesState(cls.Class) && (p.held != nil || len(p.queue) > 0 || p.controlHeld || registration) {
 		before = &snapshot{state: p.core.State(), presence: p.presenceAt}
 	}
+	src.ControlStreamID = p.control
 	result, err := p.core.Step(src)
 	if err != nil {
 		return err

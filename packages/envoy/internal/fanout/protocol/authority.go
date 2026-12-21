@@ -153,17 +153,33 @@ func (p *Partition) applyChange(src Source) error {
 	return nil
 }
 
-// applyPass applies a pass record: the partition's newest pass, and the last successful pass of
-// each project it read. A validation record of the pass subject is no pass and applies nothing.
+// applyPass applies a pass record that decides at its own position (decides): the partition's
+// newest deciding pass, and the last successful pass of each project it read, each at its covered
+// time. A pass that names other identities than the source's of ENVOY_CONTROL or
+// ENVOY_NOTIFICATIONS applies nothing, and one under new identities clears every project's last
+// successful pass, which was under earlier ones. A validation record of the pass subject is no
+// pass and applies nothing.
 func (p *Partition) applyPass(src Source) error {
 	rec, validation, err := passOf(src)
-	if err != nil || validation {
+	if err != nil || validation || !decides(rec, src.StreamID, src.ControlStreamID) {
 		return err
 	}
-	p.state.LastPass = &Pass{Seq: src.Seq, At: src.StoredAt}
 	if p.state.Authority == nil {
 		p.state.Authority = map[string]listenerwire.FanoutAuthorityState{}
 	}
+	last := p.state.LastPass
+	if last != nil && !current(*last, rec.NotificationsStreamID, rec.ControlStreamID) {
+		for project, state := range p.state.Authority {
+			state.PassSeq, state.PassAt = nil, time.Time{}
+			p.state.Authority[project] = state
+		}
+		last = nil
+	}
+	covered := rec.CoveredAt
+	if last != nil && last.At.After(covered) {
+		covered = last.At
+	}
+	p.state.LastPass = &Pass{Seq: src.Seq, At: covered, Control: rec.ControlStreamID, Notifications: rec.NotificationsStreamID}
 	for _, line := range rec.Projects {
 		if line.Outcome != listenerwire.CatchupPassSucceeded {
 			continue
@@ -173,10 +189,30 @@ func (p *Partition) applyPass(src Source) error {
 			state = listenerwire.FanoutAuthorityState{Project: line.Project, Keys: []string{}}
 		}
 		seq := src.Seq
-		state.PassSeq, state.PassAt = &seq, src.StoredAt
+		state.PassSeq, state.PassAt = &seq, rec.CoveredAt
 		p.state.Authority[line.Project] = state
 	}
 	return nil
+}
+
+// decides reports whether rec, a pass record, names notifications and control, the identities of
+// ENVOY_NOTIFICATIONS and ENVOY_CONTROL a source was read under: a pass of an earlier identity of
+// either store decides nothing.
+func decides(rec listenerwire.CatchupPassRecord, notifications, control string) bool {
+	return rec.NotificationsStreamID == notifications && rec.ControlStreamID == control
+}
+
+// current reports whether pass, the partition's newest deciding pass, names notifications and
+// control; an identity a recovered pass does not keep matches any.
+func current(pass Pass, notifications, control string) bool {
+	return (pass.Notifications == "" || pass.Notifications == notifications) && (pass.Control == "" || pass.Control == control)
+}
+
+// decidesAt reports whether pass decides src: it names src's ENVOY_NOTIFICATIONS identity and
+// control, the ENVOY_CONTROL identity src was read under, and covers a position stored at most the
+// freshness window before src, or after it.
+func (p *Partition) decidesAt(pass chainPass, src Source, control string) bool {
+	return decides(pass.rec, src.StreamID, control) && p.within(pass.rec.CoveredAt, src.StoredAt)
 }
 
 // setInForce is the projects whose repositories name repository, in ascending order: the
@@ -207,11 +243,12 @@ func (p *Partition) freshnessWindow() time.Duration {
 
 // github decides a GitHub source by the authority rule, under the set in force of the repository
 // its event names (eventRepository): a source that names none of its subject's key, or names it
-// under keys its readers disagree on, is withheld from every following context at once. A project
-// is fresh when a pass naming it read was stored within the freshness window before the source;
-// when no pass record at all was stored in that window, the writer was not running, and the source
-// is held until the first pass after it, which decides it with the set in force there, as the
-// index that pass names gives it.
+// under keys its readers disagree on, is withheld from every following context at once. Only a pass
+// that names the source's identities decides, and a pass counts by its covered time, not its stored
+// time. A project is fresh when a pass naming it read covered a position stored within the
+// freshness window before the source; when no deciding pass covered one in that window, the source
+// is held until the first pass after it that decides it, which decides it with the set in force
+// there, as the index that pass names gives it.
 func (p *Partition) github(src Source, cls Classification, result Result) (Result, error) {
 	var followers []ContextKey
 	for _, key := range p.order {
@@ -231,7 +268,7 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 		p.state.Applied = src.Position()
 		return result, nil
 	}
-	if p.state.LastPass == nil || !p.within(p.state.LastPass.At, src.StoredAt) {
+	if last := p.state.LastPass; last == nil || !current(*last, src.StreamID, src.ControlStreamID) || !p.within(last.At, src.StoredAt) {
 		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{authorityKey(repository)}}
 		p.held = &held{pending: pending, source: src, cls: cls, followers: followers, repository: repository}
 		result.Pending = &pending
@@ -249,11 +286,12 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 }
 
 // resumePass decides the held GitHub source with what was read for it: the first pass record after
-// it decides it, with the set in force of its event's repository as the index that pass names
-// gives it. A key the index does not list has no set; a key it lists at or before the source has
-// the set the partition applied there, and one it lists after the source the set of the record
-// there, which the read holds. The records are applied to the state only when the partition
-// reaches them in order. A read that holds no pass record after the source leaves it held.
+// it that decides it (decidesAt) decides it, with the set in force of its event's repository as the
+// index that pass names gives it. A key the index does not list has no set; a key it lists at or
+// before the source has the set the partition applied there, and one it lists after the source the
+// set of the record there, which the read holds. The records are applied to the state only when the
+// partition reaches them in order. A read that holds no deciding pass record after the source
+// leaves it held, and the next read starts after the newest pass record this one holds.
 func (p *Partition) resumePass(read Read) (Result, error) {
 	h := p.held
 	result := Result{Source: h.source.Position(), Class: h.cls.Class}
@@ -261,8 +299,13 @@ func (p *Partition) resumePass(read Read) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	at := slices.IndexFunc(c.passes, func(pass chainPass) bool { return pass.src.Seq > h.source.Seq })
+	at := slices.IndexFunc(c.passes, func(pass chainPass) bool {
+		return pass.src.Seq > h.source.Seq && p.decidesAt(pass, h.source, h.source.ControlStreamID)
+	})
 	if at < 0 {
+		if n := len(c.passes); n > 0 && c.passes[n-1].src.Seq > h.source.Seq {
+			h.pending.PassAfter = max(h.pending.PassAfter, c.passes[n-1].src.Seq)
+		}
 		pending := h.pending
 		result.Pending = &pending
 		return result, nil

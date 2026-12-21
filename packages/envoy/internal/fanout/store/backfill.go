@@ -152,7 +152,8 @@ func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (p
 
 // readAuthority is the backfill's read of the authority its repository events need, each message
 // by sequence at ENVOY_NOTIFICATIONS' leader (chainReader): the first pass record after
-// pending.Through, the pass chain back from it past the first backfilled repository event,
+// pending.Through, or after pending.PassAfter, a pass that decided nothing for a backfilled event,
+// where that is later; the pass chain back from it past the first backfilled repository event,
 // pending.After, to a pass record stored before pending.Since; the index each of those passes
 // after pending.After names; and each of pending.Keys' chains back from each record those indexes
 // name to its first record at or below pending.After. It reads too the stored time of the stream's
@@ -175,12 +176,13 @@ func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) 
 		}
 		read.FirstStoredAt = first.Time
 	}
-	start, _, found, err := c.firstPassAfter(ctx, pending.Through)
+	from := max(pending.Through, pending.PassAfter)
+	start, _, found, err := c.firstPassAfter(ctx, from)
 	if err != nil {
 		return protocol.Read{}, err
 	}
 	if !found {
-		return protocol.Read{}, fmt.Errorf("store: the stream holds no pass record after the backfill's last repository event at %d yet", pending.Through)
+		return protocol.Read{}, fmt.Errorf("store: the stream holds no pass record after %d, past the backfill's last repository event at %d, yet", from, pending.Through)
 	}
 	if err := c.passesBack(ctx, start, func(pass protocol.Source) bool {
 		return pass.Seq < pending.After && pass.StoredAt.Before(pending.Since)

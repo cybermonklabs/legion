@@ -36,6 +36,23 @@ type authorityEvent struct {
 	failed []string
 	// repo is the change record's repository, acme/widget when empty.
 	repo string
+	// lag is how many seconds before at the pass's covered position was stored, 0 for a pass whose
+	// reads of Cipher took no time; earlier names a store, "control" or "notifications", whose
+	// earlier identity the pass names, none when empty.
+	lag     int
+	earlier string
+}
+
+// shape is the pass record e describes: its covered time lag seconds before it is stored, and an
+// earlier identity of the store earlier names.
+func (e authorityEvent) shape(rec *listenerwire.CatchupPassRecord) {
+	rec.CoveredAt = at(e.at - e.lag)
+	switch e.earlier {
+	case "control":
+		rec.ControlStreamID = "control-earlier"
+	case "notifications":
+		rec.NotificationsStreamID = "src-earlier"
+	}
 }
 
 // The state table "Authority freshness", one row each. Times are stored times in seconds; a
@@ -158,6 +175,67 @@ func TestAuthorityFreshnessDecidesEachCase(t *testing.T) {
 				"cR": protocol.WithheldOutsideProjects,
 			},
 		},
+		{
+			name:       "a pass naming P read at t=0 under an earlier ENVOY_NOTIFICATIONS identity; a source at t=1: held, the pass deciding nothing, until the pass at t=30 decides it, copied",
+			before:     []authorityEvent{{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP}, earlier: "notifications"}},
+			source:     1,
+			after:      []authorityEvent{{at: 30, pass: true, read: []string{projectP}}},
+			scopes:     map[string][]string{"cP": {projectP}},
+			wantHeld:   true,
+			wantCopied: []string{"cP"},
+		},
+		{
+			name:       "a pass naming P read at t=0 under an earlier ENVOY_CONTROL identity; a source at t=1: held, the pass deciding nothing, until the pass at t=30 decides it, copied",
+			before:     []authorityEvent{{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP}, earlier: "control"}},
+			source:     1,
+			after:      []authorityEvent{{at: 30, pass: true, read: []string{projectP}}},
+			scopes:     map[string][]string{"cP": {projectP}},
+			wantHeld:   true,
+			wantCopied: []string{"cP"},
+		},
+		{
+			name:       "a pass naming P read, stored at t=10 and covering t=-10; a source at t=55: held, its covered time 65 s older, until the pass at t=70 covering t=65 decides it, copied",
+			before:     []authorityEvent{{at: 0, set: []string{projectP}}, {at: 10, pass: true, read: []string{projectP}, lag: 20}},
+			source:     55,
+			after:      []authorityEvent{{at: 70, pass: true, read: []string{projectP}, lag: 5}},
+			scopes:     map[string][]string{"cP": {projectP}},
+			wantHeld:   true,
+			wantCopied: []string{"cP"},
+		},
+		{
+			// Freshness by landing time would find the late pass fresh and P's last read at t=0
+			// stale, and withhold the source with repository_withheld.
+			name: "a pass at t=0 (P read), a late pass stored at t=59 covering t=-1 (P failed); a source at t=61: held for the next deciding pass, at t=90 (P read), copied",
+			before: []authorityEvent{
+				{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP}},
+				{at: 59, pass: true, failed: []string{projectP}, lag: 60},
+			},
+			source:     61,
+			after:      []authorityEvent{{at: 90, pass: true, read: []string{projectP}}},
+			scopes:     map[string][]string{"cP": {projectP}},
+			wantHeld:   true,
+			wantCopied: []string{"cP"},
+		},
+		{
+			name:         "a pass at t=0; a source at t=90, held; a pass at t=100 under an earlier ENVOY_NOTIFICATIONS identity (P read), then one at t=130 (P failed): decided by the pass at t=130, withheld with repository_withheld",
+			before:       []authorityEvent{{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP}}},
+			source:       90,
+			after:        []authorityEvent{{at: 100, pass: true, read: []string{projectP}, earlier: "notifications"}, {at: 130, pass: true, failed: []string{projectP}}},
+			scopes:       map[string][]string{"cP": {projectP}},
+			wantHeld:     true,
+			wantMarked:   []string{"cP"},
+			wantWithheld: map[string]protocol.WithheldReason{"cP": protocol.WithheldStale},
+		},
+		{
+			name:         "a pass at t=0; a source at t=90, held; a pass stored at t=100 covering t=25 (P read), then one at t=130 (P failed): decided by the pass at t=130, withheld with repository_withheld",
+			before:       []authorityEvent{{at: 0, set: []string{projectP}}, {at: 0, pass: true, read: []string{projectP}}},
+			source:       90,
+			after:        []authorityEvent{{at: 100, pass: true, read: []string{projectP}, lag: 75}, {at: 130, pass: true, failed: []string{projectP}}},
+			scopes:       map[string][]string{"cP": {projectP}},
+			wantHeld:     true,
+			wantMarked:   []string{"cP"},
+			wantWithheld: map[string]protocol.WithheldReason{"cP": protocol.WithheldStale},
+		},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -180,7 +258,7 @@ func TestAuthorityFreshnessDecidesEachCase(t *testing.T) {
 					seq++
 					if e.pass {
 						seq++
-						return log.pass(seq-1, at(e.at), e.read, e.failed)
+						return log.passShaped(seq-1, at(e.at), e.read, e.failed, e.shape)
 					}
 					return []protocol.Source{log.change(seq, at(e.at), "acme", cmpOr(e.repo, "widget"), e.set...)}
 				}

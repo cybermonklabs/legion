@@ -1,0 +1,18 @@
+Control decide-by-old-identity-pass of fanout-v-engine: a pass of an earlier ENVOY_NOTIFICATIONS identity
+decides.
+It must fail the held-source row, TestASourceAfterANotificationsRestoreWaitsForTheFirstNewPass, and the
+earlier-identity rows of the table "Authority freshness", TestAuthorityFreshnessDecidesEachCase:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAuthorityFreshnessDecidesEachCase$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -199,7 +199,8 @@
+ // ENVOY_NOTIFICATIONS and ENVOY_CONTROL a source was read under: a pass of an earlier identity of
+ // either store decides nothing.
+ func decides(rec listenerwire.CatchupPassRecord, notifications, control string) bool {
+-	return rec.NotificationsStreamID == notifications && rec.ControlStreamID == control
++	// Control decide-by-old-identity-pass: a pass of an earlier ENVOY_NOTIFICATIONS identity decides.
++	return rec.ControlStreamID == control
+ }
+ 
+ // current reports whether pass, the partition's newest deciding pass, names notifications and

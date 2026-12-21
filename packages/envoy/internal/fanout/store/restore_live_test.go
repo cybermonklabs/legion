@@ -210,9 +210,19 @@ func (r *restoreRig) restore(t *testing.T, stream string, snap testnats.StreamSn
 		t.Fatalf("open JetStream: %v", err)
 	}
 	testnats.AwaitStreamCopies(t, legacy, stream, 3)
-	s, err := r.ops.JetStream(stream).Stream(testnats.Context(t), stream)
+	return r.recordRecovery(t, stream, identity, recoveryID)
+}
+
+// recordRecovery writes a restore's recovery record into stream's configuration with the identity
+// it gives the stream, identity, as the operator, as a restore does: test-written, in the shared
+// form, naming recoveryID, the identity the stream held as the previous one ("" where it held none)
+// and the stream's last sequence as restored_through. It returns the record as a link of the
+// stream's chain.
+func (w *world) recordRecovery(t *testing.T, stream, identity, recoveryID string) listenerwire.RecoveryLink {
+	t.Helper()
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
 	if err != nil {
-		t.Fatalf("read the restored %s: %v", stream, err)
+		t.Fatalf("read %s: %v", stream, err)
 	}
 	info := s.CachedInfo()
 	link := listenerwire.RecoveryLink{
@@ -238,7 +248,7 @@ func (r *restoreRig) restore(t *testing.T, stream string, snap testnats.StreamSn
 	metadata[bus.StreamIDMetadataKey] = identity
 	metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(record)
 	cfg.Metadata = metadata
-	if _, err := r.ops.JetStream(cfg.Name).UpdateStream(testnats.Context(t), cfg); err != nil {
+	if _, err := w.ops.JetStream(cfg.Name).UpdateStream(testnats.Context(t), cfg); err != nil {
 		t.Fatalf("write the test-written recovery record into %s's configuration: %v", stream, err)
 	}
 	return link

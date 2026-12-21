@@ -104,8 +104,8 @@ func envelope(sender string) []byte {
 }
 
 // storedSource is the source at seq of ENVOY_NOTIFICATIONS as an owner's arm hands it to the core
-// and to the copy writer: its stream's identity, sequence, subject, stored time, header and body,
-// read at the stream's leader.
+// and to the copy writer: its stream's identity, ENVOY_CONTROL's, sequence, subject, stored time,
+// header and body, read at the streams' leaders.
 func (w *world) storedSource(t *testing.T, seq uint64) protocol.Source {
 	t.Helper()
 	msg := w.messageAt(t, bus.Stream, seq)
@@ -113,12 +113,13 @@ func (w *world) storedSource(t *testing.T, seq uint64) protocol.Source {
 		t.Fatalf("ENVOY_NOTIFICATIONS holds no source at %d", seq)
 	}
 	return protocol.Source{
-		StreamID: w.streamID(t, bus.Stream),
-		Seq:      msg.Sequence,
-		Subject:  msg.Subject,
-		StoredAt: msg.Time,
-		Header:   msg.Header,
-		Data:     msg.Data,
+		StreamID:        w.streamID(t, bus.Stream),
+		ControlStreamID: w.streamID(t, topology.ControlStream),
+		Seq:             msg.Sequence,
+		Subject:         msg.Subject,
+		StoredAt:        msg.Time,
+		Header:          msg.Header,
+		Data:            msg.Data,
 	}
 }
 

@@ -195,11 +195,12 @@ type FanoutCheckpoint struct {
 	// The identity of ENVOY_NOTIFICATIONS under which the partition read the pass record at
 	// last_pass_seq.
 	PassStreamID string `json:"pass_stream_id,omitempty"`
-	// The sequence in ENVOY_NOTIFICATIONS of the newest authority pass record the partition applied at
-	// or before source_seq, whatever projects it names read or failed; absent before any. The
-	// authority rule holds a GitHub source for the first pass after it only when no pass record was
-	// stored in the 60 seconds before it, so a restart reads this to decide as the owner before it
-	// did.
+	// The sequence in ENVOY_NOTIFICATIONS of the newest authority pass record that decides at or
+	// before source_seq, one that names both stores' identities the partition's sources were read
+	// under, whatever projects it names read or failed; absent before any. The authority rule holds a
+	// GitHub source for the first pass after it that decides there whenever no deciding pass covered a
+	// position stored in the 60 seconds before it, so a restart reads this to decide as the owner
+	// before it did.
 	LastPassSeq *uint64 `json:"last_pass_seq,omitempty"`
 	// That pass record's covered time (covered_at), which the authority rule's freshness reads.
 	LastPassAt time.Time `json:"last_pass_at,omitzero"`

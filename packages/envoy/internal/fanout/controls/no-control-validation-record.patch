@@ -3,21 +3,35 @@ ENVOY_CONTROL and classifies from its first read of the pass subject's last mess
 It must fail the cut row's third schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst,
 the ahead row's second schedule and the ENVOY_CONTROL restore row's second:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst)$' ./internal/fanout/store/
-
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -327,7 +327,13 @@
+@@ -353,25 +353,13 @@
+ // repairs only where ENVOY_CONTROL still leads by one, never resending.
+ func (a *AuthorityWriter) takeOverLocked(ctx context.Context) error {
  	var s leadState
- 	var controlErr, notificationsErr error
- 	var reads sync.WaitGroup
--	reads.Go(func() { from, controlErr = a.validateControl(ctx) })
+-	from, err := a.proveControl(ctx, func(ctx context.Context) (tipRead, error) {
+-		tip, both, err := a.readBothLocked(ctx)
+-		if err != nil {
+-			return tip, err
+-		}
+-		s = both
+-		if s.r == nil && tip.found {
+-			if err := a.readControlLead(ctx, &s, tip.msg.Sequence); err != nil {
+-				return tip, err
+-			}
+-			if s.c != nil && s.classify() == leadBroken {
+-				return tip, a.damagedLead(s)
+-			}
+-		}
+-		return tip, nil
+-	})
 +	// Control no-control-validation-record: the takeover stores no validation record in
 +	// ENVOY_CONTROL and classifies from its first read of the pass subject's last message there.
-+	reads.Go(func() {
-+		var last bus.SubjectMessage
-+		last, _, controlErr = readLast(ctx, a.owner.h, a.owner.log, topology.ControlStream, ControlPassSubject, ControlPassSubject)
-+		from = last.Sequence
-+	})
- 	reads.Go(func() { s, notificationsErr = a.readNotificationsLead(ctx) })
- 	reads.Wait()
- 	if err := errors.Join(controlErr, notificationsErr); err != nil {
++	control, s, err := a.readBothLocked(ctx)
+ 	if err != nil {
+ 		return err
+ 	}
++	from := control.msg.Sequence
+ 	for attempt := 1; ; attempt++ {
+ 		if err := a.readControlLead(ctx, &s, from); err != nil {
+ 			return err

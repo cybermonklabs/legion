@@ -55,8 +55,12 @@ type Position struct {
 type Source struct {
 	// StreamID is the identity of the stream that stored the source, and Seq its sequence there.
 	StreamID string
-	Seq      uint64
-	Subject  string
+	// ControlStreamID is ENVOY_CONTROL's identity as the partition's owner read it last, at its
+	// activation or after its last writer hold (store.StreamRecords): a pass decides at the source's
+	// position only where it names this identity and StreamID.
+	ControlStreamID string
+	Seq             uint64
+	Subject         string
 	// StoredAt is the server's stored time of the source.
 	StoredAt time.Time
 	Header   map[string][]string
@@ -225,6 +229,9 @@ type Pending struct {
 	// of the freshness window before the first such source.
 	Since   time.Time
 	Through uint64
+	// PassAfter is a pass record after the held source that decides nothing for it: an authority
+	// read takes the first pass record after it instead, 0 before any.
+	PassAfter uint64
 	// Subjects are the subjects a backfill's read takes: its followed subjects and its session's
 	// agent-input family.
 	Subjects []string
@@ -280,10 +287,14 @@ type ContextKey struct {
 	Session, Context string
 }
 
-// Pass is a pass record the partition applied: its sequence and stored time.
+// Pass is a pass record that decides, which the partition applied: its sequence, its covered time,
+// the stored time of ENVOY_NOTIFICATIONS' newest message when its reads began, and the identities
+// of ENVOY_CONTROL and ENVOY_NOTIFICATIONS it names, either empty where a recovery's checkpoint
+// keeps none.
 type Pass struct {
-	Seq uint64
-	At  time.Time
+	Seq                    uint64
+	At                     time.Time
+	Control, Notifications string
 }
 
 // State is a partition's eligibility, authority and absence state as of its last applied source:
@@ -299,8 +310,8 @@ type State struct {
 	// (authorityRepository), and last successful pass (FanoutAuthorityState, its keys holding the
 	// repositories, stored under authority.<partition>.<project>).
 	Authority map[string]listenerwire.FanoutAuthorityState
-	// LastPass is the newest pass record of any kind the partition applied (FanoutCheckpoint's
-	// last_pass_seq and last_pass_at); nil before any.
+	// LastPass is the newest pass record that decides which the partition applied
+	// (FanoutCheckpoint's pass_stream_id, last_pass_seq and last_pass_at); nil before any.
 	LastPass *Pass
 	// Cut is the agent-input cut mapped to the source identity of the newest family source decided
 	// (FanoutCheckpoint's cut_stream_id and cut_seq); nil with no cut or no chain.

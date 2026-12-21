@@ -1,0 +1,23 @@
+Control any-recorded-restore-counts of fanout-v-engine: where ENVOY_NOTIFICATIONS' pass subject holds no
+pass, any recorded restore of ENVOY_NOTIFICATIONS counts as a restore since its newest pass, so the owner goes
+on beside a copy that names the stream's identity now.
+It must fail the cut row's fifth schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst$/^an_empty_pass_subject_beside_a_copy_after_an_older_restore$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -328,11 +328,9 @@
+ 	if s.n != nil {
+ 		return s.n.rec.NotificationsStreamID != s.notifications.Identity
+ 	}
+-	if s.oldest == nil || s.oldest.rec.NotificationsStreamID == s.notifications.Identity {
+-		return false
+-	}
+-	_, away := s.notifications.Path(s.oldest.rec.NotificationsStreamID)
+-	return away
++	// Control any-recorded-restore-counts: any recorded restore of ENVOY_NOTIFICATIONS counts.
++	_, restored := s.notifications.Restore()
++	return restored
+ }
+ 
+ // takeOverLocked is the takeover of a new owner of partition 0, before its first pass. It reads

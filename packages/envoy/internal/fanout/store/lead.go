@@ -195,31 +195,47 @@ func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.Catchu
 	}
 }
 
-// validateControl stores a validation record on ControlPassSubject in ENVOY_CONTROL
-// (Owner.storeValidation), expecting the last message the stream's leader answers there, read by
-// the guard's reader rule (readLast), and answers that message's sequence, 0 for none: once the
-// record is stored, that message is proved the subject's last, and the record is the writer's tip
-// there. ENVOY_CONTROL denies deletes, purges and per-message TTLs from its creation, so the record's
-// claim needs no scan. A store the expectation refuses, or one answered as a duplicate, proves
-// nothing by itself: the writer reads again, and where the subject's last message is a validation
-// record expecting the refused store's sequence, a wrong last sequence answered a store the stream
-// made, or another writer proved the same tip, and that record is the tip; otherwise it stores
-// again, maxAttempts times in all, then answers ErrUndecided.
+// validateControl stores a validation record on ControlPassSubject in ENVOY_CONTROL, proving the
+// subject's last message as the writer's tip there (proveControl), and answers that message's
+// sequence, 0 for none.
 func (a *AuthorityWriter) validateControl(ctx context.Context) (uint64, error) {
+	return a.proveControl(ctx, a.readControlTip)
+}
+
+// readControlTip is ControlPassSubject's last message in ENVOY_CONTROL, read at its leader by the
+// guard's reader rule (readLast).
+func (a *AuthorityWriter) readControlTip(ctx context.Context) (tipRead, error) {
+	msg, found, err := readLast(ctx, a.owner.h, a.owner.log, topology.ControlStream, ControlPassSubject, ControlPassSubject)
+	if err != nil {
+		return tipRead{}, fmt.Errorf("read the last message on %s: %w", ControlPassSubject, err)
+	}
+	return tipRead{msg: msg, found: found}, nil
+}
+
+// proveControl stores a validation record on ControlPassSubject (Owner.storeValidation),
+// expecting the last message read reads there, and answers that message's sequence, 0 for none:
+// once the record is stored, that message is proved the subject's last, and the record is the
+// writer's tip there. ENVOY_CONTROL denies deletes, purges and per-message TTLs from its creation,
+// so the record's claim needs no scan. A store the expectation refuses, or one answered as a
+// duplicate, proves nothing by itself: read runs again, and where the subject's last message is a
+// validation record expecting the refused store's sequence, a wrong last sequence answered a store
+// the stream made, or another writer proved the same tip, and that record is the tip; otherwise it
+// stores again, maxAttempts times in all, then answers ErrUndecided.
+func (a *AuthorityWriter) proveControl(ctx context.Context, read func(context.Context) (tipRead, error)) (uint64, error) {
 	var refused bool
 	var refusedExpected uint64
 	for range maxAttempts {
-		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, topology.ControlStream, ControlPassSubject, ControlPassSubject)
+		tip, err := read(ctx)
 		if err != nil {
-			return 0, fmt.Errorf("read the last message on %s for its validation record: %w", ControlPassSubject, err)
+			return 0, err
 		}
-		if found && refused && validates(msg, refusedExpected) {
-			a.controlTip, a.controlTipped = msg.Sequence, true
+		if tip.found && refused && validates(tip.msg, refusedExpected) {
+			a.controlTip, a.controlTipped = tip.msg.Sequence, true
 			return refusedExpected, nil
 		}
 		var expected uint64
-		if found {
-			expected = msg.Sequence
+		if tip.found {
+			expected = tip.msg.Sequence
 		}
 		seq, err := a.owner.storeValidation(ctx, topology.ControlStream, ControlPassSubject, expected)
 		if refused = errors.Is(err, errValidationRefused); refused {
@@ -250,15 +266,16 @@ type passLinkAt struct {
 
 // leadState is what the takeover reads of both pass subjects from the tips it proved or read: C,
 // ENVOY_CONTROL's newest copy, and the copy before it, prev, with whether C is the first copy the
-// stream holds; R, ENVOY_NOTIFICATIONS' last message on its pass subject, and N, its newest pass;
-// and the streams' identities and ENVOY_NOTIFICATIONS' chain of recovery records.
+// stream holds, and, where ENVOY_NOTIFICATIONS' pass subject holds no pass, the oldest copy it
+// holds; R, ENVOY_NOTIFICATIONS' last message on its pass subject, and N, its newest pass; and the
+// streams' identities and ENVOY_NOTIFICATIONS' chain of recovery records.
 type leadState struct {
-	c, prev       *controlLink
-	first         bool
-	r             *bus.SubjectMessage
-	n             *passLinkAt
-	control       string
-	notifications listenerwire.RecoveryChain
+	c, prev, oldest *controlLink
+	first           bool
+	r               *bus.SubjectMessage
+	n               *passLinkAt
+	control         string
+	notifications   listenerwire.RecoveryChain
 }
 
 // leadKind is how the takeover classifies a leadState (classify).
@@ -301,36 +318,58 @@ func (s leadState) classify() leadKind {
 	return leadBroken
 }
 
-// restoredSinceNewestPass reports whether ENVOY_NOTIFICATIONS' chain of recovery records shows a
-// restore since its newest pass: N names another identity than the stream's now, or there is no N
-// and the stream's identity comes from a restore.
+// restoredSinceNewestPass reports whether ENVOY_NOTIFICATIONS was restored since its newest pass: N
+// names another identity than the stream's now; or, where its pass subject holds no pass, being
+// empty or holding only a first new owner's validation record, ENVOY_CONTROL's oldest copy names an
+// earlier identity of ENVOY_NOTIFICATIONS that the stream's chain of recovery records leads away
+// from, a recovery record carrying no time. A restore recorded before the oldest copy, which then
+// names the stream's identity now, is none.
 func (s leadState) restoredSinceNewestPass() bool {
 	if s.n != nil {
 		return s.n.rec.NotificationsStreamID != s.notifications.Identity
 	}
-	_, restored := s.notifications.Restore()
-	return restored
+	if s.oldest == nil || s.oldest.rec.NotificationsStreamID == s.notifications.Identity {
+		return false
+	}
+	_, away := s.notifications.Path(s.oldest.rec.NotificationsStreamID)
+	return away
 }
 
-// takeOverLocked is the takeover of a new owner of partition 0, before its first pass: it proves
-// ENVOY_CONTROL's pass-subject tip with a validation record there (validateControl), while it reads
-// ENVOY_NOTIFICATIONS' side of the lead (readNotificationsLead); then reads ENVOY_CONTROL's side from
-// the tip it proved (readControlLead), and classifies the lead (classify). A lead of one it repairs
-// (repair) before its term's validation record on ENVOY_NOTIFICATIONS' pass subject; a broken lead
-// stops the owner at damage (ErrDamaged with a DamagedError of DamageLead naming ENVOY_CONTROL's
-// newest copy); every other case writes no copy. Then it stores the term's validation record on
-// ENVOY_NOTIFICATIONS' pass subject, expecting the repair or R, the tip it read (validateFrom),
-// after which the writer's first pass stores its copy first. A repair its condition refused, R
-// having been stale, reads ENVOY_NOTIFICATIONS' side again and classifies again.
+// takeOverLocked is the takeover of a new owner of partition 0, before its first pass. It reads
+// ENVOY_CONTROL's pass-subject tip and ENVOY_NOTIFICATIONS' side of the lead together
+// (readBothLocked), each through the guard's reader, so a subject listed and unreadable answers
+// unavailable before anything is written, and so does a guard-confirmed empty pass subject beside
+// a copy with no restore of ENVOY_NOTIFICATIONS after ENVOY_CONTROL's oldest copy, which stops the
+// owner at damage, since each term stores its validation record there before its first copy. It
+// proves ENVOY_CONTROL's tip with a validation record conditional on it (proveControl), reading
+// both again after a refusal, so the lead is judged with the newest R. It then reads
+// ENVOY_CONTROL's side from the tip it proved (readControlLead) and classifies the lead
+// (classify). A lead of one it repairs (repair) before its term's validation record on
+// ENVOY_NOTIFICATIONS' pass subject; a broken lead stops the owner at damage (ErrDamaged with a
+// DamagedError of DamageLead naming ENVOY_CONTROL's newest copy); every other case writes no copy.
+// Then it stores the term's validation record on ENVOY_NOTIFICATIONS' pass subject, expecting the
+// repair or R, the tip it read (validateFrom), after which the writer's first pass stores its copy
+// first. A repair its condition refused, R having been stale, reads both pass subjects again and
+// repairs only where ENVOY_CONTROL still leads by one, never resending.
 func (a *AuthorityWriter) takeOverLocked(ctx context.Context) error {
-	var from uint64
 	var s leadState
-	var controlErr, notificationsErr error
-	var reads sync.WaitGroup
-	reads.Go(func() { from, controlErr = a.validateControl(ctx) })
-	reads.Go(func() { s, notificationsErr = a.readNotificationsLead(ctx) })
-	reads.Wait()
-	if err := errors.Join(controlErr, notificationsErr); err != nil {
+	from, err := a.proveControl(ctx, func(ctx context.Context) (tipRead, error) {
+		tip, both, err := a.readBothLocked(ctx)
+		if err != nil {
+			return tip, err
+		}
+		s = both
+		if s.r == nil && tip.found {
+			if err := a.readControlLead(ctx, &s, tip.msg.Sequence); err != nil {
+				return tip, err
+			}
+			if s.c != nil && s.classify() == leadBroken {
+				return tip, a.damagedLead(s)
+			}
+		}
+		return tip, nil
+	})
+	if err != nil {
 		return err
 	}
 	for attempt := 1; ; attempt++ {
@@ -353,9 +392,11 @@ func (a *AuthorityWriter) takeOverLocked(ctx context.Context) error {
 			case !repaired && attempt == maxAttempts:
 				return fmt.Errorf("%w: the repair of partition 0's lead was refused by its tip condition %d times", ErrUndecided, maxAttempts)
 			case !repaired:
-				if s, err = a.readNotificationsLead(ctx); err != nil {
+				control, both, err := a.readBothLocked(ctx)
+				if err != nil {
 					return err
 				}
+				s, from = both, control.msg.Sequence
 				continue
 			}
 			tip = &tipRead{msg: bus.SubjectMessage{Subject: native.AuthorityPassSubject, Sequence: a.tips[native.AuthorityPassSubject]}, found: true}
@@ -371,6 +412,19 @@ func (a *AuthorityWriter) takeOverLocked(ctx context.Context) error {
 		a.led = true
 		return nil
 	}
+}
+
+// readBothLocked reads, together, ENVOY_CONTROL's pass-subject tip (readControlTip) and
+// ENVOY_NOTIFICATIONS' side of the lead (readNotificationsLead).
+func (a *AuthorityWriter) readBothLocked(ctx context.Context) (tipRead, leadState, error) {
+	var control tipRead
+	var s leadState
+	errs := make([]error, 2)
+	var reads sync.WaitGroup
+	reads.Go(func() { control, errs[0] = a.readControlTip(ctx) })
+	reads.Go(func() { s, errs[1] = a.readNotificationsLead(ctx) })
+	reads.Wait()
+	return control, s, errors.Join(errs...)
 }
 
 // tipRead is a subject's last message as a read by the guard's reader rule answered it, and
@@ -413,20 +467,46 @@ func (a *AuthorityWriter) readNotificationsLead(ctx context.Context) (leadState,
 }
 
 // readControlLead reads ENVOY_CONTROL's side of the lead into s: its identity and, from
-// controlTip, the message the validation record on its pass subject proved the last, C and the
-// copy before it, walking back by predecessor_seq past validation records by message get at the
-// stream's leader.
+// controlTip, the message the validation record on its pass subject proved the last or the
+// subject's last message read since, C and the copy before it, walking back by predecessor_seq past
+// validation records by message get at the stream's leader; and, where s holds no N, the oldest
+// copy the stream holds (oldestCopy).
 func (a *AuthorityWriter) readControlLead(ctx context.Context, s *leadState, controlTip uint64) error {
 	control, err := a.owner.h.status(ctx, topology.ControlStream, "")
 	if err != nil {
 		return err
 	}
-	s.control, s.c, s.prev, s.first = control.ID, nil, nil, false
+	s.control, s.c, s.prev, s.oldest, s.first = control.ID, nil, nil, nil, false
 	if s.c, _, err = copyAtOrBefore(ctx, a.owner.h.client, controlTip, control.FirstSequence); err != nil || s.c == nil {
 		return err
 	}
-	s.prev, s.first, err = copyAtOrBefore(ctx, a.owner.h.client, s.c.rec.PredecessorSeq, control.FirstSequence)
+	if s.prev, s.first, err = copyAtOrBefore(ctx, a.owner.h.client, s.c.rec.PredecessorSeq, control.FirstSequence); err != nil || s.n != nil {
+		return err
+	}
+	s.oldest, err = oldestCopy(ctx, a.owner.h.client, control.FirstSequence)
 	return err
+}
+
+// oldestCopy is ENVOY_CONTROL's oldest pass copy, read forward from first, the stream's first
+// sequence, past validation records at the stream's leader through client; nil where it holds none.
+func oldestCopy(ctx context.Context, client *bus.Client, first uint64) (*controlLink, error) {
+	for next := max(first, 1); ; {
+		msg, err := client.NextBySubject(ctx, topology.ControlStream, ControlPassSubject, next)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			return nil, nil
+		case err != nil:
+			return nil, fmt.Errorf("read %s's oldest pass copy from %d: %w", topology.ControlStream, next, err)
+		}
+		link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](msg.Sequence, msg.Header[listenerwire.CatchupAuthorityValidationHeader], msg.Data)
+		if err != nil {
+			return nil, fmt.Errorf("%s's pass subject's message at %d: %w", topology.ControlStream, msg.Sequence, err)
+		}
+		if !link.Validation {
+			return &controlLink{seq: msg.Sequence, rec: link.Record}, nil
+		}
+		next = msg.Sequence + 1
+	}
 }
 
 // copyAtOrBefore is ENVOY_CONTROL's newest pass copy at or before seq on its pass subject, read by
@@ -547,7 +627,8 @@ func (a *AuthorityWriter) damagedLead(s leadState) error {
 // leadCleared reports whether the broken lead a damage stop of DamageLead names has ended, reading
 // only, on client: ENVOY_CONTROL's pass subject's last message, C and the copy before it, and
 // ENVOY_NOTIFICATIONS' pass subject's last message and newest pass, each walk taking each
-// validation record's named message as it stands, with no claim check and no validation record.
+// validation record's named message as it stands, with no claim check and no validation record,
+// and, where ENVOY_NOTIFICATIONS' pass subject holds no pass, ENVOY_CONTROL's oldest copy.
 func leadCleared(ctx context.Context, client *bus.Client) (bool, error) {
 	control, err := client.StreamStatus(ctx, topology.ControlStream, "")
 	if err != nil {
@@ -574,7 +655,7 @@ func leadCleared(ctx context.Context, client *bus.Client) (bool, error) {
 	r, err := client.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
 	switch {
 	case errors.Is(err, bus.ErrNoMessage):
-		return s.classify() != leadBroken, nil
+		return clearedWithoutPass(ctx, client, s, control.FirstSequence)
 	case err != nil:
 		return false, err
 	}
@@ -595,5 +676,20 @@ func leadCleared(ctx context.Context, client *bus.Client) (bool, error) {
 			return false, err
 		}
 	}
+	if s.n == nil {
+		return clearedWithoutPass(ctx, client, s, control.FirstSequence)
+	}
+	return s.classify() != leadBroken, nil
+}
+
+// clearedWithoutPass is leadCleared's answer for s, whose ENVOY_NOTIFICATIONS pass subject holds no
+// pass: its classification with ENVOY_CONTROL's oldest copy, read from first, the stream's first
+// sequence.
+func clearedWithoutPass(ctx context.Context, client *bus.Client, s leadState, first uint64) (bool, error) {
+	oldest, err := oldestCopy(ctx, client, first)
+	if err != nil {
+		return false, err
+	}
+	s.oldest = oldest
 	return s.classify() != leadBroken, nil
 }

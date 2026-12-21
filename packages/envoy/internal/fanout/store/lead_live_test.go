@@ -226,11 +226,7 @@ func (w *world) cutAfterCopy(t *testing.T, cipher *cipherRig, s cutSchedule) cut
 	go func() { ran <- passUndeadlined(a) }()
 	after := func() {}
 	if hold != nil {
-		select {
-		case <-hold.Held():
-		case err := <-ran:
-			t.Fatalf("pass k+1 ended before its ENVOY_NOTIFICATIONS write: %v", err)
-		}
+		requireHeldBefore(t, "pass k+1's ENVOY_NOTIFICATIONS write to leave the writer", hold.Held(), ran)
 		if lead := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}); lead.Ahead != 1 {
 			t.Fatalf("with pass k+1's write held, ENVOY_CONTROL leads by %d, want by pass k+1's copy alone", lead.Ahead)
 		}
@@ -352,7 +348,12 @@ func cutAndRepair(t *testing.T, w *world, schedule int) (cutLead, *store.Owner) 
 // is the first of its term, so R is that term's validation record; in the third, the takeover's
 // first read of ENVOY_CONTROL's pass subject answers copy k, as a deposed leader that lacks copy
 // k+1 does, which reads as a lead of zero: the validation record expecting copy k is refused,
-// storing nothing, and the takeover reads again, proves copy k+1 and repairs it.
+// storing nothing, and the takeover reads both pass subjects again, proves copy k+1 and repairs it.
+// In the fourth, R's read is answered "no message" while the stream's index lists the pass subject:
+// the takeover answers unavailable and writes nothing in either stream until the read answers. In
+// the fifth, ENVOY_NOTIFICATIONS' pass subject is empty beside a copy in ENVOY_CONTROL that names
+// ENVOY_NOTIFICATIONS' identity after its one recorded restore: the takeover writes nothing and
+// stops the owner at damage, a DamagedError of DamageLead naming the copy.
 func TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -392,6 +393,59 @@ func TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst(t *
 			}
 		})
 	}
+	t.Run("a read of R listed and unreadable", func(t *testing.T) {
+		w := startWorld(t)
+		cipher := startCipher(t, "P01")
+		cipher.dispatch.answer("P01", "acme/pub")
+		conn, _, proxy := w.fanout(t, 1)
+		cut := w.cutAfterCopy(t, cipher, cutSchedule{passes: 1})
+		contender := acquireOn(t, conn, holderB)
+		writer := authorityWriter(t, contender, cipher, store.AuthorityConfig{}, "P01")
+		unreadable := proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.LastRead(native.AuthorityPassSubject), testnats.UntilReleased)
+		before := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
+		cut.after = w.lastSeq(t)
+		if err := writer.TakeOver(testnats.Context(t)); !errors.Is(err, store.ErrKeyUnavailable) || contender.Err() != nil {
+			t.Fatalf("the takeover while R's read answers no message = %v, owner's stop %v; want store.ErrKeyUnavailable and no stop", err, contender.Err())
+		}
+		during := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
+		if records := w.authorityRecords(t, cut.after); len(records) != 0 || len(during.Control.Links) != len(before.Control.Links) {
+			t.Fatalf("the unavailable takeover stored %+v in ENVOY_NOTIFICATIONS and %d links in ENVOY_CONTROL over %d, want nothing in either", records, len(during.Control.Links), len(before.Control.Links))
+		}
+		unreadable.Release()
+		if err := writer.TakeOver(testnats.Context(t)); err != nil {
+			t.Fatalf("the takeover once R's read answers: %v", err)
+		}
+		w.requireRepaired(t, cut, contender)
+	})
+	t.Run("an empty pass subject beside a copy after an older restore", func(t *testing.T) {
+		w := startWorld(t)
+		cipher := startCipher(t, "P01")
+		cipher.dispatch.answer("P01", "acme/pub")
+		restored := w.recordRecovery(t, bus.Stream, "notifications-restored", "restore-notifications")
+		data, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{
+			AuthorityIndexSeq: 1, Projects: []listenerwire.CatchupPassProject{{Project: "P01", Outcome: listenerwire.CatchupPassSucceeded}},
+			ControlStreamID: w.streamID(t, topology.ControlStream), NotificationsStreamID: restored.To, CoveredSeq: 1, CoveredAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatalf("encode the planted copy: %v", err)
+		}
+		ack, err := w.ops.JetStream(topology.ControlStream).Publish(testnats.Context(t), store.ControlPassSubject, data)
+		if err != nil {
+			t.Fatalf("plant a copy in %s: %v", topology.ControlStream, err)
+		}
+		owner, _, _ := w.acquire(t, 0, config(0, holderA))
+		after := w.lastSeq(t)
+		before := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{AheadAllowed: true})
+		err = authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01").TakeOver(testnats.Context(t))
+		var damaged *store.DamagedError
+		if !errors.Is(err, store.ErrDamaged) || !errors.As(err, &damaged) || damaged.Kind != store.DamageLead || damaged.Stream != topology.ControlStream || damaged.Seq != ack.Sequence {
+			t.Fatalf("the takeover beside the planted copy at %d = %v; want the damage stop naming that copy in %s", ack.Sequence, err, topology.ControlStream)
+		}
+		stopped := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{AheadAllowed: true})
+		if records := w.authorityRecords(t, after); len(records) != 0 || len(stopped.Control.Links) != len(before.Control.Links) {
+			t.Fatalf("the stopped takeover stored %+v in ENVOY_NOTIFICATIONS and %d links in ENVOY_CONTROL over %d, want nothing in either", records, len(stopped.Control.Links), len(before.Control.Links))
+		}
+	})
 }
 
 // After the cut row's repair, every record on each stream's pass subject decodes as a link of that
@@ -423,11 +477,12 @@ func TestTheChainDecodesAfterATakeoverRepairsALead(t *testing.T) {
 // held by the rig's proxy once it read both pass subjects, with its repair sent and not yet
 // received; the current owner, a later term, takes partition 0 and repairs. Once released, the
 // stale contender's repair is refused by its condition on R, the tip having moved, which stops no
-// owner: it reads R again, once, finds a lead of zero, and the proxy ends its connection before
-// it stores a validation record. Its takeover's error is no fence refusal, and ENVOY_NOTIFICATIONS
-// holds pass k+1 once. In the second schedule, the cut row's second, the takeover's first read of
-// R answers pass k, where R is the term's validation record: the repair's condition refuses it,
-// and the owner reads again and lands the repair once.
+// owner: it reads both pass subjects again, once each, finds a lead of zero and writes no second
+// repair, and the proxy ends its connection before it stores a validation record. Its takeover's
+// error is no fence refusal, and ENVOY_NOTIFICATIONS holds pass k+1 once. In the second schedule,
+// the cut row's second, the takeover's first read of R answers pass k, where R is the term's
+// validation record: the repair's condition refuses it, and the owner reads again and lands the
+// repair once.
 func TestTwoOwnersRacingTheRepairWriteLandItOnce(t *testing.T) {
 	t.Run("a stale contender", func(t *testing.T) {
 		w := startWorld(t)
@@ -439,7 +494,7 @@ func TestTwoOwnersRacingTheRepairWriteLandItOnce(t *testing.T) {
 		repairHeld := staleProxy.Withhold(native.AuthorityPassSubject, `"projects"`)
 		ran := make(chan error, 1)
 		go func() { ran <- stale.TakeOver(testnats.Context(t)) }()
-		testwait.Receive(t, "the stale contender's repair to leave it", repairHeld.Held())
+		requireHeldBefore(t, "the stale contender's repair to leave it", repairHeld.Held(), ran)
 
 		cut.after = w.lastSeq(t)
 		current, _, _ := w.acquire(t, 2, config(0, holderC))
@@ -448,17 +503,18 @@ func TestTwoOwnersRacingTheRepairWriteLandItOnce(t *testing.T) {
 		}
 		w.requireRepaired(t, cut, current)
 		readsOfR := staleProxy.RecordAnswers(fanouttest.MessageGet(bus.Stream), fanouttest.LastRead(native.AuthorityPassSubject))
+		readsOfC := staleProxy.RecordAnswers(fanouttest.MessageGet(topology.ControlStream), fanouttest.LastRead(store.ControlPassSubject))
 		validationHeld := staleProxy.Withhold(native.AuthorityPassSubject, listenerwire.CatchupAuthorityValidationHeader)
 		repairHeld.Release()
-		testwait.Receive(t, "the stale contender's validation record to leave it", validationHeld.Held())
+		requireHeldBefore(t, "the stale contender's validation record to leave it", validationHeld.Held(), ran)
 		staleProxy.Cut()
 		validationHeld.Release()
 		err := testwait.Receive(t, "the stale contender's takeover to end", ran)
 		if err == nil || errors.Is(err, store.ErrFenceRefused) {
 			t.Fatalf("the stale contender's takeover = %v, want its unanswered validation record's error and no fence refusal", err)
 		}
-		if n := len(readsOfR.Answers()); n != 1 {
-			t.Fatalf("after its refused repair, the stale contender read R %d times, want once", n)
+		if r, c := len(readsOfR.Answers()), len(readsOfC.Answers()); r != 1 || c != 1 {
+			t.Fatalf("after its refused repair, the stale contender read R %d times and ENVOY_CONTROL's pass subject %d times, want each once", r, c)
 		}
 		w.requireRepaired(t, cut, current)
 		if records := w.authorityRecords(t, cut.after); len(records) != 2 {
@@ -572,6 +628,17 @@ func passUndeadlined(a *store.AuthorityWriter) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	return a.Pass(ctx)
+}
+
+// requireHeldBefore waits until held says the proxy holds a write, and fails the test at once
+// where ran, the writer's run, ends first, as a build that never sends that write does.
+func requireHeldBefore(t *testing.T, what string, held <-chan struct{}, ran <-chan error) {
+	t.Helper()
+	select {
+	case <-held:
+	case err := <-ran:
+		t.Fatalf("%s: the run ended first, with %v", what, err)
+	}
 }
 
 // A write of the owner's first pass lands and its answer is lost: the pass record, a key's record

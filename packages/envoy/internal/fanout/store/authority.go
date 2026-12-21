@@ -313,12 +313,14 @@ func (a *AuthorityWriter) IndexRefusals() map[string]uint64 {
 // Forget begins a new term of the writer's chains, as a writer hold that gave ENVOY_NOTIFICATIONS
 // a new identity requires: the restore may have lost or replaced the messages its tips, its index
 // entries and its proof name. Its next pass proves its standing again before its first write and
-// stores every set again.
+// stores every set again, and its next copy comes after a new validation record in ENVOY_CONTROL,
+// since every tip is forgotten.
 func (a *AuthorityWriter) Forget() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.proved, a.index, a.indexed, a.rewrittenAt = false, 0, false, time.Time{}
 	a.tips, a.entries = map[string]uint64{}, map[string]uint64{}
+	a.controlTip, a.controlTipped = 0, false
 }
 
 // Run runs a pass at once and each PassEvery after, on the owner's clock, until ctx ends or the

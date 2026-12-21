@@ -1,0 +1,27 @@
+Control withhold-on-nondeciding-pass of fanout-v-engine: a pass that decides nothing still counts as the
+partition's newest pass, so a source whose window holds only that pass is withheld by its projects' last
+reads rather than held for the next pass that decides.
+It must fail the late-pass row's second schedule, TestALatePassIsNotFresh, and the earlier-identity rows of
+the table "Authority freshness", TestAuthorityFreshnessDecidesEachCase:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAuthorityFreshnessDecidesEachCase$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -161,9 +161,16 @@
+ // pass and applies nothing.
+ func (p *Partition) applyPass(src Source) error {
+ 	rec, validation, err := passOf(src)
+-	if err != nil || validation || !decides(rec, src.StreamID, src.ControlStreamID) {
++	// Control withhold-on-nondeciding-pass: a pass that decides nothing still counts as the
++	// partition's newest pass, so a source whose window holds only that pass is decided, and
++	// withheld, by its projects' last reads.
++	if err != nil || validation {
+ 		return err
+ 	}
++	if !decides(rec, src.StreamID, src.ControlStreamID) {
++		p.state.LastPass = &Pass{Seq: src.Seq, At: rec.CoveredAt, Control: src.ControlStreamID, Notifications: src.StreamID}
++		return nil
++	}
+ 	if p.state.Authority == nil {
+ 		p.state.Authority = map[string]listenerwire.FanoutAuthorityState{}
+ 	}

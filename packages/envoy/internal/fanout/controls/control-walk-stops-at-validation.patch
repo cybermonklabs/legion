@@ -3,31 +3,34 @@ ENVOY_CONTROL stops at a validation record, so a lead of one over a term's first
 damage stop.
 It must fail the cut row's second schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst)$' ./internal/fanout/store/
-
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -425,8 +425,22 @@
+@@ -480,9 +480,26 @@
  	if s.c, _, err = copyAtOrBefore(ctx, a.owner.h.client, controlTip, control.FirstSequence); err != nil || s.c == nil {
  		return err
  	}
--	s.prev, s.first, err = copyAtOrBefore(ctx, a.owner.h.client, s.c.rec.PredecessorSeq, control.FirstSequence)
--	return err
+-	if s.prev, s.first, err = copyAtOrBefore(ctx, a.owner.h.client, s.c.rec.PredecessorSeq, control.FirstSequence); err != nil || s.n != nil {
+-		return err
 +	// Control control-walk-stops-at-validation: the walk to the copy before C stops at a validation
 +	// record, taking no copy before C.
-+	if s.c.rec.PredecessorSeq == 0 || s.c.rec.PredecessorSeq < control.FirstSequence {
++	if seq := s.c.rec.PredecessorSeq; seq == 0 || seq < control.FirstSequence {
 +		s.first = true
++	} else {
++		msg, err := a.owner.h.client.MessageAt(ctx, topology.ControlStream, seq)
++		if err != nil {
++			return err
++		}
++		link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](msg.Sequence, msg.Header[listenerwire.CatchupAuthorityValidationHeader], msg.Data)
++		if err != nil {
++			return err
++		}
++		if !link.Validation {
++			s.prev = &controlLink{seq: msg.Sequence, rec: link.Record}
++		}
+ 	}
++	if s.n != nil {
 +		return nil
 +	}
-+	msg, err := a.owner.h.client.MessageAt(ctx, topology.ControlStream, s.c.rec.PredecessorSeq)
-+	if err != nil {
-+		return err
-+	}
-+	link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](msg.Sequence, msg.Header[listenerwire.CatchupAuthorityValidationHeader], msg.Data)
-+	if err != nil || link.Validation {
-+		return err
-+	}
-+	s.prev = &controlLink{seq: msg.Sequence, rec: link.Record}
-+	return nil
+ 	s.oldest, err = oldestCopy(ctx, a.owner.h.client, control.FirstSequence)
+ 	return err
  }
- 
- // copyAtOrBefore is ENVOY_CONTROL's newest pass copy at or before seq on its pass subject, read by
