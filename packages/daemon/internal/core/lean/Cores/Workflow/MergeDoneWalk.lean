@@ -462,6 +462,10 @@ theorem KeepsMain.forgetRunningAgent {a x : Stepping} {task : String} (h : Keeps
   rw [hra]
   exact KeepsMain.mk h rfl
 
+theorem KeepsMain.clearSignOff {a x : Stepping} {t : Task} (h : KeepsMain a x) : KeepsMain a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
+
 theorem KeepsMain.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : KeepsMain a x) : KeepsMain a (rememberRunningAgent x t step claim) := by
   obtain ⟨ra, hra⟩ := rememberRunningAgent_eq x t step claim
@@ -950,7 +954,7 @@ theorem KeepsMain.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   repeat' kmn_step
   all_goals first
     | (guard_target =ₛ EnterMain a t; exact ht)
-    | exact KeepsMain.fresh_id (KeepsMain.holdsStart (KeepsMain.forgetRunningAgent h) ht) t.id
+    | exact KeepsMain.fresh_id (KeepsMain.holdsStart (KeepsMain.clearSignOff (KeepsMain.forgetRunningAgent h)) ht) t.id
 
 /-- One round of the settle's finish: each task it makes done was passed, so it does not merge. -/
 theorem KeepsMain.finishPass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (finishPass x) := by

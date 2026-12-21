@@ -1194,6 +1194,7 @@ var r3bAcceptanceWorkflowAttestingStillDropsMergerOwed = leanlink.NewTheorems(".
 	"AccWf.AttestingStillDropsMergerOwed.refutes_rule",
 	"AccWf.AttestingStillDropsMergerOwed.satisfies_c5",
 	"AccWf.AttestingStillDropsMergerOwed.settle_keeps_mergerOwed",
+	"AccWf.AttestingStillDropsMergerOwed.settle_drops_mergerOwed_of_signedOff",
 	"AccWf.AttestingStillDropsMergerOwed.stays_refuted")
 
 func TestLean_Acc_AttestingStillDropsMergerOwed_case_facts(t *testing.T) {
@@ -1218,6 +1219,10 @@ func TestLean_Acc_AttestingStillDropsMergerOwed_satisfies_c5(t *testing.T) {
 
 func TestLean_Acc_AttestingStillDropsMergerOwed_settle_keeps_mergerOwed(t *testing.T) {
 	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.settle_keeps_mergerOwed")
+}
+
+func TestLean_Acc_AttestingStillDropsMergerOwed_settle_drops_mergerOwed_of_signedOff(t *testing.T) {
+	r3bAcceptanceWorkflowAttestingStillDropsMergerOwed.Check(t, "AccWf.AttestingStillDropsMergerOwed.settle_drops_mergerOwed_of_signedOff")
 }
 
 func TestLean_Acc_AttestingStillDropsMergerOwed_stays_refuted(t *testing.T) {
@@ -1402,7 +1407,7 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.settle_moves_iff",
 	"Workflow.SettleDetermined.settle_moves_is_the_copy",
 	"Workflow.SettleDetermined.settled_determines",
-	"Workflow.SettleDetermined.signOffsRested_unique",
+	"Workflow.SettleDetermined.repeated_unique",
 	"Workflow.SettleDetermined.settled_is_the_copy",
 	"Workflow.SettleDetermined.soloOut_writes",
 	"Workflow.SettleDetermined.solo_copy",
@@ -1589,8 +1594,8 @@ func TestLean_SettleDetermined_settled_determines(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.settled_determines")
 }
 
-func TestLean_SettleDetermined_signOffsRested_unique(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.signOffsRested_unique")
+func TestLean_SettleDetermined_repeated_unique(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.repeated_unique")
 }
 
 func TestLean_SettleDetermined_settled_is_the_copy(t *testing.T) {
@@ -1872,16 +1877,30 @@ func TestLean_SignOffCases_attesting_moves_silently(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.attesting_moves_silently")
 }
 
-var s4C5SignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5", "Workflow.Ok.settleSignOffsToRest")
+var s4C5SignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
+	"Workflow.Ok.settleAttestations", "Workflow.Ok.settleSignOffs", "Workflow.report_moves_signed_off",
+	"Workflow.report_signed_off_unentered")
 
-func TestLean_Ok_settleSignOffsToRest(t *testing.T) {
-	s4C5SignOffs.Check(t, "Workflow.Ok.settleSignOffsToRest")
+func TestLean_Ok_settleAttestations(t *testing.T) {
+	s4C5SignOffs.Check(t, "Workflow.Ok.settleAttestations")
 }
 
-var s4C5SettleSignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle", "Workflow.AddsOwes.settleSignOffsToRest")
+func TestLean_Ok_settleSignOffs(t *testing.T) {
+	s4C5SignOffs.Check(t, "Workflow.Ok.settleSignOffs")
+}
 
-func TestLean_AddsOwes_settleSignOffsToRest(t *testing.T) {
-	s4C5SettleSignOffs.Check(t, "Workflow.AddsOwes.settleSignOffsToRest")
+func TestLean_report_moves_signed_off(t *testing.T) {
+	s4C5SignOffs.Check(t, "Workflow.report_moves_signed_off")
+}
+
+func TestLean_report_signed_off_unentered(t *testing.T) {
+	s4C5SignOffs.Check(t, "Workflow.report_signed_off_unentered")
+}
+
+var s4C5SettleSignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle", "Workflow.AddsOwes.settleSignOffs")
+
+func TestLean_AddsOwes_settleSignOffs(t *testing.T) {
+	s4C5SettleSignOffs.Check(t, "Workflow.AddsOwes.settleSignOffs")
 }
 
 var s4FaultsSignOffIgnored = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffIgnored",
@@ -3231,26 +3250,21 @@ func TestLean_Faults_SignOffJoinedReplaces_control(t *testing.T) {
 
 var settleRepeat = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRepeat",
 	"Workflow.SettleRepeat.settleRounds_stop",
-	"Workflow.SettleRepeat.settle_of_pass_eq")
+	"Workflow.SettleRepeat.settle_of_round_eq")
 
 func TestLean_SettleRepeat_settleRounds_stop(t *testing.T) {
 	settleRepeat.Check(t, "Workflow.SettleRepeat.settleRounds_stop")
 }
 
-func TestLean_SettleRepeat_settle_of_pass_eq(t *testing.T) {
-	settleRepeat.Check(t, "Workflow.SettleRepeat.settle_of_pass_eq")
+func TestLean_SettleRepeat_settle_of_round_eq(t *testing.T) {
+	settleRepeat.Check(t, "Workflow.SettleRepeat.settle_of_round_eq")
 }
 
 var settleWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleWaits",
-	"Workflow.SettleWaits.waits_pass",
-	"Workflow.SettleWaits.waits_settle")
+	"Workflow.SettleWaits.waits_pass")
 
 func TestLean_SettleWaits_waits_pass(t *testing.T) {
 	settleWaits.Check(t, "Workflow.SettleWaits.waits_pass")
-}
-
-func TestLean_SettleWaits_waits_settle(t *testing.T) {
-	settleWaits.Check(t, "Workflow.SettleWaits.waits_settle")
 }
 
 var rejoinMono = leanlink.NewTheorems("../../lean", "Cores.Workflow.RejoinMono",
@@ -3291,15 +3305,29 @@ func TestLean_SettleStill_pass_after_still(t *testing.T) {
 
 var settleFixpoint = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleFixpoint",
 	"Workflow.SettleFixpoint.settle_pass_quiet",
+	"Workflow.SettleFixpoint.round_quiet",
+	"Workflow.SettleFixpoint.rounds_passes",
 	"Workflow.SettleFixpoint.moves_lower_waits",
 	"Workflow.SettleFixpoint.settle_bound",
+	"Workflow.SettleFixpoint.settle_bound_rounds",
+	"Workflow.SettleFixpoint.settle_round_fixpoint",
 	"Workflow.SettleFixpoint.settle_fixpoint",
+	"Workflow.SettleFixpoint.settle_signOffs_fixpoint",
 	"Workflow.SettleFixpoint.settle_again",
 	"Workflow.SettleFixpoint.settle_repeats",
-	"Workflow.SettleFixpoint.settle_again_still")
+	"Workflow.SettleFixpoint.settle_again_still",
+	"Workflow.SettleFixpoint.waits_settle")
 
 func TestLean_SettleFixpoint_settle_pass_quiet(t *testing.T) {
 	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_pass_quiet")
+}
+
+func TestLean_SettleFixpoint_round_quiet(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.round_quiet")
+}
+
+func TestLean_SettleFixpoint_rounds_passes(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.rounds_passes")
 }
 
 func TestLean_SettleFixpoint_moves_lower_waits(t *testing.T) {
@@ -3310,8 +3338,20 @@ func TestLean_SettleFixpoint_settle_bound(t *testing.T) {
 	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_bound")
 }
 
+func TestLean_SettleFixpoint_settle_bound_rounds(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_bound_rounds")
+}
+
+func TestLean_SettleFixpoint_settle_round_fixpoint(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_round_fixpoint")
+}
+
 func TestLean_SettleFixpoint_settle_fixpoint(t *testing.T) {
 	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_fixpoint")
+}
+
+func TestLean_SettleFixpoint_settle_signOffs_fixpoint(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_signOffs_fixpoint")
 }
 
 func TestLean_SettleFixpoint_settle_again(t *testing.T) {
@@ -3324,6 +3364,10 @@ func TestLean_SettleFixpoint_settle_repeats(t *testing.T) {
 
 func TestLean_SettleFixpoint_settle_again_still(t *testing.T) {
 	settleFixpoint.Check(t, "Workflow.SettleFixpoint.settle_again_still")
+}
+
+func TestLean_SettleFixpoint_waits_settle(t *testing.T) {
+	settleFixpoint.Check(t, "Workflow.SettleFixpoint.waits_settle")
 }
 
 var proofsSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsSettle",
@@ -3359,7 +3403,9 @@ var settlePassesRepeated = leanlink.NewTheorems("../../lean", "Cores.Workflow.Se
 	"Workflow.SettlePasses.pass_settled",
 	"Workflow.SettlePasses.copy_repeated",
 	"Workflow.SettlePasses.settled_eq_pass",
-	"Workflow.SettlePasses.AttestationsRepeated.is_the_copy")
+	"Workflow.SettlePasses.AttestationsRepeated.is_the_copy",
+	"Workflow.SettlePasses.round_settled",
+	"Workflow.SettlePasses.round_eq")
 
 func TestLean_SettlePasses_pass_settled(t *testing.T) {
 	settlePassesRepeated.Check(t, "Workflow.SettlePasses.pass_settled")
@@ -3375,6 +3421,14 @@ func TestLean_SettlePasses_settled_eq_pass(t *testing.T) {
 
 func TestLean_SettlePasses_AttestationsRepeated_is_the_copy(t *testing.T) {
 	settlePassesRepeated.Check(t, "Workflow.SettlePasses.AttestationsRepeated.is_the_copy")
+}
+
+func TestLean_SettlePasses_round_settled(t *testing.T) {
+	settlePassesRepeated.Check(t, "Workflow.SettlePasses.round_settled")
+}
+
+func TestLean_SettlePasses_round_eq(t *testing.T) {
+	settlePassesRepeated.Check(t, "Workflow.SettlePasses.round_eq")
 }
 
 var witnessesSettleAgain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.SettleAgain",
@@ -3465,4 +3519,108 @@ func TestLean_LackingOnce_returnLacking_no_new_case(t *testing.T) {
 
 func TestLean_LackingOnce_returnLacking_again(t *testing.T) {
 	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_again")
+}
+
+// INFRA-6532 S4, the visit guard: a sign-off is of one visit. The plant without the guard moves a task returned or
+// rejoined into an acceptance its owner signed off on an earlier visit.
+var faultsSignOffStaleVisit = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffStaleVisit",
+	"Workflow.Faults.SignOffStaleVisit.copy_meets",
+	"Workflow.Faults.SignOffStaleVisit.refutes",
+	"Workflow.Faults.SignOffStaleVisit.differs",
+	"Workflow.Faults.SignOffStaleVisit.control",
+	"Workflow.Faults.SignOffStaleVisit.copy_meets_rejoin",
+	"Workflow.Faults.SignOffStaleVisit.refutes_rejoin",
+	"Workflow.Faults.SignOffStaleVisit.differs_rejoin",
+	"Workflow.Faults.SignOffStaleVisit.control_rejoin")
+
+func TestLean_Faults_SignOffStaleVisit_copy_meets(t *testing.T) {
+	faultsSignOffStaleVisit.Check(t, "Workflow.Faults.SignOffStaleVisit.copy_meets")
+}
+
+func TestLean_Faults_SignOffStaleVisit_refutes(t *testing.T) {
+	faultsSignOffStaleVisit.Check(t, "Workflow.Faults.SignOffStaleVisit.refutes")
+}
+
+func TestLean_Faults_SignOffStaleVisit_differs(t *testing.T) {
+	faultsSignOffStaleVisit.Check(t, "Workflow.Faults.SignOffStaleVisit.differs")
+}
+
+func TestLean_Faults_SignOffStaleVisit_control(t *testing.T) {
+	faultsSignOffStaleVisit.Check(t, "Workflow.Faults.SignOffStaleVisit.control")
+}
+
+func TestLean_Faults_SignOffStaleVisit_copy_meets_rejoin(t *testing.T) {
+	faultsSignOffStaleVisit.Check(t, "Workflow.Faults.SignOffStaleVisit.copy_meets_rejoin")
+}
+
+func TestLean_Faults_SignOffStaleVisit_refutes_rejoin(t *testing.T) {
+	faultsSignOffStaleVisit.Check(t, "Workflow.Faults.SignOffStaleVisit.refutes_rejoin")
+}
+
+func TestLean_Faults_SignOffStaleVisit_differs_rejoin(t *testing.T) {
+	faultsSignOffStaleVisit.Check(t, "Workflow.Faults.SignOffStaleVisit.differs_rejoin")
+}
+
+func TestLean_Faults_SignOffStaleVisit_control_rejoin(t *testing.T) {
+	faultsSignOffStaleVisit.Check(t, "Workflow.Faults.SignOffStaleVisit.control_rejoin")
+}
+
+// INFRA-3570 S4, the acceptance report guard: a worker's report never completes an acceptance's row. Plant A refuses
+// the architect's role only; plant B reads the reporting task's own place, not the row the report resolved; plant C
+// reads the reported phase, which on the fallback is the run's recorded phase.
+var faultsAcceptanceReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AcceptanceReport",
+	"Workflow.Faults.AcceptanceReport.copy_meets_A",
+	"Workflow.Faults.AcceptanceReport.refutes_A",
+	"Workflow.Faults.AcceptanceReport.copy_meets_B",
+	"Workflow.Faults.AcceptanceReport.refutes_B",
+	"Workflow.Faults.AcceptanceReport.differs",
+	"Workflow.Faults.AcceptanceReport.control_late",
+	"Workflow.Faults.AcceptanceReport.control_signOff",
+	"Workflow.Faults.AcceptanceReport.copy_meets_C",
+	"Workflow.Faults.AcceptanceReport.refutes_C",
+	"Workflow.Faults.AcceptanceReport.differs_C",
+	"Workflow.Faults.AcceptanceReport.control_C")
+
+func TestLean_Faults_AcceptanceReport_copy_meets_A(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.copy_meets_A")
+}
+
+func TestLean_Faults_AcceptanceReport_refutes_A(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.refutes_A")
+}
+
+func TestLean_Faults_AcceptanceReport_copy_meets_B(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.copy_meets_B")
+}
+
+func TestLean_Faults_AcceptanceReport_refutes_B(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.refutes_B")
+}
+
+func TestLean_Faults_AcceptanceReport_differs(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.differs")
+}
+
+func TestLean_Faults_AcceptanceReport_control_late(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.control_late")
+}
+
+func TestLean_Faults_AcceptanceReport_control_signOff(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.control_signOff")
+}
+
+func TestLean_Faults_AcceptanceReport_copy_meets_C(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.copy_meets_C")
+}
+
+func TestLean_Faults_AcceptanceReport_refutes_C(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.refutes_C")
+}
+
+func TestLean_Faults_AcceptanceReport_differs_C(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.differs_C")
+}
+
+func TestLean_Faults_AcceptanceReport_control_C(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.control_C")
 }

@@ -412,6 +412,12 @@ theorem KeepsMerged.forgetRunningAgent {a x : Stepping} {task : String} (h : Kee
   rw [hra]
   exact KeepsMerged.mk h rfl
 
+/-- The entry's visit guard (`clearSignOff`, INFRA-6532 S4) writes the rows alone. -/
+theorem KeepsMerged.clearSignOff {a x : Stepping} {t : Task} (h : KeepsMerged a x) :
+    KeepsMerged a (clearSignOff x t) := by
+  rw [clearSignOff_s]
+  exact KeepsMerged.mk h rfl
+
 theorem KeepsMerged.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : KeepsMerged a x) : KeepsMerged a (rememberRunningAgent x t step claim) := by
   obtain ⟨ra, hra⟩ := rememberRunningAgent_eq x t step claim
@@ -1722,10 +1728,10 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
       exact h'
     obtain ⟨y', hb, hc⟩ := MergedNeverBack.settleBody_cases S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨himp, rfl⟩ | ⟨hrun, hok, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨himp, -, rfl⟩ | ⟨hrun, -, hok, p, c, e, w, rfl⟩
     · exact hsame
     · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
-      · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _).1 hnj
+      · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _).1
       rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | ⟨hi, -⟩
       · rw [heq]; exact hsame
       cases hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
@@ -1769,16 +1775,67 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
           have hyl : y.s.tasks.length = a.s.tasks.length := hy.2.1.trans hR.1
           rw [← hyl]; exact hti
         exact hL _ (Rows.getD_mem hai)
-      exact hkeep _ (KeepsMerged.moveOn hy hti (hlow (stepsPassed_running hrun)) hok' hN)
-        (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1
+      exact hkeep _ (KeepsMerged.acceptedMove (KeepsMerged.moveOn hy hti (hlow (stepsPassed_running hrun)) hok' hN))
+        (SettleFrame.Frame.acceptedMove (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1 (Nat.le_refl _) p t)
   obtain ⟨r, hR, -, hk, hJ, -⟩ := hP
   exact ⟨r, hR, hk, hJ⟩
 
+/-- The owner's sign-off makes a move only of a step whose place is on its line. -/
+theorem MergedNeverBack.ok_of_signedOff {s : State} {t : Task} (h : signedOff s t = true) :
+    (stepAt t t.«at»).2 = true := by
+  unfold signedOff at h
+  generalize stepAt t t.«at» = q at h ⊢
+  obtain ⟨step, ok⟩ := q
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact h.1.1.1.1
+
+/-- One move of the owner's sign-off pass (`settleSignOffs`: a move on, then the mark of the accepted place) keeps the
+walk. The task it moves runs at its acceptance waiting for nothing, so the reference did not rejoin it (each task the
+reference rejoined waits for its join) and does not hold it passed (`Low`); the move writes that task alone
+(`moveOn_frame`), and the mark writes effects alone. -/
+theorem MergedNeverBack.SettleInv.signOffMove {a b : Stepping} (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62)
+    (hb : MergedNeverBack.SettleInv a b) {ti : Nat} {t : Task} (hlt : ti < b.s.tasks.length)
+    (hNb : (b.s.tasks.map (·.id)).Nodup) (hcur : b.s.tasks.getD ti default = t) (hs : signedOff b.s t = true)
+    (c : Handoff) (n : Notice) (w : StepRecord) (p : Phase) (k : Nat) :
+    MergedNeverBack.SettleInv a (acceptedMove p t k (moveOn b ti c n w)) := by
+  obtain ⟨r, hR, hy, hJ⟩ := hb
+  have hA := SettleFrame.atAcceptance_of_signedOff hs
+  have hra : r.getD ti default = a.s.tasks.getD ti default := by
+    refine Classical.byContradiction fun hne => ?_
+    have hw := (hJ ti hne).2
+    rw [hcur, hA.2.1] at hw
+    exact absurd hw (by decide)
+  have hla : (b.s.tasks.getD ti default).line = (a.s.tasks.getD ti default).line := by
+    rw [← hra]; exact (core_eq (hy.task _).1.1).2.2
+  have hai : ti < a.s.tasks.length := by
+    have hbl : b.s.tasks.length = a.s.tasks.length := hy.2.1.trans hR.1
+    rw [← hbl]; exact hlt
+  have hN : (b.s.tasks.getD ti default).line.length < 2 ^ 62 := by
+    rw [hla]; exact hL _ (Rows.getD_mem hai)
+  have hlow : Low (MergedNeverBack.withTasks a r).s ti :=
+    TaskOK.low_of (hy.task ti) (by rw [hcur]; exact stepsPassed_running hA.1)
+  have hok : (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).2 = true := by
+    rw [hcur]; exact MergedNeverBack.ok_of_signedOff hs
+  have hk := KeepsMerged.moveOn (c := c) (n := n) (w := w) hy hlt hlow hok hN
+  have hfr := (SettleFrame.moveOn_frame b ti c n w hlt hNb).1
+  refine ⟨r, hR, KeepsMerged.acceptedMove hk, fun i hi => ?_⟩
+  rw [acceptedMove_s]
+  exact MergedNeverBack.joinWait_frame hfr (fun he => hi (by rw [he]; exact hra)) (hJ i hi)
+
+/-- **The owner's sign-off pass** keeps the walk: each of its moves does (`SettleInv.signOffMove`). -/
+theorem MergedNeverBack.SettleInv.signOffs {a x : Stepping} (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62)
+    (hI : MergedNeverBack.SettleInv a x) : MergedNeverBack.SettleInv a (settleSignOffs x) := by
+  have hN : (x.s.tasks.map (·.id)).Nodup := by
+    obtain ⟨_, _, h0, _⟩ := hI
+    exact h0.nodup
+  exact SignOffRest.settleSignOffs_signed (MergedNeverBack.SettleInv a)
+    (fun _ _ _ hb hlt hNb hcur hs => MergedNeverBack.SettleInv.signOffMove hL hb hlt hNb hcur hs _ _ _ _ _) x hN hI
+
 /-- **The settle of the attestations**, from a stepping the walk reached, the reference's lines shorter than `2 ^ 62`
 steps: the walk reaches its output from the reference with each task on main that the settle rejoined rejoined
-(`RejoinRef`), each other task as it was. The settle is the pass again until a pass is quiet
-(`settleRounds`); a task on main a pass rejoins runs and waits for its join after it, which no later clause reads, so
-it is rejoined once (`SettleInv`). -/
+(`RejoinRef`), each other task as it was. The settle repeats its round, the owner's sign-off pass, then the pass, until
+a round is quiet (`settleRounds`); a task on main a pass rejoins runs and waits for its join after it, which no later
+clause reads, so it is rejoined once, and the sign-off pass moves only a task that waits for nothing (`SettleInv`). -/
 theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
     (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) :
     ∃ r, MergedNeverBack.RejoinRef a.s.tasks r ∧
@@ -1786,7 +1843,8 @@ theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
   have h0 : MergedNeverBack.SettleInv a x :=
     ⟨a.s.tasks, MergedNeverBack.RejoinRef.refl _, h.ref rfl, fun i hi => absurd rfl hi⟩
   obtain ⟨r, hR, hk, -⟩ :=
-    SettleRepeat.settle_inv (MergedNeverBack.SettleInv a) (fun _ hx => MergedNeverBack.SettleInv.pass hL hx) x h0
+    SettleRepeat.settle_inv_of (MergedNeverBack.SettleInv a) (fun _ hx => MergedNeverBack.SettleInv.pass hL hx)
+      (fun _ hx => MergedNeverBack.SettleInv.signOffs hL hx) x h0
   exact ⟨r, hR, hk⟩
 
 end Workflow

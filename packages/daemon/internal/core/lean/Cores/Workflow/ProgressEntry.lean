@@ -617,6 +617,14 @@ theorem fr_rows (a : Stepping) (rows : List Row) : Fr a { a with s.rows := rows 
 theorem rows_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (rows : List Row) :
     Keeps P { st with s.rows := rows } := h.fr (fr_rows st rows)
 
+/-- The clear of an earlier visit's sign-off (`clearSignOff`, INFRA-6532 S4) writes the rows alone. -/
+theorem fr_clearSignOff (a : Stepping) (t : Task) : Fr a (clearSignOff a t) := by
+  obtain ⟨rows, h⟩ := clearSignOff_eq a t
+  rw [h]
+  exact fr_rows a rows
+
+theorem grows_clearSignOff (st : Stepping) (t : Task) : Grows st (clearSignOff st t) := (fr_clearSignOff st t).2
+
 theorem fr_linked (a : Stepping) (linked : List PullRequest) : Fr a { a with s.linked := linked } :=
   ⟨by same_rfl, grows_of_eq rfl rfl⟩
 

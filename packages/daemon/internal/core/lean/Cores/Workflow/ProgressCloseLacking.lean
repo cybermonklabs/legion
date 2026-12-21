@@ -15,8 +15,8 @@ import Cores.Workflow.SettleFixpoint
 
 `closeFact step s at mid post` is `Settle`, the engine's acts `mid`, `AgentAvailable` at the generation the settle
 leaves, then the engine's acts `post` (`Fact.closeFact`). The settle is
-`returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleSignOffsToRest (settleAttestations st)) none)))`
-(`Step.lean:1159-1162`). This file reads:
+`returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))`
+(`Step.lean:1300-1303`), whose settle of the attestations runs the owner's sign-off pass in each round. This file reads:
 
 * `closeFact_eq`: the close as the last pass of the settle (`returnLacking`) of the state the passes before it leave,
   then the acts `mid`, then `agentAvailable` at the settled state's generation, then the acts `post`;
@@ -37,11 +37,10 @@ open Workflow.SettleFrame (frame_holdRetro frame_enter)
 
 /-! ## The close, as the settle's last pass and the release of the agents -/
 
-/-- The state the settle's last pass reads: the attestations settled, the owner's sign-offs moved on, the runs over
+/-- The state the settle's last pass reads: the attestations settled, each round's sign-offs moved on, the runs over
 ended, the held retros released, the carried joins made again. -/
 def settleInput (s : State) («at» : Core.Time) : Stepping :=
-  joinCarried (releaseHeldRetro (endOverRuns (settleSignOffsToRest (settleAttestations { s, effects := [], «at» := «at» }))
-    none))
+  joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := «at» }) none))
 
 /-- The state the settle leaves. -/
 def settleOutput (s : State) («at» : Core.Time) : State := (returnLacking (settleInput s «at»)).s
@@ -133,32 +132,29 @@ theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) =
         b.s.tasks.map (·.id) := C5Frames.map_id_set rfl
     exact hids2.trans hb
 
-/-- The stepping the settle of the attestations leaves (`settleAttestations`): its round (`attestRound`: the pass,
-`settlePass`, the finish then each task read once against the tasks the finish left, then the owner's sign-off pass,
-`settleSignOffs`) repeated until a round changes nothing, so one more round changes nothing (`settleFix_fixpoint`),
-which `fix_rule` reads. -/
+/-- The stepping the settle of the attestations leaves (`settleAttestations`): its round (`attestRound`: the owner's
+sign-off pass, `settleSignOffs`, then the pass, `settlePass`, the finish then each task read once against the tasks the
+finish left) repeated until a round changes nothing, so one more round changes nothing (`settleFix_fixpoint`), which
+`fix_rule` reads. -/
 def settleFix (s : State) («at» : Core.Time) : Stepping := settleAttestations { s, effects := [], «at» := «at» }
 
-/-- The settle of the attestations meets the contract of the event (`Ok`). -/
-theorem ok_settleAttestationsFix (s : State) («at» : Core.Time) :
-    Ok s (NewSettle «at») s.applied (settleAttestations { s, effects := [], «at» := «at» }) := by
-  have he : (NewSettle «at»).kind = EventSettle := rfl
-  have h0 : Ok s (NewSettle «at») s.applied { s, effects := [], «at» := «at» } :=
-    ok_initAt «at» (by rw [he]; decide)
-  exact Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr (Or.inl he))
-
-/-- The settle's first two passes meet the contract of the event (`Ok`): the input's lines on each task, among them;
-and, where the input's ids are distinct, they keep them. -/
+/-- The settle of the attestations meets the contract of the event (`Ok`): the input's lines on each task, among
+them; and, where the input's ids are distinct, it keeps them. -/
 theorem ok_settleFix (s : State) («at» : Core.Time) :
     Ok s (NewSettle «at») s.applied (settleFix s «at») ∧
       (C5Frames.DistinctTasks s → (settleFix s «at»).s.tasks.map (·.id) = s.tasks.map (·.id)) :=
   have he : (NewSettle «at»).kind = EventSettle := rfl
+  have h0 : Ok s (NewSettle «at») s.applied { s, effects := [], «at» := «at» } :=
+    ok_initAt «at» (by rw [he]; decide)
   have hW0 : WaitsEntered s (NewSettle «at») { s, effects := [], «at» := «at» } := fun ha hl i hi hr hw =>
     Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, _, WaitsFrame.getD_mem hi, rfl, hr, hw, rfl⟩⟩))))
-  have h := Ok.settleSignOffsToRest (ok_settleAttestationsFix s «at») (Or.inl rfl) fun hd =>
-    ⟨(SettleFrame.settled_settle { s, effects := [], «at» := «at» } hd).2.2.1, hW0.settleAttestations hd⟩
+  have h := Ok.settleAttestations h0 (Or.inr (Or.inl he)) fun _ => ⟨rfl, hW0⟩
   ⟨h.1, fun hd => (h.2 hd).1⟩
+
+/-- The settle of the attestations meets the contract of the event (`Ok`). -/
+theorem ok_settleAttestationsFix (s : State) («at» : Core.Time) :
+    Ok s (NewSettle «at») s.applied (settleAttestations { s, effects := [], «at» := «at» }) :=
+  (ok_settleFix s «at»).1
 
 /-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
 attests and the tree's lingers. -/
@@ -175,7 +171,7 @@ theorem settleInput_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (�
   have h4 := Ok.joinCarried h3
   refine ⟨?_, h4.lines, h4.settings⟩
   unfold settleInput
-  rw [show settleSignOffsToRest (settleAttestations { s, effects := [], «at» := «at» }) = settleFix s «at» from rfl,
+  rw [show settleAttestations { s, effects := [], «at» := «at» } = settleFix s «at» from rfl,
     joinCarried_ids, releaseHeldRetro_ids _ (by rw [hids2]; exact hN), hids2]
 
 /-- The rows' contract, of a state whose tasks bear the input's ids and each a line of an input task. -/
@@ -309,9 +305,10 @@ theorem rowsOf_inputTail (st : Stepping) (id : String) (input : Task) (why : Fai
   rw [ProgressEntry.inputTail_loop, rows_markAgentWait]
   show rowOf (enter { st with s.tasks := st.s.tasks.set (taskIndex st.s.tasks id).1 input } input true carried ""
     default).s.rows x p r = _
-  rcases SettleAttest.entry_rows hE with h | ⟨row, hrow, h⟩
+  rcases SettleAttest.entry_rows hE with h | ⟨row, hrow, h⟩ | ⟨f, hkey, hfix, h⟩
   · rw [h]
   · rw [h, SettleAttest.rowOf_putRow_ne (by rw [hrow]; exact hx)]
+  · rw [h, SettleAttest.rowOf_map_fix f hkey (fun r hr => hfix r (by rw [hr]; exact Ne.symm hx))]
 
 /-- A return of the input `id` writes the rows of that input alone: its leave of its place (`leftFrom`, LEGION
 2026-12-19 04:37:14Z) writes no row. -/
@@ -738,14 +735,13 @@ theorem step_settle_effects (s : State) («at» : Core.Time) :
     EventAgentAvailable, EventAwaitAgent]
 
 /-- **The release moves nothing in the close's settle**: from an input that keeps the invariant, the settle of the
-attestations (`ProgressReport.settleAttestations_keeps`), the owner's sign-offs (`ProgressSignOff.settleSignOffsToRest_keeps`)
-and the run end keep it, unless the counter wrapped; the settle mints ids above 0 (`CloseOK`), so it did not, and no
-task is held for its children. -/
+attestations, each of whose rounds runs the owner's sign-offs (`ProgressReport.settleAttestations_keeps`), and the run
+end keep it, unless the counter wrapped; the settle mints ids above 0 (`CloseOK`), so it did not, and no task is held
+for its children. -/
 theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
     releaseHeldRetro (endOverRuns (settleFix s «at») none) = endOverRuns (settleFix s «at») none := by
   have h0 : ProgressEntry.Keeps [] { s, effects := [], «at» := «at» } := ProgressEntry.Keeps.start hs
-  have h1 : ProgressEntry.Keeps [] (settleFix s «at») :=
-    ProgressSignOff.settleSignOffsToRest_keeps _ (ProgressReport.settleAttestations_keeps _ h0)
+  have h1 : ProgressEntry.Keeps [] (settleFix s «at») := ProgressReport.settleAttestations_keeps _ h0
   have h2 : ProgressEntry.Keeps [] (endOverRuns (settleFix s «at») none) :=
     ProgressSettle.endOverRuns_keeps h1 (fun x hx => hx) (fun p hp => by cases hp)
   rcases h2 with hb | hi
@@ -779,7 +775,7 @@ theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : Ids
   obtain ⟨-, hJ⟩ := SettleKeeps.joinedAgain_joinCarried (endOverRuns (settleFix s «at») none)
   have he : settleInput s «at» = joinCarried (endOverRuns (settleFix s «at») none) := by
     unfold settleInput
-    rw [show settleSignOffsToRest (settleAttestations { s, effects := [], «at» := «at» }) = settleFix s «at» from rfl,
+    rw [show settleAttestations { s, effects := [], «at» := «at» } = settleFix s «at» from rfl,
       release_none s «at» hs hid]
   rw [he, hJ (by rw [hE]; exact hl), hE]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩

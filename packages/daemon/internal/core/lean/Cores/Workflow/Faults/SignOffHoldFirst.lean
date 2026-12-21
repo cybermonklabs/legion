@@ -37,7 +37,7 @@ def signOffHoldFirst (s : State) (at_ : Core.Time) (task : String) : State × Li
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
-    let st := settleSignOffsToRest
+    let st := settleAttestations
       { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 

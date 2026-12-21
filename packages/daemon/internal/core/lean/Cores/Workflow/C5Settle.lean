@@ -92,6 +92,10 @@ theorem AddsOwes.forgetRunningAgent {a x : Stepping} {task : String} (h : AddsOw
     AddsOwes a (forgetRunningAgent x task) :=
   AddsOwes.keeps (keeps_forgetRunningAgent x task) h
 
+theorem AddsOwes.clearSignOff {a x : Stepping} {t : Task} (h : AddsOwes a x) : AddsOwes a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
+
 theorem AddsOwes.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : AddsOwes a x) : AddsOwes a (rememberRunningAgent x t step claim) :=
   AddsOwes.keeps (keeps_rememberRunningAgent x t step claim) h
@@ -530,10 +534,12 @@ theorem AddsOwes.settleSignOffs {a x : Stepping} (h : AddsOwes a x) : AddsOwes a
   SignOffRest.settleSignOffs_concrete (AddsOwes a)
     (fun _ _ _ hK _ => AddsOwes.acceptedMove hK (AddsOwes.moveOn (endingOf_not_stopped _ _ _ _ _) hK)) x h
 
-/-- The attestation settle of a `Settle`, its round repeated (the pass, then the sign-off pass), emits no run-end effect
-and owes a task only by an owe. -/
+/-- The attestation settle of a `Settle`, its round repeated (the sign-off pass, then the attestation pass), emits no
+run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
-  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settleSignOffs (AddsOwes.settlePass hx)) x h
+  SettleRepeat.settle_inv_of (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx)
+    (fun _ hx => AddsOwes.settleSignOffs hx) x h
+
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
@@ -647,16 +653,16 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
 theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
-/-- C5 at a run's end over a whole `Settle`: the attestation pass, the sign-off pass and the join pass emit no run-end
-effect, so a `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and
-the release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+/-- C5 at a run's end over a whole `Settle`: the attestation settle (its rounds of the sign-off pass and the
+attestation pass) and the join pass emit no run-end effect, so a `stopped` `end_step` is the run-end pass's
+(`endOverRuns_pass`), which leaves no task owed for its run; and the release, join and return passes after it owe a
+task only by an owe effect of theirs (`AddsOwes`). -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
   simp only [settle] at hg ho ⊢
-  have hA := AddsOwes.settleSignOffsToRest
-    (AddsOwes.settleAttestations (AddsOwes.refl { s := s, effects := [], «at» := e.«at» }))
-  generalize settleSignOffsToRest (settleAttestations { s := s, effects := [], «at» := e.«at» }) = sa at hA hg ho ⊢
+  have hA := AddsOwes.settleAttestations (AddsOwes.refl { s := s, effects := [], «at» := e.«at» })
+  generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
   have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
@@ -699,8 +705,8 @@ theorem settle_run_end_coverage :
 
 /-- info: 'Workflow.AddsOwes.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.settleAttestations
-/-- info: 'Workflow.AddsOwes.settleSignOffsToRest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.settleSignOffsToRest
+/-- info: 'Workflow.AddsOwes.settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms AddsOwes.settleSignOffs
 /-- info: 'Workflow.AddsOwes.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.releaseHeldRetro
 /-- info: 'Workflow.AddsOwes.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -338,14 +338,14 @@ theorem settleSignOffs_keeps_of
   SignOffRest.settleSignOffs_signed (fun b => AgentInv b.s)
     (fun b ti t hb hlt _ _ _ => by rw [acceptedMove_s]; exact hmove b ti _ _ _ hlt hb) st h.2.2 h
 
-/-- The settle of the attestations, its round (the pass, then the sign-off pass) repeated, keeps the invariant, where
-every move on keeps it. -/
+/-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated, keeps the
+invariant, where every move on keeps it. -/
 theorem settleAttestations_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
-  SettleRepeat.settle_inv (fun x => AgentInv x.s)
-    (fun x hx => settleSignOffs_keeps_of hmove _ (settlePass_keeps_of hmove x hx)) st h
+  SettleRepeat.settle_inv_of (fun x => AgentInv x.s) (fun x hx => settlePass_keeps_of hmove x hx)
+    (fun x hx => settleSignOffs_keeps_of hmove x hx) st h
 
 /-! ## The return pass -/
 
@@ -380,17 +380,17 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · exact calm_keeps (rejoin_calm q _) hq
       · exact hq
 
-/-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the owner's
-sign-offs, the run end, the release of held retros, the join of the carried joins and the return pass, in that
-order. -/
+/-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, each of whose rounds
+runs the owner's sign-offs, the run end, the release of held retros, the join of the carried joins and the return
+pass, in that order. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
   show AgentInv (returnLacking (joinCarried (releaseHeldRetro
-    (endOverRuns (settleSignOffsToRest (settleAttestations { s, effects := [], «at» := at_ })) none)))).s
+    (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
   exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleSignOffsToRest_keeps_of hmove _ (settleAttestations_keeps_of hmove _ h)))))
+    (settleAttestations_keeps_of hmove _ h))))
 
 end StartAgentSettle
 
@@ -412,15 +412,15 @@ theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : Ag
   exact endOverRuns_keeps _ _ h
 
 /-- The owner's sign-off keeps the per-agent invariant: a refusal changes no task and no occupant; otherwise the
-acceptance's row is written, which no reserve reads, and the settle's sign-off pass runs to rest (`settleSignOffsToRest_keeps_of`,
-`moveOn_keeps`). -/
+acceptance's row is written, which no reserve reads, and the settle of the attestations runs, each of whose rounds runs
+the sign-off pass (`settleAttestations_keeps_of`, `moveOn_keeps`). -/
 theorem signOff_keeps (s : State) (at_ : Core.Time) (task : String) (h : AgentInv s) :
     AgentInv (signOff s at_ task).1 := by
   unfold signOff
   dsimp only
   split
   · exact StartAgentMove.keeps_refuse _ _ _ _ h
-  · refine settleSignOffsToRest_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) _ ?_
+  · refine settleAttestations_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) _ ?_
     exact calm_keeps (calm_of_tasks rfl rfl rfl rfl fun o ho => ho) h
 
 /-- info: 'Workflow.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/

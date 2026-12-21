@@ -332,6 +332,10 @@ theorem Rf.forgetRunningAgent {st : Stepping} {task : String} (h : Rf X G st) : 
   rw [forgetRunningAgent_spec]
   exact h
 
+theorem Rf.clearSignOff {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (clearSignOff st t) := by
+  rw [clearSignOff_s]
+  exact h
+
 theorem Rf.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String} (h : Rf X G st) :
     Rf X G (rememberRunningAgent st t step claim) := by
   rw [rememberRunningAgent_spec]
@@ -561,10 +565,11 @@ theorem Rf.settlePass {st : Stepping} (h : Rf X G st) : Rf X G (settlePass st) :
 theorem Rf.settleSignOffs {st : Stepping} (h : Rf X G st) : Rf X G (settleSignOffs st) :=
   SignOffRest.settleSignOffs_of (Rf X G) (fun _ _ _ _ _ _ _ _ hK => Rf.acceptedMove (Rf.moveOn hK)) st h
 
-/-- The settle of the attestations, its round (the pass, then the sign-off pass) repeated until a round changes
-nothing, opens no run, as each round. -/
+/-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated until a round
+changes nothing, opens no run, as each pass. -/
 theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
-  SettleRepeat.settle_inv (Rf X G) (fun _ hx => Rf.settleSignOffs (Rf.settlePass hx)) st h
+  SettleRepeat.settle_inv_of (Rf X G) (fun _ hx => Rf.settlePass hx) (fun _ hx => Rf.settleSignOffs hx) st h
+
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by
   have hB := SettleRules.runsEnded_endOverRuns st p
@@ -728,18 +733,19 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
   runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleSignOffsToRest (Rf.settleAttestations (rf_init s t)))))))
+    (Rf.settleAttestations (rf_init s t))))))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
 
-/-- The owner's sign-off writes no open run: a refusal writes nothing, and otherwise the acceptance's row is written and the settle's sign-off pass runs. -/
+/-- The owner's sign-off writes no open run: a refusal writes nothing, and otherwise the acceptance's row is written and
+the settle of the attestations runs, each of whose rounds runs the sign-off pass. -/
 theorem signOff_runsKept (s : State) (t : Core.Time) (task : String) : RunsKept s (signOff s t task) := by
   unfold signOff
   dsimp only
   split
   · exact runsKept_refuse (rf_init s t)
-  · exact runsKept_of (Rf.settleSignOffsToRest ⟨List.Sublist.refl _, rfl⟩)
+  · exact runsKept_of (Rf.settleAttestations ⟨List.Sublist.refl _, rfl⟩)
 
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
 The one write of `OpenRuns` is the run end's, which drops the runs it finds over. -/
