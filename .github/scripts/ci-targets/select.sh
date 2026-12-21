@@ -5,8 +5,8 @@
 # kept in the run's ci-targets artifact beside the selection that read them); and it runs
 # targets.py select over all three, into $RUNNER_TEMP/ci-targets.
 #
-# Env: $RUNNER_TEMP/route (the route ci-route.sh wrote), CI_JOB and CI_LEG_FRESH (the dispatch's
-# inputs), GH_TOKEN and GITHUB_REPOSITORY (live-times.sh), and GITHUB_WORKSPACE.
+# Env: $RUNNER_TEMP/route (the route ci-route.sh wrote), CI_JOB, CI_LABELS and CI_LEG_FRESH (the
+# dispatch's inputs), GH_TOKEN and GITHUB_REPOSITORY (live-times.sh), and GITHUB_WORKSPACE.
 set -euo pipefail
 
 out=$RUNNER_TEMP/ci-targets
@@ -23,5 +23,5 @@ times=()
 if [ -s "$out/live-times.json" ]; then
   times=(--times "$out/live-times.json")
 fi
-.github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$out/ci-executed.json" \
-  "${impacted[@]}" "${times[@]}" --out "$out"
+.github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --labels="$CI_LABELS" \
+  --execution "$out/ci-executed.json" "${impacted[@]}" "${times[@]}" --out "$out"
