@@ -156,6 +156,67 @@ func TestARoundTheReviewerAnswersInTimeClosesAndTellsNoOne(t *testing.T) {
 	}
 }
 
+func TestAnApprovingCompletionWaitsForItsOwnPullRequestAtASharedHead(t *testing.T) {
+	t.Parallel()
+	const repo, head = "sjawhar/legion", "c3"
+	r, completion := reviewingRig(t, &record.PullRequest{
+		State: record.PullRequestOpen, Number: 42, Base: "main", HeadSHA: head,
+	})
+	key := "review-42"
+	applyReviewCompletion(r, key, completion(key))
+
+	records := record.NewStore()
+	check := func(pr int, wantPhase phase.Phase) {
+		t.Helper()
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := records.Issue(ctx, tx, issueKey)
+			if err != nil {
+				return err
+			}
+			if issue == nil || issue.Phase != wantPhase {
+				return fmt.Errorf("read of #%d left issue %+v, want %s", pr, issue, wantPhase)
+			}
+			return nil
+		})
+	}
+	check(42, phase.Reviewing)
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, Number: 41, Base: "main", HeadSHA: head,
+		Approval: &record.Approval{Yes: true, Head: head}})
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		plan, err := records.Plan(ctx, tx, issueKey, 7)
+		if err != nil {
+			return err
+		}
+		task, found := plan.TaskOf("default")
+		if !found {
+			return fmt.Errorf("the review's task is not recorded")
+		}
+		ranked, err := records.PullRequestRowOfTask(ctx, tx, task.ID)
+		if err != nil {
+			return err
+		}
+		run, found, err := records.LatestRun(ctx, tx, issueKey, task.Place.StepPlace(task.Task))
+		if err != nil {
+			return err
+		}
+		if ranked == nil || ranked.Number != 41 || !found || !run.PullRequest.Names(repo, 42) {
+			return fmt.Errorf("preferred PR %+v, reviewer run %+v; want preference #41 and the recorded review still of #42", ranked, run)
+		}
+		return nil
+	})
+	for _, tc := range []struct {
+		number int
+		want   phase.Phase
+	}{{41, phase.Reviewing}, {42, phase.Accepting}} {
+		r.clock.Advance(time.Second)
+		applyRoundLoadFact(r, fmt.Sprintf("merge-state-%d", tc.number), intake.PullRequestMergeability{
+			Repo: repo, Number: tc.number, HeadSHA: head, Base: "main", Mergeable: record.MergeabilityMergeable,
+			MergeState: record.MergeStateClean, ReadAt: r.clock.Now(),
+		})
+		check(tc.number, tc.want)
+	}
+}
+
 func TestReviewApprovalBindsThePullRequestItsRunRead(t *testing.T) {
 	t.Parallel()
 	for _, anotherPull := range []bool{false, true} {
@@ -168,20 +229,43 @@ func TestReviewApprovalBindsThePullRequestItsRunRead(t *testing.T) {
 			r, completion := reviewingRig(t, &record.PullRequest{State: record.PullRequestOpen, Number: 42, Base: "main", HeadSHA: "c3",
 				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 			records := record.NewStore()
+			var task record.PlanTask
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				plan, err := records.Plan(ctx, tx, issueKey, 7)
+				if err != nil {
+					return err
+				}
+				var ok bool
+				task, ok = plan.TaskOf("default")
+				if !ok {
+					return fmt.Errorf("the plan has no default task")
+				}
+				if !anotherPull {
+					return nil
+				}
+				// The store retargets open runs when a pull request outranks the one they name.
+				// End this entry without recording a review so a later write cannot retarget it.
+				run, found, err := records.LatestRun(ctx, tx, issueKey, task.Place.StepPlace(task.Task))
+				if err != nil {
+					return err
+				}
+				if !found || run.Role != claim.RoleReviewer || run.Entry.Entry != 1 ||
+					run.PullRequest == nil || run.PullRequest.Number != 42 {
+					return fmt.Errorf("latest run = %+v (found %t), want reviewer entry 1 bound to #42", run, found)
+				}
+				if _, ended, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				} else if !ended {
+					return fmt.Errorf("reviewer entry 1 was not open before recording competing pull request #41")
+				}
+				return nil
+			})
 			wantRanked := 42
 			if anotherPull {
 				r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, Number: 41, Base: "main", HeadSHA: "other"})
 				wantRanked = 41
 			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				plan, err := records.Plan(ctx, tx, issueKey, 7)
-				if err != nil {
-					return err
-				}
-				task, ok := plan.TaskOf("default")
-				if !ok {
-					return fmt.Errorf("the plan has no default task")
-				}
 				ranked, err := records.PullRequestRowOfTask(ctx, tx, task.ID)
 				if err != nil {
 					return err

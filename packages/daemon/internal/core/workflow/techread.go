@@ -24,19 +24,16 @@ func deferredStuck(pr PullRequest, row Row) DeferredStuck {
 // each agent's newest review under the run's claim and entry, and only a commit spelled as a head,
 // since the task names it as one.
 func reviewedHead(s State, row Row, entry Run, r Report) Row {
-	if r.Role == Reviewer {
-		row.ReviewedHead = r.Commit
-		row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: entry.Claim, Head: r.Commit, Entry: entry.Entry})
-		return row
-	}
-	if keepsOneCommit(s, r.Role) {
-		if r.Commit != "" {
-			row.ReviewedHead = r.Commit
+	if r.Role != Reviewer {
+		if keepsOneCommit(s, r.Role) {
+			if r.Commit != "" {
+				row.ReviewedHead = r.Commit
+			}
+			return row
 		}
-		return row
-	}
-	if !isHead(r.Commit) {
-		return row
+		if !isHead(r.Commit) {
+			return row
+		}
 	}
 	row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: entry.Claim, Head: r.Commit, Entry: entry.Entry})
 	row.ReviewedHead = r.Commit

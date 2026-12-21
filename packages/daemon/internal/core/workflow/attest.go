@@ -1071,13 +1071,16 @@ func (st *stepping) settlePass() {
 			st.rejoinAttester(ti)
 			continue
 		}
+		entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
+		approved := step.Phase == Reviewing && ran && row.Decision.Entry == entry.Entry &&
+			row.Decision.State == DecisionApproved && completionDecided(row, row.Decision)
 		if step.Phase == Reviewing && !onMain(t) {
 			pr := &settled.PullRequest
 			stands := row.Commit == t.PullHead
 			if t.PullNumber != 0 && t.PullNumber == pr.Number && t.PullRepo == pr.Repo {
 				stands = approvalStands(*pr, true, row.Commit)
 			}
-			if !stands || !completionDecided(row, row.Decision) || row.Verdict != VerdictPass {
+			if !stands || !approved {
 				continue
 			}
 		}
@@ -1091,19 +1094,13 @@ func (st *stepping) settlePass() {
 		if writer != row.Role {
 			word = ""
 		}
-		entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
-		// Only the absence of a run permits using the task's preferred pull request.
-		pull := t.PullNumber
-		if ran {
-			pull = entry.PullRequest
-		}
 		var approvedHead string
-		if step.Phase == Reviewing && !rejected && row.Decision.State == DecisionApproved && pull > 0 {
+		if approved && entry.PullRequest > 0 {
 			approvedHead = row.Decision.Head
 		}
 		st.moveOnWithApproval(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, approvedHead, pull)
+			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, approvedHead, entry.PullRequest)
 	}
 }
 

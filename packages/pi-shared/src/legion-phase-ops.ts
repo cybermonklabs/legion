@@ -26,7 +26,7 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
-import { type HandoffReporter, type StepCopy, stepCopy } from "./handoff-record";
+import { type HandoffReporter, RECORD_HEAD, type StepCopy, stepCopy } from "./handoff-record";
 
 /** The claim a session registered, as the phase ops need it, and as the claim boot
  * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role (one
@@ -134,7 +134,6 @@ const defectHead = requiredString("report_defect", "head").refine(
   { error: DEFECT_HEAD_REFUSAL }
 );
 
-const REVIEW_COMMIT = /^[0-9a-f]{40}$/;
 const CONFIGURED_REVIEW_COMMIT_ONLY =
   "handoff_complete's commit is only for a configured review step";
 
@@ -321,7 +320,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
       return_to: returnTo("handoff_complete").optional(),
       commit: z
         .string()
-        .regex(REVIEW_COMMIT, {
+        .regex(RECORD_HEAD, {
           error:
             "handoff_complete's commit is the full 40-character lower-case commit you reviewed",
         })
@@ -407,7 +406,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
         error: "submit_review's event is approve, request_changes or comment",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z.string().regex(REVIEW_COMMIT).optional(),
+      head: z.string().regex(RECORD_HEAD).optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
@@ -1066,7 +1065,7 @@ export async function executePhaseOp(
       const { comments, pull_request: pullRequest } = args;
       const { LEGION_REVIEW_HEAD: expectedHead } = runtime.env ?? process.env;
       const head = pullRequest === undefined ? expectedHead : args.head;
-      if (pullRequest === undefined && (head === undefined || !REVIEW_COMMIT.test(head))) {
+      if (pullRequest === undefined && (head === undefined || !RECORD_HEAD.test(head))) {
         throw new Error(
           "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
         );
@@ -1363,7 +1362,7 @@ function configuredReviewCommit(runtime: PhaseOpRuntime, commit: string | undefi
   // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
   const launchHead = (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"];
   if (launchHead !== undefined && launchHead !== "") {
-    if (!REVIEW_COMMIT.test(launchHead)) {
+    if (!RECORD_HEAD.test(launchHead)) {
       throw new Error(
         "LEGION_REVIEW_HEAD must be the full 40-character lower-case commit you reviewed"
       );

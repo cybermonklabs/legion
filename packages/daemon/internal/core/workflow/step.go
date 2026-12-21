@@ -95,10 +95,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	stands := standing(t)
 	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
-	step, _ := stepAt(t, place)
+	step, foundStep := stepAt(t, place)
 	reviews := r.Role == Reviewer || step.Type == TypeReview || entry.ReviewType
 	worker := entry.Claim
-	if _, ok := stepAt(t, place); ok && !ran {
+	if foundStep && !ran {
 		worker = claimOf(s, t, place)
 	}
 	if t.ID != "" && worker != "" && r.Claim != "" && r.Claim != worker {

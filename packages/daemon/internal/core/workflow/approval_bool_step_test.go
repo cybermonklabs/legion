@@ -83,6 +83,43 @@ func TestStepApprovalBool(t *testing.T) {
 	}
 }
 
+func TestForwardMergeWithoutReviewNeverRerunsAFinalPlace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		merge string
+		retro Phase
+	}{
+		{name: "role at merge", merge: Reviewer, retro: Retro},
+		{name: "role at retro", merge: Merger, retro: Retro},
+		{name: "role after merge", merge: Merger, retro: Reviewing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := with(abAtMerge(abGitHub("h2")), func(s *State) {
+				s.Tasks[0].At = 2
+				s.Tasks[0].Line = []LineStep{
+					{Phase: Implementing, Role: Implementer},
+					{Phase: Merging, Role: tc.merge},
+					{Phase: tc.retro, Role: Reviewer},
+				}
+				s.Rows, s.Runs = nil, nil
+			})
+			after, effects := Step(before, abChange(abGitHub("h3"), "synchronize", false))
+			if after.PullRequest.Head != "h3" || after.Tasks[0].At != 2 {
+				t.Fatalf("forward merge left head %q at place %d, want h3 at the merge", after.PullRequest.Head, after.Tasks[0].At)
+			}
+			if len(after.Tasks[0].Reruns) != 0 || after.PullRequest.ResetWhy != "" {
+				t.Fatalf("forward merge requested invalid review rerun: %v, reset reason %q", after.Tasks[0].Reruns, after.PullRequest.ResetWhy)
+			}
+			for _, effect := range effects {
+				if effect.Kind == EffectOweTask {
+					t.Fatalf("forward merge started work at the final place: %+v", effect)
+				}
+			}
+		})
+	}
+}
+
 func TestASameHeadObservationDoesNotHoldALegacyMerger(t *testing.T) {
 	t.Parallel()
 	before := abAtMerge(abGitHub("h2"))

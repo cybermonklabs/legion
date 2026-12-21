@@ -64,12 +64,10 @@ type ReviewSubmitResponse struct {
 // (githubrate.WithCaller).
 const reviewSubmitCaller = "review_submit"
 
-var githubReviewEvents = map[record.ReviewEvent]string{
-	record.ReviewApprove: "APPROVE", record.ReviewRequestChanges: "COMMENT", record.ReviewComment: "COMMENT",
-}
-
-var githubReviewStates = map[record.ReviewEvent]string{
-	record.ReviewApprove: "approved", record.ReviewRequestChanges: "commented", record.ReviewComment: "commented",
+var githubReviewKinds = map[record.ReviewEvent]struct{ event, state string }{
+	record.ReviewApprove:        {"APPROVE", "approved"},
+	record.ReviewRequestChanges: {"COMMENT", "commented"},
+	record.ReviewComment:        {"COMMENT", "commented"},
 }
 
 // githubReview is a review as GitHub answers its create and lists a pull request's reviews.
@@ -213,7 +211,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 // reviewRequestRefusal is the refusal of a request whose event, body or inline findings no review
 // can be submitted with, nil for one that can. It reads nothing, so it comes before the grant.
 func reviewRequestRefusal(req ReviewSubmitRequest) *intake.Refusal {
-	if _, known := githubReviewEvents[req.Event]; !known {
+	if _, known := githubReviewKinds[req.Event]; !known {
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "REVIEW_EVENT_INVALID", Message: fmt.Sprintf(
 			"event %q is none of %s, %s and %s; nothing was posted", req.Event, record.ReviewApprove, record.ReviewRequestChanges, record.ReviewComment)}
 	}
@@ -373,7 +371,8 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		before[id] = struct{}{}
 	}
 	path := fmt.Sprintf("/pulls/%d/reviews", submitted.Number)
-	state := githubReviewStates[submitted.Event]
+	kind := githubReviewKinds[submitted.Event]
+	state := kind.state
 	var recovered githubReview
 	for _, review := range listed {
 		if _, existed := before[review.ID]; submitted.AttemptedAt == nil || existed || !matches(review, submitted, req, author) {
@@ -425,7 +424,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		return githubReview{}, err
 	}
 	var review githubReview
-	if err := github.Post(ctx, path, githubReviewCreate{CommitID: submitted.Head, Event: githubReviewEvents[submitted.Event], Body: req.Body,
+	if err := github.Post(ctx, path, githubReviewCreate{CommitID: submitted.Head, Event: kind.event, Body: req.Body,
 		Comments: req.Comments}, &review); err != nil {
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) && answer.Status >= 400 && answer.Status < 500 {

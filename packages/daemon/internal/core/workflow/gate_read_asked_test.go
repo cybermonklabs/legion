@@ -81,7 +81,7 @@ func TestReviewBindsApprovalOnlyWhenTheGateLetsItMove(t *testing.T) {
 		{name: "completion, gate closed", runPull: 43},
 		{name: "person vote, gate closed", runPull: 43, gitHubVote: "person"},
 		{name: "a run that names no pull request does not bind the slot", open: true, wantMove: true},
-		{name: "no run falls back to the task pull request", open: true, noRun: true, wantMove: true, wantPull: 42},
+		{name: "no recorded review run cannot move or bind", open: true, noRun: true},
 		{name: "focused pull request has approval of the reviewed head", open: true, runPull: 42, focusedHead: reviewed, wantMove: true, wantPull: 42},
 		{name: "focused pull request has approval of another head", open: true, runPull: 42, focusedHead: "other-head"},
 	} {
@@ -107,9 +107,8 @@ func TestReviewBindsApprovalOnlyWhenTheGateLetsItMove(t *testing.T) {
 			}
 			start.Runs[0].Role, start.Runs[0].Claim, start.Runs[0].Entry = workflow.Reviewer, reviewer, 7
 			start.Runs[0].PullRequest = tc.runPull
-			wantEntry := int64(7)
 			if tc.noRun {
-				start.Runs, wantEntry = nil, 0
+				start.Runs = nil
 			}
 			if tc.noCompletion {
 				row.Completed, row.Commit, row.Report = 0, "", ""
@@ -123,7 +122,7 @@ func TestReviewBindsApprovalOnlyWhenTheGateLetsItMove(t *testing.T) {
 			for i, effect := range effects {
 				if effect.Kind == workflow.EffectBindApproval {
 					count++
-					if want := (workflow.ApprovalBinding{Task: "m", Head: reviewed, Entry: wantEntry, PullRequest: tc.wantPull}); effect.Bind != want || i != 0 {
+					if want := (workflow.ApprovalBinding{Task: "m", Head: reviewed, Entry: 7, PullRequest: tc.wantPull}); effect.Bind != want || i != 0 {
 						t.Errorf("binding = %+v at %d, want %+v before effects of the move", effect.Bind, i, want)
 					}
 				}

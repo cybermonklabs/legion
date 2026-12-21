@@ -159,11 +159,8 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
 }
 
-// nameRunsPullRequest names on each open run of issue's generation on branch the own pull request
-// of issue on that branch (ownOnBranch), by its repository and its number (Run.PullRequest), where
-// the run names another or none, and nothing where the branch holds no own pull request. An ended
-// run keeps the pull request it named, which is the history of its run; so does a run of an
-// earlier generation.
+// Ranking can change between a worker reading its task and reporting. Keep reviews on the
+// pull request they were given, or the one their completion already decided.
 func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe string) error {
 	own, err := ownOnBranch(ctx, tx, issue, branch, describe, "nameRunsPullRequest")
 	if err != nil || own == nil {
@@ -171,7 +168,19 @@ func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe
 	}
 	if _, err := tx.Exec(ctx, `update step_starts s set pr_repo = $3, pr_number = $4 from issues i
 		where i.key = $1 and s.issue = $1 and s.branch = $2 and s.run = 'open' and s.generation = i.generation
-			and (s.pr_repo, s.pr_number) is distinct from ($3::text, $4::integer)`, issue, branch, own.Repo, own.Number); err != nil {
+			and (s.pr_repo, s.pr_number) is distinct from ($3::text, $4::integer)
+			and not (s.kind = 'step' and s.given_pull_number > 0 and
+				(s.role = 'reviewer' or coalesce(s.record->>'type', '') = 'review'))
+			and not exists (
+				select 1 from phases p
+				where s.kind = 'step' and (p.issue, p.role, p.step_task, p.step_place, p.claim) =
+					(s.issue, s.role, s.task, s.place, s.claim)
+					and p.handoff_commit <> '' and p.decision->>'head' = p.handoff_commit
+					and p.decision->'entry' = to_jsonb(s.entry)
+					and coalesce(p.decision->>'review', '0') = '0'
+					and coalesce(p.decision->>'person', 'false') = 'false'
+					and (p.verdict, p.decision->>'state') in (('pass', 'approved'), ('fail', 'changes_requested'))
+			)`, issue, branch, own.Repo, own.Number); err != nil {
 		return fmt.Errorf("%s: name %s#%d on the open runs of %s: %w", describe, own.Repo, own.Number, branch, err)
 	}
 	return nil

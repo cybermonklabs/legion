@@ -349,8 +349,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	deploymentRole := claim.IsDeploymentRole(role)
 	review := role == claim.RoleReviewer || deploymentRole && role != "acceptance" && plan.Type(reviewRun.Kept.Type) == plan.TypeReview
+	hasReviewRun := reviewRun.Ref.Kind() != ""
+	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
 	verdict := req.Verdict
-	if review {
+	if review && hasReviewRun && serving != 0 {
 		var refusal *intake.Refusal
 		verdict, refusal = reviewCompletionVerdict(req.Verdict, c.PluginContract)
 		if refusal != nil {
@@ -361,7 +363,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_COMMIT_REQUIRED", "a review verdict must name the head you reviewed in commit; nothing was recorded")
 			return
 		}
-	} else {
+	} else if !review {
 		if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 			return
 		}
@@ -409,8 +411,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// generation. Such a completion, and one from a claim other than the one that works its step
 	// (stepClaim), which the core refuses HANDOFF_NOT_THE_STEPS_WORKER, moves no run: it reads
 	// nothing of GitHub and writes no handoff record (works).
-	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
-	works := serving != 0 && intake.StepWorkerFence(grant.Issue, role, grant.Claim, position.stepClaim) == nil
+	works := serving != 0 && (!review || hasReviewRun) && intake.StepWorkerFence(grant.Issue, role, grant.Claim, position.stepClaim) == nil
 	// A completion of a run that is over is refused here, before the fact is applied, so nothing is
 	// recorded under its key: the workflow core spends the key of its own refusal of a stale run,
 	// and the worker's retry at the same commit would be answered HANDOFF_ALREADY_RECORDED,
@@ -421,7 +422,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
 		return
 	}
-	if review {
+	if review && hasReviewRun {
 		worker, ok := reviewRun.ClaimOf(s.project)
 		if !ok || worker != grant.Claim {
 			s.writeFailure(w, r, http.StatusForbidden, "VERDICT_CALLER_FORBIDDEN", "only the claim of the review step can report its verdict; nothing was recorded")
@@ -555,6 +556,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		refusal := finishedTaskCompletion(grant.Role, grant.Issue, position.task, position.taskState)
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
+	}
+	if review && works {
+		given := reviewRun.Entry.GivenPull
+		pull := reviewRun.PullRequest
+		if given.Known && given.Number > 0 && (pull == nil || pull.Number != given.Number || !s.renames.Same(pull.Repo, given.Repo)) {
+			s.writeFailure(w, r, http.StatusConflict, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
+			return
+		}
 	}
 	var proof *intake.AttestationRead
 	githubUnread := false

@@ -509,7 +509,9 @@ func TestReviewCompletionAtWrongPullRequestIsRefusedWithoutChangingTheRound(t *t
 	start := with(atReviewing("", ""), func(s *State) {
 		s.Runs[len(s.Runs)-1].PullRequest = 17
 	})
-	got, effects := Step(start, NewReport(200, reviewerCompletion(VerdictPass)))
+	report := reviewerReport()
+	report.Verdict = VerdictPass
+	got, effects := Step(start, NewReport(200, report))
 	want := []Effect{refuse(1, 409, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")}
 	if !reflect.DeepEqual(got, refused(start, 1)) || !reflect.DeepEqual(effects, want) {
 		t.Fatalf("completion of the run bound to #17 at #7's unchanged head: state=%+v, effects=%v; want only a pull-request refusal", got, effects)
@@ -1236,26 +1238,28 @@ func sequences() []sequence {
 			steps:   []step{{NewAgentAvailable(500, 2), freedReviewer(), nil}},
 		},
 		{
-			name:    "starting a waited reviewer drops a persisted person's decision",
-			control: "the decision of a retired input is treated as belonging to the new review",
-			start: with(freedReviewer(), func(s *State) {
+			name:    "entering an agent wait for review drops a persisted person's decision",
+			control: "the decision of a retired input survives entry to the waiting review",
+			start: with(busyReviewer(""), func(s *State) {
 				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer,
 					Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true}})
 			}),
-			steps: []step{{NewAgentAvailable(500, 3), with(reviewerResumed(freedReviewer()), func(s *State) {
+			steps: []step{{NewReport(200, testerPass()), with(waitsForReviewer(busyReviewer("")), func(s *State) {
 				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer})
-			}), resumedReviewerEffects()}},
+			}), awaitReviewer()}},
 		},
 		{
-			name:    "starting a waited reviewer keeps the commits it read but drops the prior verdict",
-			control: "the new start inherits the old verdict or loses the old review history",
-			start: with(freedReviewer(), func(s *State) {
+			name:    "entering an agent wait for review keeps the commits it read but drops the prior verdict",
+			control: "the waiting review inherits the old verdict or loses the old review history",
+			start: with(busyReviewer(""), func(s *State) {
+				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
 				s.Rows = append(s.Rows, completedReviewRow(VerdictPass, DecisionApproved))
 			}),
-			steps: []step{{NewAgentAvailable(500, 3), with(reviewerResumed(freedReviewer()), func(s *State) {
+			steps: []step{{NewReport(200, testerPass()), with(waitsForReviewer(busyReviewer("")), func(s *State) {
+				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
 				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h2",
 					Reviews: []ReviewRead{{Claim: cReviewer, Head: "h2", Entry: 1}}})
-			}), resumedReviewerEffects()}},
+			}), awaitReviewer()}},
 		},
 		{
 			name: "an owed task's work point changes nothing: its wait stays open until its delivery closes it",

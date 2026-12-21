@@ -1168,8 +1168,7 @@ func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue, task string) (re
 		if row.StepTask != task {
 			continue
 		}
-		completed := row.Completed() || !row.CompletedAt.IsZero()
-		if completed && row.CompletedAt.After(last.CompletedAt) {
+		if row.CompletedAt.After(last.CompletedAt) {
 			last = row
 		}
 	}

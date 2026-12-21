@@ -960,6 +960,105 @@ func TestAReviewStepsVerdictWithItsCommitFillsItsReviewDecision(t *testing.T) {
 	}
 }
 
+func TestAReviewCompletionRefusesADifferentPullRequestAtTheSameHead(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		preferred    int
+		legacyRebind bool
+	}{
+		{name: "the given pull request is still preferred", preferred: 42},
+		{name: "another pull request is preferred at the same head", preferred: 41},
+		{name: "an older daemon already retargeted the run at the same head", preferred: 41, legacyRebind: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := &factRecorder{}
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) {
+				o.Handlers = append(o.Handlers, facts)
+			})
+			reviewer := reviewCompletionWorker(t, h)
+			run := entryRunOf(t, h, reviewer.issue, claim.RoleReviewer)
+			given := record.PullRequestSnapshot{Known: true, Repo: "acme/widgets", Number: 42}
+			wantRun := given.Number
+			if tc.legacyRebind {
+				wantRun = tc.preferred
+			}
+			records := record.NewStore()
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				original, err := records.PullRequestRowOfRun(ctx, tx, run.Ref)
+				if err != nil {
+					return err
+				}
+				if original == nil || original.Number != given.Number || original.Repo != given.Repo || original.HeadSHA != headSHA {
+					return fmt.Errorf("review run's original pull request = %+v, want %s#42 at %s", original, given.Repo, headSHA)
+				}
+				if err := records.GiveRunTask(ctx, tx, run.Ref, run.Entry.Task, given); err != nil {
+					return err
+				}
+				if tc.preferred != given.Number {
+					if err := records.PutPullRequest(ctx, tx, record.PullRequest{
+						Issue: reviewer.issue, Repo: given.Repo, Number: tc.preferred, Branch: original.Branch,
+						Base: "main", HeadSHA: headSHA, State: record.PullRequestOpen,
+					}); err != nil {
+						return err
+					}
+				}
+				preferred, err := records.PullRequestRowOfTask(ctx, tx, run.Ref.Task())
+				if err != nil {
+					return err
+				}
+				if preferred == nil || preferred.Number != tc.preferred || preferred.HeadSHA != headSHA {
+					return fmt.Errorf("preferred pull request = %+v, want #%d at the same head %s", preferred, tc.preferred, headSHA)
+				}
+				if tc.legacyRebind {
+					// Simulate the stored state of a run already retargeted by the old daemon.
+					if _, err := tx.Exec(ctx, `update step_starts set pr_number = $1
+						where issue = $2 and role = $3 and generation = $4 and entry = $5`,
+						tc.preferred, reviewer.issue, claim.RoleReviewer, run.Ref.Generation(), run.Entry.Entry); err != nil {
+						return err
+					}
+				}
+				stored, found, err := records.Run(ctx, tx, run.Ref)
+				if err != nil {
+					return err
+				}
+				if !found || stored.Mark != record.RunOpen || stored.Claim != reviewer.token || stored.Entry.Entry != 1 ||
+					stored.Entry.GivenPull != given || !stored.PullRequest.Names(given.Repo, wantRun) {
+					return fmt.Errorf("stored review run = %+v (found %t), want open entry 1 of %s, given #42 and pointing to #%d",
+						stored, found, reviewer.token, wantRun)
+				}
+				current, err := records.PullRequestRowOfRun(ctx, tx, run.Ref)
+				if err != nil {
+					return err
+				}
+				if current == nil || current.Number != wantRun || current.HeadSHA != original.HeadSHA {
+					return fmt.Errorf("review run's pull request = %+v, want #%d at the original head %s", current, wantRun, original.HeadSHA)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			report := reviewer.report("review", 1)
+			answer := h.complete(HandoffCompleteRequest{
+				GrantID: reviewer.grant(t), Summary: "approved", Verdict: "approve", Commit: headSHA, Report: report,
+			})
+			if !tc.legacyRebind {
+				completion(t, answer)
+				if got := lastCompletion(t, facts); got.Commit != headSHA || got.Entry != 1 ||
+					got.Verdict != "pass" || got.HandoffRecord != h.writtenRecord(report).ID {
+					t.Fatalf("matching review was not recorded at entry 1 and head %s: %+v", headSHA, got)
+				}
+				return
+			}
+			refused(t, answer, http.StatusConflict, "REVIEW_PULL_REQUEST_MOVED")
+			assertNoReviewCompletion(t, h, facts)
+			if keys := completionKeys(t, h, reviewer.issue); len(keys) != 0 {
+				t.Fatalf("the refusal spent completion identities %v, want none", keys)
+			}
+		})
+	}
+}
+
 func TestAReviewVerdictWithNoCommitIsRefused(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	reviewer := reviewCompletionWorker(t, h)
@@ -1085,6 +1184,10 @@ func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAcceptin
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
 	seedApproval(t, h, "LEGION-208", "ccddee")
+	before := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
+	if before == nil || before.Decision == nil || before.Decision.State != "approved" {
+		t.Fatalf("reviewer's row before the late completion = %+v, want the stored approval", before)
+	}
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)
 	takeTask(t, h, reviewer.token, "outbox:left-review", "Review the change.", 1, 1)
@@ -1093,6 +1196,8 @@ func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAcceptin
 		Commit: "ccddee", Verdict: "approve", Report: own}))
 	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != h.writtenRecord(own).ID || row.HandoffVersion != 1 {
 		t.Fatalf("the reviewer's row after its late completion = %+v, want it naming the record of %s, version 1", row, own)
+	} else if !reflect.DeepEqual(row.Decision, before.Decision) {
+		t.Fatalf("late completion replaced the stored decision %+v with %+v", before.Decision, row.Decision)
 	}
 	assertIssuePhase(t, h, phase.Accepting)
 }
@@ -2657,22 +2762,40 @@ func TestTheCompletionLineNamesTookAndTheStartedRole(t *testing.T) {
 			}).Handler
 			const key = "LEGION-208"
 			seedIssueAt(t, h, key, tc.at)
-			if tc.at == phase.Reviewing {
-				seedPullRequest(t, h, key, headSHA)
-			}
+			tree := key
 			if tc.child {
-				seedIssueAt(t, h, "LEGION-207", phase.Implementing)
-				if _, err := h.store.Pool().Exec(t.Context(), "update issues set tree = 'LEGION-207', parent = 'LEGION-207' where key = $1", key); err != nil {
+				tree = "LEGION-207"
+				seedIssueAt(t, h, tree, phase.Implementing)
+				if _, err := h.store.Pool().Exec(t.Context(), "update issues set tree = $2, parent = $2 where key = $1", key, tree); err != nil {
 					t.Fatal(err)
 				}
-				architect := newLiveClaim(t, h, key, claim.RoleArchitect)
+				architect := newLiveClaimIn(t, h, tree, key, claim.RoleArchitect)
 				if _, err := h.store.Pool().Exec(t.Context(), "update claims set state = 'failed' where token = $1", string(architect.token)); err != nil {
 					t.Fatal(err)
 				}
-				seedApproval(t, h, key, headSHA)
 			}
-			worker := newLiveClaim(t, h, key, tc.role)
+			var review record.Run
+			if tc.at == phase.Reviewing {
+				review = seedEntryRun(t, h, key, tc.role, record.RunEntry{Entry: 1, Task: "Review the change."})
+				pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: "legion/" + key,
+					Base: "main", HeadSHA: headSHA, State: record.PullRequestOpen}
+				if tc.child {
+					pr.MergeState = record.MergeStateClean
+				}
+				if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return records.PutPullRequest(ctx, tx, pr)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			worker := newLiveClaimIn(t, h, tree, key, tc.role)
+			if tc.at == phase.Reviewing {
+				takeTask(t, h, worker.token, "outbox:review", review.Entry.Task, review.Entry.Entry, review.Ref.Generation())
+			}
 			req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "completed", Report: worker.report(tc.word, 1)}
+			if tc.at == phase.Reviewing {
+				req.Verdict, req.Commit = "approve", headSHA
+			}
 			if tc.refused {
 				req.Ready = new(true)
 			}
@@ -2702,6 +2825,32 @@ func TestTheCompletionLineNamesTookAndTheStartedRole(t *testing.T) {
 			started, hasStarted := line["started"].(string)
 			if !hasTook || took <= 0 || took > float64(elapsed) || !hasStarted || started != string(tc.started) {
 				t.Fatalf("completion line = %v, want took in (0, %d] nanoseconds and started %q", line, elapsed, tc.started)
+			}
+			if tc.at == phase.Reviewing {
+				receipt := h.writtenRecord(req.Report)
+				if line["handoffId"] != receipt.ID || line["handoffVersion"] != float64(receipt.Version) || line["commit"] != headSHA {
+					t.Fatalf("completion line = %v, want review receipt %s v%d at %s", line, receipt.ID, receipt.Version, headSHA)
+				}
+				row := phaseRowOf(t, h, key, tc.role)
+				if row == nil || row.HandoffRecord != receipt.ID || row.Verdict != "pass" ||
+					row.Decision == nil || row.Decision.Head != headSHA || row.Decision.Entry != review.Entry.Entry {
+					t.Fatalf("review row = %+v, want receipt %s and a pass at %s from entry %d", row, receipt.ID, headSHA, review.Entry.Entry)
+				}
+				want := phase.Reviewing
+				if tc.child {
+					want = phase.Accepting
+				}
+				if got := readIssue(t, h, key); got == nil || got.Phase != want {
+					t.Fatalf("issue after review = %+v, want %s", got, want)
+				}
+			}
+			if tc.child {
+				var queued int
+				if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox
+					where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+					and payload->>'role' = 'architect' and payload->>'tree' = $2`, key, tree).Scan(&queued); err != nil || queued != 1 {
+					t.Fatalf("queued child architect starts = %d, %v; want one", queued, err)
+				}
 			}
 		})
 	}

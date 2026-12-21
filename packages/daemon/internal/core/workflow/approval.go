@@ -358,7 +358,7 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 func (st *stepping) carryLegacyApproval(ti int, from string) {
 	t, pr := st.s.Tasks[ti], st.s.PullRequest
 	place := rolePlace(t, Reviewer)
-	if place == 0 || standing(t) != Merging || pr.State != PullRequestOpen || pr.Approval.Yes ||
+	if !isStepPlace(t, place) || place >= t.At || standing(t) != Merging || pr.State != PullRequestOpen || pr.Approval.Yes ||
 		pr.ResetWhy != "" || len(t.Reruns) != 0 {
 		return
 	}

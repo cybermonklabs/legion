@@ -107,6 +107,8 @@ func TestARetryOfAReviewRoundReadsOnlyItsOwnPullRequest(t *testing.T) {
 		{name: "linked pull request alone"},
 		{name: "own pull request waiting on GitHub", own: &record.PullRequest{
 			Number: 42, State: record.PullRequestOpen, HeadSHA: "c3", Base: "main", MergeState: record.MergeStateBehind,
+			Mergeability: record.MergeabilityMergeable, CheckedHead: "c3",
+			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1, Head: "c3", Conclusion: record.RunSucceeded}},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -127,6 +129,10 @@ func TestARetryOfAReviewRoundReadsOnlyItsOwnPullRequest(t *testing.T) {
 				before.Linked[0].Decision.State != workflow.DecisionChangesRequested {
 				t.Fatalf("round loaded own pull request %+v and links %+v, want own number %d and the rejection on link #43",
 					before.PullRequest, before.Linked, ownNumber)
+			}
+			if tc.own != nil && (before.PullRequest.MergeState != string(record.MergeStateBehind) || before.PullRequest.Checks == "") {
+				t.Fatalf("round loaded pull request #42 with merge state %q and check summary %q, want behind with a check from c3",
+					before.PullRequest.MergeState, before.PullRequest.Checks)
 			}
 			applyReviewCompletion(r, key, fact)
 

@@ -1143,9 +1143,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
 		return true, issue, nil
 	}
-	// A merge of main can carry the approval onto a head other than the completion's commit.
-	// A historical GitHub approval bit is insufficient without a valid approving completion.
-	return reviewer.Completed() && reviewer.Verdict == coreworkflow.VerdictPass && reviewer.HandoffCommit != "" &&
+	return reviewer.HandoffRecord != "" && reviewer.Verdict == coreworkflow.VerdictPass && reviewer.HandoffCommit != "" &&
 		pr.Approval != nil && pr.Approval.Yes && pr.Approval.Head == reviewer.HandoffCommit && !classify.CodeOnItsWay(*pr), issue, nil
 }
 

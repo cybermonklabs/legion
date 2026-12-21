@@ -202,20 +202,19 @@ func StuckReason(s State, task string, at core.Time) string {
 	return ""
 }
 
-
 // pullRound is the round of one pull request pr (nil for none), judged on d and on row, the
 // reviewer's row; own says whether pr is the task's own.
 func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own bool) round {
 	completed := row.Completed != 0 && row.Commit != ""
 	decided := completionDecided(row, d)
-	if decided && row.Verdict == VerdictFail && d.State == DecisionChangesRequested {
+	if decided && d.State == DecisionChangesRequested {
 		return round{outcome: roundRejected, body: d.Body}
 	}
 	if pr == nil {
 		return round{}
 	}
 	switch {
-	case decided && row.Verdict == VerdictPass && d.State == DecisionApproved && approvalStands(*pr, own, d.Head):
+	case decided && d.State == DecisionApproved && approvalStands(*pr, own, d.Head):
 		switch pr.State {
 		case PullRequestClosed:
 			return round{}
