@@ -387,7 +387,7 @@ theorem rowAt_eq (rows : List Row) (task : String) (place : Int64) (role : Strin
 /-- `moveOn` ends a run whose result is unnamed as passed. -/
 theorem moveOn_passed (st : Stepping) (ti : Nat) (c : Handoff) (e : Notice) (w : StepRecord) (hw : w.result = "") :
     moveOn st ti c e { w with result := ResultPassed } = moveOn st ti c e w := by
-  unfold moveOn
+  unfold moveOn moveOnWithApproval
   simp [hw, ResultPassed]
 
 /-- `applyOnMain` ends a run whose result is unnamed as passed, as `moveOn` does. -/
@@ -717,7 +717,6 @@ theorem answerTechnicalRead_keeps (st : Stepping) (task : String) (pr : PullRequ
       intro x
       rw [List.foldl_cons]
       refine Keeps.trans ?_ (ih _)
-      dsimp only
       split
       · exact closeTechnicalRead_keeps x row
       · exact Keeps.refl x
@@ -787,7 +786,11 @@ theorem roundEvent_skips {s : State} {t : Core.Time} {p : PullRequestEvent} (hk 
     simp only [hx] at hk
     cases found
     · simp only [Bool.not_false, Bool.false_and, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte, Id.run_pure]
-    · simp only [hk, Bool.not_true, Bool.true_and, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte, Id.run_pure]
+    · have skip : ((p.cause == CauseReview || roundOnly p.cause) &&
+          !roundStands (s.tasks.getD ti default) && !roundHeld (s.tasks.getD ti default)) = true := by
+        simp only [Bool.and_eq_true] at hk ⊢
+        exact ⟨⟨Bool.or_eq_true.mpr (.inr hk.1.1), hk.1.2⟩, hk.2⟩
+      simp only [skip, Bool.not_true, Bool.true_and, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte, Id.run_pure]
 
 /-! ## Coverage: each case of the rule occurs on the copy -/
 
