@@ -1562,9 +1562,8 @@ MODULES = {
         "Cores.Workflow.Rows.Effects",
     ],
     "Cores.Workflow.SettleAttest": [
-        "Cores.Workflow.GateRules",
-        "Cores.Workflow.HandGroupFacts",
-        "Cores.Workflow.Proofs",
+        "Cores.Workflow.ProofsAttest",
+        "Cores.Workflow.Rows.EnterExact",
     ],
     "Cores.Workflow.SettleDetermined": [
         "Cores.Workflow.SettlePasses",
