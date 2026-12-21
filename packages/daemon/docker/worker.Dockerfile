@@ -2119,11 +2119,12 @@ COPY --from=gopls /out/gopls /usr/local/bin/gopls
 # later install or upgrade of Debian's tar package writes its binary there and never over this
 # one; --no-rename leaves trixie's binary in place for the COPY to overwrite, so no copy of Debian's
 # tar stays in the image. /bin is a link to /usr/bin in trixie, so the one diversion holds /bin/tar
-# too. The COPY takes the binary and nothing else of the tar stage, root's and mode 0755 like every
-# other program on the image's PATH: openat2-enosys and the tar checks reach this stage only through
-# the tar gate's bind mounts below.
+# too. The COPY takes the binary and nothing else of the tar stage, root's and mode 0755, as a
+# system binary is: the tar stage builds as uid 1000, and a COPY --from keeps the owner a file has
+# in its stage, so without --chown the binary would be uid 1000's. openat2-enosys and the tar
+# checks reach this stage only through the tar gate's bind mounts below.
 RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
-COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
+COPY --from=tar --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
 # This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
 # here yet. The final step checks the image's own PATH. The diversion keeps a later install of
 # Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
