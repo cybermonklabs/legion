@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The merge bot reads a queue read's entries in queue order, by the place GitHub numbers each
+  entry, where it read them group by group. A queue read keeps every entry with no merge group in
+  one group, where the first of them stands, so when such entries stood on both sides of a merge
+  group, the group's members took in an entry behind it: the members the bot keeps for a failed
+  merge group's cause, those it gives a departed entry, and those the shadow report shows.
+  `mergebot.QueueOrder` now gives the order, which `CumulativeMembers` and the shadow report use. A
+  queue read whose places repeat or skip, as a read torn across pages while the queue moved leaves
+  them, gets no order, by the merge window's rule (`mergewindow.QueueDisorder`): the bot takes no
+  merge group's members from it. Nothing the queue read writes changes.
+time: 2026-12-18T18:06:49Z
+custom:
+  Issue: INFRA-6168

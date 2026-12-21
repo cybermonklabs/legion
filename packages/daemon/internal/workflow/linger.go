@@ -752,11 +752,24 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // records a wait on its pull request, only when a checking role is configured: a wait comes only
 // of the issue's own merge, since mergesOfRun passes over any other merge into another issue's
 // branch. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
-// where the project checks production.
+// where the project checks production. A path a merge into another issue's join branch strands
+// (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
+// branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
+// change went on through, is told now (strandedNotice). A stacked merge whose carrier is found here
+// also queues the close of the other tasks' open pull requests (closeOtherTasksOnceCarried), for a
+// carrier whose merge no handler applied as a carrier, such as a carrier recorded with no event
+// applied.
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]
 		switch {
+		case path.stranded != nil:
+			if path.stranded.Repo == pr.Repo && path.stranded.Number == pr.Number {
+				continue
+			}
+			if err := e.strandedNotice(ctx, tx, issue, pr.Branch, path.stranded); err != nil {
+				return err
+			}
 		case path.waitFor != "" && e.checkRole() != "":
 			e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 				"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
@@ -764,6 +777,11 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 				return err
 			}
 		case path.carrier != nil:
+			if pr.MergedIntoIssueBase {
+				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr.Branch, path); err != nil {
+					return err
+				}
+			}
 			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake); err != nil {
 				return err
 			}
@@ -1004,11 +1022,12 @@ func InWorkflow(issue record.Issue) bool {
 // of the retro the root's own close starts or keeps (plan.agent, where plan is of a retro), and the
 // worker of each open production check of a member whose work does not run again. Each keeps its
 // turn, its session and its issue's pod, so no IssueSuspend is written for an issue with a spared
-// claim. The retro's end writes it (finishRetroAfterClose), and so does the close of the issue's
-// last open check (checkClosed). Of the claims it spares, the root's own are told that the phase
-// work of a turn they are in stops (tellKeptTurns, with by, who moved the root): each retro's agent
-// as a retro's agent, and each checking worker as the checking worker; a member's issue did not
-// close, so its claims are told nothing.
+// claim. The retro's report or bound stops its agent and writes it (finishRetroAfterClose), and the
+// close of the issue's last open check stops its worker and writes it (checkClosed). Of the claims
+// it spares, the root's own are told that the phase work of a turn they are in stops
+// (tellKeptTurns, with by, who moved the root): each retro's agent as a retro's agent, and each
+// checking worker as the checking worker; a member's issue did not close, so its claims are told
+// nothing.
 func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)

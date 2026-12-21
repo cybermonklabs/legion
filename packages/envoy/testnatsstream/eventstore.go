@@ -23,14 +23,38 @@ const (
 	CIFilter             = topology.CIEventsSubjects
 )
 
+// pendingLanes are lanes the event store reads that this build's bus does not declare: the build
+// that declares one makes the notification stream carry it and ClickHouse's durable filter it.
+// ProvisionNotifications adds each lane the bus lacks to the test's stream and durable, as that
+// build holds them; a lane the bus declares is taken from the bus and added nowhere.
+var pendingLanes = []string{bus.NotificationTopicPrefix + "envoy.github_rate.>"}
+
 // NotificationsFilters are the subjects NotificationsDurable is declared with, which the event
 // store's reader reads through it: the listener's declaration (bus.ClickHouseFilters), which the
-// listener's start makes the durable from (bus.EnsureClickHouseDurable).
-var NotificationsFilters = bus.ClickHouseFilters()
+// listener's start makes the durable from (bus.EnsureClickHouseDurable), and each pending lane it
+// lacks (pendingLanes).
+var NotificationsFilters = withPendingLanes(bus.ClickHouseFilters())
+
+func withPendingLanes(subjects []string) []string {
+	for _, lane := range pendingLanes {
+		if !slices.ContainsFunc(subjects, func(subject string) bool { return bus.SubjectContains(subject, lane) }) {
+			subjects = append(subjects, lane)
+		}
+	}
+	return subjects
+}
+
+// NotificationsDurableConfig is NotificationsDurable as a test's store makes it: the listener's
+// declaration (bus.ClickHouseDurableConfig) over NotificationsFilters.
+func NotificationsDurableConfig() natsgo.ConsumerConfig {
+	config := bus.ClickHouseDurableConfig()
+	config.FilterSubjects = slices.Clone(NotificationsFilters)
+	return config
+}
 
 // EventStore is what ProvisionNotifications made: the notification stream's configuration, as the
-// listener's owning connect makes it (Provision), and Carried, the NotificationsFilters that
-// stream captures, so a publish on them is stored.
+// listener's owning connect makes it (Provision) with the pending lanes (pendingLanes), and
+// Carried, the NotificationsFilters that stream captures, so a publish on them is stored.
 type EventStore struct {
 	Notifications natsgo.StreamConfig
 	Carried       []string
@@ -54,11 +78,11 @@ func DurableOf(carried []string, subject string) (stream, durable string, ok boo
 
 // ProvisionNotifications removes both streams the event store reads, so a test that runs on
 // servers an earlier test used starts from no message and with no CI stream, then makes the
-// notification stream as the listener makes it (Provision, with s) and NotificationsDurable on it
-// as the listener's start declares it (bus.ClickHouseDurableConfig). The webhook listener with
-// ENVOY_CI_LANE on makes the CI stream where the hub lacks it, at the row's three copies, which a
-// test's single server refuses, so a test makes it with ProvisionCI first and the listener uses it
-// as it is.
+// notification stream as the listener makes it (Provision, with s), with each pending lane it
+// lacks added (pendingLanes), and NotificationsDurable on it (NotificationsDurableConfig). The
+// webhook listener with ENVOY_CI_LANE on makes the CI stream where the hub lacks it, at the row's
+// three copies, which a test's single server refuses, so a test makes it with ProvisionCI first
+// and the listener uses it as it is.
 func ProvisionNotifications(urls []string, s Settings) (EventStore, error) {
 	js, done, err := jetStream(urls, "testnatsstream event store")
 	if err != nil {
@@ -74,7 +98,15 @@ func ProvisionNotifications(urls []string, s Settings) (EventStore, error) {
 	if err != nil {
 		return EventStore{}, err
 	}
-	notificationsDurable := bus.ClickHouseDurableConfig()
+	if subjects := withPendingLanes(slices.Clone(notifications.Subjects)); len(subjects) > len(notifications.Subjects) {
+		notifications.Subjects = subjects
+		updated, err := js.UpdateStream(&notifications)
+		if err != nil {
+			return EventStore{}, fmt.Errorf("add the pending lanes %v to %s: %w", pendingLanes, NotificationsStream, err)
+		}
+		notifications = updated.Config
+	}
+	notificationsDurable := NotificationsDurableConfig()
 	if _, err := js.AddConsumer(NotificationsStream, &notificationsDurable); err != nil {
 		return EventStore{}, fmt.Errorf("make %s on %s: %w", NotificationsDurable, NotificationsStream, err)
 	}

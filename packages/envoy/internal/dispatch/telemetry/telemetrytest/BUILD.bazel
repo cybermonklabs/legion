@@ -4,6 +4,8 @@ go_library(
     name = "telemetrytest",
     srcs = [
         "cases.go",
+        "github_rate.go",
+        "github_use.go",
         "reader.go",
         "store.go",
         "storeimage.go",

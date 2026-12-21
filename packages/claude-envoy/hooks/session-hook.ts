@@ -69,19 +69,23 @@
 // file for the next hook, and exits 0 whatever happened. Dispatch is resolved without running a
 // `!` token command first (`commands: "kept"`). A fresh process has kept none, so when that
 // resolution is off with an error the hook starts this bundle again, detached, in mode
-// `answers-refresh` (never named by hooks.json): that process resolves Dispatch with commands run,
-// reads the list with a long deadline, which writes `answers.json`, and leaves what it read in
+// `answers-refresh` (never named by hooks.json), the session's detached reader
+// (`./detached-reader`, which says why it runs outside the hook's process tree). It does the same
+// when the resolution's credential is a trade of this machine's device login
+// (`leavesReadToReader`), as the open-asks and stop-open-asks modes and Codex's session-start hook
+// do. The reader resolves Dispatch with commands run, reads the list with a long deadline, which
+// writes `answers.json`, and leaves what it read in
 // `answers-refresh.json` beside it, with the Dispatch URL it targeted (`sessionDispatchUrl`, which
 // runs no command), its failure line included when the command failed and the read's notice when
 // it gave one. The hook carries that when
 // it lands by the print deadline and names the Dispatch URL envoy.json names to the hook now, and
 // otherwise the last list read from that URL (resolved the same way; a list another Dispatch
-// answered never stands in) or the failure line: the refresher is in its own
-// session with no stdio of the hook's, so the command always runs to its end or its 10 s timeout
-// inside `envoy-config`'s own run, which kills its process group and removes its temporary output,
-// and the next hook carries the list it read. One refresher runs per session at a time
-// (`answers-refresh.lock`, holding its pid), so a burst of SubagentStart hooks runs the command
-// once; a refresher started while envoy.json named another Dispatch answers no hook.
+// answered never stands in) or the failure line. The command always runs to its end or its 10 s
+// timeout inside `envoy-config`'s own run, which kills its process group and removes its
+// temporary output, a refresh of the device login runs to its end (`endOnceWritten`), and the next
+// hook carries the list it read. One reader runs per session at a time (`answers-refresh.lock`,
+// holding its pid), so a burst of SubagentStart hooks runs the command, or trades the login, once;
+// a reader started while envoy.json named another Dispatch answers no hook.
 //
 // stop-open-asks (every `Stop` of the main conversation, in Claude Code and, with `--host codex`,
 // in Codex): the turn-end stale-ask check, the Claude Code and Codex host of the one Oh My Pi runs
@@ -97,38 +101,36 @@
 // continued again), when the threshold is 0, and when that directory holds the marker a Legion
 // pane's `ready_for_update` left (`../src/update-answered-marker`), whose pod is about to be
 // replaced. Dispatch resolves as open-asks resolves it, so a `!` token command runs under
-// envoy-config's own 10 s, and the read is bounded at `OPEN_ASKS_TIMEOUT_MS`. Every failure is one
-// `envoy:` line on stderr and an empty stdout, and the hook always exits 0, through
-// `endOnceWritten`, so a broker trade still pending does not hold it past its 20 s timeout.
+// envoy-config's own 10 s, and the read is bounded at `OPEN_ASKS_TIMEOUT_MS`. On the device-login
+// route the reader reads the open asks (`./detached-reader`); with no result within that bound the
+// hook sends no reminder at this turn's end, and the next turn's end reads again. Every failure is
+// one `envoy:` line on stderr and an empty stdout, and the hook always exits 0.
 //
 // The name a person gave the session is recorded by a bundle of its own,
 // `hooks/session-title-hook.ts`: it runs before every user prompt, with the prompt blocked on it,
 // so it must not pay for this bundle's zod and Dispatch client. `open-asks` records it too, from
 // the same `session_title` field, so a session starts under its name before its first prompt.
 
-import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { deviceLoginFile, loginLockHeldBy } from "@legion/cipher-client/device-login-file"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
-import { urlForText } from "@legion/contracts/log-text"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
 import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first"
-import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   hasFinalCommandOutcome,
-  isSessionAnswersSnapshot,
   readSessionAnswers,
   recoverSessionAnswersSnapshot,
   SESSION_ANSWERS_DEADLINE_MS,
   SESSION_ANSWERS_MARKER,
+  SESSION_ANSWERS_READ_TIMEOUT_MS,
   type SessionAnswersFilterable,
   type SessionAnswersSnapshot,
   sessionAnswersAfterTakes,
@@ -161,7 +163,20 @@ import { shorterInterval } from "../src/shorter-interval"
 import { readTakenMessages } from "../src/taken-messages"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
-import { endOnceWritten } from "./end-once-written"
+import {
+  awaitReader,
+  DEVICE_LOGIN_READ,
+  leavesReadToReader,
+  type OpenAsksRead,
+  openAsksFromReader,
+  READER_LOCK,
+  READER_OUTCOME,
+  READER_POLL_MS,
+  type ReaderOutcome,
+  readOpenAsks,
+  takeReaderLock,
+} from "./detached-reader"
+import { endOnceWritten, holdsDeviceLoginLock } from "./end-once-written"
 import { parseHookArguments } from "./hook-arguments"
 import {
   JJ_BASE_CHAIN_TIMEOUT_MS,
@@ -209,31 +224,8 @@ const ANSWERS_SETTLE_MS = 50
  */
 const { host: HOST, mode, modeArguments } = parseHookArguments(process.argv.slice(2))
 
-const REFRESH_LOCK = "answers-refresh.lock"
-const REFRESH_OUTCOME = "answers-refresh.json"
-const REFRESH_POLL_MS = 20
-/** How long the refresher waits on its read: past the read's own 10 s timeout, which ends it. */
+/** How long the reader waits on its read: past the read's own 10 s timeout, which ends it. */
 const REFRESH_READ_MS = 12_000
-/** The age past which a lock is no refresher's, whatever pid it holds: past a refresher's longest
- *  run, a 10 s token command and a 10 s read after bun's start-up. */
-const REFRESH_LOCK_STALE_MS = 30_000
-const RefreshOutcome = z.object({
-  /** When the refresher finished (epoch ms): a hook carries only an outcome from after it started. */
-  finished_at: z.number(),
-  /** The Dispatch URL the refresher targeted, as `sessionDispatchUrl` resolves it, the URL the
-   *  hook compares with, whether or not the token command then failed; null when envoy.json names
-   *  none. A hook carries only an outcome read for the URL envoy.json names to it. */
-  dispatch_url: z.string().nullable(),
-  text: z.string().nullable(),
-  // Owner-only output of this bundle. Keep the structured source, never filter rendered words.
-  // Both keys are absent from an outcome a refresher that kept the list's words alone wrote
-  // (`refreshedAnswers`).
-  snapshot: z.custom<SessionAnswersSnapshot>(isSessionAnswersSnapshot).nullable().optional(),
-  reason: z.string().nullable().optional(),
-  /** `readSessionAnswers`' notice that the Dispatch has no answers route, which the hook writes to
-   *  stderr; null or absent when the read gave none. */
-  notice: z.string().nullable().optional(),
-})
 /** Tests only: the file the answers hook writes its own timing to, `{ began, printed, ended }` in
  *  ms after its process started (when its code began, when it printed or found nothing to print,
  *  and when it exits), `deadline`, the print deadline it applied, and `waits`, each wait it armed
@@ -425,20 +417,12 @@ async function openAsks(raw: unknown): Promise<void> {
   })
   for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
   if (dispatch.enabled) {
-    try {
-      // Under a token that carries a cut (a replayed agent's), Dispatch answers at that cut and
-      // leaves out the person an ask waits on where it rests on a default the records cannot
-      // give: the summary names a person that the answer left out as left out at the cut, as
-      // `dispatch open-asks` does, not as `asked of nobody`, and prints no `Left out at <cut>:`
-      // line.
-      const cut = new AnswerCut()
-      const snapshot = await openAsksClient(dispatch).openAsks(input.session_id, undefined, cut)
-      process.stdout.write(
-        `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url), { asOf: cut.cut })}\n`,
-      )
-    } catch (error) {
-      process.stdout.write(`Dispatch authored-ask summary unavailable: ${messageFor(error)}\n`)
-    }
+    const read = await openAsksRead(dispatch, input.session_id, directory)
+    process.stdout.write(
+      "snapshot" in read
+        ? `Dispatch authored-ask summary:\n${formatOpenAsksSummary(read.snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url), { asOf: read.asOf })}\n`
+        : `Dispatch authored-ask summary unavailable: ${read.reason}\n`,
+    )
   } else if (dispatch.error !== null) {
     process.stdout.write(`Dispatch authored-ask summary unavailable: ${dispatch.error}\n`)
   } else if (
@@ -480,22 +464,6 @@ async function dispatchFirst(raw: unknown): Promise<void> {
 /** An `envoy:` line on stderr: what a hook says of a variable it refused. */
 function warnOnStderr(text: string): void {
   process.stderr.write(`envoy: ${text}\n`)
-}
-
-/** The client of the open-asks read, for both modes that make it: bounded at
- *  `OPEN_ASKS_TIMEOUT_MS`, or the shorter bound `OPEN_ASKS_TIMEOUT_VARIABLE` names, a broker's
- *  token trade inside that same bound (`./open-asks-bounds`), and named as these hooks. The one
- *  place this bundle hands `fetch` on. */
-function openAsksClient(dispatch: ActiveDispatchConfig): DispatchClient {
-  return new DispatchClient(dispatch.url, dispatch.credential, fetch, {
-    deadlineMs: shorterInterval(
-      process.env,
-      OPEN_ASKS_TIMEOUT_VARIABLE,
-      OPEN_ASKS_TIMEOUT_MS,
-      warnOnStderr,
-    ),
-    userAgent: HOOKS_USER_AGENT,
-  })
 }
 
 /** The `Stop` input of Claude Code and Codex, read loosely: the session, its directory, and
@@ -540,7 +508,16 @@ async function stopOpenAsks(text: string): Promise<void> {
       }
       return
     }
-    const snapshot = await openAsksClient(dispatch).openAsks(input.session_id)
+    const read = await openAsksRead(dispatch, input.session_id, directory)
+    // No snapshot in time sends no reminder at this turn's end: an older one could name an ask a
+    // person has since answered, and the next turn's end reads again.
+    if ("reason" in read) {
+      process.stderr.write(
+        `envoy: the turn-end stale-ask check sent no reminder — ${read.reason}\n`,
+      )
+      return
+    }
+    const { snapshot } = read
     const ledger = readStaleAskLedger(stateDirectory)
     const { prompt, nextLedger } = evaluateStaleAsks(snapshot, ledger, {
       thresholdSeconds,
@@ -563,50 +540,41 @@ async function stopOpenAsks(text: string): Promise<void> {
   }
 }
 
-function refreshLockHeld(lock: string): boolean {
-  let age: number
-  let text: string
-  try {
-    age = Date.now() - statSync(lock).mtimeMs
-    text = readFileSync(lock, "utf8")
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) return false
-    throw error
-  }
-  if (age > REFRESH_LOCK_STALE_MS) return false
-  const pid = Number(text)
-  if (!Number.isSafeInteger(pid) || pid <= 0) return true
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return !hasErrnoCode(error, "ESRCH")
-  }
+/** How long the open-asks and stop-open-asks hooks wait on their read of the open asks, their own
+ *  or the reader's: `OPEN_ASKS_TIMEOUT_MS`, or the shorter bound `OPEN_ASKS_TIMEOUT_VARIABLE`
+ *  names. */
+function openAsksBoundMs(): number {
+  return shorterInterval(
+    process.env,
+    OPEN_ASKS_TIMEOUT_VARIABLE,
+    OPEN_ASKS_TIMEOUT_MS,
+    warnOnStderr,
+  )
 }
 
-function takeRefreshLock(lock: string): boolean {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 })
-      return true
-    } catch (error) {
-      if (!hasErrnoCode(error, "EEXIST")) throw error
-    }
-    if (refreshLockHeld(lock)) return false
-    rmSync(lock, { force: true })
+/** The session's open asks for a hook of this bundle: read in its own process, or by the reader
+ *  where the read's credential is a trade of this machine's device login (`leavesReadToReader`),
+ *  within the read's bound either way. `cwd` is the project directory the reader resolves
+ *  Dispatch in. */
+async function openAsksRead(
+  dispatch: ActiveDispatchConfig,
+  session: string,
+  cwd: string,
+): Promise<OpenAsksRead> {
+  if (leavesReadToReader(dispatch)) {
+    return openAsksFromReader({
+      entry: Bun.main,
+      session,
+      cwd,
+      host: HOST,
+      dispatchUrl: dispatch.url,
+      waitMs: openAsksBoundMs(),
+    })
   }
-  return false
-}
-
-function refreshOutcome(file: string, since: number): z.infer<typeof RefreshOutcome> | undefined {
-  let value: unknown
-  try {
-    value = JSON.parse(readFileSync(file, "utf8"))
-  } catch {
-    return undefined
-  }
-  const outcome = RefreshOutcome.safeParse(value)
-  return outcome.success && outcome.data.finished_at >= since ? outcome.data : undefined
+  return readOpenAsks(dispatch, session, {
+    deadlineMs: openAsksBoundMs(),
+    userAgent: HOOKS_USER_AGENT,
+  })
 }
 
 type Refreshed =
@@ -618,83 +586,61 @@ type Refreshed =
     }
   | { readonly reason: string }
 
-/** Starts the session's refresher unless one is running, and waits until `by` for what it reads.
+/** Waits until `by` for what the session's reader reads in this hook's place (`awaitReader`),
+ *  starting one unless one runs: through the starter where the read trades the device login
+ *  (`left.deviceLogin`), directly otherwise, as nothing a kill could cut is traded then.
  *  `startedAt` is when this process started (epoch ms): an outcome from before then is not this
- *  hook's. The hook carries an outcome only when the Dispatch URL its refresher targeted is
- *  `dispatchUrl`, the one envoy.json names to this hook, a failed token command's error included;
- *  any other is a refresher started while envoy.json named another, and the hook carries none of
- *  it: a hook after the refresher this one started carries the list of the Dispatch named now. */
+ *  hook's. The hook carries an outcome only when the Dispatch URL its reader targeted is
+ *  `left.url`, the one envoy.json names to this hook, a failed token command's error included;
+ *  any other is a reader started while envoy.json named another, and the hook carries none of
+ *  it: a hook after the reader this one started carries the list of the Dispatch named now.
+ *  `left.what` names what the reader does in this hook's place, for the reason the hook gives
+ *  when it lands by no deadline. */
 async function refreshedAnswers(
   session: string,
   cwd: string,
-  dispatchUrl: string,
+  left: { readonly url: string; readonly what: string; readonly deviceLogin: boolean },
   startedAt: number,
   by: number,
 ): Promise<Refreshed> {
-  let directory: string
-  try {
-    directory = sessionDirectory(process.env, session)
-  } catch (error) {
-    // An id that is not one plain path segment has no directory for the lock and the outcome.
-    return { reason: messageFor(error) }
+  const waited = await awaitReader({
+    entry: Bun.main,
+    session,
+    cwd,
+    host: HOST,
+    leaveTree: left.deviceLogin,
+    dispatchUrl: left.url,
+    since: startedAt,
+    by,
+    what: left.what,
+    pause: (now) => armedWait("refresher", by, { capMs: READER_POLL_MS, at: now }),
+    started: nameRefresher,
+  })
+  if ("reason" in waited) return waited
+  const { outcome } = waited
+  const text = outcome.text ?? undefined
+  const notice = outcome.notice ?? undefined
+  // A refresher that kept no reason of its own wrote a cached list's failure on its read line,
+  // which renders that line again.
+  const reason =
+    outcome.reason ?? (text === undefined ? undefined : sessionAnswersReadLineFailure(text))
+  // A failure line or no text holds no item; a refresher that keeps the source of a list it
+  // printed writes it beside every list (null only beside a failure line).
+  if (outcome.snapshot !== undefined || text?.startsWith(SESSION_ANSWERS_MARKER) !== true) {
+    return { text, notice, snapshot: outcome.snapshot ?? undefined, reason }
   }
-  const lock = join(directory, REFRESH_LOCK)
-  if (!refreshLockHeld(lock)) {
-    const refresher = Bun.spawn(
-      [process.execPath, Bun.main, "answers-refresh", session, cwd, "--host", HOST],
-      { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true },
-    )
-    refresher.unref()
-    nameRefresher(refresher.pid)
-  }
-  const file = join(directory, REFRESH_OUTCOME)
-  for (;;) {
-    const outcome = refreshOutcome(file, startedAt)
-    if (outcome !== undefined) {
-      if (outcome.dispatch_url === dispatchUrl) {
-        const text = outcome.text ?? undefined
-        const notice = outcome.notice ?? undefined
-        // A refresher that kept no reason of its own wrote a cached list's failure on its read
-        // line, which renders that line again.
-        const reason =
-          outcome.reason ?? (text === undefined ? undefined : sessionAnswersReadLineFailure(text))
-        // A failure line or no text holds no item; a refresher that keeps the source of a list it
-        // printed writes it beside every list (null only beside a failure line).
-        if (outcome.snapshot !== undefined || text?.startsWith(SESSION_ANSWERS_MARKER) !== true) {
-          return { text, notice, snapshot: outcome.snapshot ?? undefined, reason }
-        }
-        // A refresher that kept the list's words alone. Carry them only where this session's
-        // local cache re-renders that whole list exactly, so its takes can gate it.
-        const snapshot = recoverSessionAnswersSnapshot(text, {
-          session,
-          url: dispatchUrl,
-          env: process.env,
-          reason,
-        })
-        if (snapshot !== undefined) return { text, notice, snapshot, reason }
-        return {
-          reason:
-            "the refresher's list came from an earlier release and could not be checked against this session's takes",
-        }
-      }
-      // Compared whole above; the reason reaches the session's context, so it names the URL only
-      // where it is a plain http(s) URL, and by a fixed phrase otherwise (`urlForText`).
-      const read =
-        outcome.dispatch_url === null
-          ? "no Dispatch"
-          : urlForText(outcome.dispatch_url, "another Dispatch URL")
-      return {
-        reason: `the refresher read ${read}, not the Dispatch envoy.json names now`,
-      }
-    }
-    // One reading of the clock both decides that the deadline has come and arms the next look.
-    const now = performance.now()
-    if (Math.round(by - now) <= 0) {
-      return {
-        reason: `a "!" command in envoy.json had not finished ${Math.round(by)} ms after the hook started`,
-      }
-    }
-    await Bun.sleep(armedWait("refresher", by, { capMs: REFRESH_POLL_MS, at: now }))
+  // A refresher that kept the list's words alone. Carry them only where this session's local
+  // cache re-renders that whole list exactly, so its takes can gate it.
+  const snapshot = recoverSessionAnswersSnapshot(text, {
+    session,
+    url: left.url,
+    env: process.env,
+    reason,
+  })
+  if (snapshot !== undefined) return { text, notice, snapshot, reason }
+  return {
+    reason:
+      "the refresher's list came from an earlier release and could not be checked against this session's takes",
   }
 }
 
@@ -745,22 +691,31 @@ async function answersMessage(
     commands: "kept",
     session,
   })
-  let dispatchUrl: string | undefined
-  if (!dispatch.enabled && dispatch.error !== null) {
-    // The configured URL alone, no command run. With none (envoy.json unreadable, Dispatch off or
-    // no URL), no token command can name one either: the hook starts no refresher and carries the
-    // failure line naming why, never a list read for some URL.
-    dispatchUrl = await sessionDispatchUrl(file, process.env, { cwd })
-    if (dispatchUrl !== undefined) {
-      const refreshed = await refreshedAnswers(session, cwd, dispatchUrl, startedAt, by)
-      if ("text" in refreshed) return answersAfterTakes(refreshed, session)
-      dispatch = offWithError(refreshed.reason)
+  // What the reader reads in this hook's place, if anything: the Dispatch URL its outcome must
+  // name, and what the hook's reason calls that read when it lands by no deadline.
+  let left:
+    | { readonly url: string; readonly what: string; readonly deviceLogin: boolean }
+    | undefined
+  if (dispatch.enabled) {
+    if (leavesReadToReader(dispatch)) {
+      left = { url: dispatch.url, what: DEVICE_LOGIN_READ, deviceLogin: true }
     }
+  } else if (dispatch.error !== null) {
+    // The configured URL alone, no command run. With none (envoy.json unreadable, Dispatch off or
+    // no URL), no token command can name one either: the hook starts no reader and carries the
+    // failure line naming why, never a list read for some URL.
+    const url = await sessionDispatchUrl(file, process.env, { cwd })
+    if (url !== undefined) left = { url, what: `a "!" command in envoy.json`, deviceLogin: false }
+  }
+  if (left !== undefined) {
+    const refreshed = await refreshedAnswers(session, cwd, left, startedAt, by)
+    if ("text" in refreshed) return answersAfterTakes(refreshed, session)
+    dispatch = offWithError(refreshed.reason)
   }
   const read = await readSessionAnswers({
     session,
     dispatch,
-    dispatchUrl,
+    dispatchUrl: left?.url,
     env: process.env,
     userAgent: HOOKS_USER_AGENT,
     includeSnapshot: true,
@@ -814,62 +769,80 @@ async function answers(text: string): Promise<never> {
   process.exit(0)
 }
 
-/** The answers-refresh mode, which the answers hook starts detached with the session id and the
- *  project directory: resolves Dispatch with `!` commands run, reads the session's list (which
- *  writes `answers.json`) and writes what it read, and for which Dispatch URL, to
- *  `answers-refresh.json` for the hooks waiting on it. A second refresher for the session exits at
- *  once. Nothing reads its output. */
-async function answersRefresh(session: string, cwd: string): Promise<never> {
-  const directory = sessionDirectory(process.env, session)
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const lock = join(directory, REFRESH_LOCK)
-  if (takeRefreshLock(lock)) {
-    try {
-      const file = sessionConfigFile(HOST, process.env)
-      // The URL this refresher targets, resolved as the hook resolves the one it compares with and
-      // before any command runs: when envoy.json moved on since the hook started this refresher, no
-      // hook carries what it read, and when the token command fails, the hook for the same URL
-      // carries this refresher's failure line naming why.
-      const dispatchUrl = (await sessionDispatchUrl(file, process.env, { cwd })) ?? null
-      const { dispatch } = await sessionDispatchSettings(file, process.env, { cwd, session })
-      const read = await readSessionAnswers({
-        session,
-        dispatch,
-        env: process.env,
-        userAgent: HOOKS_USER_AGENT,
-        deadlineMs: REFRESH_READ_MS,
-        includeSnapshot: true,
-      })
-      const outcome: z.infer<typeof RefreshOutcome> = {
-        finished_at: Date.now(),
-        dispatch_url: dispatchUrl,
-        text: read.text ?? null,
-        notice: read.notice ?? null,
-        snapshot: read.snapshot ?? null,
-        reason: read.reason ?? null,
-      }
-      writeAtomically(join(directory, REFRESH_OUTCOME), JSON.stringify(outcome))
-    } finally {
-      rmSync(lock, { force: true })
-    }
-  }
-  process.exit(0)
+/** The reader's read of the session's open asks, under the bound its read of the answers list has,
+ *  stamped with when it began, so that no hook started after then takes it. */
+async function readerOpenAsks(
+  dispatch: ActiveDispatchConfig,
+  session: string,
+): Promise<NonNullable<ReaderOutcome["open_asks"]>> {
+  const startedAt = Date.now()
+  const read = await readOpenAsks(dispatch, session, {
+    deadlineMs: SESSION_ANSWERS_READ_TIMEOUT_MS,
+    userAgent: HOOKS_USER_AGENT,
+  })
+  return "reason" in read
+    ? { failure: read.reason, started_at: startedAt }
+    : { snapshot: read.snapshot, as_of: read.asOf ?? null, started_at: startedAt }
 }
 
-/** Whether this process holds the machine's device-login lock: `<login>.lock`, beside the login at
- *  the path cipher-client keeps it (`deviceLoginFile`: `AGENT_SECRETS_DEVICE_LOGIN_FILE`, else
- *  `$HOME/.config/legion/device-login.json`), whose first word is its holder's pid. cipher-client
- *  reads it, synchronously (`loginLockHeldBy`, as `endOnceWritten` needs): a named pipe or a link
- *  there is read as no lock, at once, so it cannot hold the hook open. */
-function holdsDeviceLoginLock(): boolean {
-  let login: string
+/** The answers-refresh mode, the session's detached reader (`./detached-reader`): resolves
+ *  Dispatch with `!` commands run, reads the session's list (which writes `answers.json`) and, on
+ *  the device-login route, its open asks, and writes what it read, and for which Dispatch URL, to
+ *  `answers-refresh.json` for the hooks waiting on it. A second reader for the session exits at
+ *  once. Nothing reads its output. Every path ends through `endOnceWritten`, a failed write of the
+ *  outcome included, since its trade may still hold the device-login lock. */
+async function answersRefresh(session: string, cwd: string): Promise<void> {
+  // A SIGTERM while the trade holds the device-login lock is put off until the lock is let go,
+  // which `endOnceWritten` then exits on: neither host is known to send one, but the login is
+  // what a kill there would spend.
+  process.on("SIGTERM", () => {
+    if (!holdsDeviceLoginLock()) process.exit(143)
+  })
   try {
-    login = deviceLoginFile(process.env)
-  } catch {
-    // Neither the variable nor HOME names a place: this machine keeps no login, so holds no lock.
-    return false
+    const directory = sessionDirectory(process.env, session)
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    const lock = join(directory, READER_LOCK)
+    if (takeReaderLock(lock)) {
+      try {
+        const file = sessionConfigFile(HOST, process.env)
+        // The URL this reader targets, resolved as the hook resolves the one it compares with and
+        // before any command runs: when envoy.json moved on since the hook started this reader,
+        // no hook carries what it read, and when the token command fails, the hook for the same
+        // URL carries this reader's failure line naming why.
+        const dispatchUrl = (await sessionDispatchUrl(file, process.env, { cwd })) ?? null
+        const { dispatch } = await sessionDispatchSettings(file, process.env, { cwd, session })
+        const [read, openAsksRead] = await Promise.all([
+          readSessionAnswers({
+            session,
+            dispatch,
+            env: process.env,
+            userAgent: HOOKS_USER_AGENT,
+            deadlineMs: REFRESH_READ_MS,
+            includeSnapshot: true,
+          }),
+          dispatch.enabled && leavesReadToReader(dispatch)
+            ? readerOpenAsks(dispatch, session)
+            : null,
+        ])
+        const outcome: ReaderOutcome = {
+          finished_at: Date.now(),
+          dispatch_url: dispatchUrl,
+          text: read.text ?? null,
+          notice: read.notice ?? null,
+          snapshot: read.snapshot ?? null,
+          reason: read.reason ?? null,
+          open_asks: openAsksRead,
+        }
+        writeAtomically(join(directory, READER_OUTCOME), JSON.stringify(outcome))
+      } finally {
+        rmSync(lock, { force: true })
+      }
+    }
+  } catch (error) {
+    process.stderr.write(`envoy: answers-refresh: ${messageFor(error)}\n`)
+  } finally {
+    await endOnceWritten()
   }
-  return loginLockHeldBy(login, process.pid)
 }
 
 if (mode === "answers-refresh") {
@@ -878,27 +851,26 @@ if (mode === "answers-refresh") {
     throw new Error("session-hook: answers-refresh takes a session id and a directory")
   }
   await answersRefresh(session, cwd)
-}
-if (
-  mode !== "open-asks" &&
-  mode !== "dispatch-first" &&
-  mode !== "answers" &&
-  mode !== "stop-open-asks"
-) {
-  throw new Error(
-    `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
-  )
-}
-const text = await Bun.stdin.text()
-if (mode === "answers") await answers(text)
-if (mode === "dispatch-first") {
-  await dispatchFirst(JSON.parse(text))
 } else {
-  if (mode === "stop-open-asks") await stopOpenAsks(text)
-  else await openAsks(JSON.parse(text))
-  // Both modes can leave a broker trade pending past the hook's timeout; a hook holding the
-  // device-login lock is left to finish its refresh.
-  await endOnceWritten([process.stdout, process.stderr], holdsDeviceLoginLock, (code) =>
-    process.exit(code),
-  )
+  if (
+    mode !== "open-asks" &&
+    mode !== "dispatch-first" &&
+    mode !== "answers" &&
+    mode !== "stop-open-asks"
+  ) {
+    throw new Error(
+      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
+    )
+  }
+  const text = await Bun.stdin.text()
+  if (mode === "answers") await answers(text)
+  if (mode === "dispatch-first") {
+    await dispatchFirst(JSON.parse(text))
+  } else {
+    if (mode === "stop-open-asks") await stopOpenAsks(text)
+    else await openAsks(JSON.parse(text))
+    // A broker trade of another identity may still be pending once their output is out, and the
+    // exit cuts it: only a device-login trade must not be cut, and the reader makes those.
+    await endOnceWritten()
+  }
 }

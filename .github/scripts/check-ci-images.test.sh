@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `check-ci-images.sh`: one red case per rule it enforces, under the mode that owns
 # that refusal, one per ground of its exception list, and the repository's own tree in the
-# package mode, which is the one mode a case of it is left for.
+# package mode, which is the one mode a case of it is left for. A rule 10 refusal of a built row
+# also names its next step, the `mirror-ci-images.sh pin-built` run that moves the row onto what
+# the dispatched build pushed.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script and the reference grammar it reads a reference with (ci_images.py) into it, so the code
@@ -69,6 +71,10 @@ PGVECTOR_DOCKERFILE=.github/pgvector-textsearch/pgvector-textsearch.Dockerfile
 BUILT_WORKFLOW=.github/workflows/ci-image-build.yaml
 PGVECTOR_LABEL=legion.pgvector-textsearch-image.source-sha256
 BROWSER_LABEL=legion.browser-image.source-sha256
+TAR_BUILD=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f9
+TAR_BUILD_NEXT=sha256:93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a
+TAR_DOCKERFILE=.github/tar-build/tar-build.Dockerfile
+TAR_LABEL=legion.tar-build-image.source-sha256
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
 # The same package as a job's services: and container: images name it (check-ci-images.sh's
 # RUNNER_REGISTRY): the runner logs in before it pulls from a registry host of exactly ghcr.io.
@@ -365,15 +371,32 @@ stage() { git -C "$1" add --all --force; }
 # run_check <mode> <root>: stages that tree and runs the script under test against it, in that
 # mode, setting `out` to its combined output and `status` to its exit code. Not a subshell, so
 # both survive the call. MISSING, which the caller may set, names the digests the stand-in
-# package does not hold, and LABELS the sha256 the image at a digest carries in its source label.
+# package does not hold, LABELS the sha256 the image at a digest carries in its source label, and
+# BASE_STATE the change-base state file base_state wrote, as the package mode's Bazel target
+# names @ci_images_base's: a runfiles path below TEST_SRCDIR.
 run_check() {
   local mode=$1 root=$2
   stage "$root"
   set +e
   out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" LABELS="${LABELS:-}" \
+    CI_IMAGES_BASE_STATE="${BASE_STATE:-}" TEST_SRCDIR="$work" \
     "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
   status=$?
   set -e
+}
+
+# base_state <name> <state> [root]: writes a change-base repository as @ci_images_base
+# (bazel/change_base.bzl) leaves it, under $work/base-<name>: its state file, holding <state>,
+# and, from <root>, the .github/ci-images.yaml the base holds. Echoes the state file's path below
+# $work, for BASE_STATE.
+base_state() {
+  local dir="$work/base-$1"
+  mkdir -p "$dir/files/.github"
+  echo "$2" > "$dir/state"
+  if [ -n "${3-}" ]; then
+    cp "$3/.github/ci-images.yaml" "$dir/files/.github/ci-images.yaml"
+  fi
+  echo "base-$1/state"
 }
 
 # run_flaky <root> <digest> <answer>...: runs the package mode against that tree with spy.sh as
@@ -429,6 +452,24 @@ browser_job() {
       image: $RUNNER_REGISTRY@$2
     steps:
       - run: bun test
+YAML
+}
+
+# tar_row <root> <digest>: appends the tar-build row at that digest, the one row only main builds.
+tar_row() {
+  cat >> "$1/.github/ci-images.yaml" <<YAML
+  - built: $TAR_DOCKERFILE
+    tag: tar-build-${2:7:8}
+    digest: $2
+YAML
+}
+
+# tar_stage <root> <digest>: appends to the worker's Dockerfile the stage production copies its
+# /usr/bin/tar from, built on that digest.
+tar_stage() {
+  cat >> "$1/packages/daemon/docker/worker.Dockerfile" <<YAML
+FROM $REGISTRY@$2 AS tar
+RUN echo the tar this image builds
 YAML
 }
 
@@ -714,9 +755,11 @@ check "names the recipe and the sha256 this tree holds" \
 check "and the sha256 the published image carries" \
   "$(contains "$out" "the image at that digest carries sha256 $published in its legion.browser-image.source-sha256 label")"
 check "and the remedy" \
-  "$(contains "$out" "move this row's digest onto what it pushed")"
+  "$(contains "$out" "it moves this row and every tracked file pinning its digest or tag")"
 check "and the dispatch whose build pushes that image" \
   "$(contains "$out" "Dispatch .github/workflows/image-publish.yaml on this branch (\`gh workflow run image-publish.yaml --ref <branch>\`)")"
+check "and the pin-built run that moves the row onto what that build pushed" \
+  "$(contains "$out" ".github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile")"
 # The tree mode reads the same edited Dockerfile and passes: the label is on the published
 # image, so no read of this tree can tell the two apart, which is why rule 10 is the package
 # mode's.
@@ -792,6 +835,182 @@ check "and says how to answer for the label" \
   "$(contains "$out" "Have it print that label after the status, or unset CI_IMAGES_MANIFEST_HEAD")"
 check "and holds the row to the recipe this tree holds" \
   "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and $BUILT_WORKFLOW hash to sha256 $(recipe "$root")")"
+
+echo "case: rule 10 — the tar-build row keeps the change base's digest when its recipe moves"
+# Only main builds the tar-build image, so a change that moves its recipe, as an edit of the
+# shared build workflow does, cannot publish the image that recipe makes. The row keeps the
+# digest the change base pins, and rule 10 admits it there whatever recipe the image's label
+# carries, until a change of its own moves it onto the digest the push to main printed.
+root=$(fixture tar-build-at-base)
+tar_row "$root" "$TAR_BUILD"
+tar_stage "$root" "$TAR_BUILD"
+published=$(recipe "$root" "$TAR_DOCKERFILE")
+base=$(base_state tar-build-at-base base "$root")
+printf '\n# changed shared publisher\n' >> "$root/$BUILT_WORKFLOW"
+check "the edit moved the tar-build recipe" \
+  "$(is "$(is "$published" "$(recipe "$root" "$TAR_DOCKERFILE")")" false)"
+BASE_STATE=$base LABELS="$TAR_BUILD:$TAR_LABEL=$published" run_check package "$root"
+check "the package mode admits the digest the change base pins" "$(is "$status" 0)"
+check "and counts it apart from the rows it compared" \
+  "$(contains "$out" "0 built row(s) at the build recipe this tree holds and 1 at the digest the change base pins (the change base's .github/ci-images.yaml)")"
+check "and the tar stage on it" "$(contains "$out" '1 tar stage(s) of packages/daemon/docker/worker.Dockerfile on the tar-build row')"
+BASE_STATE=$base run_check package "$root"
+check "whatever label the image carries, none among them" "$(is "$status" 0)"
+run_check package "$root"
+check "a run that names no change base admits nothing at a base digest" "$(is "$status" 1)"
+check "and says it had none" "$(contains "$out" 'no change base, since CI_IMAGES_BASE_STATE is unset')"
+check "and that only main builds the image" \
+  "$(contains "$out" 'Only a run on refs/heads/main builds this image, so keep the digest the change base pins')"
+BASE_STATE=$(base_state tar-build-no-base none) LABELS="$TAR_BUILD:$TAR_LABEL=$published" \
+  run_check package "$root"
+check "nor does a run whose base is the no-base fact" "$(is "$status" 1)"
+check "which it names" "$(contains "$out" 'no change base, since @ci_images_base reads none')"
+
+echo "case: rule 10 — a tar-build digest other than the base's carries this tree's recipe"
+root=$(fixture tar-build-moved)
+tar_row "$root" "$TAR_BUILD"
+tar_stage "$root" "$TAR_BUILD"
+base=$(base_state tar-build-moved base "$root")
+sed -i "s|$TAR_BUILD|$TAR_BUILD_NEXT|; s|tar-build-${TAR_BUILD:7:8}|tar-build-${TAR_BUILD_NEXT:7:8}|" \
+  "$root/.github/ci-images.yaml" "$root/packages/daemon/docker/worker.Dockerfile"
+current=$(recipe "$root" "$TAR_DOCKERFILE")
+BASE_STATE=$base LABELS="$TAR_BUILD_NEXT:$TAR_LABEL=${UNKNOWN#sha256:}" run_check package "$root"
+check "refuses a moved digest whose label carries another recipe" "$(is "$status" 1)"
+check "naming the digest the change base pins" \
+  "$(contains "$out" "which this rule admits whatever its label (it pins $TAR_BUILD)")"
+check "and pin-built on the digest main printed, in a change of its own" \
+  "$(contains "$out" "run \`.github/scripts/mirror-ci-images.sh pin-built $TAR_DOCKERFILE <that digest>\` in a change of its own")"
+check "and the ref its attestation must name" \
+  "$(contains "$out" "signed by $BUILT_WORKFLOW of this repository on a GitHub-hosted runner at refs/heads/main.")"
+BASE_STATE=$base LABELS="$TAR_BUILD_NEXT:$TAR_LABEL=$current" run_check package "$root"
+check "and passes it once its label carries this tree's recipe" "$(is "$status" 0)"
+check "comparing it as any built row" \
+  "$(contains "$out" '1 built row(s) at the build recipe this tree holds and 0 at the digest the change base pins')"
+
+echo "case: rule 10 — the base admits no browser or pgvector-textsearch row"
+# Those rows' images are built on any ref, so a change that moves their recipe dispatches its
+# own build and pins it: a stale pin is refused at the base's digest too.
+root=$(fixture browser-at-base)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: $PGVECTOR_DOCKERFILE
+    tag: pgvector-textsearch-718293a4
+    digest: $PGVECTOR_TEXTSEARCH
+YAML
+browser_published=$(recipe "$root")
+pgvector_published=$(recipe "$root" "$PGVECTOR_DOCKERFILE")
+base=$(base_state browser-at-base base "$root")
+printf '\n# changed shared publisher\n' >> "$root/$BUILT_WORKFLOW"
+BASE_STATE=$base LABELS="$BROWSER=$browser_published $PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL=$pgvector_published" \
+  run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "refusing the browser row at the base's digest" \
+  "$(contains "$out" "$REGISTRY@$BROWSER (browser-60718293) is not the image this tree's build recipe makes")"
+check "and the pgvector-textsearch row" \
+  "$(contains "$out" "$REGISTRY@$PGVECTOR_TEXTSEARCH (pgvector-textsearch-718293a4) is not the image this tree's build recipe makes")"
+check "with the branch dispatch as their remedy" \
+  "$(contains "$out" 'Dispatch .github/workflows/image-publish.yaml on this branch')"
+
+echo "case: rule 12 — the worker's tar stage builds on the tar-build row alone"
+# Rule 6 accepts a FROM on any row's digest, so the tree mode passes a tar stage on another
+# row. The package mode holds that stage to the tar-build row, whose image alone main builds.
+root=$(fixture tar-stage-other-row)
+tar_row "$root" "$TAR_BUILD"
+browser_row "$root"
+tar_stage "$root" "$BROWSER"
+run_check tree "$root"
+check "the tree mode passes the stage" "$(is "$status" 0)"
+LABELS="$BROWSER=$(recipe "$root") $TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" \
+  run_check package "$root"
+check "the package mode refuses it" "$(is "$status" 1)"
+check "naming the stage, its FROM and the tar-build row's digest" \
+  "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:4: the tar stage, whose /usr/bin/tar production's worker image copies, builds FROM $REGISTRY@$BROWSER, and only the digest of the row built from $TAR_DOCKERFILE may feed it (which pins $TAR_BUILD)")"
+
+root=$(fixture tar-stage-no-row)
+tar_stage "$root" "$NATS"
+run_check package "$root"
+check "refuses a tar stage when no tar-build row exists" "$(is "$status" 1)"
+check "and says so" "$(contains "$out" "(and .github/ci-images.yaml holds no such row)")"
+
+# The same copy from a stage renamed past the rule: no stage is named tar while the tar-build
+# row exists, so the package mode refuses the Dockerfile, whatever image the renamed stage is on.
+root=$(fixture tar-stage-renamed)
+tar_row "$root" "$TAR_BUILD"
+browser_row "$root"
+cat >> "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
+FROM $REGISTRY@$BROWSER AS tarx
+RUN echo the tar this image builds
+FROM $REGISTRY@$BUN_SLIM AS runtime
+COPY --from=tarx /out/tar /usr/bin/tar
+YAML
+run_check tree "$root"
+check "the tree mode passes the renamed stage" "$(is "$status" 0)"
+LABELS="$BROWSER=$(recipe "$root") $TAR_BUILD:$TAR_LABEL=$(recipe "$root" "$TAR_DOCKERFILE")" \
+  run_check package "$root"
+check "the package mode refuses a worker Dockerfile with no tar stage" "$(is "$status" 1)"
+check "naming the tar-build row it must build on" \
+  "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:1: this Dockerfile names no stage tar, and .github/ci-images.yaml holds the row built from $TAR_DOCKERFILE ($TAR_BUILD)")"
+
+echo "case: the build's prepare step builds the tar-build image on main alone"
+# ci_images.py's build_outputs, which .github/workflows/ci-image-build.yaml's prepare job runs,
+# refuses the tar-build image on any other ref before the build, so neither a dispatch of
+# image-publish.yaml nor one of ci-image-build.yaml pushes or attests it there. A push to main
+# reuses the image main built of this recipe, which recipe_tag names, and else the row's image,
+# which the build compares with the recipe; a dispatch of main publishes whatever the label says.
+root=$(fixture tar-build-outputs)
+tar_row "$root" "$TAR_BUILD"
+browser_row "$root"
+recipe_tag="tar-build-recipe-$(recipe "$root" "$TAR_DOCKERFILE" | cut -c1-12)"
+# The stand-in crane answers `crane digest <registry>:<tag>` from TAGS, `<tag>=<digest>` pairs,
+# and fails as crane does for a tag the package does not hold; it reaches no network.
+mkdir -p "$work/outputs-bin"
+cat > "$work/outputs-bin/crane" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = digest ] || { echo "this test's crane answers digest alone" >&2; exit 2; }
+for pair in ${TAGS:-}; do
+  if [ "${2##*:}" = "${pair%%=*}" ]; then echo "${pair#*=}"; exit 0; fi
+done
+echo "Error: fetching manifest $2: MANIFEST_UNKNOWN" >&2
+exit 1
+SH
+chmod +x "$work/outputs-bin/crane"
+# build_out <ref> <event> <args>...: runs ci_images.py in this case's tree, as the build's jobs
+# do, on that ref and event, setting `out` to what it printed, `err` to its errors and `status`.
+build_out() {
+  local ref=$1 event=$2
+  shift 2
+  set +e
+  out=$(cd "$root" && PATH="$work/outputs-bin:$PATH" GITHUB_REF=$ref GITHUB_EVENT_NAME=$event \
+    python3 .github/scripts/ci_images.py "$@" 2> "$work/build-err")
+  status=$?
+  set -e
+  err=$(< "$work/build-err")
+}
+build_out refs/heads/feature workflow_dispatch "$TAR_DOCKERFILE" .github/tar-build
+check "refuses a branch dispatch" "$(is "$status" 1)"
+check "printing no output the build could run on" "$(is "$out" "")"
+check "naming main and the run's ref" \
+  "$(contains "$err" "is built and attested on refs/heads/main alone, and this run is on refs/heads/feature, so it builds, pushes and attests nothing")"
+build_out refs/pull/7/merge pull_request "$TAR_DOCKERFILE" .github/tar-build
+check "refuses a pull request's merge ref" "$(is "$status" 1)"
+build_out refs/tags/v1 workflow_dispatch "$TAR_DOCKERFILE" .github/tar-build
+check "refuses a tag" "$(is "$status" 1)"
+build_out refs/heads/main push "$TAR_DOCKERFILE" .github/tar-build
+check "a push to main with no image of this recipe reads the row" "$(contains "$out" "^digest=$TAR_BUILD$")"
+TAGS="$recipe_tag=$TAR_BUILD_NEXT" build_out refs/heads/main push "$TAR_DOCKERFILE" .github/tar-build
+check "and reuses the image main built of this recipe where the package holds one" \
+  "$(contains "$out" "^digest=$TAR_BUILD_NEXT$")"
+TAGS="$recipe_tag=$TAR_BUILD_NEXT" build_out refs/heads/main workflow_dispatch "$TAR_DOCKERFILE" .github/tar-build
+check "a dispatch of main publishes" "$(contains "$out" '^digest=$')"
+check "and says so" "$(contains "$err" "a dispatch on refs/heads/main publishes $TAR_DOCKERFILE's image whatever label")"
+build_out refs/heads/feature workflow_dispatch .github/docker/browser.Dockerfile .github/docker
+check "a branch dispatch still builds the browser image" "$(is "$status" 0)"
+check "and reads its row's digest" "$(contains "$out" "^digest=$BROWSER$")"
+build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD_NEXT"
+check "the image a run on main built takes the recipe tag" "$(is "$out" "$recipe_tag")"
+build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD"
+check "and the row's own image, which the run reused, takes none" "$(is "$out" "")"
 
 echo "case: a row carrying both upstream: and built:"
 root=$(fixture row-both-kinds)
@@ -1189,6 +1408,42 @@ check "fails" "$(is "$status" 1)"
 check "names the file that is gone" "$(contains "$out" 'bazel/images/tags.bzl:1: this file is gone')"
 check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
+echo "case: rule 12 — a constant a loader's test holds its tag to, left on another digest"
+# testpg starts the image its constant Image names outside Bazel, and under Bazel refuses a loaded
+# tag that does not end in the start of Image's digest. Rule 9 lets Image keep any digest the
+# package holds, so a loader that moves without it passes rule 11 and fails its test.
+# as_pgvector_loader <root>: renames the fixture's loader to the one LOADED_CONSTANTS holds to
+# testpg.go's Image.
+as_pgvector_loader() {
+  sed -i "s|\"ci_nats\"|\"ci_pgvector_textsearch\"|; s|ci_nats_linux_amd64|ci_pgvector_textsearch_linux_amd64|" \
+    "$1/MODULE.bazel"
+  sed -i "s|:ci_nats\"|:ci_pgvector_textsearch\"|" "$1/bazel/images/tags.bzl"
+}
+root=$(fixture loaded-constant-kept)
+as_pgvector_loader "$root"
+sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy/internal/testpg/testpg.go"
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the constant, its line and the loader's tag" \
+  "$(contains "$out" "packages/envoy/internal/testpg/testpg.go:3: Image is $REGISTRY@$UNKNOWN, and //bazel/images:ci_pgvector_textsearch loads its image under $REGISTRY:nats-2.10-0a1b2c3d, whose digest starts with 0a1b2c3d")"
+check "and the digest to write" \
+  "$(contains "$out" "Write $REGISTRY@$NATS, the digest of the oci.pull ci_pgvector_textsearch")"
+
+root=$(fixture loaded-constant-moved)
+as_pgvector_loader "$root"
+run_check tree "$root"
+check "the constant at its tag's digest passes" "$(is "$status" 0)"
+check "and is counted" \
+  "$(contains "$out" "1 constant(s) a loader's test holds its tag to name that tag's digest")"
+
+root=$(fixture loaded-constant-gone)
+as_pgvector_loader "$root"
+printf 'package testpg\n' > "$root/packages/envoy/internal/testpg/testpg.go"
+run_check tree "$root"
+check "a file with no such constant fails" "$(is "$status" 1)"
+check "naming the file and the constant" \
+  "$(contains "$out" "packages/envoy/internal/testpg/testpg.go:1: the test of //bazel/images:ci_pgvector_textsearch holds its loaded tag to this file's constant Image, and the file assigns Image no string literal")"
+
 echo "case: rule 9 — a row the package does not hold"
 root=$(fixture not-published)
 MISSING=$GOLANG run_check package "$root"
@@ -1516,6 +1771,20 @@ YAML
 run_check tree "$root"
 check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
+
+echo "case: FROM scratch, the empty base, which pulls nothing"
+# Docker reserves the name scratch for an empty base: a stage FROM it fetches no image, so it is no
+# reference. merge-window.Dockerfile starts such a stage, which a build replaces with a named
+# context of the stage's name.
+root=$(fixture from-scratch)
+cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
+FROM scratch AS empty
+FROM $REGISTRY@$GOLANG AS build
+RUN go build ./...
+FROM build
+YAML
+run_check tree "$root"
+check "passes" "$(is "$status" 0)"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
 # A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh, which
