@@ -1075,9 +1075,9 @@ go_test(
         # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
-        # daemonClientWriteRoutes reads the daemon's client, every non-test Go file of its
-        # package (fencewrite.ReadClient), for the write routes it calls:
-        # TestARaiseRefusesEachDaemonRouteBeforeItCommits runs in this target's shards.
+        # The raise test (TestARaiseRefusesEachDaemonRouteBeforeItCommits) reads the daemon's
+        # client, every non-test Go file of its package, for the write routes it calls
+        # (fencewrite.ReadClient, daemonClientWriteRoutes).
         "//packages/daemon/internal/dispatch:go_files",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep

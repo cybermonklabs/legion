@@ -1504,8 +1504,9 @@ type fenceRouteWrite struct {
 // by-session publication and a message POST at /api/v2 under keys whose rows hold the 409 without a
 // commit mark, and upload a file, which leaves at most its object in the file store, which no row
 // names. The marked status write at /api/v2 also runs under a key, with a fresh write_id and the
-// issue's current sequence, as the daemon sends it, and so do the outage join and the handoff
-// write, whose key rows also hold the 409 without a commit mark. The delivery rank's
+// issue's current sequence, as the daemon sends it. The outage join and the handoff write also run
+// under an Idempotency-Key, and their key rows hold the 409 without a commit mark. The delivery
+// rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
 // stores nothing, its read-only transaction counted nowhere. Each other
 // write moves the request counter's passed and the transaction counter's stale_epoch by one: its

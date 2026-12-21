@@ -69,10 +69,10 @@
 --
 -- The release before this one never reads legion_fences or server_process_fence_protocols, and
 -- while no fence stands, which is until this build raises one, the trigger refuses none of its rows
--- at read committed, the level every registration runs at: so the two run against this schema at
--- once (cmd/dispatch/README.md, "Database migrations", "Two builds at once"). Rolled back to that
--- release with a fence standing, its boot is refused at its registration, which is the point;
--- delete every row of legion_fences first to roll back.
+-- at read committed, the level a registration runs at in every deployment (another level is LF001):
+-- so the two run against this schema at once (cmd/dispatch/README.md, "Database migrations", "Two
+-- builds at once"). Rolled back to that release with a fence standing, its boot is refused at its
+-- registration, which is the point; delete every row of legion_fences first to roll back.
 --
 -- Locks: the foreign key of legion_fences takes projects SHARE ROW EXCLUSIVE until the commit, and
 -- neither server_process_fence_protocols, which has no foreign key, nor the function locks an

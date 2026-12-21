@@ -206,7 +206,7 @@ func readClientFile(fset *token.FileSet, file *ast.File, source string, helpers 
 		}
 		expression, ok := pathExpression(file, call.Args[2])
 		if !ok {
-			problems = append(problems, fmt.Sprintf("%s's %s path is a variable that no := gives one value of its own (one value for each name), or that is assigned again", where, method))
+			problems = append(problems, fmt.Sprintf("%s's %s path is no local variable that one := with one value for each name declares and nothing assigns again", where, method))
 			return true
 		}
 		if helper, ok := ast.Unparen(expression).(*ast.CallExpr); ok {

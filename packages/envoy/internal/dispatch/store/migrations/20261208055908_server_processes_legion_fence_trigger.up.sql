@@ -9,7 +9,7 @@
 --
 -- The trigger is a migration of its own, after 20261202165325, so the statement that locks
 -- server_processes, which Dispatch reads on every page and every process writes on its heartbeat,
--- is the one statement of its transaction that takes a lock, and runs under a bound of its own:
+-- is the one statement of the migration's own that takes a lock, and runs under a bound of its own:
 -- 20261202165325 creates the tables and the function, which lock no existing table but projects.
 --
 -- Locks: every statement here is a `set` or a `create or replace trigger`, so no row of any
