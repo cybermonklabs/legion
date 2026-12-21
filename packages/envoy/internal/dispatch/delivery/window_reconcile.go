@@ -720,21 +720,8 @@ func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// windowPullsRead is what one repository's read read of its pull requests: all of them (whole),
-// a complete read's, or the pull requests a repair read by name (numbers). The pass adds it to the
-// set its one file step reads (windowFileTarget, readPassFiles).
-type windowPullsRead struct {
-	whole   bool
-	numbers []int
-}
-
-// target is the read as the pass's file step takes it, and whether it names any pull request.
-func (w windowPullsRead) target(full string) (windowFileTarget, bool) {
-	return windowFileTarget{full: full, all: w.whole, numbers: w.numbers}, w.whole || len(w.numbers) > 0
-}
-
 // readRepository reads one repository, records the read in merge_window_repositories, and answers
-// which of its pull requests it read. Both of its kinds read the merge queue (readQueue), which
+// whether it read the repository whole. Both of its kinds read the merge queue (readQueue), which
 // also answers the default branch, that branch's head and the repository's name as GitHub spells
 // it; the default branch's rules (readRules, a conditional read); the reads issue links owe
 // (readLinkedHeads); the CODEOWNERS file where it is owed (readCodeOwners); and prune the checks no
@@ -751,7 +738,7 @@ func (w windowPullsRead) target(full string) (windowFileTarget, bool) {
 // A repair whose queue read finds the base moved with no push event the window applied reads the
 // repository whole, and answers so: every mergeable answer the window holds was the old base's. The
 // pull requests' changed files are none of its reads: the pass reads them in one step for every
-// pull request its reads answer (WindowReconcile.sweep, readPassFiles).
+// repository it read, chosen by the files' own state (WindowReconcile.sweep, readPassFiles).
 //
 // A complete read records the queue read's start as read_at: it read every pull request the
 // window judges. A repair records the pass's start (through.at) as read_at only where every read
@@ -759,7 +746,7 @@ func (w windowPullsRead) target(full string) (windowFileTarget, bool) {
 // (caughtUp), so the window's state is current as of then. The base moves only if no push event
 // moved it since the read began, or the default branch changed. Each also forgets what owed a read
 // of a pull request whose head row is no longer open.
-func (r *WindowReconcile) readRepository(ctx context.Context, full string, whole bool, through *windowEventsThrough, cost *windowPassCost) (read windowPullsRead, err error) {
+func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantWhole bool, through *windowEventsThrough, cost *windowPassCost) (whole bool, err error) {
 	stage := "repository setup"
 	begin := r.clock.Now()
 	defer func() {
@@ -767,15 +754,15 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, whole
 			err = fmt.Errorf("%s: %w", stage, err)
 		}
 		message := "dispatch: merge window repository repair"
-		if read.whole {
+		if whole {
 			message = "dispatch: merge window repository read"
 		}
 		r.logger.Info(message, "repo", full, "complete", err == nil, "stage", stage, "error", err, "wall", r.clock.Now().Sub(begin))
 	}()
-	read.whole = whole
+	whole = wantWhole
 	repo, err := settingRepo(full)
 	if err != nil {
-		return read, err
+		return whole, err
 	}
 	// Count the Attributor's reads and token requests under the setting's spelling.
 	ctx = cost.requests.Observe(ctx, repo.full)
@@ -787,21 +774,21 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, whole
 		select base_sha, code_owners_owed, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
 			mergeable_unknown_base, mergeable_unknown_reads
 		from merge_window_repositories where repo = $1`, full).Scan(&prior, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return read, err
+		return whole, err
 	}
 	stage = "queue"
 	queue, err := r.readQueue(ctx, repo, cost)
 	if err != nil {
-		return read, err
+		return whole, err
 	}
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
-		return read, err
+		return whole, err
 	}
 	// A base that moved with no push event the window applied (a lost push) leaves each mergeable
 	// answer the old base's: the read is a complete read, as a push event's base move owes
 	// (windowColdStartOwed).
 	if prior != "" && queue.base != prior {
-		read.whole, baseMoved = true, true
+		whole, baseMoved = true, true
 	}
 	// The run of complete reads an unknown mergeable answer owes counts for the base it was owed at
 	// (mergeable_unknown_base): a read at the same base goes on counting it, and a base move begins
@@ -810,34 +797,34 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, whole
 	stage = "branch rules"
 	rules, err := r.readRules(ctx, repo, queue.branch)
 	if err != nil {
-		return read, err
+		return whole, err
 	}
 	// Read previously owed attributions before a new head repair can discover an incomplete one.
 	stage = "linked heads"
 	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
-		return read, err
+		return whole, err
 	}
 	owedRead := true
-	if read.whole {
+	if whole {
 		if stage, err = r.completePullRequests(ctx, repo, rules, cost); err != nil {
-			return read, err
+			return whole, err
 		}
 	} else {
 		stage = "repairs"
-		if read.numbers, owedRead, err = r.repairPullRequests(ctx, repo, r.approvalCheck.CheckMode(rules.required), cost); err != nil {
-			return read, err
+		if owedRead, err = r.repairPullRequests(ctx, repo, r.approvalCheck.CheckMode(rules.required), cost); err != nil {
+			return whole, err
 		}
 	}
-	complete := read.whole
+	complete := whole
 	stage = "code owners"
 	readFile := complete || codeOwnersOwed
 	codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, readFile, cost)
 	if err != nil {
-		return read, err
+		return whole, err
 	}
 	stage = "prune files"
 	if err := r.pruneWindowFiles(ctx, repo); err != nil {
-		return read, err
+		return whole, err
 	}
 	if !complete {
 		// A repair owed the CODEOWNERS file a read: one that left it unread leaves read_at.
@@ -852,20 +839,24 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, whole
 			and not exists (select 1 from pull_request_heads h
 				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
 		full, queue.started, windowReplayHorizon); err != nil {
-		return read, err
+		return whole, err
 	}
 	if _, err := r.pool.Exec(ctx, `
 		delete from merge_window_repairs d where d.repo = $1
 			and exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number and h.state <> 'open')`,
 		full); err != nil {
-		return read, err
+		return whole, err
 	}
 	// A complete read soon after a base move finds GitHub still computing the merges: it records
 	// UNKNOWN, which keeps no answer, so the repository owes another complete read, up to
 	// windowUnknownReads more at that base (windowColdStartOwed). One measurement on agent-infra:
 	// 87 of 100 open pull requests read UNKNOWN 12 s after a push to main, none 78 s after it. Only
 	// a read that follows a base move, or one that goes on the run of that base, owes another: a
-	// pull request GitHub answers for at no base move is one the reads cannot help.
+	// pull request GitHub answers for at no base move is one the reads cannot help. And only a pull
+	// request this read answered with no answer at its head counts (its mergeable_read_at, which
+	// every read of a pull request stamps with its own start, at or after the queue read's start): a
+	// pull request the list records nothing of, unapproved outside WithEveryPullRequest or pushed
+	// since, is no answer another complete read would bring.
 	unknown := false
 	if complete && (baseMoved || retrying) {
 		stage = "unanswered mergeability"
@@ -873,8 +864,10 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, whole
 			select exists (select from pull_request_heads h
 				join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 				where lower(h.repo) = lower($1) and h.state = 'open' and f.head_sha = h.head_sha
-					and f.mergeable_head is distinct from f.head_sha and f.conflicting_head is distinct from f.head_sha)`, full).Scan(&unknown); err != nil {
-			return read, err
+					and f.mergeable_read_at >= $2
+					and f.mergeable_head is distinct from f.head_sha and f.conflicting_head is distinct from f.head_sha)`,
+			full, queue.started).Scan(&unknown); err != nil {
+			return whole, err
 		}
 	}
 	var readAt *time.Time
@@ -916,7 +909,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, whole
 		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
 		complete, queue.started, unknown)
-	return read, err
+	return whole, err
 }
 
 // completePullRequests is a complete read's read of repo's pull requests: GitHub's list of open

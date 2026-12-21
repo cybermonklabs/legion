@@ -251,8 +251,14 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			if moved, ok := g.moved[number]; ok {
 				head = moved
 			}
-			mustEncode(t, w, map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
-				"base": map[string]any{"ref": pull["baseRefName"]}})
+			answer := map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
+				"base": map[string]any{"ref": pull["baseRefName"]}}
+			for _, count := range []string{"changed_files", "additions", "deletions"} {
+				if value, ok := pull[count]; ok {
+					answer[count] = value
+				}
+			}
+			mustEncode(t, w, answer)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -571,7 +577,7 @@ func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 	ctx, cancel := r.clock.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	var cost windowPassCost
-	if errs := r.readPassFiles(ctx, r.clock.Now(), []windowFileTarget{{full: "acme/widgets", all: true}}, &cost); len(errs) != 0 || cost.filesRead != 1 || cost.filesLeft != 1 {
+	if errs := r.readPassFiles(ctx, r.clock.Now(), []string{"acme/widgets"}, &cost); len(errs) != 0 || cost.filesRead != 1 || cost.filesLeft != 1 {
 		t.Fatalf("the file reads whose time ended in #8's list answered %v and counted %d lists read and %d not read; want no failure, #7 read and #8 left", errs, cost.filesRead, cost.filesLeft)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the pass's file read of #7", true)
