@@ -595,12 +595,12 @@
     {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": ["postgresql-client", "tmux"],
       "bun": false,
       "omp": false,
       "evidence_variable": "",
       "timeout_minutes": 20,
-      "why_hosted": "The daemon refuses to start without tmux on PATH, and CI's tmux is the runner's apt binary; with LEGION_E2E_PG_DSN set the script starts no container of its own, which is how its Bazel test, //scripts:stage1_skeleton_test in ci.yaml's test-x86_64 legs, runs it",
+      "why_hosted": "The daemon needs tmux, and the proof uses psql to create and drop its own database on the loopback server LEGION_E2E_PG_DSN names. The Bazel test //scripts:stage1_skeleton_test in ci.yaml's test-x86_64 legs uses the same setup; neither path starts a container for the proof",
       "jj": false
     },
     {

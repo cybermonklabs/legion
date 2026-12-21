@@ -187,9 +187,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # Only a proof whose own header asks for a package pays for it: stage1-skeleton.sh needs
-      # tmux, which the daemon refuses to start without, and dispatch-claimant-delivery.sh needs
-      # psql, which it resets its schema with. A proof with no package installs none.
+      # Each proof installs only the packages its registry row names. Stage 1 needs tmux to
+      # start its daemon and psql to create and drop its database.
       - name: Install this proof's packages
         if: matrix.apt != ''
         env:
