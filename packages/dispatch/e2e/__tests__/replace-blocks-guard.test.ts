@@ -22,10 +22,10 @@
  *  its guard and the guard asks each server through it. The rows that need a server also skip
  *  where LEGION_TEST_PG_DSN names none, and fail so under GITHUB_ACTIONS, since
  *  //packages/dispatch:bun_test_harness_cached starts its own Postgres; the two of them the guard
- *  lets through run on a scratch database they make and drop on that server, as
- *  psql-session.test.ts does. The refusal rows that need none hold strings psql gets no answer
- *  through: a database named `mine`, which the pod's server does not hold, a port nothing listens
- *  on, or a string libpq refuses outright. One more row reads two source files and runs nothing.
+ *  lets through run on a scratch database they make and drop on that server. The refusal rows
+ *  that need none hold strings psql gets no answer through: a database named `mine`, which the
+ *  pod's server does not hold, a port nothing listens on, or a string libpq refuses outright. One
+ *  more row reads two source files and runs nothing.
  *  Four rows put a stand-in psql first on PATH instead and need neither: it records what each read
  *  handed it, so they hold how a string reaches psql. A postgres:// URL reaches it without its
  *  password, which psql gets in PGPASSWORD alone; a key=value string with a password key is
