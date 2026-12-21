@@ -78,13 +78,14 @@ theorem refutes : ¬ MootOnlyAtWithdrawal holdsStale := by
           ¬ (g.kind = EffectOweTask ∨ g.kind = EffectOweEntry)) g hg)
     subst hoz
     rcases hc with ⟨-, ⟨g, -, ⟨-, -, -, -, hent, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
-      ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
+      ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩ | hrs⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact not_entered (hent (by unfold C5Frames.DistinctTasks; decide +kernel))
     · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact absurd hk ((by decide : ∀ g ∈ [zRetroMoot, zAwait, zStartOpen], g.kind ≠ EffectTakeMerge) g hg)
     · exact (by decide +kernel : ∀ t ∈ retroState.tasks, t.pullState ≠ PullRequestMerged) t ht hb
     · exact not_entered_after (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
+    · exact absurd hrs.1 (by decide)
     · exact absurd h1 (by decide)
     · exact absurd h1 (by decide)
   · exact absurd hs (by decide)

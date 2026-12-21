@@ -14,12 +14,9 @@ attestation. A failure every failed input of which is on main by its own pull re
 The fixture is `Witnesses/DoneInputs.integrationOverDone`: the integration task `t` implements nothing, reads `a` and
 `c`, and runs one tester step that attests both. `inputs` sets each input's state and own pull request.
 
-- `done_input_revoked`: `t` fails naming `a`, done, where no task verifies: `a` goes back to place 1, running, its pass
-  raised, a start owed there carrying the failure; `c` stays done; `t` waits for attestation and is owed nothing. It is
-  the control of `verifying_input_held`.
-- `verifying_input_held`: the same with `a` verifying. A task verifies, so nothing goes back (LEGION's rule and ruling
-  (a)): `a` stands as it was, `c` stays done, `t` waits for the verifying, and the step ends with no start
-  owed and no entry opened.
+- `done_input_revoked`: `t` fails naming `a`, done: `a` goes back to place 1, running, its pass raised, a start owed
+  there carrying the failure; `c` stays done; `t` waits for attestation and is owed nothing.
+- `verifying_input_revoked`: the same with `a` verifying.
 - `on_main_input_skipped`: `t` fails naming `a` and `c`, both done, `a`'s own pull request merged: `a` stays as it was,
   `c` goes back, `t` waits.
 - `all_on_main_refused`: both inputs' own pull requests merged: the report is refused, 409 FAILED_INPUTS_ON_MAIN, the
@@ -48,7 +45,6 @@ def doneOut : State × List Effect := step (inputs TaskDone TaskDone "" "") (New
 
 theorem done_input_revoked :
     Valid (inputs TaskDone TaskDone "" "") failsA ∧ FailedAttest (inputs TaskDone TaskDone "" "") 200 failsA ∧
-    aTaskVerifies (failBase (inputs TaskDone TaskDone "" "") 200 failsA).s.tasks = false ∧
     ¬ LateReviewed (inputs TaskDone TaskDone "" "") failsA ∧
     failedOf (failBase (inputs TaskDone TaskDone "" "") 200 failsA) (Case.index (inputs TaskDone TaskDone "" "") failsA) =
       ["a"] ∧
@@ -64,17 +60,13 @@ theorem done_input_revoked :
 
 def verifyingOut : State × List Effect := step (inputs TaskVerifying TaskDone "" "") (NewReport 200 failsA)
 
-theorem verifying_input_held :
+theorem verifying_input_revoked :
     Valid (inputs TaskVerifying TaskDone "" "") failsA ∧ FailedAttest (inputs TaskVerifying TaskDone "" "") 200 failsA ∧
-    aTaskVerifies (failBase (inputs TaskVerifying TaskDone "" "") 200 failsA).s.tasks = true ∧
-    revocable (taskIn (inputs TaskVerifying TaskDone "" "") "a") = true ∧
-    failedOf (failBase (inputs TaskVerifying TaskDone "" "") 200 failsA)
-      (Case.index (inputs TaskVerifying TaskDone "" "") failsA) = ["a"] ∧
-    taskIn verifyingOut.1 "a" = taskIn (inputs TaskVerifying TaskDone "" "") "a" ∧
-    (taskIn verifyingOut.1 "c").state = TaskDone ∧
-    (taskIn verifyingOut.1 "t").wait = WaitVerifying ∧ owedAt verifyingOut.2 "a" 1 = (false, false) ∧
+    (taskIn verifyingOut.1 "a").state = TaskRunning ∧ (taskIn verifyingOut.1 "a").«at» = 1 ∧
+    (taskIn verifyingOut.1 "a").pass = 1 ∧ (taskIn verifyingOut.1 "c").state = TaskDone ∧
+    (taskIn verifyingOut.1 "t").wait = WaitAttestation ∧ owedAt verifyingOut.2 "a" 1 = (true, false) ∧
     owedAt verifyingOut.2 "t" 1 = (false, false) ∧
-    verifyingOut.2.map (·.kind) = [EffectEndStep] := by
+    verifyingOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] := by
   decide +kernel
 
 def onMainOut : State × List Effect := step (inputs TaskDone TaskDone PullRequestMerged "") (NewReport 200 tReport)
@@ -102,7 +94,7 @@ def allOnMainOut : State × List Effect := step allOnMain (NewReport 200 tReport
 
 theorem all_on_main_refused :
     AttestRefused allOnMain tReport ∧
-    AttestRules.attestCode allOnMain (Case.task allOnMain tReport) (Case.row allOnMain tReport)
+    AttestRules.attestCode allOnMain (Case.task allOnMain tReport) (Case.attestingRow allOnMain tReport)
       (Case.entry allOnMain tReport) tReport (Case.current allOnMain tReport) (Case.late allOnMain tReport) =
       "FAILED_INPUTS_ON_MAIN" ∧
     allOnMainOut.1 = { allOnMain with lastEffect := allOnMain.lastEffect + 1 } ∧
@@ -114,8 +106,8 @@ theorem all_on_main_refused :
 /-- The same refusal read through `onMain_refused`, which holds of every state: nothing changes but the allocator. -/
 theorem all_on_main_refused_rule : Refused allOnMain 409 "FAILED_INPUTS_ON_MAIN" (report allOnMain 200 tReport) := by
   obtain ⟨hA, hc, -⟩ := all_on_main_refused
-  obtain ⟨hJ, hcl, hl, hR, hF, -⟩ := hA
-  exact onMain_refused hJ hcl hl hR hF hc
+  obtain ⟨hJ, hcl, hl, hg, hR, hF, hb, -⟩ := hA
+  simpa only [hg, hb] using onMain_refused (t := 200) hJ hcl hl hR hF hc
 
 /-- `a`'s implementer passes at `a2` after `done_input_revoked`. -/
 def aPass : Report := { (default : Report) with
@@ -136,9 +128,9 @@ theorem done_again_through_finishAttested :
 /-- info: 'Workflow.Witnesses.RevokeInputs.done_input_revoked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms done_input_revoked
 /--
-info: 'Workflow.Witnesses.RevokeInputs.verifying_input_held' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Witnesses.RevokeInputs.verifying_input_revoked' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms verifying_input_held
+#guard_msgs in #print axioms verifying_input_revoked
 /--
 info: 'Workflow.Witnesses.RevokeInputs.on_main_input_skipped' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

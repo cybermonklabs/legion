@@ -4,21 +4,9 @@ import Cores.Workflow.Witnesses.DraftLinked
 /-!
 # DraftJudged: the round judges a linked draft
 
-A core test run found it (LEGION's ruling of 2026-12-17 23:05Z, INFRA-3570): the copy's round judged every open linked
-pull request, a draft among them, where the engine leaves a linked draft out of the round (`mergesInRound`,
-`workflow/review.go`). So at the reviewer's completion a linked draft no review decided held a round the own pull
-request approved stuck undecided, and the owner was told a false review-stuck notice.
-
-`judgedRound` is the copy's `reviewRound` as it stood: every open linked pull request judged. The run is
-`Witnesses.DraftLinked.withLinked true` (a person's approval of `h2` on the own pull request, clean; o/r#9 linked, open,
-a draft, no review deciding it), and its control is `Witnesses.DraftLinked.noLinked`, the same with no linked pull
-request. Each round is judged on the reviewer's row as the reviewer's completion leaves it (`completedRow`).
-
-`control`: on the run the plant is stuck undecided on o/r#9 where the copy approves; on the control the plant and the
-copy both approve; and where o/r#9 is no draft the plant is the copy, so the plant is today's rule, wrong only on a
-draft. `refutes`: the run is all drafts, so `DraftsAloneJudgeNothing` would make the plant's round on it its round on
-the control. `refutes_decides`: o/r#9 closed instead, still a draft, changes the plant's round, which
-`DraftsDecideNothing` forbids.
+The fault adds linked pull requests to the round's decision. The fixture's current reviewer has approved its own
+head. The plant judges a linked request with no verdict and calls the round stuck, whether that request is a draft
+or ready. The workflow round approves in both cases, as it approves with no linked pull request.
 -/
 
 namespace Workflow.Faults.DraftJudged
@@ -49,37 +37,40 @@ def judgedRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round 
     i := i + 1
   return r
 
-/-- The run's task. -/
-def runTask : Task := Case.task (withLinked true) reviewer
+/-- The state evaluated by the round, with the approval and row written by the actual report. -/
+def approvedAtRound (s : State) : State :=
+  let out := (completion s).1
+  { s with pullRequest := out.pullRequest, rows := out.rows }
 
-/-- The reviewer's row as the run's completion leaves it. -/
-def runRow : Row := completedRow (withLinked true) 200 reviewer
+def noLinkedApproved : State := approvedAtRound noLinked
+def linkedApproved (draft : Bool) : State := approvedAtRound (withLinked draft)
+def runTask : Task := (linkedApproved true).tasks.getD 0 default
+def runRow : Row := rowAt (linkedApproved true).rows "a" 4 Reviewer
 
-/-- The control: on the run the plant is stuck undecided on o/r#9 (the first linked pull request) where the copy
-approves; on the control, with no linked pull request, both approve; where o/r#9 is no draft the plant is the copy. -/
+/-- The linked request can block only the planted round, whether it is a draft or ready. -/
 theorem control :
-    (judgedRound (withLinked true) runTask runRow 200).outcome = .roundStuck ∧
-      (judgedRound (withLinked true) runTask runRow 200).cause = .stuckUndecided ∧
-      (judgedRound (withLinked true) runTask runRow 200).other = 1 ∧
-      (reviewRound (withLinked true) runTask runRow 200).outcome = .roundApproved ∧
-      (judgedRound noLinked runTask runRow 200).outcome = .roundApproved ∧
-      (reviewRound noLinked runTask runRow 200).outcome = .roundApproved ∧
-      judgedRound (withLinked false) runTask runRow 200 = reviewRound (withLinked false) runTask runRow 200 ∧
-      (reviewRound (withLinked false) runTask runRow 200).cause = .stuckUndecided := by
+    (judgedRound (linkedApproved true) runTask runRow 200).outcome = .roundStuck ∧
+      (judgedRound (linkedApproved true) runTask runRow 200).cause = .stuckUndecided ∧
+      (judgedRound (linkedApproved true) runTask runRow 200).other = 1 ∧
+      (reviewRound (linkedApproved true) runTask runRow 200).outcome = .roundApproved ∧
+      (judgedRound noLinkedApproved runTask runRow 200).outcome = .roundApproved ∧
+      (reviewRound noLinkedApproved runTask runRow 200).outcome = .roundApproved ∧
+      (judgedRound (linkedApproved false) runTask runRow 200).outcome = .roundStuck ∧
+      (reviewRound (linkedApproved false) runTask runRow 200).outcome = .roundApproved := by
   decide +kernel
 
 /-- `drafts_alone_judge_nothing` refuses the plant: the run's only linked pull request is a draft, and the plant's
 round on it is not its round on the control. -/
 theorem refutes : ¬ DraftsAloneJudgeNothing judgedRound := by
   intro h
-  have h1 := h (withLinked true) runTask runRow 200 (by decide)
+  have h1 := h (linkedApproved true) runTask runRow 200 (by decide)
   revert h1
   decide +kernel
 
 /-- `drafts_decide_nothing` refuses the plant: o/r#9 closed, still a draft, changes the plant's round on the run. -/
 theorem refutes_decides : ¬ DraftsDecideNothing judgedRound := by
   intro h
-  have h1 := h (withLinked true) runTask runRow 200 [{ linked9 true with state := PullRequestClosed }]
+  have h1 := h (linkedApproved true) runTask runRow 200 [{ linked9 true with state := PullRequestClosed }]
     ⟨Or.inr ⟨rfl, rfl⟩, trivial⟩
   revert h1
   decide +kernel

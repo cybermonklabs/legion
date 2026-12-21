@@ -1,26 +1,11 @@
 import Cores.Workflow.Witnesses.Round
 
 /-!
-# Only a review that decides is consumed
+# GitHub delivery order does not decide the round
 
-S3 rule sheet W1(c): a review decides only where "it is newer than the newest deciding review already consumed on that
-pull request, by GitHub's order"; INFRA-3570 spec v109, R27: "Of two reviews that decide one run, the later one
-decides, in GitHub's order". The engine refused a review whose author decides nothing before it consumed one
-(`RefusesRound`, then `seeReview`: `workflow/review.go:1111-1127` and `:1159` at 3e5132c7). The copy consumed every
-fresh review before it asked who decides, so a review that decides nothing marked the pull request (`seenAt`, `seenId`)
-and an earlier-submitted deciding review delivered after it read as stale.
-
-The table, on task `a` at its review (`Witnesses/Round.lean`'s `at_ 2 1`): a review that decides nothing, submitted at
-200, is delivered first; then the review App's approval for the reviewer's claim and entry 1, submitted earlier at 100,
-is delivered.
-
-- `outsider_approval_then_app_decides`: the first is a person without write access approving.
-- `outsider_changes_then_app_decides`: the first is the same person requesting changes.
-- `other_app_then_app_decides`: the first is a review the review App posted for another claim (the implementer's).
-
-In each the first consumes nothing (the pull request's marks stay 0) and leaves `a` at its review, and the approval
-still decides: the reviewer's row holds it (review 11) and `a` moves on to its merge. `later_delivered_decides` is the
-three together, the property `Faults/ConsumeBeforeDecides.lean` refutes of the old order.
+An outsider's approval, an outsider's request for changes, and an App approval for the implementer
+are each inert. Even the App approval for the reviewer's own claim and entry is inert after them.
+None can consume a review or prevent the authorized review completion from approving and advancing.
 -/
 
 namespace Workflow.Witnesses.ConsumeDeciding
@@ -58,42 +43,42 @@ def afterFirst (stepFn : State → Event → State × List Effect) (first : Revi
 def thenApproval (stepFn : State → Event → State × List Effect) (first : Review) : State :=
   (stepFn (afterFirst stepFn first) (reviewEvent appApproval MergeStateClean)).1
 
-/-- `first` consumes nothing, and leaves task `a` at its review. -/
-def ConsumesNothing (stepFn : State → Event → State × List Effect) (first : Review) : Prop :=
-  (afterFirst stepFn first).pullRequest.seenAt = 0 ∧ (afterFirst stepFn first).pullRequest.seenId = 0 ∧
-    (afterFirst stepFn first).tasks.map (·.«at») = [2]
+/-- The authorized approval after both webhooks. -/
+def approvalAfter (stepFn : State → Event → State × List Effect) (first : Review) : State × List Effect :=
+  stepFn (thenApproval stepFn first) (NewReport 400 (completion VerdictPass))
 
-/-- After `first`, the approval decides: the reviewer's row holds review 11, and task `a` moves on to its merge. -/
-def ApprovalDecides (stepFn : State → Event → State × List Effect) (first : Review) : Prop :=
-  (rowAt (thenApproval stepFn first).rows "a" 2 Reviewer).decision.review = 11 ∧
-    (thenApproval stepFn first).tasks.map (·.«at») = [3]
+def WebhooksDoNotDecide (stepFn : State → Event → State × List Effect) (first : Review) : Prop :=
+  stepFn state (reviewEvent first MergeStateClean) = (state, []) ∧
+    stepFn (afterFirst stepFn first) (reviewEvent appApproval MergeStateClean) = (state, []) ∧
+    let out := approvalAfter stepFn first
+    let row := rowAt out.1.rows "a" 2 Reviewer
+    (row.decision.state, row.decision.head, row.decision.entry, row.decision.review) =
+      (DecisionApproved, "h2", 1, 0) ∧
+      out.1.pullRequest.approval = { yes := true, head := "h2" } ∧
+      out.1.tasks.map (·.«at») = [3]
 
-/-- After each review that decides nothing, the earlier-submitted approval delivered after it decides. -/
 def LaterDeliveredDecides (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ first ∈ nonDeciding, ApprovalDecides stepFn first
+  ∀ first ∈ nonDeciding, WebhooksDoNotDecide stepFn first
 
-theorem outsider_approval_then_app_decides :
-    ConsumesNothing step (outsider DecisionApproved 21) ∧ ApprovalDecides step (outsider DecisionApproved 21) := by
-  unfold ConsumesNothing ApprovalDecides
+theorem outsider_approval_then_app_decides : WebhooksDoNotDecide step (outsider DecisionApproved 21) := by
+  unfold WebhooksDoNotDecide
   decide +kernel
 
-theorem outsider_changes_then_app_decides :
-    ConsumesNothing step (outsider DecisionChangesRequested 22) ∧
-      ApprovalDecides step (outsider DecisionChangesRequested 22) := by
-  unfold ConsumesNothing ApprovalDecides
+theorem outsider_changes_then_app_decides : WebhooksDoNotDecide step (outsider DecisionChangesRequested 22) := by
+  unfold WebhooksDoNotDecide
   decide +kernel
 
-theorem other_app_then_app_decides : ConsumesNothing step otherApp ∧ ApprovalDecides step otherApp := by
-  unfold ConsumesNothing ApprovalDecides
+theorem other_app_then_app_decides : WebhooksDoNotDecide step otherApp := by
+  unfold WebhooksDoNotDecide
   decide +kernel
 
 theorem later_delivered_decides : LaterDeliveredDecides step := by
   intro first h
   simp only [nonDeciding, List.mem_cons, List.mem_nil_iff, or_false] at h
   rcases h with rfl | rfl | rfl
-  · exact outsider_approval_then_app_decides.2
-  · exact outsider_changes_then_app_decides.2
-  · exact other_app_then_app_decides.2
+  · exact outsider_approval_then_app_decides
+  · exact outsider_changes_then_app_decides
+  · exact other_app_then_app_decides
 
 /--
 info: 'Workflow.Witnesses.ConsumeDeciding.outsider_approval_then_app_decides' depends on axioms: [propext,
