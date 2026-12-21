@@ -29,6 +29,7 @@ go_test(
         "causal_moot_lean_test.go",
         "codec_lean_test.go",
         "core_fixes_lean_test.go",
+        "design_opening_lean_test.go",
         "done_kept_lean_test.go",
         "lean_test.go",
         "progress_lean_test.go",
