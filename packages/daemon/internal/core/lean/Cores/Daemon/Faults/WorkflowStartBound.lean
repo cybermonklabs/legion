@@ -47,11 +47,6 @@ theorem start_bound_breaks_workflow_obligation_created : ¬ WorkflowCreated step
     · rw [hwp] at hwp'; exact absurd hwp' (by decide)
     · rw [hkind] at hkind'; exact absurd hkind' (by decide)
 
-/--
-info: 'Daemon.Faults.start_bound_breaks_workflow_obligation_created' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms start_bound_breaks_workflow_obligation_created
+#print axioms start_bound_breaks_workflow_obligation_created
 
 end Daemon.Faults

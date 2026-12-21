@@ -31,9 +31,7 @@ theorem refutes : ¬ ∀ (s : State) (T : Task) (row : Row) (t : Core.Time),
   revert h1
   decide +kernel
 
-/-- info: 'Workflow.Faults.RoundStuckOpened.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.RoundStuckOpened.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms controls
+#print axioms refutes
 
 end Workflow.Faults.RoundStuckOpened

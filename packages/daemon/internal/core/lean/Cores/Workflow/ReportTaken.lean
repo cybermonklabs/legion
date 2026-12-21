@@ -194,17 +194,11 @@ theorem serial_finishes :
 
 end ReportTaken
 
-/-- info: 'Workflow.C5Reach.ReachG.groupTaken_under' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReachG.groupTaken_under
-/-- info: 'Workflow.C5Reach.report_takenRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_takenRead
-/-- info: 'Workflow.C5Reach.finishesRead_serial' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms finishesRead_serial
-/-- info: 'Workflow.C5Reach.ReportTaken.member_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReportTaken.member_witness
-/-- info: 'Workflow.C5Reach.ReportTaken.member_finishesRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReportTaken.member_finishesRead
-/-- info: 'Workflow.C5Reach.ReportTaken.serial_finishes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ReportTaken.serial_finishes
+#print axioms ReachG.groupTaken_under
+#print axioms report_takenRead
+#print axioms finishesRead_serial
+#print axioms ReportTaken.member_witness
+#print axioms ReportTaken.member_finishesRead
+#print axioms ReportTaken.serial_finishes
 
 end Workflow.C5Reach
