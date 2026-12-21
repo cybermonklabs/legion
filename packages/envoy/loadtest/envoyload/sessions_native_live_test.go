@@ -5,6 +5,8 @@ package envoyload
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -27,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -222,4 +226,151 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup, urls
 		"ENVOY_FANOUT_CIPHER_TOKEN_FILE=" + token,
 	}, settings...)
 	cmdtest.Start(t, "fanoutproto", cmd)
+}
+
+// On a three-server cluster, another writer updates a context's head between the harness's
+// registration and its confirmation, so the server refuses the confirmation's update: with 10071
+// where the other update is stored before it arrives, and with 10164 where the other update is
+// still being applied, as the replicated bucket of a run refused it. The harness reads the head
+// back once the other update lands: where it is the same confirmation, the registration stands at
+// the other writer's revision; where it holds another registration, the registration fails, naming
+// the head it found.
+func TestARefusedConfirmationStandsOnlyWhereAnotherWriterStoredTheSameRegistration(t *testing.T) {
+	ctx := testwait.Context(t)
+	setup := NativeSetup{Layout: NativeLayoutScan, Partitions: 1}
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{scan.Durable(0)}, Partitions: setup.Partitions})
+	operators := rig.ConnectOperators(t, 0)
+	if _, err := ApplyNativeSetup(ctx, operators.Conn, setup, NativeStreamLimits{Mailboxes: 64 << 20, Notifications: 32 << 20}); err != nil {
+		t.Fatalf("the run's native setup: %v", err)
+	}
+	ops, err := NewNATSNativeOps(NATSNativeOpsConfig{
+		Live:    func(string, string) (*nats.Conn, error) { return nil, errors.New("the test opens no live subject") },
+		Stores:  operators.Conn,
+		Project: nativeTestProject,
+	})
+	if err != nil {
+		t.Fatalf("the native operations: %v", err)
+	}
+	writer, err := jetstream.New(operators.Conn("KV_" + native.ContextRecordsBucket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := &interposedHeads{KeyValue: ops.heads, writer: writer}
+	ops.heads = heads
+	another, err := nativeChangeID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameRegistration := func(confirmation []byte) []byte { return confirmation }
+	anotherRegistration := func(confirmation []byte) []byte {
+		head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](confirmation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head.Registration.ID, head.Change.ID = another, another
+		other, err := listenerwire.EncodeCatchup(head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return other
+	}
+	projects := []string{nativeTestProject}
+	for _, row := range []struct {
+		name, sid string
+		inFlight  bool
+		refusal   jetstream.ErrorCode
+		other     func(confirmation []byte) []byte
+		refused   string
+	}{
+		{name: "same registration stored first", sid: "ses_confirm_same_stored", refusal: jetstream.JSErrCodeStreamWrongLastSequence, other: sameRegistration},
+		{name: "same registration in flight", sid: "ses_confirm_same_inflight", inFlight: true, refusal: jetstream.JSErrCodeStreamWrongLastSequenceConstant, other: sameRegistration},
+		{name: "another registration stored first", sid: "ses_confirm_other_stored", refusal: jetstream.JSErrCodeStreamWrongLastSequence, other: anotherRegistration, refused: "holds registration " + another},
+		{name: "another registration in flight", sid: "ses_confirm_other_inflight", inFlight: true, refusal: jetstream.JSErrCodeStreamWrongLastSequenceConstant, other: anotherRegistration, refused: "holds registration " + another},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctxID, err := native.ContextID(row.sid, native.ProjectScopePerson, false, projects)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := native.ContextHeadKey(row.sid, ctxID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			heads.other, heads.inFlight, heads.refusal, heads.pending = row.other, row.inFlight, nil, nil
+			reg, err := ops.Register(ctx, row.sid, ctxID, projects, []string{"notifications.team.confirm-race"})
+			var apiErr *jetstream.APIError
+			if !errors.As(heads.refusal, &apiErr) || apiErr.ErrorCode != row.refusal {
+				t.Fatalf("the harness's confirmation was answered %v, want the server's refusal %d", heads.refusal, row.refusal)
+			}
+			if heads.pending != nil {
+				select {
+				case <-heads.pending.Ok():
+				case err := <-heads.pending.Err():
+					t.Fatalf("the other writer's update in flight: %v", err)
+				case <-ctx.Done():
+					t.Fatal(context.Cause(ctx))
+				}
+			}
+			if row.refused != "" {
+				if err == nil || !errors.Is(err, jetstream.ErrKeyRevisionMismatch) || !strings.Contains(err.Error(), row.refused) || !strings.Contains(err.Error(), key) {
+					t.Fatalf("the registration answered %v, want the refused confirmation of %s naming the head that %s", err, key, row.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the registration answered %v, want the other writer's same confirmation to stand", err)
+			}
+			entry, err := ops.heads.Get(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](entry.Value())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if head.Registration.Seq == nil || *head.Registration.Seq != reg.Seq || head.Registration.Stream != reg.Stream ||
+				ops.head(row.sid, ctxID).revision != entry.Revision() {
+				t.Errorf("the head at revision %d confirms %+v and the harness holds revision %d, want registration %+v at the other writer's revision",
+					entry.Revision(), head.Registration, ops.head(row.sid, ctxID).revision, reg)
+			}
+		})
+	}
+}
+
+// interposedHeads is a context-records bucket in which, once, another writer updates a key with
+// other's value of a confirmation, a head that names its cut, at the revision the confirmation's
+// update expects. It stores that update before the confirmation's, or, inFlight, publishes it on
+// the same connection just ahead of the confirmation's and answers the confirmation's refusal
+// without waiting for it, as a replicated bucket refuses an update while another of its key is
+// being applied. It keeps the confirmation's own error as refusal, and the in-flight update's
+// acknowledgement as pending.
+type interposedHeads struct {
+	jetstream.KeyValue
+	writer   jetstream.JetStream
+	other    func(confirmation []byte) []byte
+	inFlight bool
+	refusal  error
+	pending  jetstream.PubAckFuture
+}
+
+func (h *interposedHeads) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](value)
+	if err != nil || head.Registration.Seq == nil || h.other == nil {
+		return h.KeyValue.Update(ctx, key, value, revision)
+	}
+	other := h.other(value)
+	h.other = nil
+	if h.inFlight {
+		msg := nats.NewMsg("$KV." + native.ContextRecordsBucket + "." + key)
+		msg.Data = other
+		msg.Header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(revision, 10))
+		if h.pending, err = h.writer.PublishMsgAsync(msg); err != nil {
+			return 0, fmt.Errorf("the other writer's update: %w", err)
+		}
+	} else if _, err := h.KeyValue.Update(ctx, key, other, revision); err != nil {
+		return 0, fmt.Errorf("the other writer's update: %w", err)
+	}
+	stored, err := h.KeyValue.Update(ctx, key, value, revision)
+	h.refusal = err
+	return stored, err
 }

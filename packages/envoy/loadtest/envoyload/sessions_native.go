@@ -256,8 +256,11 @@ func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, project
 		return NativeRegistration{}, err
 	}
 	revision, err := o.heads.Update(ctx, key, value, c.revision)
-	if errors.Is(err, jetstream.ErrKeyExists) {
-		stored, readErr := o.records.LastBySubject(ctx, "KV_"+native.ContextRecordsBucket, "$KV."+native.ContextRecordsBucket+"."+key)
+	// nats.go answers a refused update as ErrKeyRevisionMismatch whether the server refused it with
+	// 10071 or, while the other update of the key was still being applied, with 10164, which
+	// ErrKeyExists does not match.
+	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+		stored, readErr := o.headAfter(ctx, key, c.revision)
 		if readErr != nil {
 			return NativeRegistration{}, readErr
 		}
@@ -267,7 +270,13 @@ func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, project
 		}
 		if current.Registration.ID != id || current.Change.ID != id || current.Registration.Seq == nil ||
 			*current.Registration.Seq != cut || current.Registration.Stream != stream {
-			return NativeRegistration{}, errors.New("native sessions: a refused confirmation found another registration")
+			found := "no cut"
+			if current.Registration.Seq != nil {
+				found = "cut " + strconv.FormatUint(*current.Registration.Seq, 10)
+			}
+			return NativeRegistration{}, fmt.Errorf("native sessions: the confirmation of %s's registration %s at cut %d was refused (%w), "+
+				"and its head at revision %d holds registration %s, change %s, %s on stream %q instead",
+				key, id, cut, err, stored.Sequence, current.Registration.ID, current.Change.ID, found, current.Registration.Stream)
 		}
 		revision, confirmed, err = stored.Sequence, current, nil
 	}
@@ -465,6 +474,25 @@ func (o *NATSNativeOps) write(ctx context.Context, sid, ctxID string, c *nativeH
 	}
 	c.revision, c.head = revision, &head
 	return o.landed(ctx, sid, ctxID, revision)
+}
+
+// headAfter reads the newest head of key at the bucket's leader once its revision is above
+// revision: a refusal with 10164 can reach the writer before the update that caused it is stored.
+func (o *NATSNativeOps) headAfter(ctx context.Context, key string, revision uint64) (bus.SubjectMessage, error) {
+	subject := "$KV." + native.ContextRecordsBucket + "." + key
+	ticker := time.NewTicker(nativeHeadPoll)
+	defer ticker.Stop()
+	for {
+		stored, err := o.records.LastBySubject(ctx, "KV_"+native.ContextRecordsBucket, subject)
+		if err != nil || stored.Sequence > revision {
+			return stored, err
+		}
+		select {
+		case <-ctx.Done():
+			return bus.SubjectMessage{}, fmt.Errorf("native sessions: the head of %s above revision %d: %w", key, revision, context.Cause(ctx))
+		case <-ticker.C:
+		}
+	}
 }
 
 // landed waits until ENVOY_NOTIFICATIONS holds the sourced head of the context at revision, read at
