@@ -2351,7 +2351,11 @@ type famMiscPriorInput struct {
 // two rows hold, in order, so rows pair first where exactly one row of each side has an image,
 // whose bindings can tell apart rows a later image holds alike; once none pairs so, the rows of the
 // first table with an image on both sides pair in key order. A pair whose ids binder refuses, as
-// not one to one, pairs neither.
+// not one to one, pairs neither. Once nothing pairs, each unpaired held row whose key maps through
+// binder to a row of the other side's that no hold holds (counterpartKey) holds that row, and the
+// rows pair again, until no new row is held. A B-own row left unpaired with a B-shared row of its
+// table and key that H wrote first, differing only in the ids H's write generated (firstWrite), is
+// named derived by that rule.
 func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPriorInput, binder *identifierIDBinder) []famMiscPriorDiff {
 	type row struct {
 		key, xmin       string
@@ -2362,40 +2366,46 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	snaps := [2]identifierEffectSnapshot{own, shared}
 	rows := [2]map[string][]*row{{}, {}}
 	held := map[string]bool{}
-	for side, snap := range [2]identifierEffectSnapshot{own, shared} {
+	var documents [2]map[string]any
+	var documentsRead [2]bool
+	load := func(side int, table, key string) {
+		got, _ := famMiscPriorTable(snaps[side], table)
+		if table == "doc_updates" && !documentsRead[side] {
+			documentsRead[side] = true
+			documents[side] = famMiscDocUpdateImages(got, func(format string, args ...any) {
+				logf("prior state %s doc_updates: "+format, append([]any{famMiscPriorSides[side]}, args...)...)
+			})
+		}
+		value := make(map[string]any, len(got.Rows[key]))
+		for col, raw := range got.Rows[key] {
+			value[col] = famMiscPriorValue(table, col, raw, in.identities)
+		}
+		if document, ok := documents[side][key]; ok && table == "doc_updates" {
+			value["update"] = document
+		}
+		famMiscTokenPrefixImage(table, value)
+		famMiscOpenedEventImage(table, value)
+		famMiscResolutionAtImage(table, value, got.XMin[key], in.writers[side])
+		famMiscSignInImage(table, value, got.XMin[key], in.writers[side])
+		if table == "issue_facts_computed" && in.factsAt != nil {
+			famMiscBindFactsBuild(side, key, value, in.factsAt, logf)
+		}
+		rows[side][table] = append(rows[side][table], &row{key: key, xmin: got.XMin[key], value: value})
+	}
+	for side, snap := range snaps {
 		for table := range in.kept[side].rows {
 			got, ok := famMiscPriorTable(snap, table)
 			if !ok {
 				continue
 			}
 			held[table] = true
-			var documents map[string]any
-			if table == "doc_updates" {
-				documents = famMiscDocUpdateImages(got, func(format string, args ...any) {
-					logf("prior state %s doc_updates: "+format, append([]any{famMiscPriorSides[side]}, args...)...)
-				})
-			}
 			for _, key := range slices.Sorted(maps.Keys(got.Rows)) {
-				if !in.kept[side].holds(table, key) {
-					continue
+				if in.kept[side].holds(table, key) {
+					load(side, table, key)
 				}
-				value := make(map[string]any, len(got.Rows[key]))
-				for col, raw := range got.Rows[key] {
-					value[col] = famMiscPriorValue(table, col, raw, in.identities)
-				}
-				if document, ok := documents[key]; ok {
-					value["update"] = document
-				}
-				famMiscTokenPrefixImage(table, value)
-				famMiscOpenedEventImage(table, value)
-				famMiscResolutionAtImage(table, value, got.XMin[key], in.writers[side])
-				famMiscSignInImage(table, value, got.XMin[key], in.writers[side])
-				if table == "issue_facts_computed" && in.factsAt != nil {
-					famMiscBindFactsBuild(side, key, value, in.factsAt, logf)
-				}
-				rows[side][table] = append(rows[side][table], &row{key: key, xmin: got.XMin[key], value: value})
 			}
 		}
 	}
@@ -2525,32 +2535,181 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 		}
 		return took
 	}
-	for {
-		took := false
-		for _, table := range names {
-			took = pair(table, true) || took
-		}
-		if took {
-			continue
-		}
-		for _, table := range names {
-			if pair(table, false) {
-				took = true
-				break
+	pairAll := func() {
+		for {
+			took := false
+			for _, table := range names {
+				took = pair(table, true) || took
+			}
+			if took {
+				continue
+			}
+			for _, table := range names {
+				if pair(table, false) {
+					took = true
+					break
+				}
+			}
+			if !took {
+				return
 			}
 		}
-		if !took {
-			break
+	}
+	through := func(token string, side int) (string, bool) {
+		if side == 0 {
+			right, ok := binder.leftToRight[token]
+			return right, ok
 		}
+		left, ok := binder.rightToLeft[token]
+		return left, ok
+	}
+	// counterpartKey is key, a row's key on side, as binder maps it to the other side: each id it
+	// holds that counterpart's, every other token itself; ok false where an id is unbound.
+	counterpartKey := func(table, key string, side int) (string, bool) {
+		decoded, err := decodeStrictJSON([]byte(key))
+		cols, isObject := decoded.(map[string]any)
+		if err != nil || !isObject {
+			return "", false
+		}
+		out := make(map[string]any, len(cols))
+		for col, v := range cols {
+			raw, _ := json.Marshal(v)
+			switch tv := famMiscPriorValue(table, col, raw, in.identities).(type) {
+			case famMiscIntID:
+				counterpart, bound := through(tv.token(), side)
+				value, ok := strings.CutPrefix(counterpart, "int:"+tv.space+":")
+				if !bound || !ok {
+					return "", false
+				}
+				out[col] = json.Number(value)
+			case string:
+				var b strings.Builder
+				for _, token := range identifierEmbeddedTokens(tv) {
+					if counterpart, bound := through(token, side); bound {
+						token = counterpart
+					} else if uuid(token) {
+						return "", false
+					}
+					b.WriteString(token)
+				}
+				out[col] = b.String()
+			default:
+				out[col] = v
+			}
+		}
+		text, _ := json.Marshal(out)
+		return string(text), true
+	}
+	// holdCounterparts holds, on the other side, each row whose key is an unpaired held row's
+	// counterpartKey, for "mapped from <side>'s unpaired row", and reports whether it held any.
+	holdCounterparts := func() bool {
+		took := false
+		for _, table := range names {
+			for side := range 2 {
+				other := 1 - side
+				got, ok := famMiscPriorTable(snaps[other], table)
+				if !ok {
+					continue
+				}
+				var keys map[string]string
+				for _, r := range rows[side][table] {
+					if r.paired || r.refused {
+						continue
+					}
+					key, mapped := counterpartKey(table, r.key, side)
+					if !mapped {
+						continue
+					}
+					if keys == nil {
+						keys = map[string]string{}
+						for theirs := range got.Rows {
+							if decoded, err := decodeStrictJSON([]byte(theirs)); err == nil {
+								text, _ := json.Marshal(decoded)
+								keys[string(text)] = theirs
+							}
+						}
+					}
+					theirs, ok := keys[key]
+					if !ok || in.kept[other].holds(table, theirs) {
+						continue
+					}
+					in.kept[other].add(table, theirs, "mapped from "+famMiscPriorSides[side]+"'s unpaired row")
+					load(other, table, theirs)
+					took = true
+				}
+			}
+		}
+		return took
+	}
+	pairAll()
+	for holdCounterparts() {
+		pairAll()
+	}
+	// namedXMin is the xmin of the B-shared row whose own identity id names, if it holds one.
+	namedXMin := func(id famMiscIntID) (string, bool) {
+		got, ok := famMiscPriorTable(snaps[1], id.space)
+		if !ok {
+			return "", false
+		}
+		for key, cols := range got.Rows {
+			for col := range in.identities.own[id.space] {
+				if string(cols[col]) == id.value {
+					return got.XMin[key], true
+				}
+			}
+		}
+		return "", false
+	}
+	// firstWrite names a B-own row r H wrote first on B-shared as row s of its table and key: s's
+	// xmin committed in a window of H's, r's in B's builder window of that window's entry, and every
+	// column whose images differ holds, on s, the id of a row whose xmin committed in a window of
+	// H's, a value H's write generated. It is "" for any other pair.
+	firstWrite := func(r, s *row) string {
+		hw, hOK := famMiscWriterOf(s.xmin, in.writers[1])
+		bw, bOK := famMiscWriterOf(r.xmin, in.writers[0])
+		if !hOK || hw.build != "H" || !bOK || bw.build != "B" || bw.step != "builder" || bw.entry != hw.entry {
+			return ""
+		}
+		cols := map[string]bool{}
+		for col := range r.value {
+			cols[col] = true
+		}
+		for col := range s.value {
+			cols[col] = true
+		}
+		for _, col := range slices.Sorted(maps.Keys(cols)) {
+			left, _ := json.Marshal(image(r.value[col], 0))
+			right, _ := json.Marshal(image(s.value[col], 1))
+			if string(left) == string(right) {
+				continue
+			}
+			id, holds := s.value[col].(famMiscIntID)
+			if !holds || id.own {
+				return ""
+			}
+			if xmin, named := namedXMin(id); !named || !famMiscHWrote(xmin, in.writers[1]) {
+				return ""
+			}
+		}
+		return "the copy of a row " + hw.name() + " wrote first"
 	}
 	var diffs []famMiscPriorDiff
 	for _, table := range names {
+		shared := map[string]*row{}
+		for _, r := range rows[1][table] {
+			if !r.paired {
+				shared[r.key] = r
+			}
+		}
 		for side := range 2 {
 			for _, r := range rows[side][table] {
 				if !r.paired {
 					d := famMiscPriorDiff{table: table, key: r.key, xmin: r.xmin, side: side, reasons: in.kept[side].rows[table][r.key]}
 					if table == "projects" {
 						d.project, _ = r.value["key"].(string)
+					}
+					if s := shared[r.key]; side == 0 && s != nil {
+						d.derived = firstWrite(r, s)
 					}
 					diffs = append(diffs, d)
 				}
@@ -2772,19 +2931,25 @@ func famMiscBindKeptCountStorage(values [2][]map[string]any, binder *identifierI
 // counts loop keeps in search_coverage_counts (its fold, embedqueue/counts.go:278 at B).
 var famMiscCoverageCountTables = map[string]string{"component": "components", "document_version": "artifact_versions", "result": "check_results", "handoff": "handoffs"}
 
-// famMiscHWrote reports whether xmin committed in a window of H's: the first of writers whose
-// window holds it, as famMiscPriorStateClass places a row, is H's.
-func famMiscHWrote(xmin string, writers []famMiscWriterWindow) bool {
+// famMiscWriterOf is the first of writers whose window holds xmin, the writer
+// famMiscPriorStateClass names a row of that xmin by.
+func famMiscWriterOf(xmin string, writers []famMiscWriterWindow) (famMiscWriterWindow, bool) {
 	x, err := strconv.ParseUint(xmin, 10, 64)
 	if err != nil {
-		return false
+		return famMiscWriterWindow{}, false
 	}
 	for _, w := range writers {
 		if w.xacts.xid32Own(x, false) {
-			return w.build == "H"
+			return w, true
 		}
 	}
-	return false
+	return famMiscWriterWindow{}, false
+}
+
+// famMiscHWrote reports whether xmin committed in a window of H's (famMiscWriterOf).
+func famMiscHWrote(xmin string, writers []famMiscWriterWindow) bool {
+	w, ok := famMiscWriterOf(xmin, writers)
+	return ok && w.build == "H"
 }
 
 // famMiscDeriveCounts names each row of diffs a background pass derives from rows H wrote, which
@@ -2984,7 +3149,8 @@ func famMiscBindFactsBuild(side int, key string, value map[string]any, factsAt f
 // famMiscPriorDiff is a row one side's prior state holds that pairs with no row of the other's: its
 // table, key and xmin, its side, 0 for B-own and 1 for B-shared, why the check holds it, for a
 // projects row its key column, which a VisibleProjectsSQL sees= difference names, and for a row a
-// background pass derives from rows H wrote, the rule that derives it (famMiscDeriveCounts).
+// background pass derives from rows H wrote (famMiscDeriveCounts), or a B-own row of a row H wrote
+// first on B-shared (famMiscPriorStateDiffs), the rule that names it so.
 type famMiscPriorDiff struct {
 	table, key, xmin string
 	side             int
@@ -3503,17 +3669,15 @@ func famMiscIsTimestamp(s string) bool {
 // writer before then, which the copy holds under the same xmin (w-seeds). A row in no recorded
 // window is unclassed.
 func famMiscPriorStateClass(d famMiscPriorDiff, hStart string, writers [2][]famMiscWriterWindow) (class, writer string) {
+	if w, ok := famMiscWriterOf(d.xmin, writers[d.side]); ok {
+		if w.build == "H" {
+			return famMiscPriorHWrites, w.name()
+		}
+		return famMiscPriorBSeeds, w.name()
+	}
 	x, err := strconv.ParseUint(d.xmin, 10, 64)
 	if err != nil {
 		return famMiscPriorUnclassed, ""
-	}
-	for _, w := range writers[d.side] {
-		if w.xacts.xid32Own(x, false) {
-			if w.build == "H" {
-				return famMiscPriorHWrites, w.name()
-			}
-			return famMiscPriorBSeeds, w.name()
-		}
 	}
 	if (identifierXactWindow{Before: hStart, After: hStart}).xid32Own(x, true) {
 		return famMiscPriorWSeeds, "W's seeding"
@@ -3529,10 +3693,11 @@ func famMiscPriorFinding(class string) bool {
 
 // famMiscPriorRecord is entry's record, compared, of the rows its two databases held differently
 // (diffs), and unread, the sides whose prior state no capture read (class unread): each row classed
-// by who wrote it (famMiscPriorStateClass), a B-own row of W's seeding taking h-writes where the
-// B-shared row of its table and key is h-writes, the copy's state of a row H's side changed, and a
-// VisibleProjectsSQL sees= difference taking h-writes where it names the key of a B-shared projects
-// row that is h-writes, a project H's side wrote. The record names the first
+// by who wrote it (famMiscPriorStateClass), a row its diff names derived taking h-writes under that
+// name, a B-own row of W's seeding taking h-writes where the B-shared row of its table and key is
+// h-writes, the copy's state of a row H's side changed, and a VisibleProjectsSQL sees= difference
+// taking h-writes where it names the key of a B-shared projects row that is h-writes, a project
+// H's side wrote. The record names the first
 // idRefMixedBuildRowsKept rows, findings first, with its writer, its xmin and why the check held
 // each, and takes the first of unread, unclassed, b-seeds, w-seeds and h-writes any row has as its
 // class, so no row the comparison does not leave out is hidden under a class it does.
@@ -4497,6 +4662,88 @@ func TestMixedBuildPriorStateReadsNamedEventsDerivedCountsAndSignIns(t *testing.
 		on("people", "email="+idRefPersonEmail, "B-shared")+" (b-seeds; B set-up start of B-on-1; xmin 907;")
 	failsNaming("another column of the person's row", judge(people("v1:own", 1, "full", "1105"), people("v1:shared", 2, "restricted", "907"), &signIns, "people"),
 		on("people", "email="+idRefPersonEmail, "B-own")+" (b-seeds; B set-up start of B-own; xmin 1105;")
+}
+
+// TestMixedBuildPriorStatePairsFirstWritesAndHeldCounterparts holds the prior-state check to the
+// rulings on rows one side holds alone. A B-own row B's builder wrote, whose B-shared row of the
+// same table and key H's request of that entry wrote first, is h-writes where the two differ only
+// in the event id H's write generated, and fails by name where another column differs too. A
+// B-shared seed row whose key maps through the ask id the asks rows bind holds its B-own
+// counterpart, which pairs where its value agrees and fails by name where it differs.
+func TestMixedBuildPriorStatePairsFirstWritesAndHeldCounterparts(t *testing.T) {
+	t.Parallel()
+	ids := famMiscIdentities{own: map[string]map[string]bool{"events": {"id": true}}, holds: map[string]map[string]string{"graph_nodes": {"source_event": "events"}}}
+	builders := [2]identifierXactWindow{{Before: "1201:1201:", After: "1210:1210:"}, {Before: "951:951:", After: "960:960:"}}
+	type rows = map[string][]famMiscTestRow
+	snap := func(tables rows) identifierEffectSnapshot {
+		out := map[string]famMiscTestTable{}
+		for name, rs := range tables {
+			out[name] = famMiscTestTable{pk: []string{"id"}, rows: rs}
+		}
+		return famMiscTestSnapshot(t, out)
+	}
+	judge := func(own, shared rows, sites ...string) *famMiscFakeJudgeT {
+		var read []famMiscReadSite
+		for _, table := range sites {
+			read = append(read, famMiscTestSite(table, table+".go:1"))
+		}
+		c := famMiscTestCase(snap(own), snap(shared), read...)
+		c.identities, c.seeds = ids, builders
+		c.writers = famMiscTestBWriters(c, "r01-test", builders)
+		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
+		famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	passes := func(what string, fake *famMiscFakeJudgeT) {
+		t.Helper()
+		if fake.Failed() {
+			t.Errorf("%s must not fail the case: %v", what, fake.errors)
+		}
+	}
+	failsNaming := func(what string, fake *famMiscFakeJudgeT, named string) {
+		t.Helper()
+		if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], named) {
+			t.Errorf("%s must fail the case naming %q: errors=%v logs=%v", what, named, fake.errors, fake.logs)
+			return
+		}
+		t.Logf("must-fail control %s: %s", what, fake.errors[0])
+	}
+	row := func(key, xmin string, cols map[string]any) famMiscTestRow {
+		return famMiscTestRow{key: key, xmin: xmin, cols: cols}
+	}
+	on := func(table, key, side string) string {
+		return table + "[sha256=" + sha256HexString(key)[:16] + "] on " + side
+	}
+
+	event := func(id int, project, xmin string) famMiscTestRow {
+		return row(fmt.Sprintf(`{"id":%d}`, id), xmin, map[string]any{"id": id, "type": "ask.opened", "project": project})
+	}
+	session := func(sourceEvent int, name, xmin string) famMiscTestRow {
+		return row(`{"id":"S1"}`, xmin, map[string]any{"id": "S1", "kind": "session", "name": name, "source_event": sourceEvent})
+	}
+	firstWrite := func(ownName string) *famMiscFakeJudgeT {
+		own := rows{"events": {event(74, "PB", "1204")}, "graph_nodes": {session(74, ownName, "1205")}}
+		shared := rows{"events": {event(75, "PH", "899"), event(78, "PB", "955")}, "graph_nodes": {session(75, "ada", "900")}}
+		return judge(own, shared, "events", "graph_nodes")
+	}
+	passes("a session node H's request wrote first, differing in the event id H's write generated", firstWrite("ada"))
+	failsNaming("the same pair with another column changed", firstWrite("bob"),
+		on("graph_nodes", `{"id":"S1"}`, "B-own")+" (b-seeds; B builder of r01-test; xmin 1205;")
+
+	const ownAsk, sharedAsk = "0195d1a0-3242-7000-8000-0000000000b1", "0195d1a0-3242-7000-8000-0000000000b2"
+	text := func(ask, body, xmin string) famMiscTestRow {
+		return row(`{"id":"`+ask+`","kind":"ask"}`, xmin, map[string]any{"id": ask, "kind": "ask", "body": body})
+	}
+	counterpart := func(ownBody string) *famMiscFakeJudgeT {
+		own := rows{"asks": {row(`{"id":"`+ownAsk+`"}`, "1205", map[string]any{"id": ownAsk, "title": "q"})}, "search_text_versions": {text(ownAsk, ownBody, "1300")}}
+		shared := rows{"asks": {row(`{"id":"`+sharedAsk+`"}`, "955", map[string]any{"id": sharedAsk, "title": "q"})}, "search_text_versions": {text(sharedAsk, "q", "956")}}
+		return judge(own, shared, "asks")
+	}
+	passes("a seed row's counterpart its key maps to through the bound ask id", counterpart("q"))
+	failsNaming("a mapped row that differs in value", counterpart("r"),
+		on("search_text_versions", `{"id":"`+ownAsk+`","kind":"ask"}`, "B-own")+" (unclassed; no recorded writer; xmin 1300; held for mapped from B-shared's unpaired row)")
 }
 
 // TestMixedBuildPriorStateFindingsFailByName holds the prior-state check's classes to their rules
