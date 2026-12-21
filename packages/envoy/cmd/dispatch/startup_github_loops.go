@@ -115,8 +115,11 @@ func (startup *startupState) startGitHubLoops() {
 	// inside a limit the other met, the rollout's and a rollback's alike. Beside it the gate takes
 	// the lease every sweep of that build ran under, fences that build's passes and opens the gate
 	// the listener's sweep waits for, and at shutdown hands the lease back (redeliveryGate), so the
-	// two sweeps never run at once. gateStopped closes once the hand-back is done; every way out
-	// that waits for the merge-group cancel waits for it too (waitCancel), before the pool closes.
+	// two sweeps never run at once. gateStopped closes once the hand-back is done, and every way
+	// out that waits for the merge-group cancel waits for it too (waitCancel). A serving shutdown
+	// would wait for it anyway, since the lease pool's close waits for the connection the gate holds
+	// (store.Pool.Close); a stop during serve's admission wait closes no pool, and returns from main
+	// once waitCancel does (TestAProcessStoppedWhileWaitingForAdmissionHandsTheSweepBack).
 	gateStopped := make(chan struct{})
 	if natsClient != nil {
 		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
@@ -224,7 +227,8 @@ func (startup *startupState) startGitHubLoops() {
 		close(cancelStopped)
 	}
 	// waitCancel waits for the merge-group cancel's worker to stop and for the redelivery gate's
-	// hand-back; only a cancelled ctx stops either.
+	// hand-back; only a cancelled ctx stops either. It is the only wait for the hand-back on a way
+	// out that closes no pool: serve's admission wait and exitAfterIntakes.
 	startup.waitCancel = func() {
 		<-cancelStopped
 		<-gateStopped
