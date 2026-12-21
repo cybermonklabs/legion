@@ -12,6 +12,12 @@
      "design_gates.holds"
     ]
    },
+   "20261119050006_rewrites_and_definitions.up.sql": {
+    "creates": [
+     "ask_rewrites",
+     "definitions"
+    ]
+   },
    "20261129073229_merge_window_merge_groups.up.sql": {
     "creates": [
      "merge_window_merge_groups"
@@ -131,6 +137,11 @@
    "20261208135834_merge_window_stack_lending.up.sql": {
     "creates": [
      "merge_window_stack_lending"
+    ]
+   },
+   "20261208152428_definition_question_owed.up.sql": {
+    "adds": [
+     "definitions.question_owed"
     ]
    },
    "20261210061216_pull_request_window_mergeable_read_at.up.sql": {
@@ -315,6 +326,14 @@
      "merge_bot_tree_checks.refs_deleted_at"
     ]
    },
+   "20261217084804_model_aid_times.up.sql": {
+    "adds": [
+     "ask_rewrites.first_text_at",
+     "ask_rewrites.refined_at",
+     "definitions.started_at",
+     "definitions.finished_at"
+    ]
+   },
    "20261217165231_design_gate_changes.up.sql": {
     "creates": [
      "design_gate_changes"
@@ -404,7 +423,7 @@
    }
   }
  },
- "source": "each side's migrations, read with git ls-tree and git show at its commit under packages/envoy/internal/dispatch/store/migrations: each .up.sql file that creates, drops or adds a column to a table named merge_bot_*, merge_window_*, pull_request_window_*, design_gate* or backlink_*, schema public named or not, with those statements alone",
+ "source": "each side's migrations, read with git ls-tree and git show at its commit under packages/envoy/internal/dispatch/store/migrations: each .up.sql file that creates, drops or adds a column to a table named merge_bot_*, merge_window_*, pull_request_window_*, design_gate*, backlink_*, definitions or ask_rewrites, schema public named or not, with those statements alone",
  "w": {
   "commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
   "migrations": {
@@ -416,6 +435,12 @@
    "20261114020013_design_gates_holds.up.sql": {
     "adds": [
      "design_gates.holds"
+    ]
+   },
+   "20261119050006_rewrites_and_definitions.up.sql": {
+    "creates": [
+     "ask_rewrites",
+     "definitions"
     ]
    },
    "20261129073229_merge_window_merge_groups.up.sql": {
@@ -504,6 +529,11 @@
      "pull_request_window_facts.approval_check_answered",
      "pull_request_window_facts.approval_check_asked",
      "pull_request_window_facts.approval_check_asked_at"
+    ]
+   },
+   "20261208152428_definition_question_owed.up.sql": {
+    "adds": [
+     "definitions.question_owed"
     ]
    }
   }
