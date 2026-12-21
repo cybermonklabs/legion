@@ -50,6 +50,7 @@ def rejectedOld (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.
       !(head == input.passedHead || t.joinedHead == head && headOf t.joinedInputs input.id == input.passedHead) then
     return (false, st)
   let failedAt : Attestation := { task := input.id, attester := t.id, position := t.«at», entry := entry.entry,
+                                  stepID := entry.stepID,
                                   attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
