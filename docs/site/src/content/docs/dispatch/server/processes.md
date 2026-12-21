@@ -25,7 +25,7 @@ A process whose heartbeat lapsed (frozen, or cut from the database, for longer t
 the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `msg="dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
 
 **A registration retries a refusal from the graph arrival gate.**
-Every dashboard publish takes that gate in its build insert and holds it through its asset write until the transaction commits ([migration `20261217103958`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261217103958_graph_transaction_arrivals.up.sql)).
+Every dashboard publish takes that gate in its build insert and holds it through its asset write until the transaction commits ([migration `20261221013129`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261221013129_graph_transaction_arrivals.up.sql)).
 A registration's insert only tries that gate: where another transaction holds it, the insert gets SQLSTATE `GX012` at once, naming the gate and saying another arrival, such as a dashboard publish, holds it.
 It never waits for the gate while it holds the registry lock that every heartbeat takes, so a publish that holds the gate costs no live process a heartbeat.
 This build treats GX012 as a refusal and retries at each `HeartbeatInterval` within the same `LiveWindow + HeartbeatInterval` admission bound as a key-set refusal, serving nothing meanwhile.

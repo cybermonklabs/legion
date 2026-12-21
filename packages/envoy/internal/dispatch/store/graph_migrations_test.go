@@ -21,9 +21,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const graphProtocolFoundation = 20261217103957
-const graphProtocolFoundationFile = "20261217103957_graph_transaction_protocol.up.sql"
-const graphProtocolArrivalsFile = "20261217103958_graph_transaction_arrivals.up.sql"
+const graphProtocolFoundation = 20261221013128
+const graphProtocolFoundationFile = "20261221013128_graph_transaction_protocol.up.sql"
+const graphProtocolArrivalsFile = "20261221013129_graph_transaction_arrivals.up.sql"
+
+// These test-only versions sort after both protocol migrations on a fresh database.
+const (
+	graphDirectFixture       = "99990101000000_direct.up.sql"
+	graphZeroFixture         = "99990101000001_zero.up.sql"
+	graphDocumentFreeFixture = "99990101000002_document_free.up.sql"
+)
 
 // Pinned historical writers: the sixteen at main db3dc1a40c24cf7cae401d611683e515de2ca8ad, and the
 // four main added below the foundation since, each pinned by name and checksum:
@@ -80,12 +87,9 @@ var legacyGraphMigrationHashes = map[string]string{
 	"20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql": "bbefe58672739b4af71f220954a64f12a569068c81b99b2864420754f87530d5",
 }
 
-// landedBeforeProtocolGraphMigrations are graph writers main landed above the foundation before
-// the protocol reached main: each writes graph_nodes or graph_tuples directly, as the pinned
-// historical writers do, and a deployed Dispatch may have applied it, so its text stays as it
-// landed. Each is pinned by name and byte receipt, with the reason and the pull request it came
-// from. The foundation does not move, and no version range admits another: a new file of the same
-// shape is refused (TestEveryGraphWritingMigrationOpensAndSealsItsTransaction).
+// landedBeforeProtocolGraphMigrations holds separately receipted graph writers that predate
+// the foundation but are not in the frozen historical inventory. Each writes graph_nodes or
+// graph_tuples directly and may already have been applied, so only its name and receipt admit it.
 var landedBeforeProtocolGraphMigrations = map[string]struct{ sha256, reason, pullRequest string }{
 	"20261220103500_graph_supertags_version_19.up.sql": {
 		sha256:      "1b3715c16daace56c609f45c40737ebbba7731d1e95ecea5377d549a29568c8a",
@@ -226,20 +230,21 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 			t.Errorf("historical graph migration %s sha256=%s, want approved bytes %s", name, migration.Checksum, legacyGraphMigrationHashes[name])
 		}
 	}
+	historical := graphMigrationHistory(t)
 	for name, pin := range landedBeforeProtocolGraphMigrations {
 		migration, ok := byName[name]
 		if !ok {
 			t.Errorf("graph migration %s, %s (%s), is absent", name, pin.reason, pin.pullRequest)
 			continue
 		}
-		if migration.Version <= graphProtocolFoundation {
-			t.Errorf("graph migration %s, %s (%s), is not above foundation %d", name, pin.reason, pin.pullRequest, graphProtocolFoundation)
+		if migration.Version >= graphProtocolFoundation {
+			t.Errorf("graph migration %s, %s (%s), does not predate foundation %d", name, pin.reason, pin.pullRequest, graphProtocolFoundation)
 		}
 		if !graphmigrationtest.ReceiptAdmits(migration, pin.sha256) {
 			t.Errorf("graph migration %s, %s (%s), sha256=%s, want the landed bytes %s", name, pin.reason, pin.pullRequest, migration.Checksum, pin.sha256)
 		}
+		historical[name] = pin.sha256
 	}
-	historical := graphMigrationHistory(t)
 	found := map[string]bool{}
 	for _, migration := range migrations {
 		found[migration.Name] = true
@@ -268,22 +273,24 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 		t.Fatalf("unlisted non-graph file refusals=%q; want none", got)
 	}
 	// A writer landed before the protocol is admitted by its name and a receipt of its landed
-	// bytes (graphmigrationtest.ReceiptAdmits): the same statements under a new file above the
-	// foundation, and the pinned file with changed bytes and no replaces line, are each refused as
-	// an unprotocolled graph write.
-	for name := range landedBeforeProtocolGraphMigrations {
+	// bytes (graphmigrationtest.ReceiptAdmits). A new file above the foundation must follow the
+	// protocol, and the pinned file below the foundation must still match its receipt.
+	for name, pin := range landedBeforeProtocolGraphMigrations {
 		landed := byName[name]
-		same := pgmigrate.Migration{Version: landed.Version + 1, Name: fmt.Sprintf("%d_same_shape.up.sql", landed.Version+1), SQL: landed.SQL}
+		const newVersion = graphProtocolFoundation + 2
+		same := pgmigrate.Migration{Version: newVersion, Name: fmt.Sprintf("%d_same_shape.up.sql", newVersion), SQL: landed.SQL}
+		if got := graphmigrationtest.GraphMigrationRefusals(same, graphProtocolFoundation, pinnedGraphWriter(same), historical); !slices.ContainsFunc(got, func(refusal string) bool {
+			return strings.Contains(refusal, "S4: raw graph/protocol DML is forbidden: graph_tuples")
+		}) {
+			t.Errorf("%s as a new file of the same shape: refusals=%q; want the raw graph write refused", name, got)
+		}
+
 		changed := landed
 		changed.SQL += "\n-- changed bytes\n"
 		changed.Checksum = pgmigrate.Checksum([]byte(changed.SQL))
-		for what, m := range map[string]pgmigrate.Migration{"a new file of the same shape": same, "the pinned file with changed bytes": changed} {
-			got := graphmigrationtest.GraphMigrationRefusals(m, graphProtocolFoundation, pinnedGraphWriter(m), historical)
-			if !slices.ContainsFunc(got, func(refusal string) bool {
-				return strings.Contains(refusal, "S4: raw graph/protocol DML is forbidden: graph_tuples")
-			}) {
-				t.Errorf("%s as %s refusals=%q; want the raw graph write refused", name, what, got)
-			}
+		want := fmt.Sprintf("historical migration %s has sha256 %s; receipt requires sha256 %s", name, changed.Checksum, pin.sha256)
+		if got := graphmigrationtest.GraphMigrationRefusals(changed, graphProtocolFoundation, pinnedGraphWriter(changed), historical); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s with changed bytes: refusals=%q; want %q", name, got, want)
 		}
 	}
 	for _, dir := range []string{"testdata/graph_migration", "testdata/graph_migration_census"} {
@@ -299,7 +306,7 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			m := pgmigrate.Migration{Version: 20261217190000, Name: entry.Name(), SQL: string(text)}
+			m := pgmigrate.Migration{Version: graphProtocolFoundation + 2, Name: entry.Name(), SQL: string(text)}
 			refusals := graphmigrationtest.GraphMigrationRefusals(m, graphProtocolFoundation, false, nil)
 			wantRefused := strings.Contains(entry.Name(), "refuse_")
 			if (len(refusals) > 0) != wantRefused {
@@ -498,24 +505,24 @@ func TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks(t *testing.T) 
 		t.Errorf("concurrent drop evidence on issues=%v, want drop-session ShareUpdateExclusiveLock without IndexTarget", got)
 	}
 	for _, fixture := range []string{
-		"20261217190000_direct.up.sql",
-		"20261217190001_zero.up.sql",
-		"20261217190002_document_free.up.sql",
+		graphDirectFixture,
+		graphZeroFixture,
+		graphDocumentFreeFixture,
 	} {
 		graphObserverCheckLockFixture(t, fixture, observed[fixture])
 	}
 	// Exercise both directions on the same observations, including the zero-row update.
-	direct := observed["20261217190000_direct.up.sql"]
+	direct := observed[graphDirectFixture]
 	delete(direct.allowed, "graph_tuples")
 	if err := direct.check(); err == nil || !strings.Contains(err.Error(), "graph_tuples") {
 		t.Fatalf("removed matrix table was not detected: %v", err)
 	}
-	zero := observed["20261217190001_zero.up.sql"]
+	zero := observed[graphZeroFixture]
 	delete(zero.allowed, "graph_nodes")
 	if err := zero.check(); err == nil || !strings.Contains(err.Error(), "graph_nodes") {
 		t.Fatalf("zero-row update's lock was not detected: %v", err)
 	}
-	documentFree := observed["20261217190002_document_free.up.sql"]
+	documentFree := observed[graphDocumentFreeFixture]
 	documentFree.required["graph_document_gates"] = true
 	if err := documentFree.check(); err == nil || !strings.Contains(err.Error(), "graph_document_gates") {
 		t.Fatalf("unlocked expected table was not detected: %v", err)
@@ -526,7 +533,7 @@ func TestAGraphMigrationRunsThroughPlainPoolExec(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openTestStore(t)
-	text, err := fs.ReadFile(graphMigrationFixtures, "testdata/graph_migration/20261217190000_direct.up.sql")
+	text, err := fs.ReadFile(graphMigrationFixtures, "testdata/graph_migration/"+graphDirectFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +542,7 @@ func TestAGraphMigrationRunsThroughPlainPoolExec(t *testing.T) {
 	}
 	var discovery string
 	var identities, notedTuples, positions, links int
-	if err := db.Pool.QueryRow(ctx, `select discovery, (select count(*) from graph_transactions), (select count(*) from graph_tuples where from_id in ('graph-probe','graph-probe#lazy')), (select count(*) from graph_commit_positions), (select count(*) from graph_tuple_transactions) from graph_transactions where service='migration:20261217190000_direct.up.sql'`).Scan(&discovery, &identities, &notedTuples, &positions, &links); err != nil || discovery != "noted" || identities != 1 || notedTuples != 2 || positions != 0 || links != 0 {
+	if err := db.Pool.QueryRow(ctx, `select discovery, (select count(*) from graph_transactions), (select count(*) from graph_tuples where from_id in ('graph-probe','graph-probe#lazy')), (select count(*) from graph_commit_positions), (select count(*) from graph_tuple_transactions) from graph_transactions where service=$1`, "migration:"+graphDirectFixture).Scan(&discovery, &identities, &notedTuples, &positions, &links); err != nil || discovery != "noted" || identities != 1 || notedTuples != 2 || positions != 0 || links != 0 {
 		t.Fatalf("plain Exec: discovery=%s identities=%d tuples=%d positions=%d links=%d: %v", discovery, identities, notedTuples, positions, links, err)
 	}
 }

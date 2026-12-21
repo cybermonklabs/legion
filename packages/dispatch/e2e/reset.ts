@@ -276,7 +276,7 @@ const tables = [
   "event_horizon",
   "graph_backfill_horizon",
   // The graph transaction protocol's per-transaction records, heads and horizon (migration
-  // 20261217103957_graph_transaction_protocol): no foreign key reaches them, and only a graph
+  // 20261221013128_graph_transaction_protocol): no foreign key reaches them, and only a graph
   // transaction writes them, which reads its own rows alone. A row a scenario left would hold a
   // head, gate or position for a node or document the next scenario writes again under the same
   // key. graph_horizon is empty until a publish writes it, as event_horizon, above, is kept empty.
@@ -421,7 +421,7 @@ const storeDeletes = [
 // it would pass over every event of the next one below that id. Its pass needs the row, so it is
 // written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
 // holding it waits for the reset rather than meeting it in a cycle.
-// The head bootstrap's one row (migration 20261217103957_graph_transaction_protocol) is written back
+// The head bootstrap's one row (migration 20261221013128_graph_transaction_protocol) is written back
 // to the defaults its migration inserted: its boundary and counts name places in the event log
 // this reset restarts, and the protocol's readers need the row, so it is not deleted.
 const rewrites = [
@@ -483,7 +483,7 @@ const kept: Readonly<Record<string, string>> = {
   owner_lock_legacy_mark:
     "written by the boot triggers of dashboard_builds and server_processes, both kept (migration 20261115200014_owner_lock_legacy_gate)",
   graph_legacy_arrivals:
-    "written by the boot arrival triggers of dashboard_builds and server_processes, both kept (migration 20261217103958_graph_transaction_arrivals)",
+    "written by the boot arrival triggers of dashboard_builds and server_processes, both kept (migration 20261221013129_graph_transaction_arrivals)",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:

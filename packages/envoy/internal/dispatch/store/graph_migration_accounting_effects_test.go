@@ -178,7 +178,7 @@ func TestTheInertCloseReadsButPublishesNothing(t *testing.T) {
 
 func TestObservedEffectsMatchTheFloorsAndTheIndependentMatrix(t *testing.T) {
 	t.Parallel()
-	for _, file := range []string{"20261217190000_direct.up.sql", "20261217190001_zero.up.sql", "20261217190002_document_free.up.sql"} {
+	for _, file := range []string{graphDirectFixture, graphZeroFixture, graphDocumentFreeFixture} {
 		t.Run(file, func(t *testing.T) {
 			db := accountingStore(t)
 			accountingRequireFloors(t, db)
@@ -288,10 +288,8 @@ func TestTheGraphProtocolDownScriptsDropTheFloorColumns(t *testing.T) {
 	t.Parallel()
 	db := accountingStore(t)
 	accountingRequireFloors(t, db)
-	for _, file := range []string{
-		"20261217103958_graph_transaction_arrivals.down.sql",
-		"20261217103957_graph_transaction_protocol.down.sql",
-	} {
+	for _, forward := range []string{graphProtocolArrivalsFile, graphProtocolFoundationFile} {
+		file := strings.TrimSuffix(forward, ".up.sql") + ".down.sql"
 		text, err := fs.ReadFile(migrationFiles, "migrations/"+file)
 		if err != nil {
 			t.Fatal(err)

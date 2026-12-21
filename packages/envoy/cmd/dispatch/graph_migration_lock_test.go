@@ -26,7 +26,7 @@ var graphMigrationArms = []struct {
 	name  string
 	files []string
 }{
-	{"protocol zero schema and arrivals", []string{"20261217103957_graph_transaction_protocol.up.sql", "20261217103958_graph_transaction_arrivals.up.sql"}},
+	{"protocol zero schema and arrivals", []string{"20261221013128_graph_transaction_protocol.up.sql", "20261221013129_graph_transaction_arrivals.up.sql"}},
 }
 
 func TestAddedMigrationsApplyBesideOpenGraphTransactions(t *testing.T) {

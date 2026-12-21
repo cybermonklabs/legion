@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const accountingFixture = "20261217190000_direct.up.sql"
+const accountingFixture = graphDirectFixture
 const accountingFinish = "select graph_tx_seal(); set constraints graph_transactions_close immediate;"
 const accountingTupleCounter = "pg_stat_get_xact_tuples_inserted('public.graph_tuples'::regclass)"
 const accountingHeadCounter = "pg_stat_get_xact_tuples_updated('public.graph_node_heads'::regclass)"

@@ -30,6 +30,7 @@ public.graph_tuples	RowExclusiveLock	true
 public.graph_tuples_as_of_in	AccessShareLock	true
 public.graph_tuples_as_of_out	AccessShareLock	true
 public.graph_tuples_current	AccessShareLock	true
+public.graph_tuples_current_in	AccessShareLock	true
 public.graph_tuples_once	AccessShareLock	true
 public.graph_tuples_pkey	AccessShareLock	true
 public.graph_tuples_seq_seq	RowExclusiveLock	true

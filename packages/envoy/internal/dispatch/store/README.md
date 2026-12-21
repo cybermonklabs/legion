@@ -239,11 +239,11 @@ Get the column on that list before the release reaches production, since a deplo
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
 **Graph-writing migrations use the transaction protocol.**
-Migration `20261217103957_graph_transaction_protocol` creates graph identity, gate, head, horizon and epoch side tables and the final-signature open, lock, append and seal functions.
+Migration `20261221013128_graph_transaction_protocol` creates graph identity, gate, head, horizon and epoch side tables and the final-signature open, lock, append and seal functions.
 No column, index, constraint, trigger or foreign key is added to `graph_nodes` or `graph_tuples`.
 The close is deliberately inert: it checks the commit seal, top-level identity and migration effect record, takes the required publication-table locks, and publishes nothing.
 No server code of this tree opens a graph identity, and no build of this tree writes either protocol column below, so every process and dashboard build advertises graph protocol 0.
-Migration `20261217103958_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
+Migration `20261221013129_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
 Every dashboard publish and process registration whose row advertises protocol 0, a heartbeat's readmission after a lapse included, records an arrival; a plain heartbeat does not.
 The registration trigger only tries the gate and never waits for it, since a registration's insert runs under the registry lock that every heartbeat takes; the publish trigger waits for the gate with no bound of its own, and a publish keeps its boot deadline.
 Every current build's publish (`dashboard.Publish`) takes the gate in its insert and holds it until its transaction commits, after its asset write.
@@ -263,8 +263,8 @@ Postgres fires them in name order after the corresponding owner-lock arrival tri
 
 The twenty historical graph-writing files stay unlinked: the sixteen at main `db3dc1a40c24cf7cae401d611683e515de2ca8ad`, and the four main added below the foundation since, `20261210181500_graph_supertags_plan_task_size_skills_docs`, `20261211210457_graph_supertags_plan_task_issue`, `20261211221433_graph_supertags_check_branches` and `20261212000635_graph_supertags_plan_task_size_creatable_19`.
 `TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` pins those names and checksums, including `20261203111020_graph_supertags_ask_waits_on_person`, each admitting its file as a receipt does (below); no timestamp range admits another legacy writer.
-One graph writer main landed above the foundation before the protocol reached main stays as it landed too: `20261220103500_graph_supertags_version_19` (cybermonklabs/legion#9919), pinned in `landedBeforeProtocolGraphMigrations` by name, byte receipt and the reason "landed before the protocol", since a deployed Dispatch may have applied it.
-The foundation does not move for it, and the same statements under a new file above the foundation, or the pinned file with bytes its receipt does not admit, are refused as an unprotocolled graph write; a comment-only edit under a `-- replaces:` line naming the landed text is admitted as for the historical receipts (below), and `//packages/envoy:edited_migrations` refuses a statement change.
+[`20261220103500_graph_supertags_version_19`](https://github.com/cybermonklabs/legion/pull/9919) merged before the protocol and sorts below the foundation. It keeps its independent matrix row and its own immutable receipt in `landedBeforeProtocolGraphMigrations`, separate from the 637 historical receipts.
+The exemption applies only to the pinned filename and bytes its receipt admits. A comment-only edit under a `-- replaces:` line naming the merged text is admitted as for the historical receipts below. `//packages/envoy:edited_migrations` refuses a statement change.
 A later graph-writing migration starts with `select set_config('dispatch.migration_file', '<its own full .up.sql filename>', true);`, then directly calls `graph_tx_open` with writer kind `migration`, service `migration:<filename>` and literal paired arrays.
 It writes only declared or exclusively locked nodes, appends through `graph_tx_append_tuples` with at most 1,000 tuples in total, and ends with `graph_tx_seal()` followed by `set constraints graph_transactions_close immediate`.
 A bounded literal `graph_nodes` insert may use untargeted `ON CONFLICT DO NOTHING`.
@@ -294,7 +294,8 @@ A window function inside a scalar subquery does not prevent writes through the v
 The reader also refuses a table made an inheritance child of a graph or protocol table (`CREATE TABLE … INHERITS` or `PARTITION OF`, `ALTER TABLE … INHERIT`).
 A write through either route reaches the graph table under a name the reader does not match, so the file would pass as one that writes no graph table, and an untaken branch's write would pass the observer too.
 It admits a view with one of those blocking clauses, a select-list window function at the view query's own level or more than one relation in `FROM`, including the `graph_edges` UNION view: PostgreSQL does not write through such a view.
-Below the foundation, `testdata/graph_migration_history.json` pins every forward migration's name and whole-text SHA256 at main `a12aec53bb4b069c4eba36f6db7f8276fd34a2ca`, the commit the foundation's version follows.
+`testdata/graph_migration_history.json` pins the names and whole-text SHA-256 checksums of the 637 forward migrations at [the frozen source commit](https://github.com/cybermonklabs/legion/commit/a12aec53bb4b069c4eba36f6db7f8276fd34a2ca).
+Use the current foundation to classify migrations, not to regenerate this file. A migration absent from the frozen source does not gain a historical receipt because it sorts below the foundation.
 A listed file is admitted when its bytes are the receipt's text, or when one of its own `-- replaces:` lines names that text under its name (`graphmigrationtest.ReceiptAdmits`); any other listed file is refused with its name, actual checksum and receipt checksum.
 A replaces line marks an edit of a landed migration, and the pre-merge statement rule (`pgmigrate.StatementRule`, run by `//packages/envoy:edited_migrations`) refuses such an edit that changes a statement or a `-- pgmigrate:` directive line, so the receipted statements stand and only comments or the space between tokens differ.
 The receipts are the command below's output; main has since edited many receipted files that way, #8205's `20261125125702_after_merge_states.up.sql` and #7055's migration headers among them, and each such file's replaces line names its receipt.
@@ -305,10 +306,10 @@ The reader refuses an unreadable executable body or a definition whose body hide
 It reads SQL-standard bodies with or without explicit `LANGUAGE SQL`, and follows calls through wrapper and trigger functions at any depth.
 It reads a PL/pgSQL variable of a `%ROWTYPE` as a record, since PostgreSQL's PL/pgSQL parser, which has no catalog, cannot read such a variable's field (`p.kind := …`).
 Only the twenty pinned historical graph writers, after their receipt matches, and `20261220103500_graph_supertags_version_19`, after its receipt in `landedBeforeProtocolGraphMigrations` matches, are exempt from those writer checks.
-`TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` skips the foundation's two files.
-`TestEveryGraphMigrationReceiptMatchesItsEmbeddedFile` checks that each of the 637 committed receipts matches its embedded file below the foundation byte for byte and names a file that is embedded; a file with no receipt is read as a later file instead.
+`TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` skips the protocol and arrivals migrations.
+`TestEveryGraphMigrationReceiptMatchesItsEmbeddedFile` checks that each of the 637 committed receipts names an embedded file below the foundation and admits its contents.
 `TestGraphMigrationHistoryInventoryRefusesChangedAndExtraReceipts` runs changed and extra receipt controls, and a file with no receipt, through the same comparison.
-To generate the receipt file from the authoritative base, run this command from the repository root, not in CI:
+To regenerate the same 637 receipts, run this command from the repository root, not in CI. It reads all forward migrations at the frozen source commit and does not use the current foundation to pick files.
 
 ```sh
 (
@@ -316,7 +317,7 @@ To generate the receipt file from the authoritative base, run this command from 
   out=$(mktemp) || exit
   trap 'rm -f -- "$out"' EXIT
   git archive a12aec53bb4b069c4eba36f6db7f8276fd34a2ca packages/envoy/internal/dispatch/store/migrations |
-    python3 -c 'import hashlib,json,sys,tarfile; t=tarfile.open(fileobj=sys.stdin.buffer,mode="r|"); print(json.dumps({m.name.rsplit("/",1)[-1]:hashlib.sha256(t.extractfile(m).read()).hexdigest() for m in t if m.isfile() and m.name.endswith(".up.sql") and int(m.name.rsplit("/",1)[-1].split("_",1)[0])<20261217103957},indent=2,sort_keys=True))' > "$out" &&
+    python3 -c 'import hashlib,json,sys,tarfile; t=tarfile.open(fileobj=sys.stdin.buffer,mode="r|"); print(json.dumps({m.name.rsplit("/",1)[-1]:hashlib.sha256(t.extractfile(m).read()).hexdigest() for m in t if m.isfile() and m.name.endswith(".up.sql")},indent=2,sort_keys=True))' > "$out" &&
     mv -- "$out" packages/envoy/internal/dispatch/store/testdata/graph_migration_history.json
 )
 ```
@@ -360,7 +361,7 @@ An empty document list names and locks no `graph_document_gates`.
 `TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks` observes every embedded migration and the three `testdata/graph_migration/` fixtures through `Store.MigrateSet`.
 The rows of the 540 files up to main `db3dc1a40c24cf7cae401d611683e515de2ca8ad` are in `testdata/graph_observer/historical.jsonl`, derived from those files' SQL by the rules `derivation.txt` names; `sources.txt` and `derivation.txt` hold the input hashes, extraction provenance and output digest.
 Each later migration that has a row keeps it in a file of its own, `testdata/graph_matrix/<version>_<name>.json`, and each protocol operation has one in `graphOperationTables` in `graph_migration_matrix_test.go` ("A later migration's matrix row" below).
-The foundation, the arrivals migration, every later file at or above the foundation and every pinned legacy writer has a row.
+The foundation, the arrivals migration, every later file at or above the foundation, every pinned legacy writer and each file in `preFoundationMatrixRows` has a required row.
 A file below the foundation with no row is held to graph safety alone: the observer refuses its lock above ACCESS SHARE on a graph or protocol table (`graphmigrationtest.GraphTable`), and its removal of an index of `graph_nodes` or `graph_tuples`, which it reads by name from `pg_index` before and after the file, and compares nothing else.
 The locks of its schema forms on `graph_nodes` and `graph_tuples` (`graphSchemaFormLocks`) are the exception, so a row write, which takes ROW EXCLUSIVE, is still refused beside them.
 A lock on an index the file itself creates is that index's own, not its table's, so the index form admits SHARE and the runner's first lock, SHARE UPDATE EXCLUSIVE, and not the ACCESS EXCLUSIVE that `DROP INDEX` takes on the table.
@@ -385,7 +386,7 @@ These observations prove the paths that ran, not every branch; the static reader
 **A later migration's matrix row.**
 `TestGraphMigrationExpectationInventory`, and every test that runs the observer, refuses before any migration runs an embedded `.up.sql` that has no row and needs one: a file at or above the foundation, or a pinned legacy writer.
 `testdata/graph_observer/historical.jsonl` stays as its receipt records it: a frozen row's `source_sha256` admits its file as a receipt does (above), so a comment-only edit under a replaces line leaves the row as it is.
-The row of each later migration is the file `testdata/graph_matrix/<version>_<name>.json`: one JSON object, read from the migration's SQL, never from what the observer saw.
+Each matrix row outside the frozen extraction is the file `testdata/graph_matrix/<version>_<name>.json`: one JSON object, read from the migration's SQL, never from what the observer saw.
 Its file name names the migration, so concurrent changes add files rather than edit one list, and the build embeds the directory by glob.
 A touch below is a table that one of the file's statements names in `alter table`, `create [unique] index [concurrently] … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update`, `delete from`, `insert into`, `lock table` or `references`, read outside comments, string literals and the body of a function the file creates, with a DO block's body read as statements.
 Fill the members this way, and leave out one that is empty:
@@ -409,9 +410,9 @@ The observer requires a lock above ACCESS SHARE on each table of `required`, `fi
 So a table the file creates may stay in its row, and the version table, which the observer adds to every transactional row itself, is never named.
 
 **A migration of a change opened before the foundation.**
-Give the change's migration what its kind asks, against foundation `20261217103957`; the schema forms on `graph_nodes` and `graph_tuples` above write no graph table:
+Give the change's migration what its kind asks, against foundation `20261221013128`. The schema forms on `graph_nodes` and `graph_tuples` above write no graph table:
 
-- A file that writes no graph or protocol table, with a version below the foundation: nothing; it needs neither a receipt nor a row.
+- A new file that writes no graph or protocol table, with a version below the foundation: it needs neither a receipt nor a row.
 
 - A file that writes no graph or protocol table, with a version above the foundation: its row file in `testdata/graph_matrix/`.
 

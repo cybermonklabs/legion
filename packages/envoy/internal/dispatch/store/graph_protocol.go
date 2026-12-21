@@ -1,7 +1,7 @@
 package store
 
 // GraphArrivalGateNamespace and GraphArrivalGateKey identify the graph arrival gate ("GRPA", 0).
-// The graph arrival triggers of migration 20261217103958 take it exclusively, as a
+// The graph arrival triggers of migration 20261221013129 take it exclusively, as a
 // transaction-level advisory lock, so an arriving insert holds it until its transaction ends.
 // This identity is separate from every owner, owner-gate and document lock.
 const (
