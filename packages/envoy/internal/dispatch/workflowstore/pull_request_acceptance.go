@@ -8,9 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MadeByDaemon uses the stored writer, not the session that ran the step.
-// A daemon authorized to work across projects writes under its own session.
+// MadeByDaemon requires proof from the credential that first wrote the run.
 func (s Step) MadeByDaemon() bool {
+	return s.MadeBy.Proven && s.hasDaemonMaker()
+}
+
+func (s Step) hasDaemonMaker() bool {
 	return s.MadeBy.Kind == "session" && contracts.IsLegionDaemonSession(s.MadeBy.ID)
 }
 
@@ -55,19 +58,20 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 	var newest *Step
 	for i := range runs {
 		run := &runs[i]
-		if run.Role != RoleAcceptance || !namesPullRequest(run.PullRequest, repo, number) || run.MadeByDaemon() != legion {
+		if run.Kind != StepKindStep || run.Role != RoleAcceptance || !namesPullRequest(run.PullRequest, repo, number) {
 			continue
 		}
 		if legion {
 			// IssueSteps already orders daemon runs by generation, start and ID.
-			if run.Generation == plan.Generation {
+			if run.Generation == plan.Generation && run.hasDaemonMaker() {
 				newest = &run.Step
 			}
 		} else if run.MadeBy.Kind == "user" && (newest == nil || laterAssigneeAcceptance(&run.Step, newest)) {
 			newest = &run.Step
 		}
 	}
-	if newest == nil {
+	// An unproven newest daemon run must not uncover an older acceptance.
+	if newest == nil || legion && !newest.MadeBy.Proven {
 		return Step{}, false, nil
 	}
 	return *newest, true, nil

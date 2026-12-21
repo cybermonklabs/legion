@@ -27,7 +27,25 @@ func acceptancePlan(t *testing.T, pool *store.Pool, issue string, generation int
 
 func daemonAcceptance(t *testing.T, pool *store.Pool, issue, task string, number int, generation int64, start int, head string) Step {
 	t.Helper()
-	return put(t, pool, daemonAcceptanceWrite(issue, task, number, generation, start, head), minute(start+1))
+	return putProvenDaemonRun(t, pool, daemonAcceptanceWrite(issue, task, number, generation, start, head), minute(start+1))
+}
+
+func putProvenDaemonRun(t *testing.T, pool *store.Pool, write StepWrite, at time.Time) Step {
+	t.Helper()
+	maker := daemon
+	maker.Proven = true
+	return putAcceptanceRun(t, pool, write, maker, at)
+}
+
+func putAcceptanceRun(t *testing.T, pool *store.Pool, write StepWrite, maker model.Actor, at time.Time) Step {
+	t.Helper()
+	run, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
+		return PutStep(ctx, tx, write, maker, at)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
 }
 
 func daemonAcceptanceWrite(issue, task string, number int, generation int64, start int, head string) StepWrite {
@@ -76,7 +94,7 @@ func TestIsLegionPRIsTrueOnceADaemonRunNamesThePullRequest(t *testing.T) {
 	requireLegionPR(t, pool, acceptanceRepo, 12, false)
 	write := startOf(implementer(uuid.NewString()), minute(1))
 	write.PullRequest = &StepPullRequest{Repo: acceptanceRepo, Number: 12}
-	put(t, pool, write, minute(1))
+	putProvenDaemonRun(t, pool, write, minute(1))
 	requireLegionPR(t, pool, "Acme/Widgets", 12, true)
 }
 
@@ -105,7 +123,7 @@ func TestAnotherSessionsRecordLeavesThePullRequestOffLegionAndCountsForNothing(t
 	pool := storetest.Open(t).Pool
 	written := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 1, commitOf("a"))
 	if _, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-		return PutStep(ctx, tx, written, model.Actor{Kind: "session", ID: "s-7f3a"}, minute(2))
+		return PutStep(ctx, tx, written, model.Actor{Kind: "session", ID: "s-7f3a", Proven: true}, minute(2))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +137,7 @@ func TestIsLegionPRCountsAnyProjectsDaemon(t *testing.T) {
 	written := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 1, commitOf("a"))
 	requireLegionPR(t, pool, acceptanceRepo, 12, false)
 	run, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-		return PutStep(ctx, tx, written, model.Actor{Kind: "session", ID: "legion-daemon:OTHER"}, minute(2))
+		return PutStep(ctx, tx, written, model.Actor{Kind: "session", ID: "legion-daemon:OTHER", Proven: true}, minute(2))
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +164,7 @@ func TestAWrongKindAcceptanceCountsForNothing(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	acceptancePlan(t, pool, "LEG-1", 1)
 	daemonRun := acceptedAt("10000000-0000-4000-8000-000000000000", commitOf("a"))
-	want := put(t, pool, daemonRun, minute(1))
+	want := putProvenDaemonRun(t, pool, daemonRun, minute(1))
 	personRun := acceptedAt("90000000-0000-4000-8000-000000000000", commitOf("b"))
 	personRun.EndedAt = new(minute(5))
 	if _, err := tryPutOwn(pool, personRun, alice, minute(5)); err != nil {
@@ -164,8 +182,8 @@ func TestAcceptanceForPRCountsADaemonAcceptanceRunInTheNewestPlan(t *testing.T) 
 	architect.Agent, architect.Session = new("legion-leg-leg-1-architect"), new(uuid.NewString())
 	subOwner := daemonAcceptanceWrite("LEG-1", "child", 13, 2, 2, commitOf("b"))
 	subOwner.Agent, subOwner.Session = new("legion-leg-leg-1-child-owner"), new(uuid.NewString())
-	architectRun := put(t, pool, architect, minute(2))
-	subOwnerRun := put(t, pool, subOwner, minute(3))
+	architectRun := putProvenDaemonRun(t, pool, architect, minute(2))
+	subOwnerRun := putProvenDaemonRun(t, pool, subOwner, minute(3))
 	requirePRAcceptance(t, pool, 12, architectRun)
 	requirePRAcceptance(t, pool, 13, subOwnerRun)
 }
@@ -226,7 +244,7 @@ func TestAcceptanceForPRReadsOnlyThePullRequestItNames(t *testing.T) {
 	second := daemonAcceptance(t, pool, "LEG-1", "default", 13, 1, 2, commitOf("b"))
 	otherRepo := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 3, commitOf("c"))
 	otherRepo.PullRequest.Repo = "acme/other"
-	put(t, pool, otherRepo, minute(4))
+	putProvenDaemonRun(t, pool, otherRepo, minute(4))
 	requirePRAcceptance(t, pool, 12, first)
 	requirePRAcceptance(t, pool, 13, second)
 }
@@ -246,8 +264,40 @@ func TestAcceptanceForPRSkipsALaterTesterRun(t *testing.T) {
 	want := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 1, commitOf("a"))
 	tester := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 3, commitOf("b"))
 	tester.Role, tester.Type = new("tester"), new("testing")
-	put(t, pool, tester, minute(4))
+	putProvenDaemonRun(t, pool, tester, minute(4))
 	requirePRAcceptance(t, pool, 12, want)
+}
+
+func TestAcceptanceForPRRequiresProvenDaemonWriters(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	acceptancePlan(t, pool, "LEG-1", 1)
+	person := assigneeAcceptance(t, pool, 12, 1, commitOf("a"))
+	unproven := daemon
+	unproven.Proven = false
+	putAcceptanceRun(t, pool, daemonAcceptanceWrite("LEG-1", "default", 12, 1, 2, commitOf("b")), unproven, minute(3))
+	requireLegionPR(t, pool, acceptanceRepo, 12, false)
+	requirePRAcceptance(t, pool, 12, person)
+
+	proven := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 4, commitOf("c"))
+	requireLegionPR(t, pool, acceptanceRepo, 12, true)
+	requirePRAcceptance(t, pool, 12, proven)
+
+	putAcceptanceRun(t, pool, daemonAcceptanceWrite("LEG-1", "default", 12, 1, 6, commitOf("d")), unproven, minute(7))
+	requireLegionPR(t, pool, acceptanceRepo, 12, true)
+	requirePRAcceptance(t, pool, 12, Step{})
+}
+
+func TestAcceptanceForPRSkipsARetroWithAcceptanceRole(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	acceptancePlan(t, pool, "LEG-1", 1)
+	retro := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 1, commitOf("a"))
+	retro.Kind, retro.Place = new(StepKindRetro), new(0)
+	putProvenDaemonRun(t, pool, retro, minute(2))
+	requireLegionPR(t, pool, acceptanceRepo, 12, true)
+	requirePRAcceptance(t, pool, 12, Step{})
+
+	step := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 3, commitOf("b"))
+	requirePRAcceptance(t, pool, 12, step)
 }
 
 func TestAcceptedCommitJudgesTheResultAndTheCommit(t *testing.T) {
