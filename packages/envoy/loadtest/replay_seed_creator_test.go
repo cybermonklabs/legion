@@ -152,7 +152,7 @@ func prepareReplaySeed(t *testing.T, database *store.Store, statement string) ([
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	results, err := conn.PgConn().Exec(ctx, statement).ReadAll()
 	if err != nil {
 		return nil, err

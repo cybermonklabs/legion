@@ -19,9 +19,9 @@ import (
 // signs people in for.
 var copySignInSettings = []struct{ name, value, why string }{
 	{"DISPATCH_SIGNIN_ISSUER", stubIdentityGoogleIssuer, "production's: Google's issuer, the one boot takes a Workspace domain under, whose host the Dispatch pods resolve to the stand-in"},
-	{"DISPATCH_SIGNIN_CLIENT_ID", "dispatch-copy", "the run's client, the one cluster.sh starts loadgen stub-identity for (SIGN_IN_CLIENT_ID)"},
+	{"DISPATCH_SIGNIN_CLIENT_ID", "dispatch-copy", "the run's client, the one cluster.sh starts loadgen stub-identity for (standins.sh SIGN_IN_CLIENT_ID)"},
 	{"DISPATCH_SIGNIN_CLIENT_SECRET", "secretKeyRef dispatch-credentials/SIGN_IN_CLIENT_SECRET", "the run's throwaway secret, from the run's Secret, which the stand-in checks"},
-	{"DISPATCH_SIGNIN_DOMAIN", "example.com", "the run's Workspace domain, the one cluster.sh starts loadgen stub-identity for (SIGN_IN_DOMAIN)"},
+	{"DISPATCH_SIGNIN_DOMAIN", "example.com", "the run's Workspace domain, the one cluster.sh starts loadgen stub-identity for (standins.sh SIGN_IN_DOMAIN)"},
 }
 
 // manifestHostAliases is each hostAliases entry of a manifest: its IP and its host names.

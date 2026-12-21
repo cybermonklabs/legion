@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets tmp, ns, fake, mix_day, legion_sample, identity_no_record, file_store_no_record, file_store_why, stand_in_args, other_stand_in_args, embed_args, replay_mix_file, cloudsql_args, copy_args and commit_ok, and its replay_mix_setup sets run
 # test-standins.sh: cluster.test.sh's parts of the stand-ins (standins.sh), sourced by
 # cluster.test.sh, not executable. Each part runs on cluster.test.sh's fakes, fixtures and helpers.
 

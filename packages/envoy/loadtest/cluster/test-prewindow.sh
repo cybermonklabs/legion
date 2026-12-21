@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2154 # cluster.test.sh, which sources this file, sets tmp, ns, fake, embed_args and replay_mix_file, and its replay_mix_setup sets run and run_dir
 # test-prewindow.sh: cluster.test.sh's parts of the background work and the pre-window phase
 # (prewindow.sh), sourced by cluster.test.sh, not executable. Each part runs on cluster.test.sh's
 # fakes, fixtures and helpers.

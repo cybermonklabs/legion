@@ -260,7 +260,7 @@ var backgroundLoops = []backgroundLoopDef{
 var backgroundOutLoops = []backgroundOut{
 	{"pprof", "this process's profiling listener (cmd/dispatch/pprof.go:76-86); it owes no stored work"},
 	{"HTTP server", "this process's listener (cmd/dispatch/shutdown.go:158-166): its work is the window's own requests, which the replay sends at its rate multiple"},
-	{"shutdown", "runs once while the process stops: the NATS close, the HTTP drain and the pool's close (cmd/dispatch/shutdown.go:41-45,246-252,333-337)"},
+	{"shutdown", "runs once while the process stops: the NATS close, the HTTP drain, the pool's close (cmd/dispatch/shutdown.go:41-45,246-252,333-337) and the CI verify watch's end, a read bounded by the exit deadline (cmd/dispatch/main.go:45, cmd/dispatch/cireconcile.go:182-201)"},
 	{"/healthz file store probe", "runs inside one /healthz request, which waits for it (cmd/dispatch/startup_healthz.go:307-317)"},
 	{"listener hub", "this process's one LISTEN connection, which wakes its loops (cmd/dispatch/startup_store_loops.go:166-167); it owes no stored work"},
 	{"room sync", "catches this process's open rooms up from stored updates at another process's announce, in memory (cmd/dispatch/startup_store_loops.go:156-165); no owed work stands"},

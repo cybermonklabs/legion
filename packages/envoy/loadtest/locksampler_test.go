@@ -42,6 +42,7 @@ func TestSummarizeUngranted(t *testing.T) {
 	want := ungrantedSummary{
 		Samples:      4,
 		ShareWithAny: 0.75,
+		IntervalS:    ungrantedLockInterval.Seconds(),
 		Groups: []ungrantedGroup{
 			{
 				LockType: "advisory", Target: "commit_order_lock", Mode: "ExclusiveLock",

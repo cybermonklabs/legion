@@ -59,7 +59,7 @@ func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Sta
 					}
 					if options.Goroutines && methodGo(node) {
 						if len(node.Args) != 1 {
-							add("", node.Pos(), "", fmt.Errorf("Go takes %d arguments, want one function", len(node.Args)))
+							add("", node.Pos(), "", fmt.Errorf("method Go takes %d arguments, want one function", len(node.Args)))
 							break
 						}
 						key, err := callee(node.Args[0])

@@ -5,6 +5,20 @@
 # steps 0 to 7 that raise the owed work to --background-multiple before the window. cluster.sh's
 # help says what each flag does; the functions here use its globals and its common.sh.
 
+# Step 0's count holds the setup wait on the work the copy left owed, whose bounds are read from
+# that work and its first minute's rate, so the runner job's wait is longer than the other counts'
+# (BACKGROUND_SECONDS).
+BACKGROUND_BEFORE_SECONDS=14400
+# The pre-window phase's files in a step, as loadgen judge-input reads them (background_report.go):
+# the counts of steps 0 and 2, and phase.json.
+BACKGROUND_BEFORE_FILE=background-before.json
+BACKGROUND_HELD_FILE=background-held.json
+PREWINDOW_FILE=phase.json
+# loadgen pr-subscribers' record in a step (replay_pr_subscribers_start), which each webhook sender
+# reads, and how many 3 s polls the start waits for it: the job registers every session first.
+PR_SUBSCRIBERS_FILE=pr-subscribers.json
+PR_SUBSCRIBERS_TRIES=100
+
 # prewindow_check_opts CMD: the flags of the background work and the webhook sender of replay-mix
 # or tenfold (CMD), each refused by name before anything is made.
 prewindow_check_opts() {

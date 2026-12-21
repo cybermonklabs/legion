@@ -26,6 +26,7 @@ var serverStartLoops = map[string]string{
 	"closeNATSOnExit: closeClient":                                       "shutdown",
 	"shutdown: server.Shutdown":                                          "shutdown",
 	"closePool: pool.Close":                                              "shutdown",
+	"endCIVerifyWatch: bus.Bounded":                                      "shutdown",
 	"healthzHandler: fileStore.Healthy":                                  "/healthz file store probe",
 	"joinRegistry: processes.RunPrune":                                   "registry prune",
 	"joinRegistry: announcer.Run":                                        "startup announcer",

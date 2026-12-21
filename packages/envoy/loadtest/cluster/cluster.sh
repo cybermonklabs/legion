@@ -1048,9 +1048,9 @@ ENVOY_DIR=$(cd -- "$here/../.." && pwd)
 REPO_DIR=$(cd -- "$ENVOY_DIR/../.." && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/../common.sh"
-# shellcheck source=packages/envoy/loadtest/cluster/standins.sh
+# shellcheck source=packages/envoy/loadtest/cluster/standins.sh disable=SC1091 # followed under shellcheck -x
 source "$here/standins.sh"
-# shellcheck source=packages/envoy/loadtest/cluster/prewindow.sh
+# shellcheck source=packages/envoy/loadtest/cluster/prewindow.sh disable=SC1091 # followed under shellcheck -x
 source "$here/prewindow.sh"
 
 # Help needs no run or valid environment. Check the command's own flags and the slot right
@@ -1146,6 +1146,9 @@ RUNJOB_SERVICE_ACCOUNT=dispatch-scratch-runner
 RUNJOB_CLUSTER_SH=/usr/local/bin/cluster.sh
 RUNJOB_CPU_REQUEST=500m RUNJOB_CPU_LIMIT=1
 RUNJOB_MEM_REQUEST=512Mi RUNJOB_MEM_LIMIT=1Gi
+# run-job's directory of filtered samples, which its EXIT trap removes. It is a global, since a stop
+# by errexit leaves the function's locals before the trap runs.
+RUNJOB_SAMPLE_SCRATCH=""
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's
 # ENVOY_OIDC_AUDIENCE in manifests/listener.yaml, and its life. The life outlasts any run: the
 # runner pod, which every step needs, ends 12 h after up starts its Job (manifests/runner.yaml), and
@@ -1265,97 +1268,29 @@ MIGRATE_PROBE_SECONDS=1200
 READY_SECONDS=900
 # replay-mix's background work (loadgen background): the bound on each count, the start's and the
 # end's, and each of the pre-window phase's.
+# shellcheck disable=SC2034 # standins.sh and prewindow.sh read it
 BACKGROUND_SECONDS=3600
-# Step 0's count holds the setup wait on the work the copy left owed, whose bounds are read from
-# that work and its first minute's rate, so the runner job's wait is longer than the others'.
-BACKGROUND_BEFORE_SECONDS=14400
-# The pre-window phase's files in a step, as loadgen judge-input reads them (background_report.go):
-# the counts of steps 0 and 2, the base, phase.json and the webhook sender's record.
-BACKGROUND_BEFORE_FILE=background-before.json
-BACKGROUND_HELD_FILE=background-held.json
+# The pre-window phase's base and the webhook sender's record in a step, as loadgen judge-input
+# reads them (background_report.go).
 BACKGROUND_BASE_FILE=background-base.json
-PREWINDOW_FILE=phase.json
 WEBHOOKS_FILE=webhooks.json
-# loadgen pr-subscribers' record in a step (replay_pr_subscribers_start), which each webhook sender
-# reads, and how many 3 s polls the start waits for it: the job registers every session first.
-PR_SUBSCRIBERS_FILE=pr-subscribers.json
-PR_SUBSCRIBERS_TRIES=100
-# The stub embedder's port in the runner pod (manifests/stub-embed.yaml) and the bound on its
-# certificate's appearing there once it starts.
-STUB_EMBED_PORT=8443
-STUB_EMBED_CERT_TRIES=40
-# Production's merge window, as agent-infra's dispatch/Pulumi.prod.yaml:199-221 sets it (at
-# d20bd5f8): the repositories it runs for (mergeWindowRepos), its merge bot's modes and group sizes
-# (mergeBotModes, mergeBotGroupSizes), and no queue cap and no proven stack, which it sets for no
-# repository. A run of --github-fake runs the window for each of these
-# repositories the fake serves, since the window needs the GitHub App. Its conflict worker is
-# loadgen stub-merge-window (manifests/stub-merge-window.yaml), on the loadtest image: production's
-# worker fetches the repositories' commits from GitHub, which the copy cannot reach and the fake
-# serves no git of. The stand-in answers on STUB_MERGE_WINDOW_PORT, after a time drawn from the
-# run's sample of production's worker's answers (--merge-window-sample), or, where that record lacks
-# the named day (--merge-window-no-record), after loadgen stub-merge-window's stated fallback.
-MERGE_WINDOW_REPOS_PRODUCTION=(cybermonklabs/legion theorem-labs/agent-infra)
-MERGE_BOT_MODES_PRODUCTION=(cybermonklabs/legion=off)
-MERGE_BOT_GROUP_SIZES_PRODUCTION=(cybermonklabs/legion=8)
-# Production's merge-group cancel (agent-infra dispatch/Pulumi.prod.yaml:392-394's mergeGroupCancels
-# at d20bd5f8): each owner/name/workflow entry it acts on. A run of --github-fake sets it for each
-# entry whose repository the fake serves, under a throwaway cancel App at production's
-# cancelAppId (manifests/dispatch.yaml), since the cancel's worker runs only beside an entry.
-MERGE_GROUP_CANCELS_PRODUCTION=(cybermonklabs/legion/ci.yaml)
+# The conflict worker of production's merge window (MERGE_WINDOW_REPOS_PRODUCTION) is loadgen
+# stub-merge-window (manifests/stub-merge-window.yaml), on the loadtest image: production's worker
+# fetches the repositories' commits from GitHub, which the copy cannot reach and the fake serves no
+# git of. The stand-in answers on STUB_MERGE_WINDOW_PORT, after a time drawn from the run's sample
+# of production's worker's answers (--merge-window-sample), or, where that record lacks the named
+# day (--merge-window-no-record), after loadgen stub-merge-window's stated fallback.
 STUB_MERGE_WINDOW_PORT=8780
 STUB_MERGE_WINDOW_SAMPLE_PATH=/etc/stub-merge-window/sample.json
-# The copy's model gateway, which the command bar's card and Rewrite and Define call: loadgen
-# stub-chat in the runner pod (manifests/stub-chat.yaml), which up starts on every run, its port and
-# the bound on its certificate's appearing there once it starts. The card's calls take the times
-# and tokens of the run's sample of production's answerer runs (--chat-sample), and Rewrite and
-# Define's the times of the run's sample of production's runs of them (--gateway-sample), or, where
-# the record lacks the named day (--chat-no-record, --gateway-no-record), loadgen stub-chat's
-# stated fallbacks.
-STUB_CHAT_PORT=8444
-STUB_CHAT_CERT_TRIES=40
-# The copy's Google sign-in: loadgen stub-identity in the runner pod (manifests/stub-identity.yaml),
-# which up starts on every run, its port, the client and the Workspace domain dispatch.yaml's
-# DISPATCH_SIGNIN_CLIENT_ID and DISPATCH_SIGNIN_DOMAIN name (no production value: production's
-# client and domain are its own), and the directory of its certificate in the runner, which
-# runner.yaml's LOADTEST_SIGN_IN_ROOTS names. Each answer of its token endpoint takes the time of
-# the run's sample of production's sign-ins (--identity-sample), or, where that record lacks the
-# day (--identity-no-record), its stated fallback.
-STUB_IDENTITY_PORT=8445
-SIGN_IN_CLIENT_ID=dispatch-copy
-SIGN_IN_DOMAIN=example.com
-STUB_IDENTITY_DIR=/work/stub-identity
-# The copy's secrets broker: loadgen stub-broker in the runner pod (manifests/stub-broker.yaml),
-# which up starts on every run, its port and the bound on its first line that it serves. It answers
-# at times drawn from the run's sample of production's request lines of the routes that call the
-# broker (--broker-sample), or, where the record lacks the named day (--broker-no-record), after
-# its stated fallback.
-STUB_BROKER_PORT=8781
-STUB_BROKER_TRIES=40
 # The copy's Legion daemons: loadgen stub-legion in the runner pod (manifests/stub-legion.yaml),
 # which replay-mix starts for each step, on up's --legion-sample, with a throwaway bearer for each
 # project of the sample (state.json secrets.stub_legion_tokens, Secret stub-legion-tokens), and
-# names in each such project's Legion setting through Dispatch's own route; its port and where its
-# sample goes in the runner.
+# names in each such project's Legion setting through Dispatch's own route; its port.
 STUB_LEGION_PORT=8782
-STUB_LEGION_DIR=/work/stub-legion
-# The bound on the Legion stand-in's first answer, in tries 3 s apart, and the person who names it
-# in each project's Legion setting, signed in through the sign-in stand-in as the runner's people are.
-STUB_LEGION_TRIES=40
-STUB_LEGION_ACTOR='loadgen-legion'
-# The copy's file store: loadgen stub-file-store in the runner pod behind the Service storage
-# (manifests/stub-file-store.yaml), which up starts on every run before any Dispatch pod, on the
-# answer time --file-store-no-record states; its port, the bucket dispatch.yaml names, the throwaway
-# service account Dispatch's client signs its token as (state.json secrets.file_store_account,
-# Secret stub-file-store-account), the bound on its certificate's appearing, and where the sizes
-# loadgen file-store-rewrite writes for it go in the runner.
-STUB_FILE_STORE_PORT=8446
-STUB_FILE_STORE_BUCKET=dispatch-copy-files
+# The throwaway service account that Dispatch's client of the copy's file store (loadgen
+# stub-file-store) signs its token as (state.json secrets.file_store_account, Secret
+# stub-file-store-account).
 STUB_FILE_STORE_ACCOUNT=dispatch-copy@loadtest.invalid
-STUB_FILE_STORE_CERT_TRIES=40
-STUB_FILE_STORE_DIR=/work/stub-file-store
-# Where every stand-in answers what it served since it started, by its stand-ins.json key
-# (loadgen's standInServedRoute), which replay-mix reads before and after loadgen run.
-STAND_IN_SERVED_ROUTE=/loadgen/served
 # The disk guard (pg_disk): the free space, as a percent of the volume, that a step needs before
 # it sends load and keeps while it does (LOADTEST_PG_DISK_MIN_FREE_PCT overrides it), and how
 # often the watcher reads the volume while the load runs. A step with less is a failed step
@@ -8843,7 +8778,7 @@ all_exit() {
 # other pods). The ConfigMap is mounted read-only and the command line is rewritten to the mounted
 # paths; files over the ConfigMap's 1 MiB limit, alone or together, are refused. The output holds no
 # Secret value: the images and the DSN Secret's name reach it, no Secret value does.
-cmd_run_job() (
+cmd_run_job() {
   local -a outer=() inner=()
   local a seen=0
   for a in "$@"; do
@@ -8872,7 +8807,7 @@ cmd_run_job() (
   # of a ConfigMap's values to 1 MiB, so a file over it, and files over it together, are refused.
   local mountdir=/etc/loadtest-run-job cmname=$name-files
   local -a rewritten=("${inner[@]}") found_flags=() found_files=()
-  local i flag f size total=0 sizes="" sample_scratch="" sample_loadgen=""
+  local i flag f size total=0 sizes="" sample_loadgen="" caller_exit_trap=""
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
       --mix | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --webhook-rates | --background-base)
@@ -8884,18 +8819,19 @@ cmd_run_job() (
         ((size <= 1048576)) ||
           die "run-job: ${inner[i]} '$f' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in the Job's ConfigMap"
         if [[ $flag == *-sample ]]; then
-          if [ -z "$sample_scratch" ]; then
-            sample_scratch=$(umask 077 && mktemp -d) || die "run-job: making sample staging directory failed"
-            trap 'rm -rf -- "$sample_scratch"' EXIT
+          if [ -z "$RUNJOB_SAMPLE_SCRATCH" ]; then
+            caller_exit_trap=$(trap -p EXIT)
+            RUNJOB_SAMPLE_SCRATCH=$(umask 077 && mktemp -d) || die "run-job: making sample staging directory failed"
+            trap 'rm -rf -- "$RUNJOB_SAMPLE_SCRATCH"' EXIT
             sample_loadgen=${LOADTEST_CLUSTER_LOADGEN:-}
             [ -z "$IN_CLUSTER" ] || sample_loadgen=${sample_loadgen:-$INCLUSTER_LOADGEN}
             sample_loadgen=${sample_loadgen:-loadgen}
             command -v "$sample_loadgen" >/dev/null ||
               die "run-job: carrying samples needs loadgen sample-filter on PATH or LOADTEST_CLUSTER_LOADGEN; no manifest was printed"
           fi
-          "$sample_loadgen" sample-filter -kind "${flag%-sample}" -sample "$f" >"$sample_scratch/$flag" 2>"$sample_scratch/filter-error.log" ||
+          "$sample_loadgen" sample-filter -kind "${flag%-sample}" -sample "$f" >"$RUNJOB_SAMPLE_SCRATCH/$flag" 2>"$RUNJOB_SAMPLE_SCRATCH/filter-error.log" ||
             die "run-job: filtering --$flag failed; no raw sample or manifest was printed"
-          f=$sample_scratch/$flag
+          f=$RUNJOB_SAMPLE_SCRATCH/$flag
           size=$(wc -c <"$f") || die "run-job: reading filtered --$flag failed"
         fi
         found_flags+=("$flag")
@@ -8963,8 +8899,13 @@ cmd_run_job() (
   else
     items_json=$(jq -nc --argjson job "$job" '[$job]')
   fi
+  if [ -n "$RUNJOB_SAMPLE_SCRATCH" ]; then
+    rm -rf -- "$RUNJOB_SAMPLE_SCRATCH"
+    RUNJOB_SAMPLE_SCRATCH=""
+    eval "${caller_exit_trap:-trap - EXIT}"
+  fi
   jq '{apiVersion: "v1", kind: "List", items: .}' <<<"$items_json"
-)
+}
 
 # start --reuse-copy <copy.json>: bring a finished copy's Dispatch up again without copying. It
 # guards the target (the copy's own guard), checks that the copy.json's copy-id is a complete copy in
@@ -9043,7 +8984,7 @@ cmd_tenfold() {
   local seed_multiple=${OPT[seed-multiple]:-} seed_image=${OPT[seed-image]:-}
   local mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
-  local write_from="" write_to="" seed_at copy_multiple load=false
+  local write_from="" write_to="" seed_at seed_seconds copy_multiple load=false
   valid step "$name" || die "tenfold: --name '$name' may hold only letters, digits, '.', '_' and '-'"
   # replay-mix's flags, validated as cmd_replay_mix validates them.
   replay_mix_check_opts tenfold
@@ -9149,10 +9090,13 @@ cmd_tenfold() {
       tenfold_seed "$seed_image"
       snapshot=$(jq -er .created_at "$RUN_DIR/seed.meta.json") || die "tenfold: seed.meta.json holds no created_at, the seed's snapshot time the copy records"
       # The seed writes its own events, none of them on the mix's named day, so the replay's write
-      # targets (each project's share of each event type) are the seed's events up to its snapshot.
+      # targets (each project's share of each event type) are the seed's events. created_at is the
+      # seed's start, so the window runs to its end, seed_seconds later.
       seed_at=$(date -u -d "$snapshot" +%s) || die "tenfold: seed.meta.json's created_at '$snapshot' is not a time date reads"
-      write_from=1970-01-01T00:00:00Z write_to=$(hold_at $((seed_at + 1)))
-      note "tenfold: the copy's write targets are the seed's own events before $write_to, since the seed wrote none on the mix's day ($(jq -r .source.from "$mix"))"
+      seed_seconds=$(jq -er '.seed_seconds | numbers | floor' "$RUN_DIR/seed.meta.json") ||
+        die "tenfold: seed.meta.json holds no seed_seconds, the seed's length that ends its write targets' window"
+      write_from=1970-01-01T00:00:00Z write_to=$(hold_at $((seed_at + seed_seconds + 1)))
+      note "tenfold: the copy's write targets are the seed's own events before $write_to, the seed's end, since the seed wrote none on the mix's day ($(jq -r .source.from "$mix"))"
     else
       [ "$database" != incluster ] || restore_run "$bucket" "$prefix" "$sa" "$COPY_RUN_START" "$jobs"
       snapshot=$(copy_snapshot tenfold)

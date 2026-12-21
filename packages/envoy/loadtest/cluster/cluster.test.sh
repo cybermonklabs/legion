@@ -8829,7 +8829,7 @@ local mix_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1
 # the copy's --multiple writes to replicas the copy lacks; a run of production's data with the fake
 # needs the day's deliveries or the words that state it holds none, and either beside no fake is
 # refused. Each is refused by name before anything is created.
-local fimg dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects ACME,BETA)
+local fimg dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects "ACME,BETA")
 fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 for bad in "--private-projects ACME,BETA|--dump-bucket <bucket> is required" \
   "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects ACME,BETA --recovery-point $copy_recovery|--recovery-point is for a source no restore loaded" \
@@ -9869,10 +9869,11 @@ created=$(jq -r .created_at "$run_dir/seed.meta.json")
 jq -e --arg c "$commit_ok" --arg i "$envimg" '.build_commit == $c and .build_image == $i' "$run_dir/seed.meta.json" >/dev/null ||
   fail "seed.meta.json does not name the head's build as the seed's: $(cat "$run_dir/seed.meta.json")"
 # The seed wrote no event on the mix's named day, so the write targets are its own events, every one
-# before its snapshot: from the epoch to one second past created_at.
-seed_to=$(date -u -d "@$(($(date -u -d "$created" +%s) + 1))" +%Y-%m-%dT%H:%M:%SZ)
+# it wrote: from the epoch to one second past its end, created_at (its start) plus seed_seconds.
+seed_seconds=$(jq -r '.seed_seconds | floor' "$run_dir/seed.meta.json")
+seed_to=$(date -u -d "@$(($(date -u -d "$created" +%s) + seed_seconds + 1))" +%Y-%m-%dT%H:%M:%SZ)
 grep -qE "/work/loadgen copy -target incluster .* -multiple 1 -private-projects none -out /work/copy -copy-id [^ ]+ -run-start [^ ]+ -recovery-point $created -write-targets-from 1970-01-01T00:00:00Z -write-targets-to $seed_to( |$)" "$fake/runner-starts" ||
-  fail "tenfold --seed's multiply is not at multiple 1, with no private project, from the seed's created_at $created, with the seed's own events before $seed_to as its write targets: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
+  fail "tenfold --seed's multiply is not at multiple 1, with no private project, from the seed's created_at $created, with the seed's own events before $seed_to, its end, as its write targets: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 seedfin_at=$(grep -n -m1 ' sh seed-finish ' "$fake/kubectl.log" | cut -d: -f1)
 mult_at=$(grep -n -m1 'copy-multiply' "$fake/kubectl.log" | cut -d: -f1)
 run_at=$(grep -n -m1 'run -source mix' "$fake/kubectl.log" | cut -d: -f1)
@@ -10653,7 +10654,7 @@ mkdir -p "$hub_df"
   # A stop whose sentence cannot be written still stops the run: the watch says the sentence and the
   # failed write in its own log, sends each runner job still running its SIGTERM, and a later
   # reading past the line stops nothing more.
-  HUB_STORE_STOPPED="" HUB_STORE_STOP=no-such-dir/hub-store-stop.txt
+  HUB_STORE_STOP=no-such-dir/hub-store-stop.txt
   rm -f -- "$fake/runner-stops"
   hub_store_stop nats-0 122406567936 110000000000 >"$hub_err.unwritten" 2>&1 ||
     fail "a stop whose sentence could not be written did not go on: $(cat "$hub_err.unwritten")"
@@ -10701,9 +10702,9 @@ run_cluster down --namespace "$ns"
 pass "up reads the run's hub claims after its applies and, with any missing after 120 s, dies naming them, their size and the run's sum of claims before any rollout wait; with every claim there it reads them once and goes on"
 }
 
-# shellcheck source=packages/envoy/loadtest/cluster/test-standins.sh
+# shellcheck source=packages/envoy/loadtest/cluster/test-standins.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-standins.sh"
-# shellcheck source=packages/envoy/loadtest/cluster/test-prewindow.sh
+# shellcheck source=packages/envoy/loadtest/cluster/test-prewindow.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-prewindow.sh"
 
 "part_${cluster_test_part//-/_}"

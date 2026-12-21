@@ -115,7 +115,7 @@ func TestTheMemoryShareRule(t *testing.T) {
 		{"90% of the limit", role(7.2, 8, 0, 0), new(false), "9216Mi", ""},
 		{"a container killed for memory", role(8, 8, 1, 1), new(false), "", oomKilledReason},
 		{"a restart not for memory", role(4, 8, 1, 0), new(false), "", "restarted 1 times"},
-		{"no restarts read", sizingRoleReading{Deployment: "dispatch", MemoryBytesMax: gib(4), MemoryLimitBytes: gib(8)}, nil, "", "no pod listing"},
+		{"no restarts read", sizingRoleReading{Deployment: "dispatch", MemoryBytesMax: gib(4), MemoryLimitBytes: gib(8)}, nil, "", "no complete restart evidence"},
 	} {
 		got := sizeRole(c.reading)
 		if (got.MemoryFits == nil) != (c.fits == nil) || (c.fits != nil && *got.MemoryFits != *c.fits) || got.MemoryPodSize != c.size || !strings.Contains(got.MemoryWhy, c.why) {

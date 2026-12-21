@@ -6,6 +6,69 @@
 # day gives, or after a stated fallback where that record lacks the day. cluster.sh's help says
 # what each flag does; the functions here use its globals and its common.sh.
 
+# The stub embedder's port in the runner pod (manifests/stub-embed.yaml) and the bound on its
+# certificate's appearing there once it starts.
+STUB_EMBED_PORT=8443
+STUB_EMBED_CERT_TRIES=40
+# Production's merge window, as agent-infra's dispatch/Pulumi.prod.yaml:199-221 sets it (at
+# d20bd5f8): the repositories it runs for (mergeWindowRepos), its merge bot's modes and group sizes
+# (mergeBotModes, mergeBotGroupSizes), and no queue cap and no proven stack, which it sets for no
+# repository. A run of --github-fake runs the window for each of these repositories the fake
+# serves, since the window needs the GitHub App.
+MERGE_WINDOW_REPOS_PRODUCTION=(cybermonklabs/legion theorem-labs/agent-infra)
+MERGE_BOT_MODES_PRODUCTION=(cybermonklabs/legion=off)
+MERGE_BOT_GROUP_SIZES_PRODUCTION=(cybermonklabs/legion=8)
+# Production's merge-group cancel (agent-infra dispatch/Pulumi.prod.yaml:392-394's mergeGroupCancels
+# at d20bd5f8): each owner/name/workflow entry it acts on. A run of --github-fake sets it for each
+# entry whose repository the fake serves, under a throwaway cancel App at production's
+# cancelAppId (manifests/dispatch.yaml), since the cancel's worker runs only beside an entry.
+MERGE_GROUP_CANCELS_PRODUCTION=(cybermonklabs/legion/ci.yaml)
+# The copy's model gateway, which the command bar's card and Rewrite and Define call: loadgen
+# stub-chat in the runner pod (manifests/stub-chat.yaml), which up starts on every run, its port and
+# the bound on its certificate's appearing there once it starts. The card's calls take the times
+# and tokens of the run's sample of production's answerer runs (--chat-sample), and Rewrite and
+# Define's the times of the run's sample of production's runs of them (--gateway-sample), or, where
+# the record lacks the named day (--chat-no-record, --gateway-no-record), loadgen stub-chat's
+# stated fallbacks.
+STUB_CHAT_PORT=8444
+STUB_CHAT_CERT_TRIES=40
+# The copy's Google sign-in: loadgen stub-identity in the runner pod (manifests/stub-identity.yaml),
+# which up starts on every run, its port, the client and the Workspace domain dispatch.yaml's
+# DISPATCH_SIGNIN_CLIENT_ID and DISPATCH_SIGNIN_DOMAIN name (no production value: production's
+# client and domain are its own), and the directory of its certificate in the runner, which
+# runner.yaml's LOADTEST_SIGN_IN_ROOTS names. Each answer of its token endpoint takes the time of
+# the run's sample of production's sign-ins (--identity-sample), or, where that record lacks the
+# day (--identity-no-record), its stated fallback.
+STUB_IDENTITY_PORT=8445
+SIGN_IN_CLIENT_ID=dispatch-copy
+SIGN_IN_DOMAIN=example.com
+STUB_IDENTITY_DIR=/work/stub-identity
+# The copy's secrets broker: loadgen stub-broker in the runner pod (manifests/stub-broker.yaml),
+# which up starts on every run, its port and the bound on its first line that it serves. It answers
+# at times drawn from the run's sample of production's request lines of the routes that call the
+# broker (--broker-sample), or, where the record lacks the named day (--broker-no-record), after
+# its stated fallback.
+STUB_BROKER_PORT=8781
+STUB_BROKER_TRIES=40
+# Where the Legion daemons' stand-in's sample goes in the runner, the bound on its first answer, in
+# tries 3 s apart, and the person who names it in each project's Legion setting, signed in through
+# the sign-in stand-in as the runner's people are.
+STUB_LEGION_DIR=/work/stub-legion
+STUB_LEGION_TRIES=40
+STUB_LEGION_ACTOR='loadgen-legion'
+# The copy's file store: loadgen stub-file-store in the runner pod behind the Service storage
+# (manifests/stub-file-store.yaml), which up starts on every run before any Dispatch pod, on the
+# answer time --file-store-no-record states; its port, the bucket dispatch.yaml names, the bound on
+# its certificate's appearing, and where the sizes loadgen file-store-rewrite writes for it go in
+# the runner.
+STUB_FILE_STORE_PORT=8446
+STUB_FILE_STORE_BUCKET=dispatch-copy-files
+STUB_FILE_STORE_CERT_TRIES=40
+STUB_FILE_STORE_DIR=/work/stub-file-store
+# Where every stand-in answers what it served since it started, by its stand-ins.json key
+# (loadgen's standInServedRoute), which replay-mix reads before and after loadgen run.
+STAND_IN_SERVED_ROUTE=/loadgen/served
+
 # github_fake_opts: --github-fake sample|0 names the GitHub fake of the run, with its delay, and
 # --github-fake-image the loadtest image by digest whose loadgen serves it; --ci-revisions-seed
 # seeds the copy of intake's CI record through the copy's Dispatch, for a build that reads it. It
@@ -122,13 +185,13 @@ named_days_check() {
   done <<<"$text"
 }
 
-# stand_in_describe CMD LOADGEN NAME ANSWERS FLAG=OPTION...: what loadgen stub-NAME -describe
-# prints, given each --FLAG's value as its OPTION (a sample's file, or the no-record words): the
+# stand_in_describe CMD BIN NAME ANSWERS FLAG=OPTION...: what the loadgen BIN prints for stub-NAME
+# -describe, given each --FLAG's value as its OPTION (a sample's file, or the no-record words): the
 # answer time of each stand-in it serves, as stand-ins.json carries it, at the jq paths ANSWERS (.
 # for the one answer time of a stand-in that serves one). loadgen's refusal stops CMD, naming what
 # it was given.
 stand_in_describe() {
-  local cmd=$1 loadgen=$2 name=$3 answers=$4 pair flag out given_args=() given_flags=()
+  local cmd=$1 bin=$2 name=$3 answers=$4 pair flag out given_args=() given_flags=()
   shift 4
   for pair in "$@"; do
     flag=${pair%%=*}
@@ -136,7 +199,7 @@ stand_in_describe() {
     given_args+=("${pair#*=}" "${OPT[$flag]}")
     given_flags+=("--$flag '${OPT[$flag]}'")
   done
-  out=$("$loadgen" "stub-$name" "${given_args[@]}" -describe 2>&1) ||
+  out=$("$bin" "stub-$name" "${given_args[@]}" -describe 2>&1) ||
     die "$cmd: loadgen stub-$name refused ${given_flags[*]}: $out"
   jq -ce "select(all($answers; .answer_time == \"sample\" or .answer_time == \"fallback\"))" <<<"$out" ||
     die "$cmd: loadgen stub-$name -describe printed no answer time at each of $answers: $out"
@@ -615,8 +678,10 @@ replay_credentials_prepare() {
     "$COPY_DSN_ENV_PREFIX" "${COPY_TARGET/-dsn-file/-pg-file}" "$COPY_DIR/copy.json" "$REPLAY_CREDENTIAL_DIR" "$ACCOUNT_TOKEN_LIFETIME")
   copy_detached "mix-credentials-$name" "$BACKGROUND_SECONDS" "loadgen mix-credentials" "$script"
   service=$(state .secrets.service_token) || die "reading the replay's service token failed"
+  # shellcheck disable=SC2016 # expanded by the runner's sh
   runner_exec -i sh -c 'umask 077; IFS= read -r token && printf "%s\n" "$token" >"$1/service-token"' sh "$REPLAY_CREDENTIAL_DIR" <<<"$service" ||
     die "writing the replay's service token in the runner failed"
+  # shellcheck disable=SC2034 # cluster.sh's replay_mix_run and prewindow.sh's replay_prewindow read it
   REPLAY_CREDENTIAL_FLAGS=(-personal-token-file "$REPLAY_CREDENTIAL_DIR/personal-token"
     -service-token-file "$REPLAY_CREDENTIAL_DIR/service-token"
     -broker-token-file "$REPLAY_CREDENTIAL_DIR/broker-token" -broker-key-file "$REPLAY_CREDENTIAL_DIR/broker-key.pem"
