@@ -1,5 +1,11 @@
 import { SEARCH_OPERATORS, SEARCH_RESULT_KINDS } from "@legion/contracts/dispatch-api-constants";
-import type { SearchOperator, SearchOwner, SearchResult, SearchResultKind } from "../../api/types";
+import type {
+  DisplayTree,
+  SearchOperator,
+  SearchOwner,
+  SearchResult,
+  SearchResultKind,
+} from "../../api/types";
 
 /** `value` as a result kind, or `undefined` where this dashboard knows no such kind. Every
  *  surface that needs the kind itself - the palette, the related-items list - narrows here. */
@@ -14,6 +20,16 @@ export function searchResultTitle(hit: SearchResult): string | undefined {
     return hit.artifact?.name ?? (hit.owner.kind === "document" ? hit.owner.name : hit.owner.title);
   }
   return undefined;
+}
+
+/** Only the server knows which edges of a snippet omit part of its source. */
+export function snippetCut(tree: DisplayTree | undefined): { start: boolean; end: boolean } {
+  const attrs = tree?.attrs;
+  if (typeof attrs !== "object" || attrs === null) return { start: false, end: false };
+  return {
+    start: "cutStart" in attrs && attrs.cutStart === true,
+    end: "cutEnd" in attrs && attrs.cutEnd === true,
+  };
 }
 
 /** The operator forms `read` names, as the forms this dashboard knows. An answer's reading of

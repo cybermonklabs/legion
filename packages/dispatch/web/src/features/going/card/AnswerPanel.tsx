@@ -22,6 +22,7 @@ import { ItemChip } from "../../refs/ItemChip";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { nodeRouteFromHref } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
+import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { AnswerBlock } from "../../search/blocks/AnswerBlock";
 import { endWords } from "../run-states";
 import { useWaitWords } from "../useWaitWords";
@@ -222,6 +223,7 @@ function AnswerBody({
   readonly offered: boolean;
   readonly stale: boolean;
 }): ReactNode {
+  const follow = useFollowInPlace();
   const stopped = stale && !answerSettled(answer);
   // What the line of the wait says while the answer to the words in the box waits on a 429 whose
   // time has not passed.
@@ -284,9 +286,12 @@ function AnswerBody({
             >
               ✦
             </span>
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: The link, not the answer body, is interactive. */}
+            {/* biome-ignore lint/a11y/useKeyWithClickEvents: Enter on the link produces its own click. */}
             <div
               className={`line-clamp-3 min-w-0 flex-1 ${stale ? textMutedOnSurface : textPrimaryOnSurface}`}
               data-testid="going-answer-text"
+              onClick={follow}
             >
               <MarkdownBody
                 chips

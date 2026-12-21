@@ -129,9 +129,9 @@ func TestSearchTaskCommentOrigins(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ordinary := DisplaySnippetJSON(cut.Markdown, record.Start, record.Stop, mode)
+			ordinary := cut.DisplayJSON(record.Start, record.Stop, mode)
 			if !bytes.Equal(got, ordinary) {
-				t.Fatalf("context-aware tree changed ordinary DisplaySnippetJSON bytes:\n%s\n%s", got, ordinary)
+				t.Fatalf("context-aware tree changed the cut's ordinary display bytes:\n%s\n%s", got, ordinary)
 			}
 			// Negative eligibility cases still need an exact HTML node to decide. Otherwise
 			// a cut that lost the comment would make a false-task/trailing-text row vacuous.

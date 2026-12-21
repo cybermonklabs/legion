@@ -132,12 +132,12 @@ func htmlNodeSpans(tree *Node, spans []htmlSourceSpan) (map[*Node]htmlSourceSpan
 	return placed, nil
 }
 
-// DisplaySearchSnippetJSON returns exactly DisplaySnippetJSON's tree plus eligible ordinals among
-// only its exact TaskFormComment HTML nodes. It parses the actual snippet once, and each needed
+// DisplaySearchSnippetJSON returns the cut's display tree and eligible task-comment ordinals.
+// It parses the actual snippet once, and each needed
 // authored piece once per hit. It never reconstructs task context from the cut's list shape.
 func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode DisplayMode, source SearchSource) (json.RawMessage, []int, error) {
 	if mode == DisplayBody || source.Text == "" || !strings.Contains(cut.Markdown, TaskFormComment) {
-		return DisplaySnippetJSON(cut.Markdown, start, stop, mode), nil, nil
+		return cut.DisplayJSON(start, stop, mode), nil, nil
 	}
 	read := htmlSourceRead{}
 	tree := displayModeSteps(readForDisplay(cut.Markdown, mode, &read), mode)
@@ -190,7 +190,7 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 	if err != nil {
 		return nil, nil, err
 	}
-	encoded, err := json.Marshal(tree.toDisplayJSON())
+	encoded, err := json.Marshal(cut.displayTree(tree))
 	if err != nil {
 		return nil, nil, fmt.Errorf("encode search snippet origin tree: %w", err)
 	}

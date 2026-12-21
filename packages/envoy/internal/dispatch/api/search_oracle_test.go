@@ -2158,7 +2158,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ts_headline('english', src.text, q.tsq,
          'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
        src.text, sel.start_sel, sel.stop_sel, sel.is_free,
-       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces, t.capped
+       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces, false, t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an

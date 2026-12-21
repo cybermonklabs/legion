@@ -407,6 +407,7 @@ A hit's sentinel pair is the first of eight pairs of private-use characters, U+E
 Where the lines a headline cuts from a code block start below the block's first line, that line is put in front of them only where the source's display read opens a fenced block on it; otherwise the cut lines are answered alone.
 A hit costs at most three display reads: the answer, the hit and the run.
 A match inside a block of HTML is marked in `snippet_tree` too.
+The snippet tree's root has `cutStart` or `cutEnd` when the source continues beyond that edge. The command bar puts an ellipsis there and draws links in the snippet as text: the whole search hit is the link.
 `snippet_tree` leaves unmarked a match inside any attribute (such as a fenced code block's info string, a link's address or an image's alt text), because the tree marks no attribute, and, in a body, a match inside an HTML comment, because a body draws no comment; `snippet` marks them.
 These are the exceptions.
 Where the headline is empty, as for a window that holds only a tag that `ts_headline` leaves out, the snippet is empty.

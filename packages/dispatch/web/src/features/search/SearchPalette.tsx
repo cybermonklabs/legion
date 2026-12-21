@@ -86,6 +86,7 @@ import {
   searchOperators,
   searchResultKind,
   searchResultTitle,
+  snippetCut,
   stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
@@ -226,6 +227,7 @@ function ResultOption({
   // empty: the deleted line stands where the snippet would, as it does in the referenced-by
   // list.
   const deleted = postDeletion(result);
+  const cut = snippetCut(result.snippet_tree);
 
   return (
     <PaletteOption
@@ -257,11 +259,14 @@ function ResultOption({
         <MarkdownPreview
           className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
           highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
+          lead={cut.start ? "…" : undefined}
           lines={2}
+          linkLook="text"
           markdown={source}
           source={record}
           surface="search-result"
           taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
+          trail={cut.end ? "…" : undefined}
           tree={result.snippet_tree}
           wholeText
         />

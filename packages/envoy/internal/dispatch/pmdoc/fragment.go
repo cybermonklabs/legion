@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -58,7 +59,12 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // A headline read alone has no source provenance.
 type SearchCut struct {
 	Markdown string
-	pieces   []sourcePiece
+	// The caller sets these when it cut the search window out of a larger source.
+	CutStart bool
+	CutEnd   bool
+
+	pieces        []sourcePiece
+	before, after string
 	// Whole/token-widened returns retain the placement without allocating a piece ledger
 	// unless an origin-aware reader needs it.
 	placement headlineSetBack
@@ -336,19 +342,37 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	// than the source.
 	drawn := read(answer)
 	if !drawn.drawsCode() && drawn.marks >= marks {
-		return SearchCut{Markdown: answer, pieces: pieces}
+		return placedSearchCut(answer, source, from, to, pieces)
 	}
 	readWhole()
 	if drawn.marks >= held.marks && !held.drawsOutside(drawn, pieces, taken) {
-		return SearchCut{Markdown: answer, pieces: pieces}
+		return placedSearchCut(answer, source, from, to, pieces)
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
 		run, runPieces := pieceSpelled(source[from:at]+headline+source[end:to], setBack.pieces(nil, 0, from, to))
 		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, runPieces, nil) {
-			return SearchCut{Markdown: run, pieces: runPieces}
+			return placedSearchCut(run, source, from, to, runPieces)
 		}
 	}
 	return SearchCut{Markdown: whole, placement: setBack, to: len(source), placed: true}
+}
+
+func placedSearchCut(markdown, source string, from, to int, pieces []sourcePiece) SearchCut {
+	return SearchCut{
+		Markdown: markdown,
+		before:   source[:from],
+		after:    source[to:],
+		pieces:   pieces,
+	}
+}
+
+func holdsSnippetWord(value string) bool {
+	for _, char := range value {
+		if unicode.IsLetter(char) || unicode.IsDigit(char) {
+			return true
+		}
+	}
+	return false
 }
 
 // headlineSetBack is a headline set back into its source in place of source[at:end]: the headline

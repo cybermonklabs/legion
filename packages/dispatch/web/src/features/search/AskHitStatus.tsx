@@ -141,6 +141,7 @@ export function AskHitStatus({
         <MarkdownPreview
           className={`mt-1 ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
           lines={3}
+          linkLook="text"
           markdown={textHead(answer.text, ANSWER_PREVIEW_CHARS)}
           source={source}
           surface="search-ask-status"

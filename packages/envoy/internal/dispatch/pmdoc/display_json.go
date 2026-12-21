@@ -190,17 +190,33 @@ const DisplayHighlightMark = "searchHighlight"
 // cached snippet would be a tree nothing asks for again, taking the room of a body many readers
 // do share.
 func DisplaySnippetJSON(markdown, start, stop string, mode DisplayMode) json.RawMessage {
-	if markdown == "" {
+	return (SearchCut{Markdown: markdown}).DisplayJSON(start, stop, mode)
+}
+
+// DisplayJSON marks the matches and records which ends of the source the snippet omitted.
+func (cut SearchCut) DisplayJSON(start, stop string, mode DisplayMode) json.RawMessage {
+	if cut.Markdown == "" {
 		return nil
 	}
-	tree := ReadForDisplay(markdown, mode)
+	tree := ReadForDisplay(cut.Markdown, mode)
 	highlightSnippet(tree, start, stop, false)
-	encoded, err := json.Marshal(tree.toDisplayJSON())
+	encoded, err := json.Marshal(cut.displayTree(tree))
 	if err != nil {
 		slog.Warn("dispatch: search snippet tree encoding failed", "error", err)
 		return nil
 	}
 	return encoded
+}
+
+func (cut SearchCut) displayTree(tree *Node) *jsonNode {
+	display := tree.toDisplayJSON()
+	if cut.CutStart || holdsSnippetWord(cut.before) {
+		putAttr(&display.Attrs, "cutStart", true)
+	}
+	if cut.CutEnd || holdsSnippetWord(cut.after) {
+		putAttr(&display.Attrs, "cutEnd", true)
+	}
+	return display
 }
 
 // highlightSnippet rewrites node's text children, and the value of each html child that holds a
