@@ -615,8 +615,8 @@ go_test(
     # Its tests use a Postgres server and a pool of JetStream nats-servers of the target's own
     # (services), eight since its pool tests run in parallel, and reach no server a job runs. It
     # inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests read
-    # LEGION_RUN_FUZZ_ITERS, which a pull request's run sets and a merge group's leaves empty, so its
-    # cache key is one for both. Both servers have arm64 builds, so it needs no x86_64 runner.
+    # LEGION_RUN_FUZZ_ITERS, which CI leaves empty and a developer may set by hand. Both servers
+    # have arm64 builds, so it needs no x86_64 runner.
     services = [
         "nats_jetstream_pool",
         "postgres",

@@ -2174,7 +2174,6 @@ go_test(
     services = ["postgres"],  # keep
     tags = [
         "resources:memory:7500",
-        "slow",
     ],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
     # packages/contracts' schema in the tree of the declared files (source_tree).
@@ -2366,9 +2365,8 @@ go_test(
 )
 
 # The tags of api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test,
-# which start their own Postgres or take api_test's and run at or under 600 s uncached in
-# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s. A part
-# gives these in place of the tags it would inherit.
+# which start their own Postgres or take api_test's: api_test's own. A part gives these in place of
+# the tags it would inherit.
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
@@ -2376,8 +2374,7 @@ _API_PART_TAGS = ["resources:memory:7500"]
 # test out of its -test.run list wherever its group puts it, and names no -test.skip: go test keeps
 # one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
 # -test.run makes it compile the group's whole pattern again for every test and subtest it
-# matches. Tools belong to each target. Both are slow: .github/ci/test-times.json measures them
-# above 600 s uncached.
+# matches. Tools belong to each target.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2391,7 +2388,6 @@ go_test_part(
     race = "on",
     tags = [
         "resources:memory:7500",
-        "slow",
     ],
     tools = [
         "bun",
@@ -2413,7 +2409,6 @@ go_test_part(
     race = "on",
     tags = [
         "resources:memory:7500",
-        "slow",
     ],
     tools = [
         "bun",
@@ -2443,7 +2438,7 @@ go_test_part(
 # declared bun runs packages/envoy-client/bin/dispatch.ts from the tree of the files declared here
 # (source_tree), with the node_modules bun_checkout publishes into that tree. Its data is that
 # command's, so an edit to envoy-client reaches this part and no other part of api_test. It gives
-# its own tags, api_test's without slow (_API_PART_TAGS): no test-times row measures it above 600 s.
+# its own tags (_API_PART_TAGS).
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
