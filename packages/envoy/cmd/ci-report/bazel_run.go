@@ -25,7 +25,7 @@ import (
 )
 
 // bazelReport is one Bazel-mode run: the invocation directories of --bazel-results, each
-// reported for unit, or the selection snapshot file of --bazel-selection, for project at commit,
+// reported for its unit, or the selection snapshot file of --bazel-selection, for project at commit,
 // sent to the Dispatch that DISPATCH_URL names with the bearer DISPATCH_RESULTS_TOKEN holds, both
 // read through getenv, over client. deadline is the reporter's total deadline (--deadline), which
 // the action sets below the whole report step's timeout-minutes: no request starts at or after
@@ -33,6 +33,7 @@ import (
 // that names it. A zero deadline is none: each request keeps reportBound.
 type bazelReport struct {
 	results                          []string
+	resultUnits                      map[string]string
 	selection, unit, commit, project string
 	deadline                         time.Time
 	getenv                           func(string) string
@@ -156,7 +157,6 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 // snapshot of the file (readSelectionFile), and false, after the line that says why, for a file
 // it refuses; for --bazel-results, each directory in the order given, as its report batches
 // (readBazelResults), or as one unknown line if the invocation itself cannot be read whole.
-// Each target with unreadable cases has one unknown line and no observations or summary.
 func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool) {
 	var entries []bazelEntry
 	if report.selection != "" {
@@ -178,14 +178,18 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool
 	abortedTests := 0
 	for _, directory := range report.results {
 		invocation := filepath.Base(filepath.Clean(directory))
-		result, err := readBazelResults(directory, report.unit, report.commit)
+		unit := report.resultUnits[directory]
+		if unit == "" {
+			unit = report.unit
+		}
+		result, err := readBazelResults(directory, unit, report.commit)
 		var why string
 		switch {
 		case errors.Is(err, errNoBuildEvents):
 			why = fmt.Sprintf("UNKNOWN: %s holds no build events, so no target of this invocation is reported", directory)
 		case err != nil:
 			why = fmt.Sprintf("UNKNOWN: %s: %v, so no target of this invocation is reported", directory, err)
-		case len(result.batches) == 0 && len(result.withheld) == 0:
+		case len(result.batches) == 0 && len(result.problems) == 0:
 			why = fmt.Sprintf("UNKNOWN: %s: the invocation reported no test result, so no target of this invocation is reported", directory)
 		}
 		if len(result.aborted) > 0 {
@@ -193,23 +197,27 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool
 			say(stderr, "%s: Bazel posted no result of each test it aborted, so none of them is reported: %s", directory, strings.Join(result.aborted, ", "))
 		}
 		if why != "" {
-			entries = append(entries, bazelEntry{line: checkLine{Check: "Bazel report of " + invocation, Test: report.unit, Outcome: "unknown", Why: why}})
+			entries = append(entries, bazelEntry{line: checkLine{Check: "Bazel report of " + invocation, Test: unit, Outcome: "unknown", Why: why}})
 			continue
 		}
-		for _, failure := range result.withheld {
+		for _, problem := range result.problems {
+			consequence := "so this target is not reported"
+			if problem.reportWithoutCases {
+				consequence = "so this target's report omits its cases"
+			}
 			entries = append(entries, bazelEntry{
-				line: checkLine{Check: "Bazel target " + failure.label + " of " + invocation, Test: report.unit, Outcome: "unknown",
-					Why: fmt.Sprintf("UNKNOWN: %s: %v, so this target is not reported", directory, failure.err)},
+				line: checkLine{Check: "Bazel target " + problem.label + " of " + invocation, Test: unit, Outcome: "unknown",
+					Why: fmt.Sprintf("UNKNOWN: %s: %v, %s", directory, problem.err, consequence)},
 				unknownTarget: true,
 			})
 		}
 		for index, batch := range result.batches {
 			body, err := json.Marshal(batch)
 			if err != nil {
-				entries = append(entries, bazelEntry{line: checkLine{Check: "Bazel report of " + invocation, Test: report.unit, Outcome: "unknown", Why: fmt.Sprintf("UNKNOWN: %s: %v, so no target of this invocation is reported", directory, err)}})
+				entries = append(entries, bazelEntry{line: checkLine{Check: "Bazel report of " + invocation, Test: unit, Outcome: "unknown", Why: fmt.Sprintf("UNKNOWN: %s: %v, so no target of this invocation is reported", directory, err)}})
 				break
 			}
-			entries = append(entries, bazelEntry{payload: &bazelPayload{check: fmt.Sprintf("Bazel report %d of %s", index+1, invocation), test: report.unit, route: "ci-targets", body: body}})
+			entries = append(entries, bazelEntry{payload: &bazelPayload{check: fmt.Sprintf("Bazel report %d of %s", index+1, invocation), test: unit, route: "ci-targets", body: body}})
 		}
 	}
 	return entries, abortedTests, true
@@ -333,7 +341,7 @@ func (s reportSender) sendOnce(ctx context.Context, target, route string, payloa
 }
 
 // Status alone is not proof: an intermediary can answer 503 after a write reached Dispatch.
-// These codes are emitted before Dispatch can store the report, when it cannot check a token.
+// Dispatch answers these codes before either report route appends a result.
 func retryableReportRefusal(answer *http.Response, body []byte) bool {
 	if answer.StatusCode != http.StatusTooManyRequests && answer.StatusCode != http.StatusServiceUnavailable {
 		return false
@@ -348,11 +356,15 @@ func retryableReportRefusal(answer *http.Response, body []byte) bool {
 	if json.Unmarshal(body, &refusal) != nil || refusal.ID != "" {
 		return false
 	}
-	switch answer.StatusCode {
-	case http.StatusTooManyRequests:
+	if answer.StatusCode == http.StatusTooManyRequests {
 		return refusal.Code == "BROKER_TOKEN_RATE_LIMITED"
-	default: // 503
-		return refusal.Code == "BROKER_UNAVAILABLE" || refusal.Code == "ACTIONS_ISSUER_UNAVAILABLE"
+	}
+	switch refusal.Code {
+	case "BROKER_UNAVAILABLE", "ACTIONS_ISSUER_UNAVAILABLE", "CHECK_RUN_UNREADABLE",
+		"WORKFLOW_UNREADABLE", "REPOSITORY_IDS_UNREADABLE", "DEFAULT_BRANCH_UNREADABLE":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -424,22 +436,15 @@ var bazelRequiredFlags = map[string][]string{
 	"bazel-selection": {"bazel-selection", "commit", "project"},
 }
 
-// bazelDirs is the value of --bazel-results: the invocation directories, in the order the flags
-// give them, each value as given; bazelArgs refuses an empty one, which names no directory.
-type bazelDirs []string
+type bazelFlagValues []string
 
-func (d *bazelDirs) String() string { return strings.Join(*d, " ") }
+func (v *bazelFlagValues) String() string { return strings.Join(*v, " ") }
 
-func (d *bazelDirs) Set(path string) error {
-	*d = append(*d, path)
+func (v *bazelFlagValues) Set(value string) error {
+	*v = append(*v, value)
 	return nil
 }
 
-// bazelArgs is the Bazel-mode run the parsed flags give, given naming each flag the arguments
-// gave, or false after one line that says why and the usage: both modes at once, a flag the mode
-// does not take, a required flag left out or empty, an empty --bazel-results, two directories of
-// one invocation (one base name), an invalid commit ID, or a --deadline that is not an RFC 3339
-// time. --commit is only format-checked: the reports read no file through git.
 func bazelArgs(flags *flag.FlagSet, given map[string]bool, stderr io.Writer) (bazelReport, bool) {
 	refuse := func(format string, args ...any) (bazelReport, bool) {
 		say(stderr, format, args...)
@@ -456,7 +461,10 @@ func bazelArgs(flags *flag.FlagSet, given map[string]bool, stderr io.Writer) (ba
 	required := bazelRequiredFlags[mode]
 	var foreign string
 	flags.Visit(func(f *flag.Flag) {
-		if foreign == "" && f.Name != "deadline" && !slices.Contains(required, f.Name) {
+		if f.Name == "deadline" || (mode == "bazel-results" && f.Name == "bazel-results-unit") {
+			return
+		}
+		if foreign == "" && !slices.Contains(required, f.Name) {
 			foreign = f.Name
 		}
 	})
@@ -469,7 +477,7 @@ func bazelArgs(flags *flag.FlagSet, given map[string]bool, stderr io.Writer) (ba
 	value := func(name string) string { return flags.Lookup(name).Value.String() }
 	report := bazelReport{selection: value("bazel-selection"), unit: value("unit"), commit: value("commit"), project: value("project")}
 	if mode == "bazel-results" {
-		report.results = *flags.Lookup("bazel-results").Value.(*bazelDirs)
+		report.results = *flags.Lookup("bazel-results").Value.(*bazelFlagValues)
 		invocations := map[string]string{}
 		for _, directory := range report.results {
 			if directory == "" {
@@ -480,6 +488,22 @@ func bazelArgs(flags *flag.FlagSet, given map[string]bool, stderr io.Writer) (ba
 				return refuse("--bazel-results gives two directories of the invocation %q, %s and %s", invocation, earlier, directory)
 			}
 			invocations[invocation] = directory
+		}
+		if overrides := *flags.Lookup("bazel-results-unit").Value.(*bazelFlagValues); len(overrides) > 0 {
+			report.resultUnits = make(map[string]string, len(overrides))
+			for _, pair := range overrides {
+				directory, unit, ok := strings.Cut(pair, "=")
+				if !ok || directory == "" || strings.TrimSpace(unit) == "" {
+					return refuse("--bazel-results-unit requires <dir>=<unit>")
+				}
+				if invocations[filepath.Base(filepath.Clean(directory))] != directory {
+					return refuse("--bazel-results-unit names %q, which was not given to --bazel-results", directory)
+				}
+				if _, repeated := report.resultUnits[directory]; repeated {
+					return refuse("--bazel-results-unit repeats the directory %q", directory)
+				}
+				report.resultUnits[directory] = unit
+			}
 		}
 	}
 	if !commitid.Valid(report.commit) {
