@@ -401,8 +401,9 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 //     head is upstream/u goes out, and one whose head is on beta/b, a fork the token does not
 //     serve, is refused naming beta/b, by updatePullRequestBranch and by REST's PUT
 //     /repos/OWNER/REPO/pulls/N/update-branch alike. GitHub reads a REST number by its leading
-//     digits (pulls/2abc and pulls/2;x are pull request 2), so a number that is not digits alone,
-//     or past GraphQL's Int, which the read cannot ask about, is refused;
+//     digits (pulls/2abc and pulls/2;x are pull request 2), and routes a path segment by segment,
+//     an encoded slash inside one (pulls/2%2Fx is pull request 2), so a number that is not
+//     digits alone, or past GraphQL's Int, which the read cannot ask about, is refused;
 //   - every node id the mutation's input holds, not only its target, must be an object of a
 //     repository the token serves: an issue of upstream/u under a parent issue of upstream/u goes
 //     out, and under a parent issue GitHub reads as beta/b's (its id written with upstream/u's
@@ -412,9 +413,11 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 //     padding, with a "=" where a group of four holds its first or second character (Ruby's
 //     unpack("m") drops it), with a byte after it that decodes to a NUL, and the base64 of the
 //     text with a length of one digit, after a space or a sign, or written with an underscore,
-//     and with an id after a space or followed by other text (Ruby's String#to_i reads both);
+//     and with an id after a space or followed by other text (Ruby's String#to_i reads both), as
+//     is a user named so ("04:User1x");
 //   - REST's sub-issue routes write the issue their body's sub_issue_id names, which may be in
-//     another repository: adding a sub-issue of upstream/u goes out, its parent kept or not
+//     another repository, also where the issue's number holds an encoded slash (issues/3%2Fx):
+//     adding a sub-issue of upstream/u goes out, its parent kept or not
 //     named, and adding or removing one GitHub reads as beta/b's is refused naming beta/b, as is
 //     a sub_issue_id GitHub shows the token none of, or one that is no number; a replace_parent
 //     moves the sub-issue from a parent the broker does not read, and is refused;
@@ -488,6 +491,8 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 		{whole, "a REST branch update by a number GitHub reads as 2 and the broker does not", http.MethodPut, "/repos/upstream/u/pulls/2abc/update-branch", `{}`, "number"},
 		{whole, "a REST branch update by a number with a parameter after it", http.MethodPut, "/repos/upstream/u/pulls/2;x/update-branch", `{}`, "number"},
 		{whole, "a REST branch update by a number past GraphQL's Int", http.MethodPut, "/repos/upstream/u/pulls/3000000000/update-branch", `{}`, "number"},
+		{whole, "a REST branch update by a number with an encoded slash after it", http.MethodPut, "/repos/upstream/u/pulls/2%2Fx/update-branch", `{}`, "number"},
+		{whole, "a sub-issue GitHub reads as beta/b's added to an issue by a number with an encoded slash after it", http.MethodPost, "/repos/upstream/u/issues/3%2Fx/sub_issues", `{"sub_issue_id":9}`, "beta/b"},
 		{whole, "an issue of upstream/u under a parent of beta/b by its legacy id", http.MethodPost, "/graphql", graphQL(create, underID("MDU6SXNzdWU5")), "does not read"},
 		{whole, "an issue of upstream/u under a parent of beta/b by a legacy id written with dots", http.MethodPost, "/graphql", graphQL(create, underID("MDU6.SXNz.dWU5")), "does not read"},
 		{whole, "an issue of upstream/u under a parent by a legacy id with no padding", http.MethodPost, "/graphql", graphQL(create, underID("MDU6SXNzdWUxOQ")), "does not read"},
@@ -512,9 +517,12 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 		{"of an id followed by xyz", "MDU6SXNzdWU5eHl6"},
 		{"of an id followed by .0", "MDU6SXNzdWU5LjA="},
 		{"of an id followed by a space", "MDU6SXNzdWU5IA=="},
+		{"of an id followed by x", "MDU6SXNzdWU5eA=="},
 	} {
 		refused = append(refused, landingRow{whole, "an issue of upstream/u under a parent by a legacy id " + form.what, http.MethodPost, "/graphql", graphQL(create, underID(form.id)), "does not read"})
 	}
+	refused = append(refused, landingRow{whole, "an issue of upstream/u assigned to a user by a legacy id followed by x", http.MethodPost, "/graphql",
+		graphQL(`mutation($r:ID!,$a:ID!){createIssue(input:{repositoryId:$r,title:"x",assigneeIds:[$a]}){issue{url}}}`, `{"r":"`+proxyrulestest.GitHubRepositoryNodeID(303)+`","a":"MDQ6VXNlcjF4"}`), "does not read"})
 	for _, row := range refused {
 		calls, seen := len(row.rig.logs.calls()), len(row.rig.standCalls(0))
 		answer, body := row.rig.call(row.method, row.path, row.body, row.rig.holder(routedPublic, ""))
