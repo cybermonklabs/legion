@@ -430,13 +430,15 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 			run.report.Widened = true
 		}
 	}
-	run.resume(held, head)
+	run.resume(held)
 	if cursorRevision != 0 && !held.held() && floor.Before(now.Add(-Lookback)) {
 		s.Logger.Warn("webhook redelivery sweep resuming after a gap", append(s.hookAttrs(), "cursor", cursor.At.Format(time.RFC3339), "since", floor.Format(time.RFC3339))...)
 	}
 	run.report.Since = head.bound
-	if run.backlog != nil && run.backlog.bound.Before(head.bound) {
-		run.report.Since = run.backlog.bound
+	for _, owed := range run.owed {
+		if owed.Bound.Before(run.report.Since) {
+			run.report.Since = owed.Bound
+		}
 	}
 	_, holdRevision, err := s.readHold()
 	if err != nil {
@@ -464,10 +466,11 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	// acts on them after the head, which decides the newest deliveries first, less those it
 	// decided.
 	//
-	// While a backlog waits, the head and the OK attempts take at most half the page cap
-	// (atBacklogShare), and the backlog the rest, so a burst of failures in the head cannot take
-	// every page of every sweep; a head the share cuts short leaves the progress where it was
-	// (advance), so the next sweep's head reads its pages again.
+	// While stretches earlier sweeps left unfinished wait, the head and the OK attempts take at
+	// most half the page cap (atBacklogShare), and those stretches the rest, so a burst of failures
+	// in the head cannot take every page of every sweep; a head the share cuts short moves the
+	// progress's start all the same and keeps its unread pages as a stretch of their own (advance),
+	// which the sweep reads once the older ones end (readOwed).
 	unlisted, indexEntries, err := s.openDue(floor, now)
 	run.report.IndexEntries = indexEntries
 	if err != nil {
@@ -503,11 +506,9 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 			return run.report, err
 		}
 	}
-	if run.backlog != nil {
-		if limited, err := run.read(*run.backlog); limited || err != nil {
-			run.stopShort(cursor, cursorRevision)
-			return run.report, err
-		}
+	if limited, err := run.readOwed(); limited || err != nil {
+		run.stopShort(cursor, cursorRevision)
+		return run.report, err
 	}
 	if holdRevision != 0 {
 		s.clearHold(holdRevision)

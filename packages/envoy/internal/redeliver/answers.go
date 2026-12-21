@@ -87,7 +87,8 @@ func (r *sweepRun) awaited(due []openRecord) map[string]time.Time {
 // stretch whose first page fails for anything but a rate limit or the sweep's own end deletes the
 // progress, so a link GitHub no longer takes does not stop every sweep there: the next sweep reads
 // from the newest OK attempts down to the oldest request instead, and this one counts no answer
-// read.
+// read. Two stretches that start at the same page are read as one, down to the older bound
+// (keepAnswers).
 func (r *sweepRun) readAnswers(awaiting map[string]time.Time, held answersProgress) (limited bool, err error) {
 	r.awaiting, r.answersHeld = awaiting, held.held()
 	if len(awaiting) == 0 {
@@ -109,6 +110,7 @@ func (r *sweepRun) readAnswers(awaiting map[string]time.Time, held answersProgre
 		owed[lowest].Bound = earliest(owed[lowest].Bound, oldest.Add(-listingLookback))
 	}
 	stretches := append(owed, newest)
+	stretches = keepAnswers(stretches)
 	for i, stretch := range stretches {
 		limited, err := r.read(segment{from: stretch.Next, bound: later(stretch.Bound, floor), answers: true})
 		if i == len(stretches)-1 {
@@ -162,6 +164,22 @@ func (r *sweepRun) saveAnswers(progress answersProgress) {
 	if err != nil {
 		r.s.Logger.Warn("webhook redelivery answers progress not written; the next sweep reads again what this one read", "error", bucketErr(err))
 	}
+}
+
+// keepAnswers is stretches with two that start at the same page kept as one, where the first of
+// them stands, down to the older of their bounds, which reads every attempt either would. A sweep
+// the cap cuts before it reads its newest OK attempts owes a stretch from the newest page at each
+// such cut, and kept apart they would cost one request each, more with every cut sweep.
+func keepAnswers(stretches []answersStretch) []answersStretch {
+	kept := make([]answersStretch, 0, len(stretches))
+	for _, next := range stretches {
+		if i := slices.IndexFunc(kept, func(k answersStretch) bool { return k.Next == next.Next }); i >= 0 {
+			kept[i].Bound = earliest(kept[i].Bound, next.Bound)
+			continue
+		}
+		kept = append(kept, next)
+	}
+	return kept
 }
 
 // earliest is the earlier of a and b, a zero time standing for neither.

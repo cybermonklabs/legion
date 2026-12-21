@@ -62,7 +62,14 @@ body: |-
 
   One sweep reads at most 600 pages of GitHub's listing and leaves the rest to the next, which
   bounds the first listing after a gap in which every delivery failed, the listener down: at 4,500
-  deliveries a minute six hours of it would otherwise be 16,200 requests in one sweep.
+  deliveries a minute six hours of it would otherwise be 16,200 requests in one sweep. While
+  stretches a capped sweep left unfinished wait, the newest attempts and the OK attempts take at
+  most half of those pages; a sweep whose newest attempts that half cuts short moves the `listing`
+  start to its own and keeps the pages it did not reach as a stretch of their own. `listing` keeps
+  at most four stretches (`owed`, newest first), each read from its own page down to its own end,
+  the oldest first; two that start at the same page are kept as one, and past four the two oldest
+  are. An older build reads them as one stretch from the first one's page. Owed stretches of OK
+  attempts that start at the same page are read as one.
 
   GitHub sends a redelivery under the delivery's own GUID, and the listing of failed attempts asks
   once more for a delivery a person redelivered before any sweep decided its failure. The webhook

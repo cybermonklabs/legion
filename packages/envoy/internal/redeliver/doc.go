@@ -67,7 +67,11 @@
 // its progress, and the next sweep takes it up at the first page this one did not finish; the OK
 // attempts read for answers keep theirs apart (answersProgress). One sweep reads at most
 // defaultListingPages pages, paced Sweeper.ListingPace apart, which bounds the first listing after
-// a gap in which every delivery failed, the listener down.
+// a gap in which every delivery failed, the listener down. While stretches an earlier sweep left
+// unfinished wait, the newest attempts and the OK attempts take at most half of those pages, and a
+// sweep whose newest attempts that half cuts short still moves the progress's start to its own and
+// keeps the pages it did not reach as a stretch of their own; the sweep reads every stretch from its
+// own page, the oldest first, after its due deliveries.
 //
 // A sweep whose cursor names a judged attempt measures how late GitHub logs failed attempts
 // (lateness.go), with no request more than it sends anyway: every attempt down to the end of its
@@ -188,10 +192,12 @@
 //     entry whose record is not open, an undone first claim's among them, is a stray (below).
 //   - listing (progressKey): a running sweep's unfinished listing (listingProgress): at, the start
 //     of the sweep that last read the newest attempts; judged, left out when zero, the id of the
-//     newest attempt that sweep judged; and owed, at most two stretches of a page link (next), the
-//     time they end at (bound) and, left out when zero, the id of the judged attempt no newer than
-//     which they end (judged), the judged attempt of the head the stretch is the rest of
-//     (stretch). A sweep that ends its listing whole deletes it as it writes the cursor.
+//     newest attempt that sweep judged; and owed, newest first, at most four stretches (maxOwed),
+//     each a page link (next), the time it ends at (bound) and, left out when zero, the id of the
+//     judged attempt no newer than which it ends (judged), the judged attempt of the head the
+//     stretch is the rest of (stretch). Each is read from its own page, the oldest first, and an
+//     older build reads them as one from the first one's page down past the end of each. A sweep
+//     that ends its listing whole deletes it as it writes the cursor.
 //   - hold (holdKey): the sweep's rate-limit hold (hold): until, the time before which no sweep
 //     sends GitHub a request; strikes, the limits met in the current run of them; and struck_at,
 //     the last of those. A sweep that finishes clear of it deletes it.
