@@ -1755,11 +1755,46 @@ theorem moves_engineReturnWork {s : State} {y : Stepping} {ti : Nat} {row : Row}
     show ((y.s.tasks.set ti _).getD ti default).wait = ""
     rw [C5Frames.getD_set_self hlt]
 
-/-- **The engine's settle of a review round moves as `Moves` says**, its task loaded: a round that rejects or approves
-is open, so its task runs at a step (`running_of_open`); a rejection writes the evidence alone and returns the work
-(`moves_engineReturnWork`), an approval of a step GitHub does not decide before its reviewer's completion writes
-nothing, any other approval writes the evidence alone and moves the task on (`moves_engineMoveOn`); a stuck round writes
-rows, linked decisions and the engine's tells alone. -/
+/-- The keep of a reviewer's reads as passes (`enginePassAttestedByReport`) writes the evidence alone. -/
+theorem moves_passAttested {s : State} {y : Stepping} {t : Task} {e : Int64} (h : Moves s y.s) :
+    Moves s (enginePassAttestedByReport y t e).s :=
+  h.evidence ⟨rfl, rfl⟩
+
+/-- The engine's decision by the report (`engineByReport`), its task running at a step: a move on, after a keep of the
+reviewer's reads as passes (`moves_passAttested`) or not, nothing, or the return of the work. -/
+theorem moves_engineByReport {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
+    (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
+    (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true) :
+    Opt (fun z => Moves s z.s) (engineByReport y ti row) := by
+  unfold engineByReport
+  dsimp only
+  split
+  · exact moves_engineMoveOn (moves_passAttested h) hr hs (h.bound hB ti)
+  · split
+    · exact opt_some h
+    · split
+      · exact moves_engineMoveOn h hr hs (h.bound hB ti)
+      · exact moves_engineReturnWork h hB hr hs
+
+/-- The engine's settle by the report (`engineSettleByReport`): a tell of the request, a frame write
+(`requestOnMain_frame`), then the decision by the report (`moves_engineByReport`). -/
+theorem moves_engineSettleByReport {s : State} {y : Stepping} {ti : Nat} {row : Row} {r : Round} (h : Moves s y.s)
+    (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
+    (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true) :
+    Opt (fun z => Moves s z.s) (engineSettleByReport y ti row r) := by
+  unfold engineSettleByReport
+  dsimp only
+  split
+  · have hf := requestOnMain_frame y (y.s.tasks.getD ti default) row r.other
+    exact moves_engineByReport (h.congr hf.1 hf.2) hB (by rw [hf.2]; exact hr) (by rw [hf.2]; exact hs)
+  · exact moves_engineByReport h hB hr hs
+
+/-- **The engine's settle of a review round moves as `Moves` says**, its task loaded: a round settled by the report is
+open, as is one that rejects or approves, so its task runs at a step (`running_of_open`); the settle by the report
+tells and moves or returns the task (`moves_engineSettleByReport`); a rejection writes the evidence alone and returns
+the work (`moves_engineReturnWork`), an approval of a step GitHub does not decide before its reviewer's completion
+writes nothing, any other approval writes the evidence alone and moves the task on (`moves_engineMoveOn`); a stuck
+round writes rows, linked decisions and the engine's tells alone. -/
 theorem moves_engineSettleReview {s : State} {y : Stepping} {ti : Nat} {row : Row} {before : Round}
     {said : String} {answered : Bool} (h : Moves s y.s) (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
     (hl : LoadedState (y.s.tasks.getD ti default)) :
@@ -1771,6 +1806,11 @@ theorem moves_engineSettleReview {s : State} {y : Stepping} {ti : Nat} {row : Ro
       (y.s.tasks.getD ti default).state = TaskRunning ∧
         (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true :=
     fun ho => running_of_open (open_of_outcome ho) hl
+  split
+  · rename_i hbr
+    simp only [Bool.and_eq_true] at hbr
+    obtain ⟨hr, hs⟩ := running_of_open hbr.1.1.1.2 hl
+    exact moves_engineSettleByReport h hB hr hs
   split
   · rename_i hrj
     obtain ⟨hr, hs⟩ := hrun (Or.inl (by simpa using hrj))

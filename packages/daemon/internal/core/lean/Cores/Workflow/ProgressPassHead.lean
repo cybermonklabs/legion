@@ -4,9 +4,13 @@ import Cores.Workflow.SettleRules
 import Cores.Workflow.DoneOnly
 
 /-!
-# Every pass in the evidence records a read head (`PassReadHead`, INFRA-6532)
+# Every pass and every read in the evidence records a read head (`PassReadHead`, INFRA-6532)
 
-`PassReadHead s`: each attestation of `s.evidence` whose verdict is a pass records a read head. #10082's core writes
+`PassReadHead s`: each attestation of `s.evidence` whose verdict is a pass or a read records a read head. Reads are in it
+since INFRA-6532 t-g1-wom phase 2: where the report decides a review step, the engine keeps a read as a pass at its read
+head (Go 7c46b7a8's `passAttestedByReport`, the copy's `enginePassAttestedByReport`, `good_enginePassRead`), so a read
+with no read head would become a pass with none; `noReadHead_read_control` shows the rule refuses one. #10082's core
+writes
 the evidence at three sites, each through `putAttestation` (`Attest.lean:183-187`), which keeps the old rows and puts
 the new one:
 
@@ -45,9 +49,11 @@ namespace Workflow
 
 namespace Progress
 
-/-- **The invariant.** Every pass in the evidence records a read head. -/
+/-- **The invariant.** Every pass and every read in the evidence records a read head (INFRA-6532 t-g1-wom phase 2: a
+read is a pass in waiting, which the engine keeps as a pass where the report decides the step, Go 7c46b7a8's
+`passAttestedByReport`). -/
 def PassReadHead (s : State) : Prop :=
-  ∀ a ∈ s.evidence, a.verdict = VerdictPass → a.readHead ≠ ""
+  ∀ a ∈ s.evidence, (a.verdict = VerdictPass ∨ a.verdict = VerdictRead) → a.readHead ≠ ""
 
 end Progress
 
@@ -58,13 +64,16 @@ open Progress
 set_option linter.unusedSimpArgs false
 
 /-- One attestation keeps the rule. -/
-def Good (a : Attestation) : Prop := a.verdict = VerdictPass → a.readHead ≠ ""
+def Good (a : Attestation) : Prop := (a.verdict = VerdictPass ∨ a.verdict = VerdictRead) → a.readHead ≠ ""
 
-theorem good_of_verdict {a : Attestation} (h : a.verdict ≠ VerdictPass) : Good a := fun hp => absurd hp h
+theorem good_of_verdict {a : Attestation} (h1 : a.verdict ≠ VerdictPass) (h2 : a.verdict ≠ VerdictRead) : Good a :=
+  fun hp => hp.elim (fun h => absurd h h1) (fun h => absurd h h2)
 
 theorem good_of_head {a : Attestation} (h : a.readHead ≠ "") : Good a := fun _ => h
 
 theorem fail_ne_pass : VerdictFail ≠ VerdictPass := by decide
+
+theorem fail_ne_read : VerdictFail ≠ VerdictRead := by decide
 
 theorem read_ne_pass : VerdictRead ≠ VerdictPass := by decide
 
@@ -877,7 +886,7 @@ theorem Ph.rejectedAttestation {st : Stepping} {t : Task} {row : Row} (h : Ph st
   show PhP _
   ok_unfold [Workflow.rejectedAttestation]
   repeat' ph_step
-  all_goals first | exact good_of_verdict fail_ne_pass | skip
+  all_goals first | exact good_of_verdict fail_ne_pass fail_ne_read | skip
 
 theorem Ph.finishPass {st : Stepping} (h : Ph st) : Ph (finishPass st) := by
   ok_unfold [Workflow.finishPass]
@@ -1011,7 +1020,7 @@ theorem Ph.engineRejectedAttestation {st : Stepping} {t : Task} {row : Row} {oth
   ok_unfold [Workflow.engineRejectedAttestation]
   repeat' ph_step
   all_goals first
-    | exact good_of_verdict fail_ne_pass
+    | exact good_of_verdict fail_ne_pass fail_ne_read
     | exact Ph.engineRejectionReturnsWork ‹_›
     | exact Ph.engineTellRequestOnMain ‹_›
     | skip
@@ -1132,12 +1141,58 @@ theorem Ph.engineReturnWork {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
   dsimp only
   opt_ph [Ph.engineReturnAttested]
 
-/-- The engine's settle of a review round writes the evidence only through its rejection and approval. -/
+/-- A read kept as a pass (`enginePassRead`) keeps its read head, which the rule gave the read. -/
+theorem good_enginePassRead {ev : List Attestation} {t : Task} {entry : Int64} {id : String}
+    (h : ∀ x ∈ ev, Good x) : ∀ x ∈ enginePassRead ev t entry id, Good x := by
+  unfold enginePassRead
+  split
+  · rename_i hc
+    refine good_put h (good_of_head ?_)
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    exact h _ (DoneOnly.evidenceOf_found hc.1.1.1).1 (Or.inr (by simpa using hc.2))
+  · exact h
+
+theorem good_engineReadsToPasses {t : Task} {entry : Int64} (inputs : List String) :
+    ∀ (ev : List Attestation), (∀ x ∈ ev, Good x) → ∀ x ∈ engineReadsToPasses t entry inputs ev, Good x := by
+  induction inputs with
+  | nil => intro ev h; simpa only [engineReadsToPasses] using h
+  | cons id rest ih =>
+    intro ev h
+    simp only [engineReadsToPasses]
+    exact ih _ (good_enginePassRead h)
+
+/-- The engine's keep of a reviewer's reads as passes where its report decides (`enginePassAttestedByReport`). -/
+theorem Ph.enginePassAttestedByReport {st : Stepping} {t : Task} {entry : Int64} (h : Ph st) :
+    Ph (enginePassAttestedByReport st t entry) :=
+  good_engineReadsToPasses _ _ h
+
+theorem Ph.engineByReport {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt Ph (engineByReport st ti row) := by
+  unfold Workflow.engineByReport
+  dsimp only
+  split
+  · exact Ph.engineMoveOn (Ph.enginePassAttestedByReport h)
+  · split
+    · exact opt_some h
+    · split
+      · exact Ph.engineMoveOn h
+      · exact Ph.engineReturnWork h
+
+/-- The engine's settle by the report (`engineSettleByReport`): a tell, then the report's decision. -/
+theorem Ph.engineSettleByReport {st : Stepping} {ti : Nat} {row : Row} {r : Round} (h : Ph st) :
+    Opt Ph (engineSettleByReport st ti row r) := by
+  unfold Workflow.engineSettleByReport
+  dsimp only
+  split
+  · exact Ph.engineByReport (Ph.engineTellRequestOnMain h)
+  · exact Ph.engineByReport h
+
+/-- The engine's settle of a review round writes the evidence only through its rejection, its approval and its keep of
+reads as passes where the report decides. -/
 theorem Ph.engineSettleReview {st : Stepping} {ti : Nat} {row : Row} {before : Round} {said : String}
     {answered : Bool} (h : Ph st) : Opt Ph (engineSettleReview st ti row before said answered) := by
   unfold Workflow.engineSettleReview
   dsimp only
-  opt_ph [Ph.engineReturnWork, Ph.engineMoveOn]
+  opt_ph [Ph.engineReturnWork, Ph.engineMoveOn, Ph.engineSettleByReport]
 
 /-- The end of a held completion (`endHold`) enters its task again and ends its run, writing no evidence. -/
 theorem Ph.endHold {st : Stepping} {ti : Nat} {reason : String} {worked : StepRecord} (h : Ph st) :
@@ -1397,7 +1452,7 @@ theorem runFacts_take_passReadHead (facts : List (List Act × Core.Time × List 
 theorem readHead_of_found {s : State} {id att : String} {p : Int64} (h : PassReadHead s)
     (hf : (evidenceOf s.evidence id att p).2 = true) (hv : (evidenceOf s.evidence id att p).1.verdict = VerdictPass) :
     (evidenceOf s.evidence id att p).1.readHead ≠ "" :=
-  h _ (DoneOnly.evidenceOf_found hf).1 hv
+  h _ (DoneOnly.evidenceOf_found hf).1 (Or.inl hv)
 
 /-- **No current pass without a read head**: where `PassReadHead` holds, `t`'s own evidence for `id` at `p` is never a
 current pass that records no read head (`ProgressCloseCx3.noReadHead`'s configuration), so the close never meets an
@@ -1459,7 +1514,24 @@ theorem noReadHead_control :
       (∀ s : State, s.evidence = noReadHeadEvidence.map (fun a => { a with readHead := "hm" }) → PassReadHead s) := by
   refine ⟨fun s he h => ?_, fun s he => ?_⟩
   · rw [PassReadHead, he] at h
-    exact absurd (h _ List.mem_cons_self rfl) (by decide)
+    exact absurd (h _ List.mem_cons_self (Or.inl rfl)) (by decide)
+  · rw [PassReadHead, he]
+    decide
+
+/-- A read of `t` by `m` at place 1, at `h1`, that records no read head: a pass in waiting the engine would keep as a
+pass with no read head where the report decides the step (Go 7c46b7a8's `passAttestedByReport`). -/
+def noReadHeadRead : List Attestation :=
+  [{ (default : Attestation) with
+    task := "t", attester := "m", position := 1, sourceHead := "h1", readHead := "", verdict := VerdictRead }]
+
+/-- **The rule refuses a read with no read head** (INFRA-6532 t-g1-wom phase 2): `PassReadHead` fails of every state
+whose evidence is `noReadHeadRead`, and holds where that read records a read head. -/
+theorem noReadHead_read_control :
+    (∀ s : State, s.evidence = noReadHeadRead → ¬ PassReadHead s) ∧
+      (∀ s : State, s.evidence = noReadHeadRead.map (fun a => { a with readHead := "hm" }) → PassReadHead s) := by
+  refine ⟨fun s he h => ?_, fun s he => ?_⟩
+  · rw [PassReadHead, he] at h
+    exact absurd (h _ List.mem_cons_self (Or.inr rfl)) (by decide)
   · rw [PassReadHead, he]
     decide
 

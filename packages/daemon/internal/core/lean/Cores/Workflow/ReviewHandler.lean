@@ -665,7 +665,77 @@ def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (
     return st
   return engineTellStuckReview st t r said
 
-/-- `settleReview` (`review.go:1737-1809`), no join reachable. Its moves follow Go's `transition` (FactNext §5):
+/-- Go's `namedFailures` (`join.go` at infra-6532/t-g1-wom-p2-go a6b810db): each task the failed report of the step of
+`t`'s join at `place`, its role's run at `entry`, fails, as the core names them (`namedFailed`): at a step that attests
+no input, `t` itself; at one that attests inputs, the inputs that run and `t`'s join attempt recorded failed
+(`failedInputs`), else the step's one input where it attests one; none otherwise. -/
+def engineJoinNamed (s : State) (t : Task) (place entry : Int64) : List String :=
+  let inputs := attestedInputs s t place
+  if inputs.isEmpty then [t.id]
+  else
+    let failed := failedInputs s t place entry
+    if !failed.isEmpty then failed
+    else if inputs.length == 1 then inputs
+    else []
+
+/-- `settleJoin`'s reading of the failed steps of a join (`joinedFailures`, `join.go` at a6b810db): whether the join
+goes on as after a pass. Each failed step is its place, the entry of its role's run and whether its report decides it (a
+tester's, or a reviewer's GitHub does not decide, `byReport`). The join goes on where every failed step's report decides
+it and fails only work already on main (`engineFailureOnMain` of `engineJoinNamed`, the core's `onMainFailure`), which
+no return can take back (R7; LEGION's ruling of 2026-12-21 11:46:41Z); else it returns (`returnJoin`). Before a6b810db
+any failed step returned it. What the join writes on either way, the defect of each failed task on main under the core's
+failure key and the tell that the fail stands (`recordJoinedFailures`), is the join walk's, which the copy does not
+hold. -/
+def engineJoinGoesOn (s : State) (t : Task) (failed : List (Int64 × Int64 × Bool)) : Bool :=
+  failed.all fun f => f.2.2 && engineFailureOnMain s (engineJoinNamed s t f.1 f.2.1)
+
+/-- Go's `passAttestedByReport`'s write of one input `id` (`review.go:1959-1979` at infra-6532/t-g1-wom-p2-go 7c46b7a8):
+`t`'s read of `id` at its place, of the run at `entry` and `t`'s join attempt, becomes a pass, at the same read head. -/
+def enginePassRead (ev : List Attestation) (t : Task) (entry : Int64) (id : String) : List Attestation :=
+  if (evidenceOf ev id t.id t.«at»).2 && (evidenceOf ev id t.id t.«at»).1.entry == entry &&
+      (evidenceOf ev id t.id t.«at»).1.attempt == t.joinAttempt &&
+      (evidenceOf ev id t.id t.«at»).1.verdict == VerdictRead then
+    putAttestation ev { (evidenceOf ev id t.id t.«at»).1 with verdict := VerdictPass }
+  else ev
+
+/-- `enginePassRead` of each input in turn. -/
+def engineReadsToPasses (t : Task) (entry : Int64) : List String → List Attestation → List Attestation
+  | [], ev => ev
+  | id :: rest, ev => engineReadsToPasses t entry rest (enginePassRead ev t entry id)
+
+/-- Go's `passAttestedByReport`: each read of an input `t`'s step attests, of the run at `entry` and `t`'s join
+attempt, kept as a pass, as the core keeps a reviewer's pass where its report decides the step (`attestationOf`). -/
+def enginePassAttestedByReport (st : Stepping) (t : Task) (entry : Int64) : Stepping :=
+  { st with s.evidence := engineReadsToPasses t entry (attestedInputs st.s t t.«at») st.s.evidence }
+
+/-- Go's `settleByReport` past its tell (`review.go:1894-1957` at 7c46b7a8), outside a join, which plan validation
+refuses: the report of the reviewer of the task at `ti` decides its step. Any verdict but a fail passes it
+(`TriggerReviewApproved`, `engineMoveOn`, at the head the report decides at), its reads of the step's inputs kept as
+passes (`enginePassAttestedByReport`). A fail that names no task (a step attesting several, none named) moves nothing.
+A fail of work on main goes on as after a pass (`engineJoinGoesOn`, Go `joinedFailures`); any other fail returns the
+work (`TriggerReviewRejected`, `engineReturnWork`). Go records the defect of each failed task on main and tells the
+reviewer once (`recordJoinedFailures`), and ends the reviewer's run failed (`nameJoinEnds`): the copy's state holds
+neither the defect record nor the run's end, which the move leaves to the run. -/
+def engineByReport (st : Stepping) (ti : Nat) (row : Row) : Option Stepping :=
+  let t := st.s.tasks.getD ti default
+  let entry := (entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer).1.entry
+  if row.verdict != VerdictFail then engineMoveOn (enginePassAttestedByReport st t entry) ti row
+  else if (engineJoinNamed st.s t t.«at» entry).isEmpty then some st
+  else if engineJoinGoesOn st.s t [(t.«at», entry, true)] then engineMoveOn st ti row
+  else engineReturnWork st ti row
+
+/-- Go's `settleByReport` (`review.go:1894-1957` at 7c46b7a8): a request for changes the round holds is told the
+reviewer once and decides nothing (`engineTellRequestOnMain`); then the report decides (`engineByReport`). Its linger
+guard (`TreeLingers`) is deleted by the holds' note, as the settle's other guards are. -/
+def engineSettleByReport (st : Stepping) (ti : Nat) (row : Row) (r : Round) : Option Stepping :=
+  let t := st.s.tasks.getD ti default
+  let told := if r.outcome == .roundRejected then (engineTellRequestOnMain st t row r.other).2 else st
+  engineByReport told ti row
+
+/-- `settleReview` (`review.go:1737-1809`), no join reachable. Its moves follow Go's `transition` (FactNext §5).
+First, since 7c46b7a8 (`review.go:1804-1815` there), a round of a reviewer that completed, open, of a task neither held
+nor waiting, whose step GitHub does not decide, is settled by the report alone, whatever GitHub's round came to
+(`engineSettleByReport`). Elsewhere
 a rejection is applied by `engineRejectedAttestation` (`:1757-1762`), which runs for every task on an attesting plan
 and, on any plan, for a task whose own work is on main (`ownWorkOnMain`: the round's own pull request merged, or the
 base of its branch holds its passed head; the copy's `onMain`), the rejected linked pull request with it (`r.other`),
@@ -682,6 +752,9 @@ def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (
     Option Stepping := do
   let t := st.s.tasks.getD ti default
   let r := engineReviewRound st.s t row st.«at»
+  if (row.commit != "" || row.record != "") && reviewRoundOpen t && engineStanding t != Held && t.wait == "" &&
+      !engineGithubDecides st.s t then
+    return (← engineSettleByReport st ti row r)
   if r.outcome == .roundRejected then
     let mut st := st
     if st.s.attests || onMain t then
@@ -836,30 +909,6 @@ def engineJoinedReviewer (s : State) (t : Task) (row : Row) (r : JoinReadings) :
       invalidated := r.invalidated
       waiting := waiting
       onItsWay := r.codeOnItsWay }
-
-/-- Go's `namedFailures` (`join.go` at infra-6532/t-g1-wom-p2-go a6b810db): each task the failed report of the step of
-`t`'s join at `place`, its role's run at `entry`, fails, as the core names them (`namedFailed`): at a step that attests
-no input, `t` itself; at one that attests inputs, the inputs that run and `t`'s join attempt recorded failed
-(`failedInputs`), else the step's one input where it attests one; none otherwise. -/
-def engineJoinNamed (s : State) (t : Task) (place entry : Int64) : List String :=
-  let inputs := attestedInputs s t place
-  if inputs.isEmpty then [t.id]
-  else
-    let failed := failedInputs s t place entry
-    if !failed.isEmpty then failed
-    else if inputs.length == 1 then inputs
-    else []
-
-/-- `settleJoin`'s reading of the failed steps of a join (`joinedFailures`, `join.go` at a6b810db): whether the join
-goes on as after a pass. Each failed step is its place, the entry of its role's run and whether its report decides it (a
-tester's, or a reviewer's GitHub does not decide, `byReport`). The join goes on where every failed step's report decides
-it and fails only work already on main (`engineFailureOnMain` of `engineJoinNamed`, the core's `onMainFailure`), which
-no return can take back (R7; LEGION's ruling of 2026-12-21 11:46:41Z); else it returns (`returnJoin`). Before a6b810db
-any failed step returned it. What the join writes on either way, the defect of each failed task on main under the core's
-failure key and the tell that the fail stands (`recordJoinedFailures`), is the join walk's, which the copy does not
-hold. -/
-def engineJoinGoesOn (s : State) (t : Task) (failed : List (Int64 × Int64 × Bool)) : Bool :=
-  failed.all fun f => f.2.2 && engineFailureOnMain s (engineJoinNamed s t f.1 f.2.1)
 
 namespace ReviewHandler
 
@@ -1203,7 +1252,7 @@ same approval passes `m`'s review. On a plan that does not attest `m` moves on t
 approval writes the pass of `a` by `m`, and the transition reaches the merge's gate (`engineMergeAttested`: the review
 is `m`'s last step before its merge), which holds `m` waiting for its attestation or lets it on to its merge. `m`'s own
 work on main and its reviewer's row completed (`reportedRow`): the guard reads the completion first (Go
-`!row.Completed()`), and since 8662e71a the report alone decides the step (`engineSettleByReport`): its verdict, no
+`!row.Completed()`), and since 7c46b7a8 the report alone decides the step (`engineSettleByReport`): its verdict, no
 fail, passes the review, and GitHub's approval attests nothing. -/
 theorem handler_approval_off_main :
     ((reviewHandler { approvalOffBase with attests := false } 200 approves).1.tasks.getD 1 default).«at» = 2 ∧
@@ -1288,7 +1337,7 @@ theorem handler_inputs_on_main :
 #guard_msgs in #print axioms handler_inputs_on_main
 
 /-- **The control and the guard's reading of the completion.** `a` on main and `m`'s reviewer's row completed: since
-8662e71a the report alone decides the step (`engineSettleByReport`): its verdict, no fail, passes `m`'s review, to the
+7c46b7a8 the report alone decides the step (`engineSettleByReport`): its verdict, no fail, passes `m`'s review, to the
 merge's gate, which holds `m` waiting for its attestation or lets it on to its merge, and GitHub's approval attests
 nothing. `b` off main: GitHub decides `m`'s step, and the request, naming neither input
 of the two, records nothing and tells nothing of main (Go asks the reviewer to name the failed inputs,
@@ -1411,7 +1460,7 @@ theorem handler_pass_head_off_main :
 
 /-! ## A completed review of work on main is decided by its report (INFRA-6532 t-g1-wom, phase 2)
 
-Go's `work_on_main_report_decides_test.go` (`workflow/`, infra-6532/t-g1-wom-p2-go 8662e71a): `settleReview` settles
+Go's `work_on_main_report_decides_test.go` (`workflow/`, infra-6532/t-g1-wom-p2-go 7c46b7a8): `settleReview` settles
 the round of a reviewer that completed, where GitHub does not decide the step, by the report alone, whatever GitHub's
 round came to (`settleByReport`). -/
 
@@ -1433,7 +1482,7 @@ def ownReported (verdict : String) : State :=
 on main: a pass beside a round GitHub left undecided moves `m` on to its merge; a fail of `m` beside the reviewer's own
 request for changes is told once in the core's words, records the fail of work no return can take back, and goes on as
 after a pass. `a` on main and `m` not: `m`'s read of `a` at its review's run becomes a pass, as the core keeps a
-reviewer's pass where its report decides (`attestationOf`). Before 8662e71a the undecided round held the step, the
+reviewer's pass where its report decides (`attestationOf`). Before 7c46b7a8 the undecided round held the step, the
 request was told and moved nothing, and the read stayed a read. The control is `handler_report_decides_off_main`. -/
 theorem handler_report_decides_on_main :
     ((reviewHandler (ownReported VerdictPass) 200 comment).1.tasks.getD 1 default).«at» = 2 ∧

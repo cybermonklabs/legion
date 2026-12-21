@@ -7800,6 +7800,11 @@
       "test": "TestLean_Progress_noReadHead_control"
     },
     {
+      "name": "Workflow.Progress.noReadHead_read_control",
+      "module": "Cores.Workflow.ProgressPassHead",
+      "test": "TestLean_Progress_noReadHead_read_control"
+    },
+    {
       "name": "Workflow.Progress.headOf_putInput_unsorted",
       "module": "Cores.Workflow.ProgressRelease",
       "test": "TestLean_Progress_headOf_putInput_unsorted"

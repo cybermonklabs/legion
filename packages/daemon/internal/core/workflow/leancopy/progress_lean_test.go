@@ -1133,6 +1133,7 @@ var progressModProgressPassHead = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.Progress.not_noReadHead",
 	"Workflow.Progress.coverBad_eq",
 	"Workflow.Progress.noReadHead_control",
+	"Workflow.Progress.noReadHead_read_control",
 	"Workflow.Progress.reviewHandler_passReadHead",
 	"Workflow.Progress.roundSettle_passReadHead")
 
@@ -1150,6 +1151,10 @@ func TestLean_Progress_coverBad_eq(t *testing.T) {
 
 func TestLean_Progress_noReadHead_control(t *testing.T) {
 	progressModProgressPassHead.Check(t, "Workflow.Progress.noReadHead_control")
+}
+
+func TestLean_Progress_noReadHead_read_control(t *testing.T) {
+	progressModProgressPassHead.Check(t, "Workflow.Progress.noReadHead_read_control")
 }
 
 func TestLean_Progress_reviewHandler_passReadHead(t *testing.T) {
