@@ -62,7 +62,10 @@ go_test_part(
         "/tmp/proxyrules-fuzzcache",
     ],
     data = glob(["testdata/**"]) + [":lean_sources"],
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The Lean project: the sources, lakefile.toml, lean-toolchain and Axioms.lean.
@@ -146,7 +149,10 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",

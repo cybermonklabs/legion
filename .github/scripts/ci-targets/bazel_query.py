@@ -104,13 +104,13 @@ def query_labels(expression, what="bazel query"):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit, and
-    size and timeout, each None where the rule sets none (--noxml:default_values prints no attribute
-    its BUILD file leaves at its default, so an absent one is the default).
-    A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
-    //packages/dispatch:e2e_harness_data holds targets.py's PLAYWRIGHT_DATA in its srcs alone. Another
-    rule's srcs are its own sources (a test's script, a binary's code), which targets.py's data_reach
-    does not follow.
+    """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit,
+    exec_properties, local, and size and timeout, each None (local False) where the rule sets none
+    (--noxml:default_values prints no attribute its BUILD file leaves at its default, so an absent
+    one is the default). A filegroup's data holds its srcs too: they reach a test's runfiles as its
+    data does, and //packages/dispatch:e2e_harness_data holds targets.py's PLAYWRIGHT_DATA in its
+    srcs alone. Another rule's srcs are its own sources (a test's script, a binary's code), which
+    targets.py's data_reach does not follow.
     A failed query, a partial result among them, refuses (QueryFailed, query_failure)."""
     result = run_query(expression)
     if result.returncode != 0:
@@ -127,8 +127,17 @@ def query_xml(expression):
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
         strings = {item.get("name"): item.get("value") for item in element.findall("string")}
+        # A string_dict prints as <dict name=...><pair><string value=key/><string value=value/></pair>.
+        exec_properties = {}
+        for item in element.findall("dict"):
+            if item.get("name") == "exec_properties":
+                for pair in item.findall("pair"):
+                    key, value = (string.get("value") for string in pair.findall("string"))
+                    exec_properties[key] = value
+        local = any(item.get("name") == "local" and item.get("value") == "true" for item in element.findall("boolean"))
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
-                                      "env_inherit": env_inherit, "size": strings.get("size"),
+                                      "env_inherit": env_inherit, "exec_properties": exec_properties,
+                                      "local": local, "size": strings.get("size"),
                                       "timeout": strings.get("timeout")}
     return rules
 
