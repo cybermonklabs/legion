@@ -45,7 +45,8 @@ class ReportTest(unittest.TestCase):
         def episodes(_, output, **kwargs):
             write_rows(output / 'episodes.jsonl', cases)
             write_json(output / 'episode-loads.json', {'legion-example': START})
-            return {'postgres_sessions_read': 0, 'postgres_sessions_missing': 3, 'stale_transcript_hosts': 1}
+            return {'postgres_sessions_read': 0, 'postgres_sessions_missing': 3, 'stale_transcript_hosts': 1,
+                    'raw_journal_unread_episodes': 101}
 
         with (TemporaryDirectory() as d, patch.dict(os.environ, {'ANALYSIS_SOURCE_COMMIT': 'fixture'}),
               patch.object(report, 'pull_words', pull), patch.object(report, 'build_episodes', episodes),
@@ -61,6 +62,7 @@ class ReportTest(unittest.TestCase):
             text = report.render_report(path, book, {**inputs, 'wall_seconds': 1, 'models': ['fixture']},
                                         inputs['exclusions'], [])
             self.assertIn('Legion PostgreSQL raw journal: UNKNOWN', text)
+            self.assertIn('Raw-only fields are UNKNOWN in 101 episodes.', text)
             self.assertIn('`legion-example`', text)
 
     def test_recount_refuses_duplicate_episode_identity(self):

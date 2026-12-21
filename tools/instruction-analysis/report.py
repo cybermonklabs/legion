@@ -113,8 +113,10 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None):
     if coverage := metadata.get('source_coverage'):
         text += ['', '## Source coverage', '',
                  f'Legion PostgreSQL raw journal: {coverage["raw_legion_postgres"]}.']
+        if unread := coverage['raw_journal_unread_episodes']:
+            text.append(f'Raw-only fields are UNKNOWN in {unread} episodes.')
         if hosts := coverage['normalized_legion_hosts']:
-            text.append('Used normalized session evidence where the raw journal was unavailable: '
+            text.append('Used normalized transcript evidence for these Legion hosts: '
                         + ', '.join(f'`{_cell(host)}`' for host in hosts) + '.')
         if stale := coverage['stale_transcript_hosts']:
             text += ['Transcript coverage through the end of the window is UNKNOWN for these hosts:']
@@ -292,8 +294,10 @@ def _prepare(args, output, gateway, third):
     loads = json.loads((output / 'episode-loads.json').read_text())
     end = instant(args.end)
     missing = episodes['postgres_sessions_missing']
+    unread = episodes['raw_journal_unread_episodes']
     coverage = {
-        'raw_legion_postgres': 'read' if episodes['postgres_sessions_read'] and not missing else 'UNKNOWN',
+        'raw_legion_postgres': 'read' if episodes['postgres_sessions_read'] and not (missing or unread) else 'UNKNOWN',
+        'raw_journal_unread_episodes': unread,
         'normalized_legion_hosts': sorted({record['host'] for record in records
                                           if record.get('source') == 'transcript-store'
                                           and record.get('host', '').startswith('legion-')}),

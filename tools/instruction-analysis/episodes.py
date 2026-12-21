@@ -1,5 +1,6 @@
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import timedelta
 import json
@@ -173,6 +174,39 @@ def _episode(word, key, rows, lines, previous, current, following, recipients, s
                 next_turn_missing=next_at is None)
 
 
+def _traffic(rows):
+    rows.sort(key=lambda r: (r['raw_line'], r.get('seq', 0)))
+    traffic = list(_turns(r for r in rows if r['kind'] in TRAFFIC))
+    return traffic, [r['raw_line'] for r in traffic]
+
+
+def _normalized_anchors(rows, expected):
+    found = set()
+    for row in rows:
+        if (line := row['raw_line']) not in expected:
+            continue
+        role, value = expected[line]
+        if row['role'] == role and (row['text'] if role == 'user' else _card_id(role, row['text'])) == value:
+            found.add(line)
+    return found
+
+
+def _normalized_has_tool_evidence(case):
+    calls, results = set(), set()
+    for segment in (case['before'], case['after']):
+        for row in segment:
+            if row['text'].startswith('[shaken'):
+                return False
+            if row['kind'] == 'tool_call':
+                if not (identity := row.get('tool_call_id')):
+                    return False
+                calls.add(identity)
+            elif row['kind'] in {'tool_result', 'async_result'} and (identity := row.get('tool_call_id')):
+                results.add(identity)
+    return calls <= results
+
+
+
 def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, session_rows=None,
                    raw_session=None, query=tq_stream, prior_dispatch=(), typed_host=None,
                    direct_deliveries=None):
@@ -200,7 +234,8 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
     groups = defaultdict(list)
     unlinked = []
     counts = dict(unlinked_messages=0, multiple_delivery_messages=0, postgres_sessions_missing=0,
-                  postgres_sessions_read=0, missing_transcripts=0, no_next_turn=0, no_agent_turn=0)
+                  postgres_sessions_read=0, raw_journal_unread_episodes=0, missing_transcripts=0,
+                  incomplete_transcripts=0, no_next_turn=0, no_agent_turn=0)
     for word in words:
         if word.raw_line is not None:
             key = word.host, word.session_id, word.raw_file
@@ -236,7 +271,18 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
                                                for stamp in loaded.values())
 
 
-    def episodes():
+    def raw_traffic(key):
+        raw = raw_session(*key)
+        if raw is None:
+            return None
+        for index, (role, expected) in boundaries[key].items():
+            if not 0 < index <= len(raw):
+                raise SourceError('Legion Postgres: source is shorter than the imported message position')
+            if not _matches_raw_anchor(raw[index - 1], role, expected):
+                raise SourceError(f'Legion Postgres: source does not match the imported message at line {index}')
+        return _traffic(list(_raw_rows(raw, key)))
+
+    def episodes(raw_readers):
         yield from unlinked
         keys = sorted(groups)
         for offset in range(0, len(keys), 32):
@@ -264,38 +310,49 @@ def build_episodes(words, out_dir, *, start=None, end=None, deliveries=None, ses
             for i, earlier in enumerate(earlier_typed):
                 if i not in automated:
                     boundaries[_session(earlier)][earlier['raw_line']] = ('user', earlier['text'])
+            pending, session_cases = {}, {}
             for key in batch:
                 rows = normalized[key]
-                source = 'transcript-store'
-                if key[0].startswith('legion-'):
-                    raw = raw_session(*key)
-                    if raw is None:
-                        counts['postgres_sessions_missing'] += 1
-                    else:
-                        for index, (role, expected) in boundaries[key].items():
-                            if not 0 < index <= len(raw):
-                                raise SourceError('Legion Postgres: source is shorter than the imported message position')
-                            if not _matches_raw_anchor(raw[index - 1], role, expected):
-                                raise SourceError(f'Legion Postgres: source does not match the imported message at line {index}')
-                        rows = list(_raw_rows(raw, key))
-                        source = 'legion-postgres'
-                        counts['postgres_sessions_read'] += 1
+                legion = key[0].startswith('legion-')
                 positions = [0] + sorted(boundaries[key]) + [float('inf')]
                 neighbors = dict(zip(positions[1:-1], zip(positions, positions[2:])))
-                available = {r['raw_line'] for r in rows}
-                rows.sort(key=lambda r: (r['raw_line'], r.get('seq', 0)))
-                traffic = list(_turns(r for r in rows if r['kind'] in TRAFFIC))
-                lines = [r['raw_line'] for r in traffic]
+                available = (_normalized_anchors(rows, boundaries[key]) if legion else
+                             {r['raw_line'] for r in rows})
+                traffic, lines = _traffic(rows)
+                cases = []
                 for word, line, recipients in groups[key]:
-                    if source == 'transcript-store' and line not in available:
-                        counts['missing_transcripts'] += 1
-                        yield dict(id=word.id, message=asdict(word), status='missing_transcript')
-                        continue
                     previous, following = neighbors[line]
-                    episode = _episode(word, key, traffic, lines, previous, line, following, recipients, source)
-                    counts['no_next_turn'] += episode['next_turn_missing']
-                    if not any(r['kind'] in TURN_START for r in episode['before']):
-                        counts['no_agent_turn'] += 1
-                    yield episode
-    write_rows(out_dir / 'episodes.jsonl', episodes())
+                    case = _episode(word, key, traffic, lines, previous, line, following, recipients,
+                                    'transcript-store')
+                    covered = line in available and (not legion or _normalized_has_tool_evidence(case))
+                    cases.append((word, line, recipients, previous, following, case, covered))
+                if legion and any(not covered for *_, covered in cases):
+                    pending[key] = raw_readers.submit(raw_traffic, key)
+                session_cases[key] = (legion, available, cases)
+            for key, (legion, available, cases) in session_cases.items():
+                raw = pending.pop(key).result() if key in pending else None
+                if raw is not None:
+                    counts['postgres_sessions_read'] += 1
+                elif legion and any(not covered for *_, covered in cases):
+                    counts['postgres_sessions_missing'] += 1
+                for word, line, recipients, previous, following, case, covered in cases:
+                    if not covered and raw is not None:
+                        case = _episode(word, key, *raw, previous, line, following, recipients, 'legion-postgres')
+                    elif legion:
+                        case['raw_journal'] = 'UNKNOWN'
+                        counts['raw_journal_unread_episodes'] += 1
+                    if not covered and raw is None:
+                        if line not in available:
+                            counts['missing_transcripts'] += 1
+                            case['status'] = 'missing_transcript'
+                        else:
+                            counts['incomplete_transcripts'] += 1
+                            case['status'] = 'incomplete_transcript'
+                    else:
+                        counts['no_next_turn'] += case['next_turn_missing']
+                        if not any(r['kind'] in TURN_START for r in case['before']):
+                            counts['no_agent_turn'] += 1
+                    yield case
+    with ThreadPoolExecutor(max_workers=4) as raw_readers:
+        write_rows(out_dir / 'episodes.jsonl', episodes(raw_readers))
     return counts
