@@ -512,6 +512,7 @@ go_test(
         "table_row_insert_test.go",
         "task_progress_backoff_test.go",
         "task_progress_bounds_test.go",
+        "task_progress_reads_test.go",
         "task_progress_test.go",
         "testhooks_rooms_test.go",
         "testhooks_schema_admission_test.go",
