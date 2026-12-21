@@ -217,7 +217,8 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	if ended, err := r.keptRoleMessageEnded(ctx, row, token, wake, m); err != nil || ended != nil {
 		return ended, err
 	}
-	if waits, turn, err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause); err != nil {
+	deliveryID := record.OutboxPublishKey(row.ID, row.CreatedAt)
+	if waits, turn, err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause, deliveryID); err != nil {
 		return nil, err
 	} else if !turn.IsZero() {
 		return nil, r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
@@ -225,7 +226,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	} else if waits {
 		return nil, wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
 	}
-	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, deliveryID)
 	switch {
 	case err == nil:
 		if keeps {

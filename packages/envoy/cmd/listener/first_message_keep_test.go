@@ -58,7 +58,7 @@ func TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored(t *testing.T) {
 		t.Fatal("the publish never reached its retained-copy write")
 	}
 	awaitNoWakeInFlight(t, d.wakes)
-	if kept, all := roleWakeCounts(t, client.Conn, wakes, role); kept != 0 || all != 0 {
+	if kept, all := roleWakeCounts(t, client.Conn, wakes, role, ""); kept != 0 || all != 0 {
 		t.Fatalf("wake reports before the copy was stored = %d, %d of them kept; want none", all, kept)
 	}
 	unblock()
@@ -71,18 +71,23 @@ func TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored(t *testing.T) {
 	if answer.Code != http.StatusAccepted {
 		t.Fatalf("publish = %d %s, want 202", answer.Code, answer.Body.String())
 	}
-	if _, err := client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role)); err != nil {
+	stored, err := client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role))
+	if err != nil {
 		t.Fatalf("read the retained copy: %v", err)
 	}
+	var keptCopy contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &keptCopy); err != nil || keptCopy.EventID == "" {
+		t.Fatalf("stored role delivery has no event ID: %v", err)
+	}
 	awaitNoWakeInFlight(t, d.wakes)
-	if kept, all := roleWakeCounts(t, client.Conn, wakes, role); kept != 1 || all != 1 {
+	if kept, all := roleWakeCounts(t, client.Conn, wakes, role, keptCopy.EventID); kept != 1 || all != 1 {
 		t.Fatalf("wake reports after storage = %d, %d of them kept; want one, marked kept", all, kept)
 	}
 }
 
-// roleWakeCounts reads the wake reports pending on wakes and answers how many are role reports of
-// role, and how many of those are marked kept.
-func roleWakeCounts(t *testing.T, conn *nats.Conn, wakes *nats.Subscription, role string) (kept, all int) {
+// roleWakeCounts reads the role's reports, counting a kept report only if it names the stored
+// copy, not its own event ID.
+func roleWakeCounts(t *testing.T, conn *nats.Conn, wakes *nats.Subscription, role, keptDeliveryID string) (kept, all int) {
 	t.Helper()
 	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the wake subscriber: %v", err)
@@ -100,17 +105,14 @@ func roleWakeCounts(t *testing.T, conn *nats.Conn, wakes *nats.Subscription, rol
 		if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 			t.Fatalf("decode wake envelope: %v", err)
 		}
-		var report struct {
-			Kind string `json:"kind"`
-			Role string `json:"role"`
-			Kept bool   `json:"kept"`
-		}
+		var report wakeReport
 		if err := json.Unmarshal([]byte(envelope.Payload), &report); err != nil {
 			t.Fatalf("decode wake payload: %v", err)
 		}
 		if report.Kind == wakeKindRole && report.Role == role {
 			all++
-			if report.Kept {
+			if report.Kept && report.KeptDeliveryID == keptDeliveryID && keptDeliveryID != "" &&
+				report.KeptDeliveryID != envelope.EventID {
 				kept++
 			}
 		}

@@ -193,7 +193,7 @@ func TestEveryStartOfAnAgentEndsTheAnswerOnItsConversationFirst(t *testing.T) {
 		}},
 		{"wake", supervise.StateSuspended, supervise.SuspendedByReleased, func(ctx context.Context, st *store.Store, m *supervise.Machine, c supervise.ClaimView) error {
 			r := outbox{trees: st, project: c.Project, now: time.Now, log: quietLogger()}
-			_, _, err := r.deliveryWake(ctx, c.Token, claimWake{machine: m, view: c, resume: true, issue: record.Issue{Key: c.Issue, Generation: 1}}, "test delivery", 0)
+			_, _, err := r.deliveryWake(ctx, c.Token, claimWake{machine: m, view: c, resume: true, issue: record.Issue{Key: c.Issue, Generation: 1}}, "test delivery", 0, "")
 			return err
 		}},
 	} {

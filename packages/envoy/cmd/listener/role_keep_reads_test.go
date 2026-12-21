@@ -55,11 +55,27 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	} else if kept.sequence != ack.Sequence {
 		t.Errorf("the keep holds the copy at sequence %d, want %d", kept.sequence, ack.Sequence)
 	}
-	wakes, err := keptLaneWakesItsRole(ctx, harness.client, keptLane{role: role}, ack.Sequence, time.Now(), roleKeepScanMax)
+	wakeID, wakes, err := keptLaneWakeDelivery(ctx, harness.client, keptLane{role: role}, ack.Sequence, time.Now(), roleKeepScanMax)
 	if err != nil {
 		t.Fatalf("scan role %s's kept lane: %v", role, err)
 	}
-	if !wakes {
-		t.Errorf("the wake scan does not count the copy, want it to wake role %s: the walk keeps it for the next holder", role)
+	if !wakes || wakeID != kept.item.EventID || wakeID == "" {
+		t.Errorf("wake scan returned %q, want the kept copy's event ID %q", wakeID, kept.item.EventID)
+	}
+}
+
+func TestAKeptLegacyCopyWakesWithoutInventingADeliveryID(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "legacy-kept-wake"
+	subject := bus.KeptRoleSubject(role)
+	ctx := testwait.Context(t)
+	ack, err := harness.client.JS().Publish(subject, []byte(`{"topic":"notifications.role.legacy-kept-wake","role":"legacy-kept-wake","payload":"legacy"}`), natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("store legacy kept copy: %v", err)
+	}
+	id, wakes, err := keptLaneWakeDelivery(ctx, harness.client, keptLane{role: role}, ack.Sequence, time.Now(), 1)
+	if err != nil || !wakes || id != "" {
+		t.Fatalf("legacy copy: delivery ID %q, wakes=%v, error=%v; want a wake without a delivery ID", id, wakes, err)
 	}
 }

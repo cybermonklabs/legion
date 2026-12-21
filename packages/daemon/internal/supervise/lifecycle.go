@@ -68,6 +68,8 @@ type StartWork struct {
 	PlanTask   string
 	Agent      plan.AgentID
 	Obligation StartObligation
+	// KeptDeliveryID records the input that caused this launch, including while the launch waits.
+	KeptDeliveryID string
 }
 
 // kept is the start as the claim keeps it, without its admission-only agent.

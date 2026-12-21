@@ -386,6 +386,8 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// KeptDeliveryID names the stored input that caused a start, not the role or the wake report.
+	KeptDeliveryID string `json:"keptDeliveryId,omitempty"`
 	// ExitWake marks the start of a wake of a tree root's architect that its own exit suspended
 	// (workflow's listenerWakeExited, the one writer that sets it). Its task says that the
 	// architect's own exit stopped its session and that this wake starts it again (workflow.WakeTask,
