@@ -117,7 +117,10 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 		{"quadrant", "ask", corpus.askID, "/issues/" + corpus.issueKey + "/asks/" + corpus.askID, "<mark>quadrant</mark>"},
 		{"alidade", "ask", corpus.askID, "/issues/" + corpus.issueKey + "/asks/" + corpus.askID, "<mark>alidade</mark>"},
 		{"compass", "message", corpus.messageID, "/issues/" + corpus.issueKey + "/messages/" + corpus.messageID, "<mark>Compass</mark>"},
-		{"instruments", "issue", corpus.issueKey, "/issues/" + corpus.issueKey, "<mark>instruments</mark>"},
+		// The issue owns its primary spec, which holds "# Instruments" and is itself a hit on the
+		// page, so RE9 shows the issue that document's matched passage, not its own title: the
+		// spec's heading marks "Instruments" (dispatch://INFRA-5540/spec#b-re9-placement).
+		{"instruments", "issue", corpus.issueKey, "/issues/" + corpus.issueKey, "<mark>Instruments</mark>"},
 	}
 
 	for _, test := range cases {

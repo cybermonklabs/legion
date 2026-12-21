@@ -90,7 +90,9 @@ func requireDocumentSearchRow(t *testing.T, database *store.Store, artifactID st
 
 // A3, the first case. A word only an old version of a document holds is in no version search
 // reads, so the route answers nothing for it, and the document's row holds the latest version's
-// words alone.
+// words alone. The latest version's word finds the document, and its issue, which does not hold
+// the word itself, stands directly above it (RE9, dispatch://INFRA-5540/spec#b-re9-placement); an
+// old version's word finds no document, so no issue stands above one.
 func TestAWordOnlyAnOldVersionHoldsFindsNothing(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchTriggerFixture(t)
@@ -99,9 +101,11 @@ func TestAWordOnlyAnOldVersionHoldsFindsNothing(t *testing.T) {
 		t.Fatalf("search for %q answered %+v, want nothing: only the document's first version holds it",
 			triggerOldWord, response.Results)
 	}
-	if response := searchResponse(t, fixture.handler, "q="+triggerWord); len(response.Results) != 1 ||
-		response.Results[0].ID != fixture.document {
-		t.Fatalf("search for %q answered %+v, want the document %s alone", triggerWord, response.Results, fixture.document)
+	if response := searchResponse(t, fixture.handler, "q="+triggerWord); len(response.Results) != 2 ||
+		response.Results[0].Kind != "issue" || response.Results[0].ID != fixture.issueKey ||
+		response.Results[1].ID != fixture.document {
+		t.Fatalf("search for %q answered %+v, want the document %s with its issue %s directly above it",
+			triggerWord, response.Results, fixture.document, fixture.issueKey)
 	}
 }
 

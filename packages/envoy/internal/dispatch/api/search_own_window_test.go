@@ -45,8 +45,8 @@ func TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg(t *testing.T) {
 	arms, legs := 0, 0
 	for _, statement := range statements {
 		for _, kind := range searchIndexedKinds {
-			arm := holdsWholeWords(statement.text, "select * from meaning_"+kind)
-			leg := holdsWholeWords(statement.text, "select * from own_window_"+kind)
+			arm := holdsWholeWords(statement.text, "from meaning_"+kind)
+			leg := holdsWholeWords(statement.text, "from own_window_"+kind)
 			if arm {
 				arms++
 			}
@@ -90,7 +90,7 @@ func holdsWholeWords(text, words string) bool {
 // the comment take the page's first two places, the two places main's meaning statement at
 // 497581c7 (mainAt4975Statements), whose document and comment arms read every window of their
 // kinds, gives them on the same corpus. Which of the two leads is reciprocal rank fusion's
-// (searchBM25FusedSQL) and is not held to main's scale. The messages share no word with the query
+// (searchBM25Fused) and is not held to main's scale. The messages share no word with the query
 // and are found by meaning alone, so the top message holds the meaning list's first place without
 // the own-window term: the document and the comment, at the keyword list's first two places, both
 // stand above it only with the meaning of their own windows.

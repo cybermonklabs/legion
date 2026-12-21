@@ -292,7 +292,9 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
 
 // Only the first issue select names every column. Supply the same names for a subset that
 // starts with a different kind, so ranking, text reads, and visibility use the same shape.
-func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
+// extra names the columns an arm set carries past that shape, in their order after r: the
+// present's legs carry issue_author there (searchBM25Legs), and every other caller none.
+func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string, extra ...string) string {
 	selected := make([]string, 0, len(arms))
 	for index, arm := range arms {
 		if kinds&(1<<index) == 0 {
@@ -303,9 +305,13 @@ func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]stri
 	if kinds&1 == 0 {
 		return sql
 	}
+	columns := "kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,\n" +
+		"                issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r"
+	for _, name := range extra {
+		columns += ", " + name
+	}
 	return `select * from (` + sql + `
-) keyword_arms(kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,
-                issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r)`
+) keyword_arms(` + columns + `)`
 }
 
 // searchRowFilters is the status, author and date filter every leg of every search narrows by,
@@ -429,7 +435,7 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // issue arm carries (q.own_keys), and own_lead carries that fact out of the score so the page can
 // order such issues among themselves by their key, which for one number is their project's order
 // (searchPageAndTailSQL). A search of the present ranks by no such sum: it fuses its BM25 lists
-// and its meaning list by the reciprocal of each hit's place in each (searchBM25FusedSQL).
+// and its meaning list by the reciprocal of each hit's place in each (searchBM25Fused).
 //
 // The keyword-only body has one list, so its 'meaning' arm never fires there; the one text is
 // passed to both bodies rather than kept as two near-identical copies, as the keyword legs
@@ -558,27 +564,40 @@ const (
 // follows with nothing but the select, defines `page` over it, with the columns a hit only shows
 // read for the page's own rows. An empty shown adds nothing to the text.
 func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
-	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
-		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
-		true, searchParam(seen))
 	page := "page"
 	if shown != "" {
 		page = searchAsOfRankedPage
 	}
-	return fmt.Sprintf(`%[4]s as (
+	return fmt.Sprintf(`%[2]s as (
   select l.*, f.score, f.own_lead
     from %[1]s l join fused f using (kind, id)
    order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
    limit $3 offset $6
-)%[5]s
+)%[3]s
 select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 'issue' else 'document' end,
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       %[6]s, t.capped
+       %[4]s, t.capped
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
-%[2]s  -- The window of the text the headline is cut from: the %[9]d characters from 1500 before the
+%[5]s order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
+`, legsSource, page, shown, searchHeadlineSelectSQL, searchSnippetLaterals(texts, seen))
+}
+
+// searchSnippetLaterals is the laterals that cut a page row's snippet, over the page row r, its
+// artifact ar and q, for both page builders (searchPageAndTailReading, searchPresentPageAndTail):
+// texts, the lateral that gives the row the text its snippet is cut from (txt.text); the window of
+// that text the headline is cut from (source_start, src); the row's origins (searchOriginLateral);
+// the pair of characters its headline is cut and read with (searchSentinelLateralSQL); and the
+// block of r.covers that matched (hit), among the covered blocks the acting person, bound at seen,
+// may see. searchHeadlineSelectSQL selects their columns. One function writes them, so a snippet is
+// cut the same way on every page.
+func searchSnippetLaterals(texts string, seen int) string {
+	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
+		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
+		true, searchParam(seen))
+	return fmt.Sprintf(`%[1]s  -- The window of the text the headline is cut from: the %[5]d characters from 1500 before the
   -- query's first term, or the text's head. It is selected beside the headline as well, so the
   -- scan has the very text ts_headline read and can set the headline back into it
   -- (pmdoc.SearchSnippet).
@@ -588,11 +607,11 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              else 1 end as window_start
   ) source_start on true
   left join lateral (
-    select search_text(substr(txt.text, source_start.window_start, %[9]d)) as text,
+    select search_text(substr(txt.text, source_start.window_start, %[5]d)) as text,
            source_start.window_start
   ) src on true
-%[8]s
-%[7]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+%[3]s
+%[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
   -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
@@ -616,12 +635,94 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
                                  where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
-     where %[3]s
+     where %[2]s
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
- order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars)
+`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
+}
+
+// searchPresentPageAndTail is the page and tail of a search of the present (searchBM25FusedPage),
+// the RE9 counterpart of searchPageAndTailReading (dispatch://INFRA-5540/spec#b-re9-placement). It
+// pages the fused ranking, over legs_unique and fused, which carry each issue's passage_id - its
+// best matching document's id - and passage_score, that document's score where the lift decides
+// the issue's place (searchBM25Fused), plus an issue added above its own document when the issue
+// is not itself a hit (searchBM25LegsUnique). The order (searchPresentOrder) holds each such issue
+// directly above its document. Where the lift decides an issue's place, the issue sorts as a member
+// of its document's group: by the document's score (passage_score), then main's keys of the group,
+// the issue's own_lead, its updated_at, which is the document leg's (a document leg carries its
+// issue's updated_at), and the document's id, and last the issue before the document. So no other
+// row can sort between the two, whatever score or recency it shares with them, and two issues
+// whose documents tie stand each above its own. Every row the lift does not move sorts by main's
+// keys alone.
+//
+// It then cuts each page row's snippet once, in the snippets CTE, with the laterals every page cuts
+// them with (searchSnippetLaterals), and the final select shows each row its own snippet except
+// that an issue whose best matching document is on the page (its passage_id names a document page
+// row) shows that document's already-cut headline, text and window instead of its title. The
+// borrow is a self-join over the computed page rows, so it reads nothing beyond main's: the
+// passage comes from a document already on the page, and an added issue, which carries no owner or
+// text location of its own, reads no text of its own. An issue borrows the passage text alone, not
+// the document's matched block: its own block_id stays null, since an issue hit lands on its own
+// page and names no block (searchHref).
+//
+// The select answers scanSearchRows's column shape, as searchPageAndTailReading's does. seen is
+// the parameter the acting credential is bound at; $3 is the limit, $5 the headline options and $6
+// the offset, as a search of the present numbers them.
+func searchPresentPageAndTail(seen int) string {
+	return fmt.Sprintf(`page as (
+  select * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
+                   from legs_unique l join fused f using (kind, id)) h
+   order by %[1]s
+   limit $3 offset $6
+),
+snippets as (
+  select r.kind, r.id, r.issue_key, r.issue_title, r.issue_status,
+         r.owner_project, r.owner_slug, r.owner_artifact_id, r.owner_name,
+         r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
+         ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
+         hit.block_id as match_block_id,
+         %[3]s
+    from page r cross join q
+    left join artifacts ar on ar.id = r.artifact_id
+%[4]s)
+select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 'issue' else 'document' end,
+       x.issue_key, x.issue_title, x.issue_status,
+       x.owner_project, x.owner_slug, x.owner_artifact_id::text, x.owner_name,
+       x.ar_slug, x.ar_name, coalesce(x.ar_is_primary, false), x.id, x.block_id,
+       x.match_block_id as block_id,
+       x.score::float8,
+       case when p.id is not null then p.headline else x.headline end as headline,
+       case when p.id is not null then p.text else x.text end as text,
+       -- A page with no hit answers one row of totals and no snippet row (x is null), which the
+       -- scanner skips on its null kind; its sentinel pair and window start are still read into
+       -- non-null columns, so they fall back to the first pair and the text's head as the inline
+       -- sel lateral gives them for a null text (searchSentinelLateralSQL). Each snippet column
+       -- carries the name the scanner and searchTaskOriginColumns read it by, as main's does.
+       case when p.id is not null then p.start_sel else coalesce(x.start_sel, U&'\E000') end as start_sel,
+       case when p.id is not null then p.stop_sel else coalesce(x.stop_sel, U&'\E001') end as stop_sel,
+       case when p.id is not null then p.is_free else coalesce(x.is_free, false) end as is_free,
+       case when p.id is not null then p.window_start else coalesce(x.window_start, 1) end as window_start,
+       case when p.id is not null then p.origin_text else x.origin_text end as origin_text,
+       case when p.id is not null then p.origin_pieces else x.origin_pieces end as origin_pieces,
+       t.capped
+  from totals t cross join q
+  left join snippets x on true
+  left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'
+ order by %[2]s
+`, searchPresentOrder("h"), searchPresentOrder("x"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen))
+}
+
+// searchPresentOrder is the order of a search of the present's page, over a, an alias of a page
+// row: the fused score, or for an issue whose place the lift decides its document's score
+// (passage_score); then main's keys, the named-key lead and recency; then the document's id for an
+// issue the lift places and the row's own id otherwise; and last an issue before its document.
+// page cuts the limit and offset by it and the final select shows the page in it, so the rows the
+// page keeps and the order it shows them in cannot differ (searchPresentPageAndTail).
+func searchPresentOrder(a string) string {
+	return "coalesce(" + a + ".passage_score, " + a + ".score) desc, case when " + a + ".own_lead then " + a + ".id end, " +
+		a + ".updated_at desc, case when " + a + ".passage_score is not null then " + a + ".passage_id else " + a + ".id end, " +
+		a + ".passage_score is null"
 }
 
 // searchQueryBody scores every kind of content on one list, so a page holds the query's best matches
@@ -1964,7 +2065,7 @@ var searchOwnWindowKinds = [...]searchOwnWindowKind{
 // its count would let text that reader may not read change their results
 // (TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning,
 // TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget).
-func searchOwnWindowLegs(kinds searchKinds, seen int) string {
+func searchOwnWindowLegs(kinds searchKinds, seen int, extra ...string) string {
 	var legs, names strings.Builder
 	for _, own := range searchOwnWindowKinds {
 		if searchMeaningUnindexedKinds&(1<<own.kind) == 0 || kinds&(1<<own.kind) != 0 {
@@ -1972,7 +2073,7 @@ func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 		}
 		visible := refs.VisibleEnd(searchBlockKinds, "'"+own.blockKind+"'",
 			own.blockOwner+" || '#' || covered.block_id", true, searchParam(seen))
-		legs.WriteString(searchOwnWindowLeg(own, visible))
+		legs.WriteString(searchOwnWindowLeg(own, visible, extra))
 		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))
 	}
 	if names.Len() == 0 {
@@ -2048,7 +2149,11 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 // TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner's fixture read a comment's
 // windows by `model = $11` - every embedded row of the model, once for each candidate - rather
 // than by its owner key.
-func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
+// extra names the columns the statement's legs carry past the shared shape, in their order after
+// r, as joinKeywordSearchArms takes them: a search of the present's legs carry issue_author
+// (searchBM25Legs), the related-item check's none, and the leg carries the candidate's own of each,
+// so it matches its statement's legs either way.
+func searchOwnWindowLeg(own searchOwnWindowKind, visible string, extra []string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	// seen is true of a window of alias the reader may see: every block it covers passes visible.
 	seen := func(alias string) string {
@@ -2090,7 +2195,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
   select l.kind, 'meaning' as list, l.issue_key, l.owner_artifact_id, l.artifact_id, l.id, l.block_id,
          w.window_id, w.covers,
          l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
-         false as own, w.r,
+         false as own, w.r` + extraLegColumns("l", extra) + `,
          row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
     from ` + name + `_fit l` + join + `
     cross join lateral (
@@ -2105,6 +2210,16 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
    where w.r >= $10
 ),
 `
+}
+
+// extraLegColumns is the columns extra names, each as a comma and the column of alias, in order,
+// for the own-window leg's select after r (searchOwnWindowLeg).
+func extraLegColumns(alias string, extra []string) string {
+	var columns strings.Builder
+	for _, name := range extra {
+		columns.WriteString(", " + alias + "." + name)
+	}
+	return columns.String()
 }
 
 // searchMeaningIssueArm is searchQueryMeaningBody's issue arm. Under a joined scope it is

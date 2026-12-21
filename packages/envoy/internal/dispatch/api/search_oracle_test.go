@@ -2986,30 +2986,58 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						if filter.total == totalNone {
 							offsets = offsets[:1]
 						}
-						// whole is main's answer from offset 0 through the last offset's page. The first of
-						// the filter's subtests that runs reads it, with its own t, so a run that selects one
+						// mainRead is main's answer from offset 0 through limit rows. The first of the
+						// filter's subtests that runs reads it, with its own t, so a run that selects one
 						// subtest still reads it and a failed read fails that subtest.
+						mainRead := func(t *testing.T, limit int) statementAnswer {
+							t.Helper()
+							through := parameters
+							through.limit = limit
+							referenceSettings := settings
+							if statement.meaning {
+								// Exact reference work is not a production latency check.
+								// Keep the live settings bounded; the test harness bounds this read.
+								// Main reads the corpus without the document and comment
+								// windows of the items its keyword statement does not keep.
+								referenceSettings = append(slices.Clone(settings),
+									"set local statement_timeout = 0",
+									searchWithoutApproximateIndexes,
+									searchWithoutUnkeptWindows(searchKeptByKeywords(t, ctx, fixture.database, parameters)))
+							}
+							return readStatementAnswer(t, ctx, fixture.database, main, mainAt4975Arguments(bind(through), statement.meaning), referenceSettings)
+						}
+						// whole is main's answer through the last offset's page.
 						var whole *statementAnswer
 						reference := func(t *testing.T) statementAnswer {
 							t.Helper()
 							if whole == nil {
-								through := parameters
-								through.limit = offsets[len(offsets)-1] + parameters.limit
-								referenceSettings := settings
-								if statement.meaning {
-									// Exact reference work is not a production latency check.
-									// Keep the live settings bounded; the test harness bounds this read.
-									// Main reads the corpus without the document and comment
-									// windows of the items its keyword statement does not keep.
-									referenceSettings = append(slices.Clone(settings),
-										"set local statement_timeout = 0",
-										searchWithoutApproximateIndexes,
-										searchWithoutUnkeptWindows(searchKeptByKeywords(t, ctx, fixture.database, parameters)))
-								}
-								answer := readStatementAnswer(t, ctx, fixture.database, main, mainAt4975Arguments(bind(through), statement.meaning), referenceSettings)
+								answer := mainRead(t, offsets[len(offsets)-1]+parameters.limit)
 								whole = &answer
 							}
 							return *whole
+						}
+						// RE9 adds an issue above each of its own matching documents in the whole fused
+						// order (dispatch://INFRA-5540/spec#b-re9-placement), so this build's reachable
+						// stands above main's by those added issues. added reads this build's whole answer
+						// once (offset 0, every row, which no limit a route sends reaches) and holds it to
+						// its own reachable, whichever statement it is (requireWholeAnswer); then it takes
+						// as added the issues of it that are none of main's whole answer's rows and match
+						// the query only through a document of their own (re9AddedIssues). A search that
+						// matches no item of a kind it names adds none.
+						var addedIssues []string
+						addedRead := false
+						added := func(t *testing.T) []string {
+							t.Helper()
+							if !addedRead {
+								enum := parameters
+								enum.limit, enum.offset = 1<<20, 0
+								reachable := readStatementAnswer(t, ctx, fixture.database, live,
+									presentSearchArguments(t, ctx, fixture.database, enum, bind(enum)), settings)
+								requireWholeAnswer(t, reachable)
+								addedIssues = re9AddedIssues(t, ctx, fixture.database, reachable.items, mainRead(t, 1<<20).items, parameters.text)
+								addedRead = true
+							}
+							return addedIssues
 						}
 						for _, offset := range offsets {
 							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
@@ -3018,7 +3046,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
 								want := reference(t).page(offset, page.limit)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								requirePresentAnswer(t, ctx, fixture.database, page, got, want)
+								requirePresentAnswer(t, ctx, fixture.database, page, got, want, added(t), !statement.meaning)
 								switch filter.total {
 								case totalEvery:
 									matches := int64(searchResultsItems)
@@ -3026,7 +3054,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 										matches /= 2
 									}
 									if counted := min(matches, searchTotalCap); got.total != counted {
-										t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
+										t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d; RE9 adds no item to the count",
 											got.total, counted, matches, kind.word, searchTotalCap)
 									}
 								case totalNone:

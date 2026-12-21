@@ -71,7 +71,7 @@ func searchBM25Named(kind string) bool { return kind == "issue" || kind == "docu
 // The lists of a search of the present (displaymodel.SearchResult has no list; legs and fused read it):
 // the body list ranks an item's text by BM25, the title list its name, and the meaning list its
 // windows by cosine similarity. Fusion sums a hit's reciprocal place over the lists that hold it
-// (searchBM25FusedSQL).
+// (searchBM25Fused).
 const (
 	searchListKeyword = "keyword"
 	searchListTitle   = "title"
@@ -909,7 +909,7 @@ func searchBM25NewestSQL(kinds searchKinds, label, filters string) string {
 // (searchBM25ReadSQL), bound as four arrays in its order, each candidate's list, kind, id and
 // written time. r is each candidate's place in its own list, negated, so that a higher r is a better
 // match, as every arm's r reads: the place is all that fusion reads of a keyword list
-// (searchBM25FusedSQL), and ranked orders each kind of each list by it.
+// (searchBM25Fused), and ranked orders each kind of each list by it.
 func searchBM25Top(p searchBM25Params) string {
 	return fmt.Sprintf(`keyword_top as (
   select t.list, t.kind, t.id, t.written_at,
@@ -929,20 +929,26 @@ func searchBM25Top(p searchBM25Params) string {
 // row it holds passed searchBM25OwnerFilter with the same viewer: so only the named-key arm, which
 // bypasses the read, needs its own access test, and the document arm needs no delete test, since
 // the owner filter left out every document its delete marked (artifact_deletions).
+//
+// One column stands past buildSearchKeywordLegs' shape, last: issue_author, the issue's own
+// created_by, read from the issues row the arm has already joined, so it costs no read of its own.
+// The document arm's is what holds an issue RE9 adds above its own document to the author filter
+// the search narrows by (searchBM25Fused), which no row of the issue's own is there to test. Every
+// other arm carries it for the union's shape alone, and no one reads it.
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, b.list as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         false as own, b.r
+         false as own, b.r, i.created_by as issue_author
     from keyword_top b join issues i on i.key = b.id, q
    where b.kind = 'issue' and not (i.key = any(q.own_keys))
   union all
   select 'issue', ` + store.QuoteLiteral(searchListKeyword) + `, i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         true, coalesce((select b.r from keyword_top b where b.list = ` + store.QuoteLiteral(searchListKeyword) + ` and b.kind = 'issue' and b.id = i.key), 0)
+         true, coalesce((select b.r from keyword_top b where b.list = ` + store.QuoteLiteral(searchListKeyword) + ` and b.kind = 'issue' and b.id = i.key), 0), i.created_by
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
@@ -951,7 +957,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, b.written_at),
-         false, b.r
+         false, b.r, i.created_by
     from keyword_top b
     join artifacts a on a.id = ` + store.CastableUUID("b.id") + `
     left join issues i on i.key = a.issue_key
@@ -962,7 +968,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
-         false, b.r
+         false, b.r, i.created_by
     from keyword_top b
     join comments c on c.id = ` + store.CastableUUID("b.id") + `
     left join issues i on i.key = c.issue_key
@@ -976,7 +982,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
-         false, b.r
+         false, b.r, i.created_by
     from keyword_top b
     join asks k on k.id = ` + store.CastableUUID("b.id") + `
     left join issues i on i.key = k.issue_key
@@ -987,17 +993,17 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
   select 'message' as kind, b.list, m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, b.r
+         false, b.r, i.created_by
     from keyword_top b
     join messages m on m.id = ` + store.CastableUUID("b.id") + `
     join issues i on i.key = m.issue_key
    where b.kind = 'message'
      -- A second check of the one in the read (searchBM25OwnerFilter), at no cost on the message row this arm joined.
      and m.deleted_at is null`
-	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
+	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message}, "issue_author")
 }
 
-// searchBM25FusedSQL is the one score a search of the present ranks every hit by: reciprocal rank
+// searchBM25Fused is the fused CTEs a search of the present ranks every hit by: reciprocal rank
 // fusion of its lists, the body and title lists (BM25, searchBM25ReadSQL) and the meaning list
 // (cosine similarity), each one list across every kind.
 // A hit's place in a list is its place by that list's own score among the list's distinct hits,
@@ -1010,12 +1016,37 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
 // searchOwnKeyLead + 1/(1 + its position in q.own_keys), above any sum the lists can give (3/61),
 // and the list places a split key gave it in the body list cannot reorder two named issues.
 //
-// An issue stands above a matching document of its own: the
-// issue's text holds its spec's (store.searchItemSources), so the two match the same words, and
-// BM25 weighs the longer issue text below its document. An issue that is a hit scores at least a
-// hair (searchIssueAboveItsDocument) above the best of its own documents that are hits; a hit of
-// any other kind keeps its score.
-var searchBM25FusedSQL = fmt.Sprintf(`fused_lists as (
+// An issue stands above a matching document of its own (RE9, dispatch://INFRA-5540/spec#b-re9-placement).
+// documents_best holds, per issue, its best matching document's score and id, with the issue's own
+// title, status, author and recency as that document's leg carries them. An issue that is a hit
+// scores at least a hair (searchIssueAboveItsDocument) above the best of its own documents that
+// are hits, so it ranks directly above it unless it already ranks higher; a hit of any other kind
+// keeps its score. An issue that is not itself a hit but whose own document is a hit is added
+// here, as a row of kind issue scored the same hair above that document, keyed by issue_key
+// (searchBM25LegsUnique adds its legs_unique row). Every issue carries passage_id, its best
+// matching document's id, which the page reads to show that document's passage as the issue's
+// snippet, and passage_score, that document's score where the lift decides the issue's place,
+// which orders the issue directly above it (searchPresentPageAndTail).
+//
+// An added issue meets the search's own narrowing, which no row of the issue's own is there to
+// test for it: the added branch tests the issue's status, author and recency, every one of them
+// read from the document's leg (searchIssueAddedFilters), so it adds no read. Where the query
+// writes conditions - a quoted phrase, an excluded word or OR (p.must) - it adds no issue at
+// all: whether the issue's own text meets those conditions can be answered only by reading the
+// issue's search vector, which is a read past main's (dispatch://INFRA-4896/spec#b-r10-cost), and
+// an issue that fails them may not be answered. addIssues is whether the search ranks issues: a
+// search that leaves the issue kind out adds none either.
+func searchBM25Fused(addIssues bool, window searchWindow, p searchBM25Params) string {
+	added := ""
+	if addIssues {
+		added = fmt.Sprintf(`
+  union all
+  select 'issue', b.issue_key, false, b.score + %g, b.document_id, b.score
+    from documents_best b, q
+   where not exists (select 1 from fused_lists f where f.kind = 'issue' and f.id = b.issue_key)`,
+			searchIssueAboveItsDocument) + searchIssueAddedFilters(window, p)
+	}
+	return fmt.Sprintf(`fused_lists as (
   select kind, id, bool_or(own) as own_lead,
          case when bool_or(own)
               then %[1]g + 1.0 / (1 + coalesce(array_position((select own_keys from q), id), cardinality((select own_keys from q))))
@@ -1027,21 +1058,36 @@ var searchBM25FusedSQL = fmt.Sprintf(`fused_lists as (
    group by kind, id
 ),
 documents_best as (
-  select l.issue_key, max(d.score) as score
+  select distinct on (l.issue_key) l.issue_key, d.id as document_id, d.score,
+         l.issue_title, l.issue_status, l.issue_author, l.updated_at
     from fused_lists d
-    join (select distinct id, issue_key from legs where kind = 'document') l on l.id = d.id
-   where d.kind = 'document'
-   group by l.issue_key
+    join (select distinct on (id) id, issue_key, issue_title, issue_status, issue_author, updated_at
+            from legs where kind = 'document' order by id) l on l.id = d.id
+   where d.kind = 'document' and l.issue_key is not null
+   order by l.issue_key, d.score desc, l.id
 ),
 fused as (
   select f.kind, f.id, f.own_lead,
          case when f.kind = 'issue'
               then greatest(f.score, coalesce(b.score + %[2]g, 0))
-              else f.score end as score
+              else f.score end as score,
+         case when f.kind = 'issue' then b.document_id end as passage_id,
+         case when f.kind = 'issue' and b.score + %[2]g >= f.score then b.score end as passage_score
     from fused_lists f
-    left join documents_best b on f.kind = 'issue' and b.issue_key = f.id
+    left join documents_best b on f.kind = 'issue' and b.issue_key = f.id%[3]s
 ),
-`, searchOwnKeyLead, searchIssueAboveItsDocument)
+`, searchOwnKeyLead, searchIssueAboveItsDocument, added)
+}
+
+// searchIssueAddedFilters is what an issue RE9 adds above its own document must meet beyond the
+// document's own match (searchBM25Fused): the status, the author and the date window the search
+// narrows every leg by (searchRowFilters), read from q as every arm reads them and tested on the
+// columns the document's leg carries, so no row of the issue's own is read; and, where the query
+// writes conditions, nothing at all, since the added branch answers none.
+func searchIssueAddedFilters(window searchWindow, p searchBM25Params) string {
+	return "\n     and " + searchParam(p.must) + " = ''" +
+		searchRowFilters("b.issue_status", "b.issue_author", "b.updated_at", window)
+}
 
 // searchIssueAboveItsDocument is how far an issue's score stands above the best of its own
 // matching documents: smaller than any difference two places in one list make (1/60 - 1/61 is
@@ -1070,15 +1116,20 @@ const searchIssueAboveItsDocument = 1e-9
 // The statement's project parameter is named by q (searchQOpenerIn), since no arm the read feeds
 // names it (searchBM25Legs), and the count that named it is a statement of its own: a statement of
 // a kind with no named-key arm still binds every parameter it is sent.
+//
+// Both counts read fused_lists, the hits the lists found, and not fused, which holds besides them
+// the issues RE9 adds above their own documents (searchBM25Fused). So total keeps its meaning,
+// the items that match, and costs no read for an added issue; an added issue counts in reachable,
+// the rows the pages can reach, as an issue the query names by key does.
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	count := searchParam(p.count) + `::bigint`
 	if missing.Has(searchBM25CountIndex) {
-		count = `(select count(*) from fused f
+		count = `(select count(*) from fused_lists f
     where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
-	unmatched := `(select count(*) from fused f
+	unmatched := `(select count(*) from fused_lists f
     where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
@@ -1161,10 +1212,8 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 }
 
 // searchBM25QueryBody is a keyword statement of the present after its q: keyword_top, the bm25
-// read's answer, kinds over the BM25 legs, each kind's best $7 of each list, fused by rank
-// (searchBM25FusedSQL), one row a hit (legs_unique: a hit the body and title lists both hold has a
-// row in each), the capped count and the page, with the search indexes missing not built
-// (searchBM25Totals).
+// read's answer, kinds over the BM25 legs, each kind's best $7 of each list, and the fused page
+// every statement of the present ends with (searchBM25FusedPage).
 func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
 	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
@@ -1173,18 +1222,41 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchBM25FusedPage(projects, window, kinds, p, missing)
 }
 
-// searchBM25LegsUnique is one row of legs for each hit, whatever lists hold it: the row that names
-// a window where one list found the hit at its window, since only that row knows which blocks the
-// hit covers, and otherwise the row the hit's best place gave. Every list's row of a hit carries the
-// same owner and text location, read from the same item.
+// searchBM25FusedPage is what every statement of the present ends with, after its legs: the hits
+// fused by rank (searchBM25Fused), one row a hit (searchBM25LegsUnique: a hit the body and title
+// lists both hold has a row in each, plus a row for each issue RE9 adds above its own document),
+// the capped count with the search indexes missing not built (searchBM25Totals), and the page
+// (searchPresentPageAndTail). A search that leaves the issue kind out adds no issue.
+func searchBM25FusedPage(projects searchProjectScope, window searchWindow, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
+	addIssues := kinds&(1<<searchIssueKind) == 0
+	return searchBM25Fused(addIssues, window, p) + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPresentPageAndTail(p.seen)
+}
+
+// searchBM25LegsUnique is one row of legs_unique for each hit, whatever lists hold it: the row
+// that names a window where one list found the hit at its window, since only that row knows which
+// blocks the hit covers, and otherwise the row the hit's best place gave. Every list's row of a
+// hit carries the same owner and text location, read from the same item. It also adds, for each
+// issue RE9 adds above its own document, a row of kind issue keyed by the issue, with its title and
+// status read from the document's leg (documents_best) and no owner or text location of its own:
+// its snippet is the document's passage, read on the page. Which issues those are is read from
+// fused, the one place that decides it (searchBM25Fused), so the rows of the two cannot differ and
+// no issue is added twice. A search that adds no issue - one that leaves the issue kind out - gets
+// no row from it, since every issue fused then holds is one fused_lists holds.
 const searchBM25LegsUnique = `legs_unique as (
-  select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
-    from legs
-   order by kind, id, (window_id is null), r desc
+  (select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
+          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
+     from legs
+    order by kind, id, (window_id is null), r desc)
+  union all
+  select 'issue' as kind, b.issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id,
+         b.issue_key as id, null::text as block_id, null::text[] as covers,
+         b.issue_title, b.issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, b.updated_at
+    from documents_best b
+    join fused f on f.kind = 'issue' and f.id = b.issue_key
+   where not exists (select 1 from fused_lists l where l.kind = 'issue' and l.id = b.issue_key)
 ),
 `
 
@@ -1205,7 +1277,14 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
 		if meaningKinds&(1<<index) == 0 {
-			arms.WriteString("\n  union all select * from meaning_")
+			// The meaning arms are the shape every statement's arms have, which the related-item
+			// check and a search at a cut share; the present's legs carry one column past it,
+			// issue_author (searchBM25Legs), so each meaning arm takes a null one here rather
+			// than every shared arm growing a column no reader of theirs has. Only the document
+			// arm's issue_author is read, and the present runs no document meaning arm
+			// (searchMeaningUnindexedKinds); an own-window document leg carries the candidate's
+			// own (searchOwnWindowLeg).
+			arms.WriteString("\n  union all select *, null::jsonb as issue_author from meaning_")
 			arms.WriteString(kind)
 		}
 	}
@@ -1218,7 +1297,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchOwnWindowLegs(kinds, p.seen, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
 }
 
 // searchWebsearchText is the query ($1) as search gives it to websearch_to_tsquery: each word

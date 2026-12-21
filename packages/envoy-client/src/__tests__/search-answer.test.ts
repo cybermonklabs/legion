@@ -492,3 +492,57 @@ describe("searchAnswer: a count that stopped at its cap", () => {
     expect(details).not.toHaveProperty("total_capped");
   });
 });
+
+describe("searchAnswer: an answer whose reachable rows outnumber its total", () => {
+  // Dispatch adds an issue above its own matching document (INFRA-5540's RE9) and counts it in
+  // reachable, the rows the pages can reach, but not in total, the items that match. A rare word
+  // in an issue's plan answers the plan and its issue: total 1, reachable 2. The text counts the
+  // rows the pages hold, so it never shows more results than it says there are.
+  const issueHit: SearchResult = {
+    kind: "issue",
+    owner: { kind: "issue", key: "LEGION-3", title: "Pelican roster", status: "triage" },
+    id: "LEGION-3",
+    snippet: "The <mark>zygquxflux</mark> rollout schedule",
+    rank: 0.6,
+    href: "/issues/LEGION-3",
+  };
+  const planHit: SearchResult = {
+    kind: "document",
+    owner: { kind: "issue", key: "LEGION-3", title: "Pelican roster", status: "triage" },
+    id: "plan-3",
+    snippet: "The <mark>zygquxflux</mark> rollout schedule",
+    rank: 0.5,
+    href: "/issues/LEGION-3/rollout-plan",
+  };
+
+  test("a whole answer on one page reads as its rows, not as more than it matched", () => {
+    const search = fakeSearchResponse([issueHit, planHit], {
+      total: 1,
+      reachable: 2,
+      limit: 20,
+      offset: 0,
+      took_ms: 9,
+    });
+    const { text, details } = searchAnswer(search, "zygquxflux", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")[0]).toBe('2 results for "zygquxflux" (9 ms)');
+    expect(text).not.toContain("of 1,");
+    expect(text).not.toContain("Next page");
+    expect(details).toMatchObject({ total: 1, reachable: 2 });
+  });
+
+  test("a first page of such an answer shows its place among the reachable rows", () => {
+    const search = fakeSearchResponse([issueHit], {
+      total: 1,
+      reachable: 2,
+      limit: 1,
+      offset: 0,
+      took_ms: 9,
+    });
+    const { text } = searchAnswer(search, "zygquxflux", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")[0]).toBe('1 result for "zygquxflux" (showing 1-1 of 2, 9 ms)');
+    expect(text).toContain("Next page: offset 1.");
+    expect(text).not.toContain("can be paged to");
+  });
+});

@@ -1525,7 +1525,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		}), arms
 	}
 	{
-		const issueArm = "\n  union all select * from meaning_issue"
+		const issueArm = "\n  union all select *, null::jsonb as issue_author from meaning_issue"
 		text := searchKinds(0).statements().meaningEvery
 		control := strings.Replace(text, issueArm, "", 1)
 		if control == text {

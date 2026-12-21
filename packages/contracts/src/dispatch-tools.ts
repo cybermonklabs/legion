@@ -3607,6 +3607,10 @@ export const dispatchToolSpecs = [
       "most for a rare one. A query that writes a quoted phrase, an excluded word or OR matches what " +
       "Postgres's websearch_to_tsquery matches, so its other words are then required too. Keyword matches and meaning matches are fused by rank into one list across every kind, " +
       "and an issue key searched alone lists that issue first. " +
+      "A live search lists an issue directly above the highest-ranked of its own documents that match, " +
+      "unless it already ranks higher, and adds an issue that does not itself match there, unless the query " +
+      "writes a quoted phrase, an excluded word or OR; where one or more of those documents are on the page, " +
+      "the issue shows the matched passage of the highest-ranked of them on the page instead of its title. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +
