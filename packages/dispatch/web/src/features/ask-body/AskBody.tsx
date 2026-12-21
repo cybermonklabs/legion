@@ -167,8 +167,7 @@ function AnswerBox({
   return children(text);
 }
 
-const BYLINE_BADGE_BOX =
-  "ml-1 flex h-(--byline-box) shrink-0 items-center @max-[20rem]/ask-body:items-end";
+const BYLINE_BADGE_BOX = "ml-1 flex h-(--byline-box) shrink-0 items-center";
 
 function BylineWriteStatus({ status }: { status: AskBodyStatusLine }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -322,9 +321,9 @@ function AskByline({
         </span>
       )}
       <span className="flex min-w-0 flex-wrap items-start gap-x-2" data-byline-line="">
-        {/* Reserve the age before wrapping the name. In a narrow card, move the whole age below it. */}
+        {/* On narrow cards the two-line provenance uses the full row, with status below it. */}
         <span
-          className={`inline-grid min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1 ${author.id === "" ? "grid-cols-1" : "grid-cols-[minmax(min-content,1fr)_auto] @max-[20rem]/ask-body:grid-cols-1"}`}
+          className={`inline-grid min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1 ${author.id === "" ? "grid-cols-1" : "grid-cols-[minmax(min-content,1fr)_auto] @max-[20rem]/ask-body:basis-full @max-[20rem]/ask-body:grid-cols-1"}`}
           data-byline-provenance=""
         >
           {author.id === "" ? null : (
@@ -357,11 +356,8 @@ function AskByline({
             </span>
           </span>
         </span>
-        {/* In a narrow card the age sits on the last provenance line, so align the slot there. */}
-        <span
-          className="relative grid w-max shrink-0 @max-[20rem]/ask-body:self-end"
-          data-byline-badge-room=""
-        >
+        {/* Reserve the same space for every badge state. */}
+        <span className="relative grid w-max shrink-0" data-byline-badge-room="">
           <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
           <span className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}>
             {status !== undefined ? (
