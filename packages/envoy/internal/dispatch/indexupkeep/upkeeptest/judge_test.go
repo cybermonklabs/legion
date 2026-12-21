@@ -3,6 +3,7 @@ package upkeeptest
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -428,6 +429,83 @@ func TestReleaseFirstNeedsTheArmsOwnGiveWay(t *testing.T) {
 		var failure *Failure
 		if !errors.As(err, &failure) || failure.Predicate != "release_first" {
 			t.Errorf("%s: judgeReleaseFirst gave %v, want a failure of release_first", name, err)
+		}
+	}
+}
+
+// cf-cycle-copy's cycle wants each HNSW index of the migrated table that the retired-index list does
+// not name (store.IndexRetired): the server never rebuilds a retired index (spec R7), and it drops
+// one once it serves. With the four HNSW indexes main's migrations make, the wanted set is the three
+// per-kind graphs and embeddings_cosine is the one retired, and a cycle that rebuilt those three
+// within the limit passes cycle_within_limit. Control: the same reading judged against all four, as
+// the copy judged it before the list named embeddings_cosine, fails cycle_within_limit naming it as
+// not rebuilt.
+func TestTheCopysCycleWantsTheHNSWIndexesTheRetiredListDoesNotName(t *testing.T) {
+	migrated := []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
+	perKind := migrated[1:]
+	wanted, retired := cycleWants(migrated)
+	if !slices.Equal(wanted, perKind) || !slices.Equal(retired, []string{"embeddings_cosine"}) {
+		t.Fatalf("cycleWants(%q) = %q, retired %q; want %q, retired [embeddings_cosine]", migrated, wanted, retired, perKind)
+	}
+	due := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	cleanup := line(indexupkeep.LineCleanup, "outcome", "completed")
+	if err := judgeCycleWithinLimit(due, due.Add(90*time.Minute), 146*time.Minute, perKind, wanted, cleanup); err != nil {
+		t.Fatalf("a cycle that rebuilt the three per-kind graphs, judged against the wanted set, gave %v; want a pass", err)
+	}
+	err := judgeCycleWithinLimit(due, due.Add(90*time.Minute), 146*time.Minute, perKind, migrated, cleanup)
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Predicate != "cycle_within_limit" || !strings.Contains(failure.Detail, "not rebuilt [embeddings_cosine]") {
+		t.Fatalf("control: the same reading judged against every migrated HNSW index gave %v; want a failure of cycle_within_limit "+
+			"naming embeddings_cosine as not rebuilt", err)
+	}
+}
+
+// cf-cycle-copy's negative control is the wrong build cycle-skips-smallest, whose cycle leaves out
+// its smallest HNSW index that the retired-index list does not name. smallestWanted names that
+// index from the sizes read at the cycle's first statement, as the server orders its cycle:
+// smallest first, by name between equal sizes, the retired graph and the btree indexes left out
+// though smaller. The reading that wrong build leaves, the three per-kind graphs wanted and the two
+// larger rebuilt, fails cycle_within_limit naming that index as not rebuilt; the head's reading, all
+// three rebuilt, passes. Control: a reading that left out another graph names that graph, not the
+// smallest, so the run's check of the control's failure tells the two apart.
+func TestTheCycleSkipsSmallestReadingFailsNamingTheSmallestWantedGraph(t *testing.T) {
+	wanted := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
+	indexes := []Index{
+		{Name: "embeddings_cosine", Method: indexupkeep.MethodHNSW, Bytes: 10},
+		{Name: "embeddings_cosine_ask_part", Method: indexupkeep.MethodHNSW, Bytes: 300},
+		{Name: "embeddings_cosine_issue", Method: indexupkeep.MethodHNSW, Bytes: 200},
+		{Name: "embeddings_cosine_issue_ccnew", Method: indexupkeep.MethodHNSW, Bytes: 1},
+		{Name: "embeddings_cosine_message_block", Method: indexupkeep.MethodHNSW, Bytes: 900},
+		{Name: "embeddings_pkey", Method: "btree", Bytes: 5},
+	}
+	if got := smallestWanted(wanted, indexes); got != "embeddings_cosine_issue" {
+		t.Fatalf("smallestWanted = %q; want embeddings_cosine_issue, the smallest of the wanted graphs", got)
+	}
+	tie := []Index{{Name: "embeddings_cosine_issue", Bytes: 200}, {Name: "embeddings_cosine_ask_part", Bytes: 200}}
+	if got := smallestWanted(wanted, tie); got != "embeddings_cosine_ask_part" {
+		t.Fatalf("smallestWanted of two graphs of one size = %q; want embeddings_cosine_ask_part, first by name", got)
+	}
+	due := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	cleanup := line(indexupkeep.LineCleanup, "outcome", "completed")
+	if err := judgeCycleWithinLimit(due, due.Add(90*time.Minute), 146*time.Minute, wanted, wanted, cleanup); err != nil {
+		t.Fatalf("the head's reading, every wanted graph rebuilt, gave %v; want a pass", err)
+	}
+	for _, row := range []struct {
+		name    string
+		rebuilt []string
+		missing string
+	}{
+		{"cycle-skips-smallest", []string{"embeddings_cosine_ask_part", "embeddings_cosine_message_block"}, "embeddings_cosine_issue"},
+		{"control: a larger graph left out", []string{"embeddings_cosine_issue", "embeddings_cosine_message_block"}, "embeddings_cosine_ask_part"},
+	} {
+		err := judgeCycleWithinLimit(due, due.Add(90*time.Minute), 146*time.Minute, row.rebuilt, wanted, cleanup)
+		var failure *Failure
+		if !errors.As(err, &failure) || failure.Predicate != "cycle_within_limit" || !strings.Contains(failure.Detail, "not rebuilt ["+row.missing+"]") {
+			t.Fatalf("%s: the reading gave %v; want a failure of cycle_within_limit naming %s as not rebuilt", row.name, err, row.missing)
+		}
+		names := strings.Contains(failure.Detail, "not rebuilt ["+smallestWanted(wanted, indexes)+"]")
+		if names != (row.missing == "embeddings_cosine_issue") {
+			t.Fatalf("%s: the failure %q names the smallest wanted graph: %t; want %t", row.name, failure.Detail, names, !names)
 		}
 	}
 }

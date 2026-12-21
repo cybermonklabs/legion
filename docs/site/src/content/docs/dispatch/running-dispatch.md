@@ -1211,6 +1211,7 @@ The server cancels nothing and stops no cycle for the deadline: the cycle runs o
 
 Every rebuild, of a cycle or for a want, runs with one build memory, `DISPATCH_INDEX_UPKEEP_BUILD_MEMORY` (`maintenance_work_mem`, `44GB` by default), and one worker count, `DISPATCH_INDEX_UPKEEP_BUILD_WORKERS` (`max_parallel_maintenance_workers`, `4` by default, and `0`, `2`, `3` or `4`), set on the rebuild's own session.
 On a production-shaped copy of `embeddings`, at 44 GiB with 4 workers, its largest graph, `embeddings_cosine`, of 6.4 million rows, was built in memory and the whole cycle took 97 minutes; with 2 workers it took 118 minutes.
+That copy still held `embeddings_cosine`, the graph of every kind's vectors, which the retired-index list now names: a server drops it once it serves, and the cycle of `embeddings` rebuilds the three per-kind graphs alone.
 
 While the worker count is above 0, a build memory above 44 GiB refuses startup.
 A parallel build asks for one shared-memory segment the size of the build memory, whatever the index's size.
@@ -1362,11 +1363,15 @@ Each drop logs `dispatch: index upkeep leftover dropped` with `table`, `index`, 
 
 ### Giving way
 
-Neither a release's migration nor one of the server's own index builds waits for a rebuild or a cleanup vacuum.
-Each migration, each search index the server builds after boot and each partition's first graph runs under a lock watch, which reads what blocks its statement every 25th of its lock timeout: 12 seconds for the server's own index builds.
+Neither a release's migration, nor one of the server's own index builds, nor its drop of a retired index waits for a rebuild or a cleanup vacuum.
+Each migration, each search index the server builds after boot, each partition's first graph and each drop of a retired index (`store.RetireIndexes`) runs under a lock watch, which reads what blocks its statement every 25th of its lock timeout: 12 seconds for the server's own index builds and its drops of retired indexes.
 At the first reading that names a backend of Dispatch's login in this database that holds `UPKP` and whose `application_name` begins with `dispatch-maintenance:`, it cancels that backend with `pg_cancel_backend`, also when the server that started it has stopped.
 The server logs `dispatch: index upkeep gave way` with `pid`, `backend_start`, `application`, `statement`, `table`, `to` (the statement that waited) and `lock` (the lock it waited for), and records the give-way as what held the table's cycle.
 The cancelled statement runs again at a later pass.
+
+The drop of a retired index has one exception: it sends no drop while an index build of its table is in progress, which its last check before the drop reads, and tries again a minute later, so it cancels no rebuild of that table that it finds running.
+A cleanup vacuum that holds the drop up is given way to as for the others, with `to="index retirement <index>"`.
+A rebuild that starts in the one round trip between that check and the drop, or that waits for the table's lock behind another session, can still meet the drop: the watch cancels the rebuild, or Postgres's deadlock check ends the rebuild or the drop, and a drop it ends is tried again a minute later.
 
 A running rebuild's snapshot holds back the freeze of every relation in the database.
 When the oldest relation the freeze may vacuum reaches `autovacuum_freeze_max_age - 25000000`, a pass cancels the running rebuild, records `freezing` as what held its cycle, and logs the same line with `to="freezing <relation> age <age>"`.

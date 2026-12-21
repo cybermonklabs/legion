@@ -11,7 +11,7 @@ The scratch server is PostgreSQL 18 with pgvector, whose login creates databases
 The builds runner's PostgreSQL sidecar is that server: its image is `.github/ci-images.yaml`'s pgvector-textsearch row, PostgreSQL 18 with pgvector 0.8.7, production's version, with initdb's `dynamic_shared_memory_type` of `posix` and its `/dev/shm` a memory-backed volume of 1 GiB.
 The driver reads the version the server's extension files ship (`pg_available_extensions`) and refuses, with exit 2, a server whose version is not `--pgvector-version`.
 The first progress line and every verdict name that version.
-Each case, and each copy, runs in a database of its own, migrated by the head's store and with its search indexes built, as a server's boot leaves it; the driver drops it only after a pass.
+Each case, and each copy, runs in a database of its own, migrated by the head's store, with its search indexes built and the retired-index list's indexes dropped, as a server's boot and first serve leave it; the driver drops it only after a pass.
 
 The helper builds `cmd/dispatch-upkeep-test` from the checkout and, for `rebuild` and `cycle-copy`, the head's `envoy-dispatch`, and records the checkout commit, the mode, the case and the pgvector version in `source-identities.txt`, and each binary's SHA-256.
 It runs each build, driver and cleanup operation as a stage of [`lib/proof-stages.sh`](proof-stages.md), which [`lib/hnsw-freeze.sh`](hnsw-freeze.md) runs its stages through too: each stage's output reaches the Job log and the stage's log, its closed end line `stages/<label>.txt`, and the run ends with that file's checkpoint, cleanup and verdict rules.
@@ -55,7 +55,7 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/lib/index-upkeep.sh 
   --live-rows 6422181 --pgvector-version 0.8.7 --cycle-limit 146m --base-commit <main's full commit>
 ```
 
-The driver builds the copy in the migrated database's own `embeddings` table and runs the server's cycle on it under the writer, then the same run against the wrong build `cleanup-first` and against `main`'s server, as [index-upkeep-cycle-copy](../index-upkeep-cycle-copy.md#running-cf-cycle-copy) describes.
+The driver builds the copy in the migrated database's own `embeddings` table and runs the server's cycle on it under the writer, then the same run against the wrong build `cycle-skips-smallest` and against `main`'s server, the two controls, and against the wrong build `cleanup-first`, a measurement, as [index-upkeep-cycle-copy](../index-upkeep-cycle-copy.md#running-cf-cycle-copy) describes.
 
 ## copy-inputs
 

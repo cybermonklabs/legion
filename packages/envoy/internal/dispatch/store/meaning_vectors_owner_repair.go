@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -136,7 +137,7 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	// repair hides no owner: a hiding write deletes the owner's copies in its own transaction
 	// (meaning_vectors_owner_hidden).
 	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner_batch($1, $2, $3)`, kind, owner, meaningVectorOwnerRepairWindows); err != nil {
-		if isLockNotAvailable(err) {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return false, id, nil
 		}
 		return skipFailedMeaningVectorRepair(ctx, id, kind, owner, overdue, err)

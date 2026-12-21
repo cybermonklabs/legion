@@ -16,28 +16,36 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/index-upkeep-cycle-c
 `--cycle-limit` is the copy's cycle limit, which the spec's Design ("The deadline and the windows") gives, 1.5 times the measured cycle; `--pgvector-version` is production's, 0.8.7.
 `--base-commit` is the commit of `main` the change stacks on, whose server the second control runs.
 None of the four has a default, so no run passes on a guessed value.
-`--control-cycle-limit` is the limit each control's cycle is judged within, 30 minutes by default, and so how long each waits for a first rebuild that never comes; the head keeps `--cycle-limit`.
-A control needs no head's limit: the head's whole cycle at the copy's size takes minutes, so a limit well past that still lets a correct server pass, which is what keeps the control meaningful, while each wrong build fails within the hour rather than within the head's hours.
+`--control-cycle-limit` is the limit each control's cycle is judged within, 30 minutes by default: how long `main`'s server waits for a first statement that never comes, and how long the wrong build that leaves out the smallest graph has to rebuild the others and run its cleanup; the head keeps `--cycle-limit`.
+A control needs no head's limit: a limit well past what the per-kind graphs' rebuilds take still lets a correct server pass, which is what keeps the control meaningful, while each wrong build fails within the hour rather than within the head's hours.
 The helper ([`lib/index-upkeep.sh`](lib/index-upkeep.md#cycle-copy)) needs a `python3` that imports `numpy` and `psycopg2`, and that guide shows the uv route for the builds runner.
 
-The driver migrates a database with the head's store and builds its search indexes, so `embeddings` holds every index of main's migrations and its four HNSW graphs.
+The driver migrates a database with the head's store, builds its search indexes and drops the indexes the retired-index list names (`store.RetireIndexes`, as a server does once it serves).
+So `embeddings` starts as production stands when a deployment names it: every index of main's migrations but `embeddings_cosine`, which the list names (`store/retired_indexes.go`) and which production drops at the release's first serve, and so the three per-kind HNSW graphs.
 `setup.py` builds the copy in that table (`SETUP_TABLE=migrated`): it records each index, drops each that no constraint owns, loads the rows with the table's triggers off, makes each index again from its own definition, leaves production's dead-element and dead-line-pointer backlog, and sets `vacuum_index_cleanup` off.
 `summary.py` checks the copy against the generator's own draws, as in `copy-inputs`.
 Then the writer runs `--mix` at `--scale` for the whole run, `sampler.py` reads the database's counters and progress views every 5 s, and after the writer's two-minute warm-up the driver starts the head's server with `public.embeddings` named and the fixed gauge passing every guard.
-The server's own cycle must rebuild each HNSW index and complete its cleanup within `--cycle-limit` of the cycle's due time, which the record holds once the first rebuild starts (`cycle_within_limit`), and the writer must commit every row it offered over the run (`writer_rates`).
+The server's own cycle must rebuild each HNSW index that the retired-index list does not name, the three per-kind graphs, and complete its cleanup within `--cycle-limit` of the cycle's due time, which the record holds once the cycle's first statement starts (`cycle_within_limit`), and the writer must commit every row it offered over the run (`writer_rates`).
+The cycle's record lists the HNSW indexes it judged (`wanted`) and each retired one it left out (`retired_not_wanted`), which stays empty while the driver drops the retired indexes first.
+It also names the smallest judged graph at the cycle's first statement (`smallest_wanted`), the one the server rebuilds first, with every index's size read then, and the cycle's duration from its due time to its cleanup's end (`cycle_seconds`).
 The run records each rebuild's and the cleanup's line, the indexes' sizes, the table's counters, the database's size and the write-ahead log's position before and after the cycle, the writer's rates and the sampler's readings.
 Size the PostgreSQL sidecar's data disk for the copy, its graphs rebuilt beside the old ones and the write-ahead log, and its memory for the server's build setting; a run at a lower `--live-rows` on a smaller sidecar passes `--build-workers 0` and a `--build-memory` that fits.
 A build with workers takes one shared-memory segment of its whole build memory, whatever the index's size, so at the measured setting (4 workers and 44 GB) the sidecar must hold a 44 GiB segment: give it `--postgres-setting dynamic_shared_memory_type=sysv` and memory for the segment, since the runner's default `posix` keeps those segments in a `/dev/shm` of 1 GiB and every build would end at once with SQLSTATE 53100.
 A run of 2026-12-18 held a 47,241,564,000-byte System V segment with 4 workers on a sidecar of 72 GiB (probe run `20261218T012037Z-3a453ddd9e79-3a52`).
 The driver reads the server's `dynamic_shared_memory_type` and its `/dev/shm` before it builds the copy and refuses a server that cannot hold the segment, naming both.
 
-Then the same run, on a fresh copy each, against two servers that must not complete the cycle, and each must fail `cycle_within_limit` with no rebuild started within the limit:
+Then the same run, on a fresh copy each, against two servers that must fail `cycle_within_limit` within `--control-cycle-limit`, each for its own reason:
 
-- `cleanup-first`, the head built with the wrong build of that name (`cmd/dispatch-upkeep-test/mutants.go`): with nothing rebuilt it starts the cleanup, whose completion ends the cycle, so it rebuilds no graph;
+- `cycle-skips-smallest`, the head built with the wrong build of that name (`cmd/dispatch-upkeep-test/mutants.go`): its cycle leaves out its smallest HNSW index that the retired-index list does not name, rebuilding the others and running its cleanup, so it must fail naming that graph alone, the control's own `smallest_wanted`, as `not rebuilt [<graph>]`;
 
-- `main`, the server of `--base-commit`, archived from the repository and built, which has no index upkeep and starts no cycle.
+- `main`, the server of `--base-commit`, archived from the repository and built, which has no index upkeep and starts no cycle, so it must fail waiting for the cycle's first statement.
 
 A control that fails otherwise, or passes, fails the run, as does a head run that fails.
+
+Beside them, the same run against the wrong build `cleanup-first`, which runs the cleanup vacuum before the rebuilds: with nothing rebuilt it starts the cleanup, whose completion ends the cycle, so it rebuilds no graph.
+It is a measurement, not a control: it runs within `--cycle-limit`, and `measurements/cleanup-first.json` and the run's verdict hold its verdict and its cycle's duration, from its due time to its cleanup's end, whatever they are.
+That duration, the cleanup on graphs not yet rebuilt, says whether the cycle's order still matters on `embeddings` without `embeddings_cosine`.
+Only its lost evidence fails the run.
 
 ## The port
 

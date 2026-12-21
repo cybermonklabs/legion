@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -117,9 +118,8 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 	for _, statement := range statements {
 		_, err := failing.Exec(ctx, statement)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-			t.Fatalf("%q while a session holds %q answered %v; want it to give up at its lock timeout (55P03)", statement, hold, err)
+		if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Fatalf("%q while a session holds %q answered %v; want it to give up at its lock timeout (%s)", statement, hold, err, pgerrcode.LockNotAvailable)
 		}
 	}
 	if err := tx.Rollback(ctx); err != nil {
@@ -128,9 +128,10 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 }
 
 // IndexRetired answers true for embeddings_cosine, schema-qualified as the catalog spells it, and
-// for no other name: not for a per-kind graph, not for a leftover of a rebuild of the graph, and
-// not for the graph's name without its schema. RetiredIndexes lists it alone, and a caller that
-// changes the list it gets back changes no later answer.
+// for no other name: not for a per-kind graph, not for a leftover of a rebuild of the graph, not
+// for the graph's name without its schema, and not for an index of that name in another schema.
+// RetiredIndexes lists it alone, and a caller that changes the list it gets back changes no later
+// answer.
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	t.Parallel()
 	if !IndexRetired(retiredGraph) {
@@ -139,6 +140,7 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	for _, name := range []string{
 		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
 		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
+		"other.embeddings_cosine",
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
@@ -312,6 +314,109 @@ func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *
 		t.Fatalf("RetireIndexes once the maintenance ended answered %q, %v; want [%s]", dropped, err, retiredGraph)
 	}
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the later retirement")
+}
+
+// A drop of the retired graph that Postgres's deadlock check ends in a cycle with a maintenance
+// backend (*pgmigrate.DeadlockWithMaintenanceError, which a store opened with WithGiveWay answers)
+// is deferred as a timed-out lock wait is: it marked nothing, and the next try drops the graph once
+// the maintenance has ended. So RetireIndexes answers ErrIndexRetirementDeferred joined to the
+// deadlock, and the server logs the try at WARN, not ERROR (api.RunIndexRetirement).
+//
+// The test plants the cycle. A session holds SHARE UPDATE EXCLUSIVE on embeddings, and a
+// maintenance session (MaintenanceReindexApplication, holding the give-way's key) starts REINDEX
+// CONCURRENTLY of an index of embeddings, which queues for that lock; pg_stat_progress_create_index
+// lists the REINDEX only once it holds it, so the retirement's last check finds no build and sends
+// its drop, which queues behind the REINDEX. The holder then ends its transaction: the REINDEX
+// builds its small index and, at its wait for older snapshots, waits for the drop's transaction,
+// which waits for the REINDEX's table lock. The drop's deadlock check, one deadlock_timeout (1 s)
+// after it began to wait, finds the cycle and ends the drop with SQLSTATE 40P01. The store's clock
+// is a fake the test never moves, so its lock watch never reads and never cancels the REINDEX
+// first, and its lock bound is a minute, well past that check.
+func TestRetireIndexesDefersADropThatDeadlockedWithAMaintenanceRebuild(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openGiveWayStore(t, openTestStore(t), &gaveWays{})
+	underLocking(store, time.Minute)
+	store.locking.IndexBuildTimeout = time.Minute
+	graph := requireRetiredGraphStands(t, store, "before the retirement")
+	if _, err := store.Pool.Exec(ctx, "create index embeddings_deadlock_probe on embeddings (content_hash)"); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := connectForTest(t, ctx, store).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, "lock table embeddings in share update exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	config := store.Pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = MaintenanceReindexApplication
+	maintenance, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := maintenance.Exec(ctx, "select pg_advisory_lock($1, 0)", giveWayKey); err != nil {
+		maintenance.Close(context.Background())
+		t.Fatalf("take the maintenance key: %v", err)
+	}
+	reindex := maintenance.PgConn().PID()
+	reindexed := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := maintenance.Exec(ctx, "reindex index concurrently embeddings_deadlock_probe")
+		reindexed <- err
+	}()
+	// A pgx.Conn serves one goroutine, so the close waits for the REINDEX, which the cancel ends
+	// where the test failed before it did.
+	t.Cleanup(func() {
+		_, _ = store.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", reindex)
+		testwait.Receive(t, "the REINDEX to end, before its session closes", done)
+		maintenance.Close(context.Background())
+	})
+	testwait.Until(t, "the REINDEX to queue for embeddings' lock", func() (struct{}, bool) {
+		var queued bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_locks
+			where pid = $1 and relation = 'public.embeddings'::regclass and not granted)`, reindex).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	type answer struct {
+		dropped []string
+		err     error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		dropped, err := store.RetireIndexes(ctx)
+		answered <- answer{dropped, err}
+	}()
+	testwait.Until(t, "the retirement's drop to queue behind the REINDEX", func() (struct{}, bool) {
+		var queued bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and query like 'drop index concurrently%embeddings_cosine%' and `+lockwaittest.Waiting+`)`).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the retirement's answer", answered)
+	var deadlock *pgmigrate.DeadlockWithMaintenanceError
+	if !errors.As(got.err, &deadlock) || deadlock.PID != reindex {
+		t.Fatalf("RetireIndexes answered %q, %v; want its drop ended in a deadlock with the REINDEX's backend %d", got.dropped, got.err, reindex)
+	}
+	if !errors.Is(got.err, ErrIndexRetirementDeferred) || len(got.dropped) != 0 {
+		t.Fatalf("RetireIndexes after a deadlock with a maintenance rebuild answered %q, %v; want nothing dropped and "+
+			"ErrIndexRetirementDeferred, which the server logs at WARN, not ERROR", got.dropped, got.err)
+	}
+	if still := requireRetiredGraphStands(t, store, "after the deferred retirement"); still != graph {
+		t.Fatalf("after the deferred retirement the graph is %+v; want it as it was, %+v", still, graph)
+	}
+	if err := testwait.Receive(t, "the REINDEX to end once the drop's transaction ended", reindexed); err != nil {
+		t.Fatalf("the REINDEX ended with %v; want it done", err)
+	}
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
+		t.Fatalf("RetireIndexes once the REINDEX ended answered %q, %v; want [%s]", dropped, err, retiredGraph)
+	}
 }
 
 // A drop that a stop of its process or a restart of the database cuts short, once it has marked
@@ -818,7 +923,7 @@ func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testin
 		Drop:             true,
 		CallerRetries:    true,
 		Timeout:          pgmigrate.IndexBuildLockTimeout,
-		Err:              &pgconn.PgError{Code: "55P03"},
+		Err:              &pgconn.PgError{Code: pgerrcode.LockNotAvailable},
 	}
 	deferred := deferredRetirementError(timedOut)
 	// DiagnoseLockTimeout fills Diagnoses after the attempt returns, which is after the join.

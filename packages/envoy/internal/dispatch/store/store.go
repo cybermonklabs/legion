@@ -150,8 +150,14 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 // WithGiveWay has the lock watch of the store's migration runner and of its own index builds and
 // drops cancel a maintenance backend that holds one of them up (pgmigrate.GiveWay), so a release
 // and the server's own builds never wait for a rebuild or a cleanup vacuum. Each of those copies
-// the store's lock discipline (locking): Migrate's run, BuildSearchIndexes, BuildMeaningVectorIndexes
-// and IndexBuildLocking. A store opened without it cancels no blocker.
+// the store's lock discipline (locking): Migrate's run, BuildSearchIndexes,
+// BuildMeaningVectorIndexes, IndexBuildLocking and RetireIndexes. RetireIndexes sends no drop while
+// an index build of its table is in progress (its last check before each drop), and defers instead,
+// so it cancels no rebuild of that table that it finds running; a maintenance statement that is no
+// index build, a cleanup vacuum, it gives way to as the others do. A rebuild that starts in the one
+// round trip between that check and the drop, or that waits for the table's lock behind another
+// session, can still meet the drop (README.md, "Retired indexes"). A store opened without it
+// cancels no blocker.
 func WithGiveWay(g pgmigrate.GiveWay) OpenOption {
 	return func(options *openOptions) {
 		options.giveWay = &g

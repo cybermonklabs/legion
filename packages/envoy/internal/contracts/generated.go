@@ -1060,6 +1060,11 @@ const DispatchReadOnlyToken = "READ_ONLY_TOKEN"
 // client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 
+// DispatchDelegationOnlyToken is the code of a 403 when a delegated session token requests an
+// operation, body or project outside its delegation policy. Generated from
+// DISPATCH_DELEGATION_ONLY_TOKEN so the server and its clients share the refusal code.
+const DispatchDelegationOnlyToken = "DELEGATION_ONLY_TOKEN"
+
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
 // carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
 // GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers

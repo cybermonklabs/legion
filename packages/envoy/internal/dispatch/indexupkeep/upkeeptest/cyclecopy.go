@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // CycleCopyOptions are cf-cycle-copy's: the copy, its writer, and the cycle's limit.
@@ -33,10 +35,14 @@ const WarmUp = 2 * time.Minute
 // CycleCopy runs cf-cycle-copy in the harness's migrated database. It builds the copy in its
 // embeddings table (BuildCopy with Migrated), starts the writer and the sampler, then a server that
 // names public.embeddings, whose option the copy leaves off, with the fixed gauge passing every
-// guard, and judges the server's own cycle: each HNSW index rebuilt and the cleanup completed within
-// CycleLimit of the cycle's due time (cycle_within_limit), with the writer committing every row it
-// offered over the run (writer_rates). Each rebuild's and the cleanup's line, the sizes before and
-// after, and the database's and the write-ahead log's growth are recorded.
+// guard, and judges the server's own cycle: each HNSW index the retired-index list does not name
+// (cycleWants) rebuilt and the cleanup completed within CycleLimit of the cycle's due time
+// (cycle_within_limit), with the writer committing every row it offered over the run
+// (writer_rates). Each rebuild's and the cleanup's line, the indexes judged and the retired ones
+// left out, the smallest judged index at the cycle's first statement (smallestWanted), the cycle's
+// duration, the sizes before and after, and the database's and the write-ahead log's growth are
+// recorded. A server whose cycle starts with its cleanup, such as the wrong build cleanup-first,
+// is judged and recorded the same way.
 func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) {
 	if !o.Copy.Migrated {
 		return errors.New("cf-cycle-copy builds its copy in the migrated embeddings table")
@@ -57,6 +63,10 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 	hnsw, err := migratedHNSW(filepath.Join(o.Copy.Dir, "setup.json"))
 	if err != nil {
 		return err
+	}
+	want, retired := cycleWants(hnsw)
+	if len(want) == 0 {
+		return fmt.Errorf("every HNSW index of the migrated table is retired (%q), so the copy has no graph for the cycle to rebuild", retired)
 	}
 	before, err := h.copyReading(ctx)
 	if err != nil {
@@ -98,15 +108,20 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 	cycleCtx, cancel := bounded(ctx, o.CycleLimit+30*time.Minute)
 	defer cancel()
 	// The record holds the cycle's due time from its first pass until its cleanup completes, which
-	// clears it; it is read once the first rebuild has started.
+	// clears it; it is read once the cycle's first statement, a rebuild or the cleanup, has started.
+	// The sizes read then are the ones the server ordered the cycle by.
 	var due time.Time
-	if _, err = h.waitLine(cycleCtx, "the cycle's first rebuild", p, 0, indexupkeep.LineStarted, "public.embeddings",
-		field("statement", string(indexupkeep.StatementRebuild))); err == nil {
+	var atFirst []Index
+	if _, err = h.waitLine(cycleCtx, "the cycle's first statement", p, 0, indexupkeep.LineStarted, "public.embeddings", nil); err == nil {
 		due, err = h.cycleDueAt(ctx, "public.embeddings")
+	}
+	if err == nil {
+		atFirst, err = h.Indexes(ctx, "public.embeddings")
 	}
 	if err != nil {
 		return failed("cycle_within_limit", "%v", err)
 	}
+	smallest := smallestWanted(want, atFirst)
 	cleanup, waitErr := h.waitLine(cycleCtx, "the cycle's cleanup", p, 0, indexupkeep.LineCleanup, "public.embeddings",
 		field("outcome", string(indexupkeep.OutcomeCompleted)))
 	ended := time.Now()
@@ -121,11 +136,13 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 	rates, ratesErr := WriterRates(ctx, o.Copy, writer, o.Mix, o.Scale, time.Since(started)-WarmUp)
 	afterCycle, readErr := h.copyReading(ctx)
 	recordErr := h.record("cycle", map[string]any{
-		"due": due, "cleanup_ended": ended, "cycle_limit": o.CycleLimit.String(), "rebuilt": rebuilt,
-		"rebuild_lines": after(p, 0, indexupkeep.LineRebuild, "public.embeddings"), "cleanup": cleanup,
-		"refusals": len(after(p, 0, indexupkeep.LineRefused, "public.embeddings")),
-		"before":   before, "after": afterCycle, "writer_rates": json.RawMessage(rates)})
-	if judged := judgeCycleWithinLimit(due, ended, o.CycleLimit, rebuilt, hnsw, cleanup); judged != nil {
+		"due": due, "cleanup_ended": ended, "cycle_seconds": ended.Sub(due).Seconds(), "cycle_limit": o.CycleLimit.String(),
+		"rebuilt": rebuilt, "wanted": want, "retired_not_wanted": retired, "smallest_wanted": smallest,
+		"indexes_at_first_statement": atFirst, "cleanup": cleanup,
+		"rebuild_lines": after(p, 0, indexupkeep.LineRebuild, "public.embeddings"),
+		"refusals":      len(after(p, 0, indexupkeep.LineRefused, "public.embeddings")),
+		"before":        before, "after": afterCycle, "writer_rates": json.RawMessage(rates)})
+	if judged := judgeCycleWithinLimit(due, ended, o.CycleLimit, rebuilt, want, cleanup); judged != nil {
 		return errors.Join(judged, waitErr)
 	}
 	return errors.Join(stopErr, ratesErr, readErr, recordErr)
@@ -200,6 +217,43 @@ func migratedHNSW(setupJSON string) ([]string, error) {
 		return nil, fmt.Errorf("%s records no HNSW index of the migrated table", setupJSON)
 	}
 	return names, nil
+}
+
+// cycleWants splits hnsw, the HNSW indexes setup.json recorded of the migrated table, into those the
+// server's cycle must rebuild and those the retired-index list names (store.IndexRetired, asked of
+// each as public.<name>), which the server never rebuilds (spec R7) and drops once it serves. Each
+// keeps hnsw's order, and each is an empty list, not nil, where it holds no name, so the cycle's
+// record writes [] for it.
+func cycleWants(hnsw []string) (wanted, retired []string) {
+	wanted, retired = []string{}, []string{}
+	for _, name := range hnsw {
+		if store.IndexRetired("public." + name) {
+			retired = append(retired, name)
+		} else {
+			wanted = append(wanted, name)
+		}
+	}
+	return wanted, retired
+}
+
+// smallestWanted is the index of want the cycle rebuilds first, the smallest of indexes (by name
+// between equal sizes), as the server orders its cycle (indexupkeep.NextStatement): the index the
+// wrong build cycle-skips-smallest leaves out. It is "" where indexes holds none of want.
+func smallestWanted(want []string, indexes []Index) string {
+	var smallest *Index
+	for i := range indexes {
+		index := &indexes[i]
+		if !slices.Contains(want, index.Name) {
+			continue
+		}
+		if smallest == nil || index.Bytes < smallest.Bytes || index.Bytes == smallest.Bytes && index.Name < smallest.Name {
+			smallest = index
+		}
+	}
+	if smallest == nil {
+		return ""
+	}
+	return smallest.Name
 }
 
 // copyReading is what the run records of the copy at one moment: each index's size, the table's

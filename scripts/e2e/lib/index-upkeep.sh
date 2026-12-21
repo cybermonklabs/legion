@@ -3,7 +3,8 @@
 #   rebuild      cf-rebuild's cases (--case a..q or all) against servers built from the head, after the
 #                mutation controls of the cases' judgements, then the wrong builds of those cases.
 #   cycle-copy   cf-cycle-copy: the server's own cycle on the production-shaped copy under its writer,
-#                then the same run with its wrong build and with main's server (--base-commit).
+#                then the same run with its wrong build and with main's server (--base-commit), the
+#                two controls, and with the wrong build cleanup-first, a measurement.
 #   copy-inputs  the copy's inputs alone: the copy built in a migrated database and its writer's rates.
 set -euo pipefail
 
@@ -15,11 +16,12 @@ which=all
 live_rows=''
 pgvector_version=''
 cycle_limit=''
-# control_cycle_limit is the limit each cycle-copy control's cycle is judged within, and so how long
-# each waits for a first rebuild that must never come (the driver waits the limit and 30 minutes
-# more). A control needs no head's limit: the head's whole cycle at the copy's size takes minutes,
-# so a limit well past that still lets a correct server pass, which is what keeps the control
-# meaningful, while a wrong build fails it within the hour instead of within the head's hours.
+# control_cycle_limit is the limit each cycle-copy control's cycle is judged within: main's server
+# waits that limit and 30 minutes more for a first statement that must never come, and the wrong
+# build that leaves out the smallest graph has that long to rebuild the others and run its cleanup.
+# A control needs no head's limit: a limit well past what the per-kind graphs' rebuilds take still
+# lets a correct server pass, which is what keeps the control meaningful, while a wrong build fails
+# it within the hour instead of within the head's hours.
 control_cycle_limit=30m
 mix=today
 scale=1.0
@@ -218,11 +220,13 @@ case "$mode" in
     copy_run_unstored() {
       RT_STORE='' copy_run "$@"
     }
-    # copy_control <label> <binary> runs the same copy against a server that must not complete the
-    # cycle within the limit: it must fail cycle_within_limit with no rebuild started. Its JSON
+    # copy_control <label> <binary> <expected> runs the same copy against a server that must fail:
+    # it must fail cycle_within_limit with an error that holds expected. Where expected is
+    # smallest-not-rebuilt, it is "not rebuilt [<graph>]", the graph being the smallest wanted one at
+    # the cycle's first statement, which the run's own cycle record names (smallest_wanted). Its JSON
     # evidence is checkpointed here, as control's is.
     copy_control() {
-      local label=$1 binary=$2 dir="$output/controls/$1" evidence stored=0 store_rc
+      local label=$1 binary=$2 expected=$3 dir="$output/controls/$1" evidence stored=0 store_rc
       run_stage "control-$label" "$output/controls-$label.log" copy_run_unstored "$binary" "$dir" "$control_cycle_limit" || :
       for evidence in "$dir/server.json" "$dir/cycle-copy/"*.json; do
         if [ -f "$evidence" ]; then
@@ -232,9 +236,42 @@ case "$mode" in
         fi
       done
       [ "$stage_exit" -eq 1 ] || { echo "the $label server did not fail the copy behaviorally (exit $stage_exit)" >&2; return 1; }
-      jq -e '.pass == false and .predicate == "cycle_within_limit" and (.error | contains("the cycle'"'"'s first rebuild"))' \
+      if [ "$expected" = smallest-not-rebuilt ]; then
+        expected=$(jq -er '.smallest_wanted | select(. != "") | "not rebuilt [\(.)]"' "$dir/cycle-copy/cycle.json") ||
+          { echo "the $label server's run recorded no smallest wanted graph" >&2; return 1; }
+      fi
+      jq -e --arg expected "$expected" '.pass == false and .predicate == "cycle_within_limit" and (.error | contains($expected))' \
         "$dir/cycle-copy/verdict.json" > /dev/null ||
-        { echo "the $label server failed the copy otherwise: $(jq -c '{predicate, error}' "$dir/cycle-copy/verdict.json")" >&2; return 1; }
+        { echo "the $label server failed the copy otherwise, not with \"$expected\": $(jq -c '{predicate, error}' "$dir/cycle-copy/verdict.json")" >&2; return 1; }
+      [ "$stage_evidence" -eq 0 ] || return "$stage_evidence"
+      return "$stored"
+    }
+    # measure <label> <binary> runs the same copy against a wrong build whose cycle is a measurement,
+    # not a control: it runs within the head's limit, and its verdict and its cycle's duration, from
+    # its due time to its cleanup's end, are recorded in measurements/<label>.json whatever they are.
+    # Only lost evidence fails it.
+    measure() {
+      local label=$1 binary=$2 dir="$output/measurements/$1" evidence stored=0 store_rc verdict=null cycle=null
+      mkdir -p "$output/measurements"
+      run_stage "measurement-$label" "$output/measurements-$label.log" copy_run_unstored "$binary" "$dir" "$cycle_limit" || :
+      for evidence in "$dir/server.json" "$dir/cycle-copy/"*.json; do
+        if [ -f "$evidence" ]; then
+          store_rc=0
+          checkpoint "$evidence" "${evidence#"$output/"}" || store_rc=$?
+          if [ "$stored" -eq 0 ]; then stored=$store_rc; fi
+        fi
+      done
+      if [ -f "$dir/cycle-copy/verdict.json" ]; then
+        verdict=$(jq -c '{pass, predicate, error}' "$dir/cycle-copy/verdict.json")
+      fi
+      if [ -f "$dir/cycle-copy/cycle.json" ]; then
+        cycle=$(jq -c '{cycle_seconds, due, cleanup_ended, rebuilt, cleanup}' "$dir/cycle-copy/cycle.json")
+      fi
+      jq -n --argjson exit "$stage_exit" --argjson verdict "$verdict" --argjson cycle "$cycle" \
+        '{exit: $exit, verdict: $verdict, cycle: $cycle}' > "$output/measurements/$label.json"
+      store_rc=0
+      checkpoint "$output/measurements/$label.json" "measurements/$label.json" || store_rc=$?
+      if [ "$stored" -eq 0 ]; then stored=$store_rc; fi
       [ "$stage_evidence" -eq 0 ] || return "$stage_evidence"
       return "$stored"
     }
@@ -243,6 +280,7 @@ case "$mode" in
     run_stage mutant-overlays "$output/mutants.log" \
       "$output/bin/upkeep-test" --mode mutants --root "$root" --output "$output/mutants"
     checkpoint "$output/mutants/identities.json" mutants/identities.json
+    build cycle-skips-smallest "$root" ./cmd/dispatch -overlay "$output/mutants/cycle-skips-smallest/overlay.json"
     build cleanup-first "$root" ./cmd/dispatch -overlay "$output/mutants/cleanup-first/overlay.json"
     # main is a real recorded tree, never a switch that disables the feature in the head.
     fetch_baseline() {
@@ -256,20 +294,26 @@ case "$mode" in
     run_stage baseline-archive "$output/builds/baseline-archive.log" archive_baseline
     build dispatch-main "$work/base" ./cmd/dispatch
     failed_controls=()
-    copy_control cleanup-first "$output/bin/cleanup-first" || failed_controls+=(cleanup-first)
-    copy_control main "$output/bin/dispatch-main" || failed_controls+=(main)
+    copy_control cycle-skips-smallest "$output/bin/cycle-skips-smallest" smallest-not-rebuilt || failed_controls+=(cycle-skips-smallest)
+    copy_control main "$output/bin/dispatch-main" "the cycle's first statement" || failed_controls+=(main)
+    measured_rc=0
+    measure cleanup-first "$output/bin/cleanup-first" || measured_rc=$?
     if [ "${#failed_controls[@]}" -gt 0 ]; then
       printf 'control did not fail as named: %s\n' "${failed_controls[@]}" >&2
       exit 1
     fi
+    [ "$measured_rc" -eq 0 ] || { echo "the cleanup-first measurement lost evidence (exit $measured_rc)" >&2; exit "$measured_rc"; }
     [ "$head_rc" -eq 0 ] || { echo "the head's cycle did not pass (exit $head_rc)" >&2; exit "$head_rc"; }
     jq -e --arg version "$pgvector_version" '.pass == true and .pgvector_version == $version' \
       "$output/run/cycle-copy/verdict.json" > /dev/null
+    skipped=$(jq -er '.smallest_wanted' "$output/controls/cycle-skips-smallest/cycle-copy/cycle.json")
     jq -n --arg version "$pgvector_version" --argjson rows "$live_rows" --arg mix "$mix" --arg scale "$scale" --arg limit "$cycle_limit" \
-      --arg base "$base" --arg control_limit "$control_cycle_limit" \
+      --arg base "$base" --arg control_limit "$control_cycle_limit" --arg skipped "$skipped" \
+      --slurpfile measured "$output/measurements/cleanup-first.json" \
       '{check: "cf-cycle-copy", pass: true, pgvector_version: $version, live_rows: $rows, mix: $mix, scale: $scale, cycle_limit: $limit,
         control_cycle_limit: $control_limit,
-        controls: {"cleanup-first": "cycle_within_limit", main: {commit: $base, failed: "cycle_within_limit"}}}' \
+        controls: {"cycle-skips-smallest": {failed: "cycle_within_limit", not_rebuilt: $skipped}, main: {commit: $base, failed: "cycle_within_limit"}},
+        measurements: {"cleanup-first": $measured[0]}}' \
       > "$output/verdict.json"
     ;;
   copy-inputs)

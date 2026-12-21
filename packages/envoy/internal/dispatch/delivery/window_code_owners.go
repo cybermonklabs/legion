@@ -34,7 +34,7 @@ const (
 	// clock: the pages of its list and the read that confirms its head and base. A read it cuts
 	// short records nothing, so that pull request alone keeps its code owners unread, and the reads
 	// go on to the next. On 2026-12-20 a list near 3,000 files, GitHub's most, was 30 pages of
-	// about 0.8 s each. It is below windowFileReadsTimeout, the least time a pass's file reads have,
+	// about 0.8 s each. It is below windowFileReadsLeast, the least time a pass's file reads have,
 	// so the first read of every pass meets its own bound before their end: a list that never fits,
 	// such as 300 pages of 10 files or pages GitHub answers slowly, then records its failed read
 	// (merge_window_file_failures) and goes behind the pull requests whose read never failed at their
@@ -78,51 +78,72 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 // pruneWindowFiles forgets the files, and the failed file reads, of each pull request of repo that
 // is no longer open, whatever the rules.
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
-	for _, table := range []string{"pull_request_window_files", "merge_window_file_failures"} {
-		if _, err := r.pool.Exec(ctx, `
-			delete from `+table+` f where f.repo = $1
-				and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-			repo.full); err != nil {
-			return err
-		}
+	if _, err := r.pool.Exec(ctx, `
+		delete from pull_request_window_files f where f.repo = $1
+			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
+		repo.full); err != nil {
+		return err
 	}
-	return nil
+	_, err := r.pool.Exec(ctx, `
+		delete from merge_window_file_failures f where f.repo = $1
+			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
+		repo.full)
+	return err
 }
 
 // readPassFiles reads, after every repository's read of a complete pass, the changed files of the
 // pull requests of each of repos, the repositories the pass read completely, in their order
-// (passFileHeads, readHeadsFiles), until the later of passEnd, the pass's deadline, and
-// windowFileReadsTimeout from now: outer, the pass's context before its deadline, bounds them, so
-// a repository read that took the whole pass still leaves them time. It chooses each repository's
-// pull requests before it reads any, so cost counts those of a repository the end of the reads
-// left unreached among those not read. Their end is no failure; any other error is the
-// repository's, named for its changed files.
+// (passFileHeads, readHeadsFiles). It first chooses each repository's pull requests, within
+// windowFileChooseTimeout, so cost counts those of a repository the end of the reads left
+// unreached among those not read, and the time the choosing took; then it reads until the later of
+// passEnd, the pass's deadline, and windowFileReadsLeast from the end of the choosing. outer, the
+// pass's context before its deadline, bounds both, so a repository read that took the whole pass
+// still leaves them time, and the choosing takes none of the reads' least time. Their end is no
+// failure, nor is the choosing's; any other error is the repository's, named for its changed files.
 func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time, repos []string, cost *windowPassCost) []error {
 	if len(repos) == 0 {
 		return nil
 	}
-	end := passEnd
-	if least := r.clock.Now().Add(windowFileReadsTimeout); least.After(end) {
-		end = least
-	}
-	ctx, cancel := r.clock.WithDeadline(outer, end)
-	defer cancel()
 	type chosen struct {
 		repo  windowRepo
 		heads []PullRequestHead
 	}
 	var batches []chosen
 	var errs []error
+	start := r.clock.Now()
+	choose, cancelChoose := r.clock.WithTimeout(outer, windowFileChooseTimeout)
+	var unchosen []string
 	for _, full := range repos {
-		repo, heads, err := r.passFileHeads(ctx, full)
+		if r.fileChoosing != nil {
+			r.fileChoosing()
+		}
+		repo, heads, err := r.passFileHeads(choose, full)
 		if err != nil {
-			if ctx.Err() == nil {
+			if choose.Err() == nil {
 				errs = append(errs, fmt.Errorf("merge window %s: changed files: %w", full, err))
+			} else {
+				unchosen = append(unchosen, full)
 			}
 			continue
 		}
 		batches = append(batches, chosen{repo, heads})
 	}
+	if len(unchosen) > 0 {
+		r.logger.Warn("dispatch: merge window: the choosing of the file reads ran out of its time; these repositories' files wait for the next pass",
+			"repositories", unchosen, "bound", windowFileChooseTimeout)
+	}
+	cancelChoose()
+	if r.filesChosen != nil {
+		r.filesChosen()
+	}
+	now := r.clock.Now()
+	cost.filesChoosing = now.Sub(start)
+	end := passEnd
+	if least := now.Add(windowFileReadsLeast); least.After(end) {
+		end = least
+	}
+	ctx, cancel := r.clock.WithDeadline(outer, end)
+	defer cancel()
 	for i, b := range batches {
 		if ctx.Err() != nil {
 			for _, rest := range batches[i:] {
