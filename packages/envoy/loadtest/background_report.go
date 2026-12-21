@@ -251,20 +251,46 @@ func readingsBeforeWindow(procs []dispatchProcess, window windowSeries, ws, we t
 	return r
 }
 
-// debtOf is step 0's setup wait on the compaction debt as the before file records it, or nil.
-func debtOf(before *backgroundFile) *backgroundDebt {
+// setupOf is step 0's setup wait as the before file records it, or nil.
+func setupOf(before *backgroundFile) *backgroundSetup {
 	if before == nil {
 		return nil
 	}
-	return before.CompactionDebt
+	return before.Setup
+}
+
+// renderSetupMarkdown gives step 0's setup wait: each loop it found owing work, with what it owed,
+// the documents read, its rate, the time it took and its bound.
+func renderSetupMarkdown(b *strings.Builder, s *backgroundSetup) {
+	switch {
+	case s == nil:
+		fmt.Fprint(b, "Step 0 ran no setup wait on the work the copy left owed.\n")
+		return
+	case len(s.Drained) == 0:
+		fmt.Fprint(b, "Step 0's setup wait found no loop step 1 drains owing work.\n")
+		return
+	}
+	fmt.Fprintf(b, "Step 0's setup wait drained the work the copy or the setup left owed, on %d api pods:\n\n", s.APIPods)
+	for _, d := range s.Drained {
+		owed := fmt.Sprintf("%d %s owed at its start", d.OwedAtStart, d.Unit)
+		if d.Mark != nil {
+			owed += fmt.Sprintf(", at or below id %d", *d.Mark)
+		}
+		if d.Read > 0 {
+			owed += fmt.Sprintf(" (%d read through Dispatch, %d refused)", d.Read, d.ReadFailed)
+		}
+		fmt.Fprintf(b, "- %s: %s, began draining after %.0f s, %d left a minute later, %.2f a second, 0 after %.0f s of its %.0f s bound.\n",
+			d.Loop, owed, d.DrainStartSeconds, d.AfterMinute, d.RatePerSecond, d.WaitedSeconds, d.BoundSeconds)
+	}
+	fmt.Fprint(b, "\n")
 }
 
 // renderPrewindowMarkdown appends the pre-window phase to the Background work section: M, T and the
-// phase's rate, step 0's setup wait on the compaction debt, its target and the embedding queue at
-// steps 0 and 5, the stub embedder's answer time, each loop's B, R, start and end counts with its
-// base and its start over its base, step 1's drains with each mark, each pod's stop after the
-// phase's last write, and the readings of events committed before the window; or, with no phase,
-// that the run raised nothing before its window.
+// phase's rate, step 0's setup wait on the work the copy left owed, its target and the embedding
+// queue at steps 0 and 5, the stub embedder's answer time, each loop's B, R, start and end counts
+// with its base and its start over its base, step 1's drains with each mark, each pod's stop after
+// the phase's last write, and the readings of events committed before the window; or, with no
+// phase, that the run raised nothing before its window.
 func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	p := bg.Prewindow
 	fmt.Fprint(b, "\n### Pre-window phase\n\n")
@@ -277,12 +303,7 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	if p.Merges != nil {
 		fmt.Fprintf(b, "The merges driver published %d merges at %g a day, each %d times.\n", p.Merges.Merges, p.Merges.PerDay, max(p.Merges.Copies, 1))
 	}
-	if d := debtOf(p.Before); d == nil {
-		fmt.Fprint(b, "Step 0 ran no setup wait on the copy's compaction debt.\n")
-	} else {
-		fmt.Fprintf(b, "Step 0's setup wait drained the copy's compaction debt: %d documents owed at its start, %d read through Dispatch (%d refused), %d left after its first minute, %.2f a second on %d api pods, 0 after %.0f s of its %.0f s bound.\n",
-			d.OwedAtStart, d.Read, d.ReadFailed, d.AfterMinute, d.RatePerSecond, d.APIPods, d.WaitedSeconds, d.BoundSeconds)
-	}
+	renderSetupMarkdown(b, setupOf(p.Before))
 	fmt.Fprintf(b, "Step 0 waited for the embedding queue to come down to %d pending rows. %s\n", p.EmbedPending, stubEmbedSentence(p.StubEmbed))
 	if p.Before != nil && p.Before.Embedding != nil {
 		fmt.Fprintf(b, "Embedding queue at step 0: %d pending, %d embedded.\n", p.Before.Embedding.Pending, p.Before.Embedding.Embedded)

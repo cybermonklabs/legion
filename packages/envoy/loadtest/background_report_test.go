@@ -59,7 +59,11 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	}
 	before := loops(backgroundPhaseBefore, 10, 1500, 30)
 	before.Embedding = &backgroundEmbedding{Pending: 1500, Embedded: 20000}
-	before.CompactionDebt = &backgroundDebt{OwedAtStart: 2272, Read: 2272, AfterMinute: 2180, RatePerSecond: 1.53, BoundSeconds: 2970, WaitedSeconds: 1500, APIPods: 3}
+	setupMark := int64(4900)
+	before.Setup = &backgroundSetup{APIPods: 3, Drained: []backgroundDebt{
+		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 2272, Read: 2272, DrainStartSeconds: 125, AfterMinute: 2110, RatePerSecond: 2.7, BoundSeconds: 1808, WaitedSeconds: 980},
+		{Loop: "search coverage counts", Unit: "delta rows", OwedAtStart: 40, Mark: &setupMark, AfterMinute: 0, RatePerSecond: 4, BoundSeconds: 120, WaitedSeconds: 10},
+	}}
 	writeStepJSON(t, filepath.Join(step, backgroundBeforeFile), before)
 	mark, written := int64(5150), int64(130)
 	writeStepJSON(t, filepath.Join(step, backgroundDrainFile), backgroundFile{Phase: backgroundPhaseDrain, Multiple: 10, At: writesStart,
@@ -123,7 +127,9 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 	got := b.String()
 	for _, want := range []string{
 		"Multiple 10. T 10m: step 3's writes ran 600 s, 9000 writes (every copy counted), 15.00 a second.",
-		"Step 0's setup wait drained the copy's compaction debt: 2272 documents owed at its start, 2272 read through Dispatch (0 refused), 2180 left after its first minute, 1.53 a second on 3 api pods, 0 after 1500 s of its 2970 s bound.",
+		"Step 0's setup wait drained the work the copy or the setup left owed, on 3 api pods:",
+		"- compaction sweep: 2272 documents owed at its start (2272 read through Dispatch, 0 refused), began draining after 125 s, 2110 left a minute later, 2.70 a second, 0 after 980 s of its 1808 s bound.",
+		"- search coverage counts: 40 delta rows owed at its start, at or below id 4900, began draining after 0 s, 0 left a minute later, 4.00 a second, 0 after 10 s of its 120 s bound.",
 		"search coverage counts drained the 2 rows at or below id 5150, the largest at step 1's start; 130 rows were written past it during step 1.",
 		"Step 0 waited for the embedding queue to come down to 1500 pending rows. The stub embedder's answer time, as state.json records it: drawn from a sample, p50 0.21 s, p95 0.48 s, of 4000 answers on 2026-11-30, from Cloud Logging, Dispatch's embeddings calls.",
 		"Embedding queue at step 0: 1500 pending, 20000 embedded.",

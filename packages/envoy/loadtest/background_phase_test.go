@@ -274,61 +274,125 @@ func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
 	t.Error("step 1 recorded no drain of the search coverage counts")
 }
 
-// Step 0's setup wait reads each document of the copy's compaction debt once, reads the rate its
-// first minute drains, and waits for the debt to reach 0 within twice the time that rate gives
-// it; a first minute that drains none, and a debt that slows past its bound, stop it naming the
-// numbers.
-func TestStepZeroDrainsTheCompactionDebtWithinTheBoundItsFirstMinuteGives(t *testing.T) {
+// Step 0's setup wait drains each loop step 1 drains that owes work at its start: it reads each
+// document the compaction sweep owes once, waits for each loop to begin draining within its step 1
+// bound, reads its rate from the minute after, and waits for it to reach 0 within its delay and
+// twice the time that rate gives its work, or its step 1 bound where that is longer; a loop that
+// does not begin draining, or is past its bound, stops the wait naming its numbers, and a copy
+// owing nothing waits for nothing.
+func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	conn := openBackgroundConn(t, c)
+	settle := func(ctx context.Context) error {
+		_, err := c.database.Pool.Exec(ctx, `with published as (update events set published_at = now() where published_at is null)
+			insert into issue_facts_cursor (name, position) values ('events', (select coalesce(max(id), 0) from events))
+			on conflict (name) do update set position = excluded.position`)
+		return err
+	}
+	if err := settle(ctx); err != nil {
+		t.Fatal(err)
+	}
 	owe := func(n int) {
 		c.exec(t, `delete from doc_compaction_owed`)
 		c.exec(t, `insert into doc_compaction_owed (artifact_id) select gen_random_uuid() from generate_series(1, $1)`, n)
 	}
+	compactOne := func(ctx context.Context) error {
+		_, err := c.database.Pool.Exec(ctx, `delete from doc_compaction_owed where artifact_id = (select artifact_id from doc_compaction_owed limit 1)`)
+		return err
+	}
 	var reads atomic.Int64
 	reader := func(context.Context, string) error { reads.Add(1); return nil }
-	// The server's compaction, on a clock of the test's: every poll moves the clock 5 s, and each
-	// poll whose number fold answers true compacts one owed document.
-	clocked := func(fold func(poll int) bool) (func() time.Time, func(context.Context, time.Duration) bool) {
+	drains := map[string]phaseDrain{}
+	for name, d := range phaseDrains {
+		d.bound = 2 * time.Minute
+		drains[name] = d
+	}
+	// The server's loops, on a clock of the test's: every poll moves the clock 5 s, then does the
+	// loops' work of that poll.
+	sleeps := 0
+	clocked := func(work func(ctx context.Context, poll int) error) (func() time.Time, func(context.Context, time.Duration) bool) {
 		at, poll := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC), 0
 		return func() time.Time { return at }, func(ctx context.Context, d time.Duration) bool {
-			at, poll = at.Add(d), poll+1
-			if fold(poll) {
-				if _, err := c.database.Pool.Exec(ctx, `delete from doc_compaction_owed where artifact_id = (select artifact_id from doc_compaction_owed limit 1)`); err != nil {
-					t.Error(err)
-				}
+			at, poll, sleeps = at.Add(d), poll+1, sleeps+1
+			if err := work(ctx, poll); err != nil {
+				t.Error(err)
 			}
 			return true
 		}
 	}
 
+	// The compaction sweep begins 100 s in, as a read document waits compactTail, then drains a
+	// document every 5 s; the outbox and the facts consumer take both of two events at once, 100 s
+	// in, as a loop at a longer period's pass does.
 	owe(10)
-	now, sleep := clocked(func(poll int) bool { return poll%2 == 0 })
-	debt, err := drainCompactionDebt(ctx, conn, reader, 3, 5*time.Second, now, sleep)
+	c.exec(t, `insert into events (seq, type, actor, payload, notify)
+		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 2) g`)
+	now, sleep := clocked(func(ctx context.Context, poll int) error {
+		if poll > 20 {
+			if err := compactOne(ctx); err != nil {
+				return err
+			}
+		}
+		if poll == 20 {
+			return settle(ctx)
+		}
+		return nil
+	})
+	debts, err := drainSetupDebts(ctx, conn, c.js, drains, reader, 5*time.Second, now, sleep)
 	if err != nil {
-		t.Fatalf("a debt that drains one document every 10 s answered %v", err)
+		t.Fatalf("a wait whose loops each drain within their bounds answered %v", err)
 	}
-	want := backgroundDebt{OwedAtStart: 10, Read: 10, AfterMinute: 4, RatePerSecond: 0.1, BoundSeconds: 200, WaitedSeconds: 100, APIPods: 3}
-	if *debt != want || reads.Load() != 10 {
-		t.Errorf("the wait recorded %+v after %d reads, want %+v after 10", *debt, reads.Load(), want)
+	want := []backgroundDebt{
+		{Loop: "outbox publisher", Unit: "events", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
+		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 10, Read: 10, DrainStartSeconds: 100, AfterMinute: 0, RatePerSecond: 0.2, BoundSeconds: 200, WaitedSeconds: 150},
+		{Loop: "Legion facts", Unit: "events", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
+	}
+	if !slices.Equal(debts, want) || reads.Load() != 10 {
+		t.Errorf("the wait recorded %+v after %d reads, want %+v after 10", debts, reads.Load(), want)
 	}
 
+	// A loop whose step 1 bound is longer than the time its first minute's rate gives its work
+	// keeps its step 1 bound.
+	slow := maps.Clone(drains)
+	sweep := slow["compaction sweep"]
+	sweep.bound = 5 * time.Minute
+	slow["compaction sweep"] = sweep
 	owe(10)
-	now, sleep = clocked(func(int) bool { return false })
-	if _, err := drainCompactionDebt(ctx, conn, reader, 1, 5*time.Second, now, sleep); err == nil || !strings.Contains(err.Error(), "drained none of the 10 documents") {
-		t.Errorf("a first minute that drains none answered %v, want a stop naming the debt", err)
+	now, sleep = clocked(func(ctx context.Context, poll int) error {
+		if poll%2 == 0 && (poll <= 12 || poll > 40) {
+			return compactOne(ctx)
+		}
+		return nil
+	})
+	debts, err = drainSetupDebts(ctx, conn, c.js, slow, reader, 5*time.Second, now, sleep)
+	if want := []backgroundDebt{{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 10, Read: 10, DrainStartSeconds: 5, AfterMinute: 4, RatePerSecond: 0.1, BoundSeconds: 300, WaitedSeconds: 240}}; err != nil || !slices.Equal(debts, want) {
+		t.Errorf("a loop that drains within its step 1 bound, past the time its rate gives, answered %+v, %v; want %+v", debts, err, want)
 	}
 
 	owe(30)
-	now, sleep = clocked(func(poll int) bool { return poll <= 12 })
-	if _, err := drainCompactionDebt(ctx, conn, reader, 1, 5*time.Second, now, sleep); err == nil || !strings.Contains(err.Error(), "18 of the 30 documents owed at its start left after 305 s, past its bound of 300 s") {
-		t.Errorf("a debt that stops draining after its first minute answered %v, want a stop naming what is left and the bound", err)
+	now, sleep = clocked(func(ctx context.Context, poll int) error {
+		if poll <= 12 {
+			return compactOne(ctx)
+		}
+		return nil
+	})
+	if _, err := drainSetupDebts(ctx, conn, c.js, drains, reader, 5*time.Second, now, sleep); err == nil ||
+		!strings.Contains(err.Error(), "compaction sweep: 18 of the 30 documents owed at its start left after 305 s, past its bound of 300 s (0 s before it began draining, then 2 times the time its first minute's 0.20 documents a second gives the work)") {
+		t.Errorf("a loop that stops draining after its first minute answered %v, want a stop naming what is left and the bound its rate gives", err)
+	}
+
+	owe(10)
+	now, sleep = clocked(func(context.Context, int) error { return nil })
+	if _, err := drainSetupDebts(ctx, conn, c.js, drains, reader, 5*time.Second, now, sleep); err == nil ||
+		!strings.Contains(err.Error(), "compaction sweep: none of the 10 documents owed at its start drained within its step 1 bound, 2m0s") {
+		t.Errorf("a loop that drains nothing answered %v, want a stop at its step 1 bound naming what it owes", err)
 	}
 
 	owe(0)
-	if debt, err := drainCompactionDebt(ctx, conn, reader, 1, 5*time.Second, now, sleep); err != nil || debt.OwedAtStart != 0 || debt.BoundSeconds != 0 {
-		t.Errorf("a copy with no debt answered %+v, %v; want nothing owed and no wait", debt, err)
+	sleeps = 0
+	if debts, err := drainSetupDebts(ctx, conn, c.js, drains, reader, 5*time.Second, now, sleep); err != nil || len(debts) != 0 || sleeps != 0 {
+		t.Errorf("a copy owing nothing answered %+v, %v after %d polls; want nothing owed and no wait", debts, err, sleeps)
 	}
 }
 

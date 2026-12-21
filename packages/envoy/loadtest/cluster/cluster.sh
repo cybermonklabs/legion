@@ -381,9 +381,11 @@
 #       --background-multiple M (1 to 100; it needs --phase-duration T, --embed-pending N and a copy
 #       of --layout split)
 #       runs the pre-window phase before the window, each step stopping the run on a failure, naming
-#       it: step 0 drains the copy's compaction debt once, one read of each owed document through
-#       Dispatch, within twice the time its first minute's rate gives the debt, then waits for the
-#       embedding queue to come down to N pending rows (above 1000), and reads each loop's count B
+#       it: step 0 drains the work the copy left owed in each loop step 1 drains, one read of each
+#       document the compaction sweep owes through Dispatch, each loop beginning within its step 1
+#       bound and then within twice the time its first minute of draining's rate gives its work,
+#       then waits for the embedding queue to come down to N pending rows (above 1000), and reads
+#       each loop's count B
 #       (loadgen background -phase before); step 1 drains each loop the phase feeds by the server's
 #       own path, each within its bound, 15 minutes in all, the coverage counts' rows at or below
 #       the largest id at its start (-phase drain); step 2 scales dispatch-worker to 0 and reads R
@@ -1184,8 +1186,8 @@ READY_SECONDS=900
 # replay-mix's background work (loadgen background): the bound on each count, the start's and the
 # end's, and each of the pre-window phase's.
 BACKGROUND_SECONDS=3600
-# Step 0's count holds the setup wait on the copy's compaction debt, whose own bound is read from
-# the debt and its first minute's rate, so the runner job's wait is longer than the others'.
+# Step 0's count holds the setup wait on the work the copy left owed, whose bounds are read from
+# that work and its first minute's rate, so the runner job's wait is longer than the others'.
 BACKGROUND_BEFORE_SECONDS=14400
 # The pre-window phase's files in a step, as loadgen judge-input reads them (background_report.go):
 # the counts of steps 0 and 2, the base, phase.json and the webhook sender's record.
@@ -8618,7 +8620,7 @@ replay_background() {
 # replay_phase_count NAME PHASE: one count of the pre-window phase of replay-mix NAME, loadgen
 # background -phase PHASE -multiple M in the runner on the copy's DSN (runner_start -C, which also
 # gives the copy's Dispatch token) and its NATS, into <step>/background-PHASE.json: before (step 0:
-# the setup wait that drains the copy's compaction debt through the copy's Dispatch, its api pods
+# the setup wait that drains the work the copy left owed, through the copy's Dispatch, its api pods
 # recorded, then once the embedding queue has come down to --embed-pending), drain (step 1, through
 # the copy's Dispatch), held (step 2) or start (steps 5 and 6, the raise from the before and held
 # files). Any exit but 0 stops the run, naming the phase and its log's last lines, which name each
