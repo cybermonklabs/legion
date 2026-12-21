@@ -842,17 +842,25 @@ func visitGraphQLStrings(graphql githubGraphQL, visit func(string) bool) {
 // a ProjectV2's (PVT_), a project item's, a team's, an organization's or a user's holds an owner's
 // or a project's number where a repository's id would be, and read as one it would name whatever
 // repository has that id, a guess. The older form is the standard base64 of "<length>:<Type><id>",
-// and only "010:Repository<id>" holds a repository's. Each number may be any of MessagePack's
-// integer forms.
+// read as GitHub reads it (legacyNodeIDText), so with dots, spaces or no padding too, and only
+// "010:Repository<id>" holds a repository's; it is tried where the id is not of today's form
+// (currentRepositoryIDOfNodeID), as GitHub reads such text. Each number may be any of
+// MessagePack's integer forms.
 func repositoryIDOfNodeID(id string) (int64, bool) {
-	kind, packed, current := strings.Cut(id, "_")
-	if !current {
-		legacy, err := base64.StdEncoding.DecodeString(id)
-		number, isRepository := strings.CutPrefix(string(legacy), "010:Repository")
-		repository, parsed := strconv.ParseInt(number, 10, 64)
-		return repository, err == nil && isRepository && parsed == nil && repository > 0
+	if repository, read := currentRepositoryIDOfNodeID(id); read {
+		return repository, true
 	}
-	if kind != "R" && !repositoryScopedNodeTypes[kind] {
+	legacy, read := legacyNodeIDText(id)
+	number, isRepository := strings.CutPrefix(legacy, "010:Repository")
+	repository, parsed := strconv.ParseInt(number, 10, 64)
+	return repository, read && isRepository && parsed == nil && repository > 0
+}
+
+// currentRepositoryIDOfNodeID is the repository id a node id of today's form holds
+// (repositoryIDOfNodeID), and false for any other text.
+func currentRepositoryIDOfNodeID(id string) (int64, bool) {
+	kind, packed, current := strings.Cut(id, "_")
+	if !current || kind != "R" && !repositoryScopedNodeTypes[kind] {
 		return 0, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(packed, "="))
