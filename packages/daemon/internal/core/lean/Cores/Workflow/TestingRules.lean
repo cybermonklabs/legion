@@ -167,9 +167,12 @@ def reportRow (s : State) (t : Task) : Row := (rowOf s.rows t.id t.«at» (stepO
 def reportRun (s : State) (t : Task) : Run := (entryRun s.runs t.id t.«at» (stepOf t).role).1
 
 /-- doc.go: "A tester's report of T stands on the check states where T runs at a step of testing and does not wait for
-its attestation, and that step's row is completed, SerialKnown and with no Verdict". -/
+its attestation, and that step's row is completed, SerialKnown and with no Verdict". A wait for a verifying stands for
+that wait while the return of a task's inputs holds T at one (`returnLacking`, which leaves only back to it), so it is
+no standing report either (Go's `standingTester`). -/
 def Stands (s : State) (t : Task) : Prop :=
-  (stepAt t t.«at»).2 = true ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ (stepOf t).phase = Testing ∧
+  (stepAt t t.«at»).2 = true ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ t.wait ≠ WaitVerifying ∧
+    (stepOf t).phase = Testing ∧
     (rowOf s.rows t.id t.«at» (stepOf t).role).2 = true ∧ (reportRow s t).completed ≠ 0 ∧
     (reportRow s t).serialKnown = true ∧ (reportRow s t).verdict = ""
 
@@ -468,12 +471,13 @@ theorem standingTester_pos {s : State} {t : Task} (h : Stands s t) :
   generalize hs : stepAt t t.«at» = p at h ⊢
   rcases p with ⟨step, ok⟩
   dsimp only at h ⊢
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8⟩ := h
+  obtain ⟨a1, a2, a3, av, a4, a5, a6, a7, a8⟩ := h
   have a3' : (t.wait == WaitAttestation) = false := by simpa using a3
+  have av' : (t.wait == WaitVerifying) = false := by simpa using av
   rcases hr : rowOf s.rows t.id t.«at» step.role with ⟨row, held⟩
   rw [hr] at a5 a6 a7 a8
   simp only at a5 a6 a7 a8
-  simp [Id.run, a1, a2, a3', a4, a5, a6, a7, a8]
+  simp [Id.run, a1, a2, a3', av', a4, a5, a6, a7, a8]
   all_goals try rfl
 
 theorem standingTester_neg {s : State} {t : Task} (h : ¬ Stands s t) :
@@ -487,7 +491,8 @@ theorem standingTester_neg {s : State} {t : Task} (h : ¬ Stands s t) :
   rw [hr] at h
   simp only at h
   simp only [Id.run, hr]
-  by_cases h1 : (!ok || t.state != TaskRunning || t.wait == WaitAttestation || step.phase != Testing) = true
+  by_cases h1 : (!ok || t.state != TaskRunning || t.wait == WaitAttestation || t.wait == WaitVerifying ||
+      step.phase != Testing) = true
   · simp only [h1, ↓reduceIte]; rfl
   · simp only [h1, Bool.false_eq_true, ↓reduceIte]
     simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h1
@@ -496,8 +501,8 @@ theorem standingTester_neg {s : State} {t : Task} (h : ¬ Stands s t) :
     · exfalso
       simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, beq_iff_eq, not_or,
         Decidable.not_not] at h2
-      exact h ⟨by simpa using h1.1.1.1, h1.1.1.2, by simpa using h1.1.2, h1.2, by simpa using h2.1.1.1, h2.1.1.2,
-        by simpa using h2.1.2, h2.2⟩
+      exact h ⟨by simpa using h1.1.1.1.1, h1.1.1.1.2, by simpa using h1.1.1.2, by simpa using h1.1.2, h1.2,
+        by simpa using h2.1.1.1, h2.1.1.2, by simpa using h2.1.2, h2.2⟩
 
 theorem waitingTester_pos {s : State} {t : Task} (h : Waits s t) :
     waitingTester s t = (reportRow s t, reportRun s t, true) := by

@@ -159,10 +159,13 @@ def formerHead (t : Task) (row : Row) (tested : String) : String × Bool :=
   else (t.pullHead, t.pullReadAt > row.completed)
 
 /-- Go's `standingTester`: the tester's row and run of the step `t` stands at where its report waits on the check
-states, whatever else `t` waits for but its attestation. -/
+states, whatever else `t` waits for: `t` runs at a step of testing, that step's row is completed with a serial and no
+verdict, and `t` waits neither on its attestation, which a decided report holds at its gate, nor on a verifying, which
+the return of a task's inputs holds it at in place of that wait (`returnLacking`) and leaves only back to it. Its bound
+belongs to the report, so a report stands through `t`'s wait for its join, and the bound tells the owner even then. -/
 def standingTester (s : State) (t : Task) : Row × Run × Bool := Id.run do
   let (step, ok) := stepAt t t.«at»
-  if !ok || t.state != TaskRunning || t.wait == WaitAttestation || step.phase != Testing then
+  if !ok || t.state != TaskRunning || t.wait == WaitAttestation || t.wait == WaitVerifying || step.phase != Testing then
     return (default, default, false)
   let (row, held) := rowOf s.rows t.id t.«at» step.role
   if !held || row.completed == 0 || !row.serialKnown || row.verdict != "" then

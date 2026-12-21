@@ -444,7 +444,7 @@ func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
 	t.PassedHeadOnMain = r.IntN(8) == 0
 	t.PullReadAt = core.Time(pick64(0, 150, 250))
 	if r.IntN(5) == 0 {
-		t.Wait = pick(workflow.WaitAttestation, workflow.WaitAgent, workflow.WaitJoin)
+		t.Wait = pick(workflow.WaitAttestation, workflow.WaitAgent, workflow.WaitJoin, workflow.WaitVerifying)
 	}
 
 	rep := caseReport("tester-"+t.ID, workflow.Tester, 1, pick(workflow.VerdictPass, workflow.VerdictFail), "tests", caseTestBody)
@@ -2535,6 +2535,7 @@ var stepRules = []string{
 	"testing: a report taken while its task waits asks its bound", "testing: a wait-bound while the task waits tells the task-wait",
 	"testing: a states decision settles pending evidence of an earlier entry",
 	"testing: a states pass with no commit records the tested head, not the moved pull head",
+	"testing: a task held at a verifying is no standing report",
 	"await agent: a start handed to a task that waits for its attestation changes nothing",
 }
 
@@ -2564,6 +2565,22 @@ func testingReached(seen map[string]bool, before workflow.State, e workflow.Even
 		return
 	}
 	boundsReached(seen, before, e, after, effects)
+	for _, t := range before.Tasks {
+		if t.Wait != workflow.WaitVerifying || t.State != workflow.TaskRunning || t.At < 1 || t.At > int64(len(t.Line)) ||
+			t.Line[t.At-1].Phase != workflow.Testing {
+			continue
+		}
+		row, held := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: t.Line[t.At-1].Role})
+		if !held || row.Completed == 0 || !row.SerialKnown || row.Verdict != "" {
+			continue
+		}
+		if moved, there := genTask(after.Tasks, t.ID); there && moved.At == t.At && moved.Wait == t.Wait &&
+			moved.State == t.State && !slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+			return f.Kind == workflow.EffectEndStep && f.Step.Task == t.ID
+		}) {
+			seen["testing: a task held at a verifying is no standing report"] = true
+		}
+	}
 	ended := false
 	for _, f := range effects {
 		switch f.Kind {
@@ -2693,7 +2710,8 @@ func boundsReached(seen map[string]bool, before workflow.State, e workflow.Event
 			if f.Kind == workflow.EffectWaitBound && len(after.WaitBounds) == len(before.WaitBounds)+1 &&
 				after.WaitBounds[len(after.WaitBounds)-1] == f.Wait {
 				seen["testing: a report's wait joins the pending bounds"] = true
-				if held && task.Wait != "" && task.Wait != workflow.WaitAttestation {
+				if held && task.Wait != "" && task.Wait != workflow.WaitAttestation &&
+					task.Wait != workflow.WaitVerifying {
 					seen["testing: a report taken while its task waits asks its bound"] = true
 				}
 			}
