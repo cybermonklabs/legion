@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { DISPATCH_TIMING_ID_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { spyOnTimingMarks } from "../__tests__/first-screen-timing";
 
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
@@ -16,7 +17,7 @@ import * as rum from "./rum";
 // it still gives its mark.
 test("a named comment whose saved row a live update drew before the POST answered still gives its mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");

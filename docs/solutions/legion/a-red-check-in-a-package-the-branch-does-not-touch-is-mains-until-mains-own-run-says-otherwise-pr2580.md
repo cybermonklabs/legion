@@ -38,10 +38,10 @@ whole procedure follows, so this page stands on its own.
    `gh run list --repo <owner>/<repo> --commit <sha> --event merge_group --json databaseId,conclusion,headSha`,
    then that run's failing job log. A `workflow_dispatch` run on `main` counts the same way. This
    is the discriminator, and it is the step the older page leaves out.
-   - **Green on the base:** the red is yours or a flake. Re-run the failed jobs once, where the
-     red is on a `pull_request` run: every job of a re-run attempt of a merge-group run skips, so
-     a merge-group run is never re-run, and the pull request is tested again when it is queued
-     again.
+   - **Green on the base:** the red is yours or a flake. Re-run the failed jobs once
+     (`gh run rerun <run-id> --failed`), on a `pull_request` run or on a merge-group run the
+     queue still holds: a merge group's failed jobs re-run on the same commit, GitHub's standard
+     retry.
    - **Red on the base:** the cause is the base's. Change nothing and push nothing — a push onto
      a red head spends a fix attempt on a defect that is not yours. Never re-run the run: it
      replays its own merge ref and fails again.

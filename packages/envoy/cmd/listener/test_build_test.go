@@ -91,3 +91,10 @@ func heldWindowsListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.laneForwardTimeoutBuild=1000h -X main.claimReadTimeoutBuild=1000h -X main.sendRequestBudgetBuild=1000h")
 }
+
+// fastHealthHeldWindowsListenerBinary retains the held route windows while making the monitor
+// tick promptly; the test judges the probe results, not the duration between them.
+func fastHealthHeldWindowsListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.laneForwardTimeoutBuild=1000h -X main.claimReadTimeoutBuild=1000h -X main.sendRequestBudgetBuild=1000h -X main.selfHealthIntervalBuild=250ms")
+}
