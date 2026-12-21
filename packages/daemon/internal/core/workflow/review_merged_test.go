@@ -87,6 +87,63 @@ func TestAReviewRerunFailureDoesNotReturnWorkOnMain(t *testing.T) {
 	}
 }
 
+func TestReviewCompletionAtAnotherHeadOfAClosedOrMergedPullRequestIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{PullRequestClosed, PullRequestMerged} {
+		t.Run(state, func(t *testing.T) {
+			start := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) { pr.State = state }))
+			start.Tasks[0].PullState = state
+			if state == PullRequestMerged {
+				start = with(abRerunOwed(), func(s *State) {
+					s.PullRequest.State, s.Tasks[0].PullState = PullRequestMerged, PullRequestMerged
+					s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = "o/r", 7
+				})
+			}
+			report := reviewerCompletion(VerdictFail)
+			report.Commit = "unrelated"
+			if state == PullRequestMerged {
+				report.Entry = 2
+			}
+			want := refused(start, start.LastEffect+1)
+			next, effects := Step(start, NewReport(400, report))
+			if !slices.Equal(effectKinds(effects), []EffectKind{EffectRefuse}) ||
+				effects[0].Refuse.Status != 409 || effects[0].Refuse.Code != "REVIEW_HEAD_MOVED" {
+				t.Fatalf("changes at an unrelated head: refusal %q, effects %v, task at %d; want 409 REVIEW_HEAD_MOVED only",
+					refusalOf(effects), effectKinds(effects), next.Tasks[0].At)
+			}
+			if !reflect.DeepEqual(next, want) {
+				t.Fatal("the refused verdict changed the state or spent its key")
+			}
+		})
+	}
+}
+
+func TestAFailedReviewRerunReturnsOnlyBeforeItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	start := with(abRerunOwed(), func(s *State) {
+		s.Tasks[0].Line[4] = LineStep{Phase: StepPhase, Role: "checker", Claim: "LEG-7/checker", Type: TypeTesting}
+	})
+	report := reviewerCompletion(VerdictFail)
+	report.Key, report.Entry, report.ReturnTo = "reviewer-rerun", 2, 5
+	want := spent(start, start.LastEffect+1, report)
+	next, effects := Step(start, NewReport(400, report))
+	if !slices.Equal(effectKinds(effects), []EffectKind{EffectRefuse}) ||
+		effects[0].Refuse.Status != 409 || effects[0].Refuse.Code != "RETURN_REFUSED" {
+		t.Fatalf("review at step 4 naming return to step 5: refusal %q, effects %v, task at %d; want 409 RETURN_REFUSED only",
+			refusalOf(effects), effectKinds(effects), next.Tasks[0].At)
+	}
+	if !reflect.DeepEqual(next, want) {
+		t.Fatal("the refused return changed workflow state beyond recording its spent key")
+	}
+
+	report.ReturnTo = 3
+	next, effects = Step(start, NewReport(400, report))
+	if next.Tasks[0].At != 3 || !endsFailed(effects) || refusalOf(effects) != "" {
+		t.Fatalf("review at step 4 naming return to step 3: refusal %q, effects %v, task at %d; want a failed run and return to step 3",
+			refusalOf(effects), effectKinds(effects), next.Tasks[0].At)
+	}
+}
+
 func TestAFailingRerunAtTheMergeOnWorkOnMainPassesTheRun(t *testing.T) {
 	t.Parallel()
 	start := with(mergedAtMerge(), func(s *State) {

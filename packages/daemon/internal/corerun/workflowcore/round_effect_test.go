@@ -123,8 +123,6 @@ func TestARoundThatAnswersNothingTellsItsOwnerAtTheStartLimit(t *testing.T) {
 	}
 }
 
-// A second completion before the work point closes the first episode and opens the next. Only
-// the still-open episode may tell the owner at its work point.
 func TestARoundTheReviewerAnswersInTimeClosesAndTellsNoOne(t *testing.T) {
 	t.Parallel()
 	r, completion := reviewingRig(t, nil)
@@ -133,8 +131,11 @@ func TestARoundTheReviewerAnswersInTimeClosesAndTellsNoOne(t *testing.T) {
 	applyReviewCompletion(r, first, completion(first))
 	entry := roundEntry(t, r)
 	r.clock.Advance(time.Minute)
-	const again = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:again"
-	applyReviewCompletion(r, again, completion(again))
+	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "review again", Given: "review again"})
+	const second = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:2:c3:pass"
+	report := completion(second)
+	report.Entry = 2
+	applyReviewCompletion(r, second, report)
 	next := roundEntry(t, r)
 	if next.ID == entry.ID || next.ID.Episode <= entry.ID.Episode {
 		t.Fatalf("after the reviewer's next report the table holds %+v; want %+v closed and a later round open", next, entry.ID)

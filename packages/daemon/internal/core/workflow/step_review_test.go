@@ -15,6 +15,8 @@ const (
 	behindWords     = "the reviewer approved head h2 on pull request o/r#7, and GitHub reports that head behind rather than one it would merge. " + headChecksLine + mergeWaitsWords
 )
 
+const alreadyApprovedWords = "This review run already recorded approve at commit h2. A new verdict requires a new review run. Nothing was recorded."
+
 func TestStepReviewRounds(t *testing.T) {
 	t.Parallel()
 	for _, c := range reviewSequences() {
@@ -59,6 +61,113 @@ func TestReviewCompletionDecidesOwnRound(t *testing.T) {
 				return e.Kind == EffectOweTask && e.Owe.Place == tc.place && e.Owe.Report.Body == report.Body && e.Owe.Report.Verdict == report.Verdict
 			}) {
 				t.Errorf("step at place %d did not receive the review report in %v", tc.place, effects)
+			}
+		})
+	}
+}
+
+func TestASecondVerdictCannotReplaceTheApprovalOfItsEntry(t *testing.T) {
+	t.Parallel()
+	start := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) {
+		pr.MergeState, pr.Mergeability, pr.HeadChecks = MergeStateBlocked, MergeabilityMergeable, HeadChecksRunning
+		pr.ReviewRequestsRead, pr.StateReadAt, pr.EvidenceReadAt = true, 100, 100
+	}))
+	accepted, effects := Step(start, NewReport(200, reviewerCompletion(VerdictPass)))
+	row := rowAt(accepted.Rows, "a", 4, Reviewer)
+	if code := refusalOf(effects); code != "" || accepted.Tasks[0].At != 4 ||
+		row.Decision.State != DecisionApproved || row.Decision.Entry != 1 || row.Decision.Head != "h2" ||
+		accepted.PullRequest.Approval != (Approval{Yes: true, Head: "h2"}) {
+		t.Fatalf("first approval did not decide entry 1 and wait for checks: task at %d, decision %+v, approval %+v, effects %v",
+			accepted.Tasks[0].At, row.Decision, accepted.PullRequest.Approval, effectKinds(effects))
+	}
+
+	changes := keyed(reviewerCompletion(VerdictFail), "another-verdict")
+	want := refuse(accepted.LastEffect+1, 409, "REVIEW_ALREADY_DECIDED", alreadyApprovedWords)
+	wantState := refused(accepted, want.ID)
+	next, effects := Step(accepted, NewReport(300, changes))
+	if !slices.Equal(effectKinds(effects), []EffectKind{EffectRefuse}) || effects[0].Refuse != want.Refuse {
+		t.Fatalf("second verdict: refusal %q, effects %v, task at %d; want 409 REVIEW_ALREADY_DECIDED only",
+			refusalOf(effects), effectKinds(effects), next.Tasks[0].At)
+	}
+	if !reflect.DeepEqual(next, wantState) {
+		t.Fatal("the refused verdict changed the state or spent its key")
+	}
+
+	newRun := with(accepted, func(s *State) {
+		s.Runs = putRun(s.Runs, run(4, Reviewer, cReviewer, 2))
+	})
+	changes.Entry = 2
+	next, effects = Step(newRun, NewReport(400, changes))
+	row = rowAt(next.Rows, "a", 4, Reviewer)
+	if code := refusalOf(effects); code != "" || row.Decision.State != DecisionChangesRequested ||
+		row.Decision.Entry != 2 || next.Tasks[0].At != 2 || !endsFailed(effects) || next.PullRequest.Approval.Yes {
+		t.Fatalf("new entry did not decide and return to implementation: refusal %q, decision %+v, task at %d, approval %+v, effects %v",
+			code, row.Decision, next.Tasks[0].At, next.PullRequest.Approval, effectKinds(effects))
+	}
+}
+
+func TestApprovalCannotReplaceARejectionWhileTheTaskWaitsForItsInput(t *testing.T) {
+	t.Parallel()
+	start := rRejecting("c2")
+	accepted, effects := Step(start, rChangesOnC())
+	row := rowAt(accepted.Rows, "c", 1, Reviewer)
+	if refusalOf(effects) != "" || row.Decision.State != DecisionChangesRequested ||
+		row.Decision.Entry != 1 || row.Decision.Head != "c2" || accepted.Tasks[1].Wait != WaitAttestation {
+		t.Fatalf("changes did not decide entry 1 and wait for its input: decision %+v, wait %q, refusal %q",
+			row.Decision, accepted.Tasks[1].Wait, refusalOf(effects))
+	}
+
+	approve := keyed(reviewerCompletion(VerdictPass), "approve-after-changes")
+	approve.Task, approve.Commit = "c", "c2"
+	want := refuse(accepted.LastEffect+1, 409, "REVIEW_ALREADY_DECIDED",
+		"This review run already recorded changes at commit c2. A new verdict requires a new review run. Nothing was recorded.")
+	wantState := refused(accepted, want.ID)
+	next, effects := Step(accepted, NewReport(300, approve))
+	if !slices.Equal(effectKinds(effects), []EffectKind{EffectRefuse}) || effects[0].Refuse != want.Refuse {
+		t.Fatalf("approve after changes: refusal %q, effects %v; want 409 REVIEW_ALREADY_DECIDED only",
+			refusalOf(effects), effectKinds(effects))
+	}
+	if !reflect.DeepEqual(next, wantState) {
+		t.Fatal("the refused approval changed the state or spent its key")
+	}
+}
+
+func TestLateReviewCanAttachTheReportToItsEarlierRejection(t *testing.T) {
+	t.Parallel()
+	start := lateReportState(false, true)
+	start.Rows[0].Decision.Entry = 1
+	start.PullRequest.Head, start.Tasks[1].PullHead = "c2", "c2"
+	report := reviewerCompletion(VerdictFail)
+	report.Claim, report.Task, report.Commit, report.Record = "v", "c", "c1", "rec-rev"
+	_, effects := Step(start, NewReport(200, report))
+	if refusalOf(effects) != "" || !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectReportStep && e.Step.Task == "c" && e.Step.Place == 1 &&
+			e.Step.Entry == 1 && e.Step.Record == "rec-rev"
+	}) {
+		t.Fatalf("late review did not attach its report to the run that already returned the input: refusal %q, effects %v",
+			refusalOf(effects), effectKinds(effects))
+	}
+}
+
+func TestALegacyVoteDoesNotDecideTheCurrentReviewEntry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		review int64
+		person bool
+	}{
+		{name: "review app vote", review: 11},
+		{name: "person vote", person: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			legacy := ReviewDecision{State: DecisionApproved, Head: "h2", Entry: 1, Review: tc.review, Person: tc.person}
+			start := reviewing(legacy, pull(nil))
+			next, effects := Step(start, NewReport(200, reviewerCompletion(VerdictFail)))
+			decision := rowAt(next.Rows, "a", 4, Reviewer).Decision
+			if refusalOf(effects) != "" || decision.State != DecisionChangesRequested || decision.Head != "h2" ||
+				decision.Entry != 1 || decision.Review != 0 || decision.Person || next.Tasks[0].At != 2 || !endsFailed(effects) {
+				t.Fatalf("first completion did not decide entry 1 and return to implementation: refusal %q, decision %+v, task at %d, effects %v",
+					refusalOf(effects), decision, next.Tasks[0].At, effectKinds(effects))
 			}
 		})
 	}
@@ -407,6 +516,9 @@ func reviewSequences() []sequence {
 	const nullAt = 1000 + nullMergeableTellAfter
 	nullWords := "the reviewer approved head h2 on pull request o/r#7, and GitHub reports that head blocked rather than one it would merge. GitHub has answered `mergeable` null for it on 1 read(s) in a row since 1970-01-01T00:00:01Z, and has not computed whether it merges cleanly into its base; the daemon reads it again. " +
 		headChecksLine + mergeWaitsWords
+	waitingOnNull := completed(nulls, "reviewer", 2000)
+	nullNotice := mergeStuck(2, nullWords)
+	nullNotice[1].Notice.Summary = byMergeState
 	requested := blocked(func(pr *PullRequest) { pr.ReviewRequests = 2 })
 	requestedWords := "the reviewer approved head h2 on pull request o/r#7, and GitHub reports that head blocked rather than one it would merge. GitHub holds 2 review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet. " +
 		headChecksLine + mergeWaitsWords
@@ -575,11 +687,11 @@ func reviewSequences() []sequence {
 			control: "the told mark is not read, so the same finding is told again",
 			start:   behind,
 			steps: []step{
-				// The round waits on GitHub's merge state, so it asks no round effect (INFRA-6532 R7,
-				// revised 2026-12-19), and no read either: the engine asks the read until S3b.
+				// GitHub's merge-state wait does not need a review-round obligation.
 				{NewReport(200, report), with(told(completed(behind, "reviewer", 200), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 2 }),
 					mergeStuck(1, behindWords)},
-				{again("reviewer-again", 300), with(told(completed(completed(behind, "reviewer", 200), "reviewer-again", 300), "h2", "behind", StuckTold{State: "behind"}), func(s *State) { s.LastEffect = 2 }),
+				{NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: behind.PullRequest, Cause: CauseMergeState}),
+					lastEffect(told(completed(behind, "reviewer", 200), "h2", "behind", StuckTold{State: "behind"}), 2),
 					nil},
 			},
 		},
@@ -592,13 +704,15 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "a null mergeable read waits quietly until its first read is half an hour old by the event's time",
-			control: "the clock's bound on a run of null mergeable reads is not read",
+			name:    "a null mergeable read waits until it is half an hour old and a second key cannot replace the approval",
+			control: "the second key overwrites the first completion or the merge-state read ignores the clock bound",
 			start:   nulls,
 			steps: []step{
-				{NewReport(2000, report), completed(nulls, "reviewer", 2000), nil},
-				{again("reviewer-again", nullAt), with(told(completed(completed(nulls, "reviewer", 2000), "reviewer-again", nullAt), "h2", MergeStateBlocked, StuckTold{Hold: "mergeable-null"}), func(s *State) { s.LastEffect = 2 }),
-					mergeStuck(1, nullWords)},
+				{NewReport(2000, report), waitingOnNull, nil},
+				{again("reviewer-again", nullAt), refused(waitingOnNull, 1),
+					[]Effect{refuse(1, 409, "REVIEW_ALREADY_DECIDED", alreadyApprovedWords)}},
+				{NewPullRequest(nullAt, PullRequestEvent{Task: "a", PullRequest: nulls.PullRequest, Cause: CauseMergeState}),
+					lastEffect(told(waitingOnNull, "h2", MergeStateBlocked, StuckTold{Hold: "mergeable-null"}), 3), nullNotice},
 			},
 		},
 		{
@@ -676,13 +790,13 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "a completion with no pull request opens a round, and its replacement opens before the old round closes",
-			control: "an unresolved completion loses its episode or closes it before the replacement opens",
+			name:    "a completion with no pull request opens one round for its entry",
+			control: "a repeated completion opens another episode for an already decided entry",
 			start:   noPull,
 			steps: []step{
 				{NewReport(200, report), firstRound, []Effect{roundAsked(1, "a")}},
-				{again("reviewer-again", 300), rounded(lastEffect(completed(firstRound, "reviewer-again", 300), 3), "a", 2),
-					[]Effect{roundAsked(2, "a"), roundAnswered(3, "a", 1)}},
+				{again("reviewer-again", 300), refused(firstRound, 2),
+					[]Effect{refuse(2, 409, "REVIEW_ALREADY_DECIDED", alreadyApprovedWords)}},
 			},
 		},
 		{

@@ -133,8 +133,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	reported := reportedPhase(s, r, stands)
-	// S3 (LEGION, 2026-12-17 23:31Z, point 2): the report of a stale step that runs again in place
-	// while its task stands at its merge is taken at its own place.
 	rerun := stands == Merging && t.State == TaskRunning && place != t.At && len(t.Reruns) > 0 && t.Reruns[0] == place &&
 		ran && entry.Given
 	current := reported == stands && (stands != StepPhase || runsAt(s, StepPhase, r.Role)) || rerun
@@ -158,9 +156,16 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			return st.refuse(400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")
 		}
 	}
+	lateReview := current && lateReviewReport(s, t, row, entry, r)
+	decides := reviews && current && !lateReview
+	if d := row.Decision; decides && d.Entry == entry.Entry && d.State != "" && d.Review == 0 && !d.Person {
+		return st.refuse(409, "REVIEW_ALREADY_DECIDED", reviewAlreadyDecidedWords(d))
+	}
 	if r.ReturnTo > 0 {
 		site := stepOfRole(t, r.Role)
-		if current {
+		if rerun && reviews && r.Verdict == VerdictFail {
+			site = place
+		} else if current {
 			site = t.At
 		}
 		if words := returnRefusal(s.Issue, t, site, reported, r.ReturnTo); words != "" {
@@ -170,14 +175,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if words, fenced := mergedForwardRefusal(s, t, r, reported, current); fenced {
 		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
 	}
-	lateReview := current && lateReviewReport(s, t, row, entry, r)
-	decides := reviews && current && !lateReview
 	if decides {
 		pr := s.PullRequest
 		if entry.PullRequest != 0 && entry.PullRequest != pr.Number {
 			return st.refuse(409, "REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
 		}
-		if pr.State == PullRequestOpen && pr.Head != "" && (r.Commit != pr.Head || codeOnItsWay(pr)) {
+		if pr.State != "" && pr.Head != "" && (r.Commit != pr.Head || pr.State == PullRequestOpen && codeOnItsWay(pr)) {
 			return st.refuse(409, "REVIEW_HEAD_MOVED", fmt.Sprintf("the review reported %s, but that is no longer the pull request's standing head; nothing was recorded", r.Commit))
 		}
 		state := DecisionApproved
