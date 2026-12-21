@@ -45,9 +45,9 @@
 // where a control's trial differs (Case.Expect). Harm that Envoy's code shows is declared only in
 // package asks, which builds without the build tag, against the record of an answered ask on a
 // patched server that names its kind (asks.Declared, asks.Asks). A trial whose outcome differs
-// from its expectation fails, either way. A case's vocabulary, its expectations and the judge
-// build without the build tag too, so their tests run wherever the package's tests do; Rig and
-// Run need the hooked nats-server.
+// from its expectation fails, either way. A case's vocabulary, its expectations, the judge and the
+// reading of an outcome from the rig's facts build without the build tag too, so their tests run
+// wherever the package's tests do; Rig and Run need the hooked nats-server.
 //
 // A case lives in a test file of the package whose code it runs, or of this one, built only under
 // the odatrace build tag, in a test named TestLastSeqFault… that calls Run once with its Case. Its
@@ -73,7 +73,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
@@ -133,14 +132,6 @@ func (r Trial) String() string {
 		return fmt.Sprintf("%s, %s", r.Fault, r.Variant)
 	}
 	return fmt.Sprintf("%s %s, %s", r.Fault, r.Placement, r.Variant)
-}
-
-// name is the trial's subtest name: fault, placement where it has one, and variant.
-func (r Trial) name() string {
-	if r.Placement == "" {
-		return string(r.Fault) + "/" + string(r.Variant)
-	}
-	return string(r.Fault) + "/" + string(r.Placement) + "/" + string(r.Variant)
 }
 
 // trialSets are the trials of a case, fixed by its shape, so that no case shrinks its own set:
@@ -270,22 +261,29 @@ type Expectation struct {
 // its shape. The judge takes the writer from c, so a declaration of another program's row of the
 // same label never reaches c. They refuse a case that names no shape, or no outcome of its owner's
 // or no source for it, and an expectation of no trial of the case, of a harm that is none of
-// harmNames, or of a control that shows none and harms both.
+// harmNames, or of a control that shows none and harms both; each refusal is a *finding that names
+// the rule it breaks.
 func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, error) {
+	refuse := func(id rule, format string, args ...any) (map[Trial]Expectation, error) {
+		return nil, &finding{rule: id, text: fmt.Sprintf(format, args...)}
+	}
 	if c.Shape != AfterLanding && c.Shape != BeforeLanding {
-		return nil, fmt.Errorf("row %s's case names no shape: give AfterLanding or BeforeLanding", c.Row)
+		return refuse(ruleNoShape, "row %s's case names no shape: give AfterLanding or BeforeLanding", c.Row)
 	}
 	if c.NamedOutcome == "" || c.NamedOutcomeSource == "" {
-		return nil, fmt.Errorf("row %s's case names no outcome of its owner's or no source for it: give NamedOutcome and NamedOutcomeSource", c.Row)
+		return refuse(ruleNoNamedOutcome, "row %s's case names no outcome of its owner's or no source for it: give NamedOutcome and NamedOutcomeSource", c.Row)
 	}
 	writers := []string{asks.WriterListener, asks.WriterCatchUp, asks.WriterFanOut, asks.WriterRoleService}
 	if !slices.Contains(writers, c.Writer) {
-		return nil, fmt.Errorf("row %s's case names the writer %q, which is none of the listener, catch-up, fan-out and the role service", c.Row, c.Writer)
+		return refuse(ruleCaseWriter, "row %s's case names the writer %q, which is none of the listener, catch-up, fan-out and the role service", c.Row, c.Writer)
 	}
 	expect := map[Trial]Expectation{}
 	for trial, want := range c.Expect {
-		if trial.Variant == Envoy || trial.Variant == FaultedRead {
-			return nil, fmt.Errorf("row %s's Expect names %s: harm of Envoy's code is declared in asks.Declared, and the faulted read shows none", c.Row, trial)
+		switch trial.Variant {
+		case Envoy:
+			return refuse(ruleOwnEnvoy, "row %s's Expect names %s: harm of Envoy's code is declared in asks.Declared", c.Row, trial)
+		case FaultedRead:
+			return refuse(ruleOwnFaultedRead, "row %s's Expect names %s: the faulted read shows no harm, and a case whose second writer makes no read says so in NoRead", c.Row, trial)
 		}
 		expect[trial] = want
 	}
@@ -295,19 +293,19 @@ func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, 
 		}
 		trial := Trial{Fault: Fault(d.Fault), Placement: Placement(d.Placement), Variant: Envoy}
 		if !slices.Contains(writers, d.Writer) {
-			return nil, fmt.Errorf("asks.Declared names %s for row %s's %s case with the writer %q, which is none of the listener, catch-up, fan-out and the role service", trial, c.Row, c.Shape, d.Writer)
+			return refuse(ruleDeclaredWriter, "asks.Declared names %s for row %s's %s case with the writer %q, which is none of the listener, catch-up, fan-out and the role service", trial, c.Row, c.Shape, d.Writer)
 		}
 		if d.Writer != c.Writer {
 			continue
 		}
 		if !slices.Contains(c.Trials(), trial) {
-			return nil, fmt.Errorf("asks.Declared names %s for row %s/%s's %s case, which is no trial of it", trial, c.Row, c.Writer, c.Shape)
+			return refuse(ruleDeclaredNoTrial, "asks.Declared names %s for row %s/%s's %s case, which is no trial of it", trial, c.Row, c.Writer, c.Shape)
 		}
 		if len(d.Varies) > 0 && (len(d.Harms) > 0 || d.SeenIn == "") {
-			return nil, fmt.Errorf("asks.Declared names %s for row %s/%s's %s case as varying with harms of its own or no file of recorded runs (asks.Declaration.SeenIn)", trial, c.Row, c.Writer, c.Shape)
+			return refuse(ruleDeclaredVaries, "asks.Declared names %s for row %s/%s's %s case as varying with harms of its own or no file of recorded runs (asks.Declaration.SeenIn)", trial, c.Row, c.Writer, c.Shape)
 		}
 		if _, ok := expect[trial]; ok {
-			return nil, fmt.Errorf("asks.Declared names %s for row %s/%s's %s case twice", trial, c.Row, c.Writer, c.Shape)
+			return refuse(ruleDeclaredTwice, "asks.Declared names %s for row %s/%s's %s case twice", trial, c.Row, c.Writer, c.Shape)
 		}
 		expect[trial] = Expectation{Harms: d.Harms, Varies: d.Varies, Ask: d.Ask, Writer: c.Writer}
 	}
@@ -318,11 +316,11 @@ func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, 
 	for trial, want := range expect {
 		switch {
 		case !slices.Contains(trials, trial):
-			return nil, fmt.Errorf("row %s's expectation names %s, which is no trial of its case", c.Row, trial)
+			return refuse(ruleExpectNoTrial, "row %s's expectation names %s, which is no trial of its case", c.Row, trial)
 		case slices.ContainsFunc(append(slices.Clone(want.Harms), want.Varies...), func(h string) bool { return !slices.Contains(harmNames, h) }):
-			return nil, fmt.Errorf("row %s's expectation of %s names a harm that is not %s", c.Row, trial, strings.Join(harmNames, ", "))
+			return refuse(ruleExpectHarmName, "row %s's expectation of %s names a harm that is not %s", c.Row, trial, strings.Join(harmNames, ", "))
 		case want.None != "" && len(want.Harms) > 0:
-			return nil, fmt.Errorf("row %s's expectation of %s gives None and harms: None is a planted control's that shows no harm", c.Row, trial)
+			return refuse(ruleExpectNoneHarms, "row %s's expectation of %s gives None and harms: None is a planted control's that shows no harm", c.Row, trial)
 		}
 	}
 	return expect, nil
@@ -349,11 +347,6 @@ type Contender struct {
 	// on the record: a renewal of a claim, a fence. It answers whether the contender may act,
 	// and why. Nil for a record no writer acts on as its holder.
 	Gate func(ctx context.Context) (bool, string)
-
-	answered   bool
-	answer     error
-	answeredAt time.Time
-	planted    bool
 }
 
 // Outcome is what one run of a case recorded.

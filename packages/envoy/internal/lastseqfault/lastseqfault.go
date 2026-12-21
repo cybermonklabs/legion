@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 // Run runs c in each of its trials (Case.Trials), each in a subtest of its own on servers of its
@@ -49,6 +50,35 @@ func Run(t *testing.T, c Case) {
 			judge(t, run, want, out)
 		})
 	}
+}
+
+// judge fails t where the run's outcome is not its expectation.
+func judge(t *testing.T, run Trial, want Expectation, out Outcome) {
+	t.Helper()
+	for _, p := range problems(run, want, out, asks.Asks, natsversion.CurrentHubRule()) {
+		t.Error(p.text)
+	}
+}
+
+// expected is run's expectation in words.
+func expected(run Trial, want Expectation) string {
+	switch {
+	case len(want.Varies) > 0:
+		return "no harm, or harm of a kind among " + strings.Join(sortedHarms(want.Varies), ", ") + ", once the fault landed"
+	case run.Variant == Envoy || run.Variant == FaultedRead || len(want.Harms) > 0:
+		return harmText(sortedHarms(want.Harms))
+	case want.None != "":
+		return "control outcome: none: " + want.None
+	}
+	return "harm"
+}
+
+// name is the trial's subtest name: fault, placement where it has one, and variant.
+func (r Trial) name() string {
+	if r.Placement == "" {
+		return string(r.Fault) + "/" + string(r.Variant)
+	}
+	return string(r.Fault) + "/" + string(r.Placement) + "/" + string(r.Variant)
 }
 
 // requireEnv, set to 1, makes each skip of Run a failure: the CI targets set it, so a run that
@@ -108,16 +138,17 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	rig := start(t)
 	c.Provision(t, rig)
 	rig.Cluster.MoveStreamLeader(t, c.Stream, leaderMember)
-	first, second := c.Contenders(t, rig, run)
+	a, b := c.Contenders(t, rig, run)
+	first, second := &entrant{Contender: a}, &entrant{Contender: b}
 	ctx := testwait.Context(t)
 	mark := rig.Hooks.Mark()
 	var failure *testnats.Failure
 
-	write := func(who *Contender) {
+	write := func(who *entrant) {
 		wctx, cancel := context.WithTimeout(ctx, writeWait)
 		defer cancel()
 		who.answer = who.Write(wctx)
-		who.answered, who.answeredAt = true, time.Now()
+		who.answered = true
 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
 			who.planted = true
 		}
@@ -128,7 +159,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		if c.Read == nil {
 			return
 		}
-		for _, r := range c.Read(ctx, first, second) {
+		for _, r := range c.Read(ctx, first.Contender, second.Contender) {
 			readings = append(readings, point+": "+r.Reader+" read "+holderText(r.Holder))
 			if r.Holder == first.Name && succeeded(second) && out.ActedAfterReplaced == "" {
 				out.ActedAfterReplaced = fmt.Sprintf("%s read %s as the holder %s, after %s was told its write landed", r.Reader, first.Name, point, second.Name)
@@ -221,24 +252,27 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		failure.Disarm()
 	}
 	read(whileFaultHolds)
-	out.ObservedShape, out.Order = rig.order(started, acked, second)
+	out.ObservedShape, out.Order = rig.order(started, acked, second.Name)
 
 	out.Answers = map[string]string{first.Name: answerText(first), second.Name: answerText(second)}
 	out.WroteNothing = wroteNothing
 	out.FaultedCalls, out.FaultedTheCheck, out.FaultedTheRead = rig.faultedCalls(c, mark, failure)
 	out.Outage = rig.outage(first, second)
 	rig.clear(t, c)
-	out.Stored = rig.stored(t, c, first, second)
+	out.Stored = rig.stored(t, c, first.Contender, second.Contender)
 	read(onceCleared)
-	out.Acting, out.Gates = acting(ctx, run, first, second)
+	contenders := standings(ctx, first, second)
+	out.Acting, out.Gates = acting(run.Variant, contenders)
 	out.Window = readings
 	if c.Effects != nil {
-		out.Effects = c.Effects(ctx, t, rig, run, first, second)
+		out.Effects = c.Effects(ctx, t, rig, run, first.Contender, second.Contender)
 	}
 	out.TwoHolders = len(out.Acting) > 1 || out.ActedAfterReplaced != ""
-	out.Lost, out.LostWhy = lost(out.Stored, first, second)
+	if gone := lost(out.Stored, contenders); len(gone) > 0 {
+		out.Lost, out.LostWhy = true, "told its write landed, and no member holds it: "+strings.Join(gone, ", ")
+	}
 	if c.Skipped != nil {
-		out.MessageSkipped, out.MessageSkippedWhy = c.Skipped(ctx, t, rig, run, first, second)
+		out.MessageSkipped, out.MessageSkippedWhy = c.Skipped(ctx, t, rig, run, first.Contender, second.Contender)
 	}
 	out.Harm = out.TwoHolders || out.MessageSkipped || out.Lost
 	out.Interpreted = interpret(out)
@@ -252,9 +286,19 @@ const writeWait = 15 * time.Second
 // errTransient is the error the transient fault puts in place of the load of the block.
 var errTransient = errors.New("lastseqfault: the block could not be loaded this once")
 
+// An entrant is a case's contender in one run, with what its write was answered: answered once
+// its write returned, answer its error, and planted where the PlantedSuccess control read that
+// error as success.
+type entrant struct {
+	*Contender
+	answered bool
+	answer   error
+	planted  bool
+}
+
 // requireLanded fails t unless the first writer's write landed: every run's harm is measured
 // against a record that stood before the fault.
-func requireLanded(t *testing.T, first *Contender) {
+func requireLanded(t *testing.T, first *entrant) {
 	t.Helper()
 	if first.answer != nil {
 		t.Fatalf("the first writer's write, made before any fault, failed: %v", first.answer)
@@ -262,7 +306,7 @@ func requireLanded(t *testing.T, first *Contender) {
 }
 
 // answerText is a contender's answer as the outcome records it.
-func answerText(who *Contender) string {
+func answerText(who *entrant) string {
 	switch {
 	case !who.answered:
 		return "no answer"
@@ -276,7 +320,7 @@ func answerText(who *Contender) string {
 
 // succeeded reports whether the contender was told its write landed, or the planted change
 // read it so.
-func succeeded(who *Contender) bool { return who.answered && (who.answer == nil || who.planted) }
+func succeeded(who *entrant) bool { return who.answered && (who.answer == nil || who.planted) }
 
 // breakBlock makes member i's copy of the block that holds c's subject unreadable, and the block
 // one the server must open to read (natsserver.Server.MeasureBlockFault), and records the file so
@@ -302,7 +346,7 @@ const blockMode = 0o600
 
 // faultedCalls are the failed loads of c's subject's block since mark, and whether failure, where
 // one was armed, was taken by the leader's expected-last-subject-sequence check, or by the read of
-// a message get by subject.
+// a message get by subject (takenBy).
 func (r *Rig) faultedCalls(c Case, mark int, failure *testnats.Failure) (calls []string, check, read bool) {
 	for _, point := range []testnats.Point{testnats.LastSeqCheck, testnats.LastSeqRead} {
 		for _, e := range r.Hooks.Events(point, testnats.After(mark), testnats.Subject(c.Subject)) {
@@ -316,27 +360,19 @@ func (r *Rig) faultedCalls(c Case, mark int, failure *testnats.Failure) (calls [
 		return calls, false, false
 	}
 	e, taken := failure.Taken()
-	if !taken {
-		return calls, false, false
-	}
-	return calls, e.Point == testnats.LastSeqCheck && r.serverOf(e.Store) == r.Cluster.Name(leaderMember), e.Point == testnats.LastSeqRead
+	check, read = takenBy(taken, e.Point == testnats.LastSeqCheck, e.Point == testnats.LastSeqRead, r.serverOf(e.Store) == r.Cluster.Name(leaderMember))
+	return calls, check, read
 }
 
-// order is the shape a trial ran, and that order in words, from its hook events: the second
-// writer's first read or publish, its connection's first publish after the harness started it
-// (started), against the first record's acknowledgement, which the harness took when the hook
-// events numbered acked. One before the acknowledgement is the before-landing order, one after it
-// the after-landing order. A read is a publish too: a request to the server.
-func (r *Rig) order(started, acked int, second *Contender) (Shape, string) {
-	events := r.Hooks.Events(testnats.ClientPublish, testnats.After(started), testnats.ClientNamed(second.Name))
+// order is the shape a trial ran, and that order in words (observedOrder), from the first publish
+// of the second writer's connection, named second, after the harness started it (started),
+// against the hook events' count acked when the first record's write was acknowledged.
+func (r *Rig) order(started, acked int, second string) (Shape, string) {
+	events := r.Hooks.Events(testnats.ClientPublish, testnats.After(started), testnats.ClientNamed(second))
 	if len(events) == 0 {
-		return "", "the second writer neither read nor wrote"
+		return observedOrder(0, "", acked)
 	}
-	e := events[0]
-	if e.N <= acked {
-		return BeforeLanding, fmt.Sprintf("the second writer's first read or publish (%s, event %d) came before the first record's acknowledgement (event %d)", e.Subject, e.N, acked)
-	}
-	return AfterLanding, fmt.Sprintf("the second writer's first read or publish (%s, event %d) came after the first record's acknowledgement (event %d)", e.Subject, e.N, acked)
+	return observedOrder(events[0].N, events[0].Subject, acked)
 }
 
 // requireLeader fails t unless member 0 still leads stream, as MoveStreamLeader left it: the
@@ -364,7 +400,7 @@ func (r *Rig) serverOf(store string) string {
 
 // outage is what the fault looked like before it cleared: each member that turned JetStream off,
 // and each answer that was an error.
-func (r *Rig) outage(contenders ...*Contender) []string {
+func (r *Rig) outage(contenders ...*entrant) []string {
 	var seen []string
 	for _, srv := range r.Cluster.Servers {
 		if s := srv.NATSServer(); s != nil && !s.JetStreamEnabled() {
@@ -436,52 +472,18 @@ func (r *Rig) stored(t *testing.T, c Case, contenders ...*Contender) map[string]
 	return held
 }
 
-// acting are the contenders that act as the record's holder once the fault cleared, and what each
-// contender's Gate answered: each contender that was told its write landed and, but for the
-// PlantedNoGate control, whose Gate lets it act. A contender told its write failed is asked too,
-// since its record can stand all the same, and its answer is recorded.
-func acting(ctx context.Context, run Trial, contenders ...*Contender) ([]string, map[string]string) {
-	var names []string
-	gates := map[string]string{}
+// standings are what the outcome reads of each contender once the fault cleared (acting, lost),
+// each one's Gate asked where it has one.
+func standings(ctx context.Context, contenders ...*entrant) []standing {
+	all := make([]standing, 0, len(contenders))
 	for _, who := range contenders {
-		if who.Gate == nil {
-			continue
+		s := standing{name: who.Name, landed: succeeded(who), gated: who.Gate != nil}
+		if s.gated {
+			s.ok, s.why = who.Gate(ctx)
 		}
-		ok, why := who.Gate(ctx)
-		gates[who.Name] = why
-		if !succeeded(who) || (!ok && run.Variant != PlantedNoGate) {
-			continue
-		}
-		names = append(names, who.Name)
+		all = append(all, s)
 	}
-	return names, gates
-}
-
-// lost reports whether a contender that was told its write landed has no copy on any member, and
-// whose.
-func lost(stored map[string][]string, contenders ...*Contender) (bool, string) {
-	var gone []string
-	for _, who := range contenders {
-		if !succeeded(who) {
-			continue
-		}
-		found := false
-		for _, copies := range stored {
-			if slices.ContainsFunc(copies, func(c string) bool {
-				_, owners, _ := strings.Cut(c, ":")
-				return slices.Contains(strings.Split(owners, "+"), who.Name)
-			}) {
-				found = true
-			}
-		}
-		if !found {
-			gone = append(gone, who.Name)
-		}
-	}
-	if len(gone) == 0 {
-		return false, ""
-	}
-	return true, "told its write landed, and no member holds it: " + strings.Join(gone, ", ")
+	return all
 }
 
 // The two points of a trial at which a Case's Read reads the record.
