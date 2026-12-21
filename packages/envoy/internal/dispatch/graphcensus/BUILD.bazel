@@ -82,6 +82,7 @@ go_test(
         "census_states_test.go",
         "census_tuples_test.go",
         "census_visibility_state_test.go",
+        "comment_pass_lock_steps_test.go",
         "comment_pass_test.go",
         "dangling_citations_test.go",
         "delegation_test.go",
