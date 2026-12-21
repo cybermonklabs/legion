@@ -51,7 +51,7 @@ body: |-
   row to the planner, and an ask sent again at a launch, which carries `sentLaunch`, a field its
   strict decode knows as none. A rollback past this release first deletes the queued `withdrawn`
   and planner rows and takes the key off each queued ask, which the release before then delivers
-  as a plain ask (docs/kubernetes.md, "Rolling back the release that holds every worker while a
+  as a plain ask (docs/rollbacks/sections/rolling-back-the-release-that-holds-every-worker-while-a-merge-forward-is-owed.md, "Rolling back the release that holds every worker while a
   merge forward is owed"). The release before reads the record's ask without `withdrawn` and
   `sentLaunch`, drops both at its next write, and sends no ask again at a role's next launch.
 time: 2026-11-24T01:50:00Z
