@@ -1,19 +1,24 @@
 """proof_sdk_fetch: the network half of //.github/scripts:proof_sdk_offline, as a build action.
 
 The action runs `proof-sdk-offline.sh fetch` (that script's header says what it proves) in a copy
-of the install's inputs, //:bun_install_inputs: the community skill packages seeded into an empty
-Bun cache, then the cold frozen install behind the fault proxy, which refuses the proof SDK's old
+of the install's inputs, //:bun_install_inputs: the two community skill packages seeded from
+GitHub, then the cold frozen install behind the fault proxy, which refuses the proof SDK's old
 GitHub route. Its output is one directory: cache/, the Bun cache that install filled, and
 proxy.log, the install's exit and the proxy's log. The test reads that verdict and installs again
 from the cache in the sandbox, with no network.
 
 The output is an action's, not a repository rule's, so a leg whose install inputs match an earlier
 run's reads it from the remote cache, and only where the test runs; a repository would install the
-whole workspace again in every leg that analyzes the test. Bun checks each package it installs
-against the sha512 bun.lock pins, so the bytes the action keeps are a function of its inputs, and
-its key (the inputs, the script, the proxy and the pinned Bun) is a sound key for them. The action
-reads the package registry and the seeded skills' GitHub repositories (requires-network), with the
-host's shell, coreutils, python3, curl and certificate roots, which its key does not hold.
+whole workspace again in every leg that analyzes the test. Its key is the install inputs, the
+script, the proxy and the pinned Bun. Every registry package in the cache is the version and
+sha512 bun.lock pins, which Bun checks as it downloads. The two skill packages are each the commit
+its pi-legion tag resolves to when the action runs, which the key does not hold; the frozen install
+uses one only where it is the commit bun.lock pins, and Bun keeps it under that commit's name, so
+where a tag has moved upstream the install asks GitHub for bun.lock's commit, the proxy refuses it,
+and that refusal is the cached verdict until an input changes. Two runs of the action with the same
+inputs write byte-identical trees (the PR that added it measured this). The action reads the
+package registry and the skills' GitHub repositories (requires-network), with the host's shell,
+coreutils, python3, curl and certificate roots, which its key does not hold either.
 
 proof_sdk_fetch_repository: a repository whose one target, :fetch, is that action's output. It
 sits in a repository of its own so that its runfiles are outside the main repository's, which

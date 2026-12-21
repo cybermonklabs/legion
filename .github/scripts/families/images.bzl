@@ -438,10 +438,10 @@ def images_targets():
     # @proof_sdk_offline_fetch (proof_sdk_offline.bzl), keyed on the install's inputs; this test
     # reads that install's exit and proxy log, then installs cold and warm again from a copy of its
     # cache, in the sandbox with no network, so a package the cache lacks fails the install. Its
-    # workspace and cache are private.
+    # workspace and cache are private. It runs in about 9 s on the build cluster, so it keeps the
+    # default moderate timeout, and a pull request's run (short and moderate tests) runs it.
     tool_harness_test(
         name = "proof_sdk_offline",
-        timeout = "long",
         src = "proof-sdk-offline.sh",
         args = [
             "check",

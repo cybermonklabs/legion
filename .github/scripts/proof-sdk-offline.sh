@@ -6,15 +6,21 @@
 #
 #   proof-sdk-offline.sh fetch <out>
 #     The build action of @proof_sdk_offline_fetch (.github/scripts/proof_sdk_offline.bzl), with
-#     the network, in a copy of the install's inputs (//:bun_install_inputs). It seeds an empty
-#     Bun cache with the community skill packages alone, then runs the cold frozen install behind
-#     the fault proxy, which refuses the proof SDK's old GitHub route and passes the package
-#     registry. It writes the cache that install filled to <out>/cache, and the install's exit and
-#     the proxy's log to <out>/proxy.log. Bun checks every package against the sha512 the
-#     lockfile pins, so the cache holds the bytes the action's inputs name. An install that failed
-#     while the proxy refused nothing (the registry did not answer) fails the action, so no
-#     partial cache is kept; a refusal is the verdict, which the test reads, and the action then
-#     keeps no cache.
+#     the network, in a copy of the install's inputs (//:bun_install_inputs). It seeds the
+#     community skill packages into a cache of its own and copies only those two GitHub packages
+#     into an empty Bun cache, then runs the cold frozen install behind the fault proxy, which
+#     refuses the proof SDK's old GitHub route and passes the package registry. It writes the
+#     cache that install filled to <out>/cache, and the install's exit and the proxy's log to
+#     <out>/proxy.log.
+#     What pins the cache: every registry package is the version and sha512 bun.lock names, which
+#     Bun checks as it downloads; each skill package is the commit its pi-legion tag resolves to
+#     when the action runs, which no input pins, but Bun keeps it under that commit's name and the
+#     frozen install takes it only where it is the commit bun.lock names. Where a tag has moved
+#     upstream, the install asks GitHub for bun.lock's commit, the proxy refuses it, and that
+#     refusal is the cached verdict until an input changes.
+#     An install that fails while the proxy refused nothing (a registry that did not answer, a
+#     stale lockfile, a failed patch) fails the action, so no partial cache is kept. Any refusal is
+#     the verdict, which the test reads, and the action then keeps no cache.
 #
 #   proof-sdk-offline.sh check <fetched>
 #     //.github/scripts:proof_sdk_offline, the test, in the sandbox with no network. It fails on
@@ -67,6 +73,10 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   fi
+  # The test keeps the proxy's log, also where a probe or an install stopped it early.
+  if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ] && [ -f "${log:-}" ]; then
+    cp "$log" "$TEST_UNDECLARED_OUTPUTS_DIR/ci-fault-proxy.log"
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -95,11 +105,10 @@ refusal_error() {
 }
 
 fetch() {
-  local cache out work seed status=0
+  local cache out work seed seeded status=0
   cache=${1:?usage: proof-sdk-offline.sh fetch <out>}/cache
   out=$1/proxy.log
   work=$(mktemp -d)
-  export BUN_INSTALL_CACHE_DIR=$cache
   mkdir -p "$cache"
   seed="$work/seed"
   mkdir -p "$seed"
@@ -116,7 +125,24 @@ fetch() {
       name: "role-skill-cache", private: true,
       dependencies: { superpowers, "compound-engineering": compound },
     }));'
-  bun install --cwd "$seed" --ignore-scripts
+  # The seed resolves its two tags with no lockfile, so it also writes registry manifests (which
+  # change from one fetch to the next) and the registry dependencies at their newest versions,
+  # neither of which bun.lock pins. So it installs into a cache of its own, and the GitHub packages
+  # alone (Bun's @GH@<owner>-<repo>-<commit>@@@1 directories) go into the cache the frozen install
+  # fills, which takes every other package at bun.lock's version and sha512.
+  BUN_INSTALL_CACHE_DIR="$work/seed-cache" bun install --cwd "$seed" --ignore-scripts
+  seeded=0
+  for dir in "$work/seed-cache"/@GH@*@@@1; do
+    [ -d "$dir" ] || continue
+    cp -R "$dir" "$cache/"
+    seeded=$((seeded + 1))
+  done
+  if [ "$seeded" != 2 ]; then
+    echo "::error::the seed left $seeded GitHub package directories (@GH@*@@@1) in its cache, not the 2 it installs, so this script does not know where Bun keeps them"
+    ls -la "$work/seed-cache" >&2
+    exit 1
+  fi
+  export BUN_INSTALL_CACHE_DIR=$cache
 
   start_proxy "$work"
   if ! http_proxy="$proxy" https_proxy="$proxy" curl -sS -o /dev/null --max-time 60 https://registry.npmjs.org/; then
@@ -129,16 +155,18 @@ fetch() {
   stop_proxy
   tally "$log"
   if [ "$status" != 0 ] && [ "$refused" = 0 ]; then
-    echo "::error::the cold frozen install failed with status $status and the proxy refused nothing, so the registry did not serve it; no cache is kept"
+    echo "::error::the cold frozen install failed with status $status and the proxy refused nothing (its output above says why: the registry, the lockfile or a patch); no cache is kept"
     exit 1
   fi
   { printf '# proof-sdk-offline fetch: the cold frozen install exited %s\n' "$status"; cat "$log"; } > "$out"
-  if [ "$status" = 0 ]; then
+  if [ "$status" = 0 ] && [ "$refused" = 0 ]; then
     # Beside each package's <name>@<version>@@@1 directory Bun writes a link to it by its absolute
     # path, which a build output cannot hold; Bun finds a package by its directory alone.
     find "$cache" -type l -delete
     find "$cache" -mindepth 1 -type d -empty -delete
   else
+    # A refusal is the verdict, which the test reads from the log; the cache is not what a fetch
+    # from the registry alone would fill, so none is kept.
     find "$cache" -mindepth 1 -delete
   fi
 }
@@ -181,7 +209,6 @@ check() {
     http_proxy="$proxy" https_proxy="$proxy" bun install --frozen-lockfile --ignore-scripts || status=$?
   fi
   stop_proxy
-  cp "$log" "$TEST_UNDECLARED_OUTPUTS_DIR/ci-fault-proxy.log"
   echo "The cold and warm installs from the fetched cache, behind the proxy with no network:"
   tally "$log"
   if [ "$refused" != 0 ]; then

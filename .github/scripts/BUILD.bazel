@@ -92,10 +92,10 @@ exports_files(
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
-        "ci-graph.sh",
-        "ci-targets/targets.py",
         # It and proof-sdk-offline.sh: the action of @proof_sdk_offline_fetch (proof_sdk_offline.bzl).
         "ci-fault-proxy.py",
+        "ci-graph.sh",
+        "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
