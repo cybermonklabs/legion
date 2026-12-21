@@ -2596,18 +2596,64 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 	}
 }
 
+// r4OutputsAccessObservation is one side's two reads of the accesslog case: the observation that
+// holds each read's access line, the side's log lines, each read's window, the access fields each
+// read's request source fixes, and the requests the side sent.
+type r4OutputsAccessObservation struct {
+	obs      r4Observation
+	logs     []string
+	windows  map[string]identifierTimeWindow
+	expected map[string]map[string]string
+	reqs     []identifierBuiltRequest
+}
+
+// r4OutputsAccessConfig binds the matched and unmatched access lines of left and right: each line's
+// time to its request's window; host, address, peer and bytes to what each side's request source
+// fixes; the timings to each side's own window; and, where protect holds, D13's mounted route
+// pattern, or '-' for the read no route matched, as the right side's access path.
+func r4OutputsAccessConfig(left, right r4OutputsAccessObservation, protect, toHead bool) r4ComparisonConfig {
+	cfg := r4ComparisonConfig{LogRunScopedAttrs: map[string]func(string, string) error{}, LogTimestampAttrs: map[string]identifierTimestampBinding{}}
+	for _, label := range []string{"matched", "unmatched"} {
+		cfg.LogTimestampAttrs[label+".time"] = identifierTimestampBinding{}
+		for _, key := range []string{"host", "address", "peer", "bytes", "elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms"} {
+			cfg.LogRunScopedAttrs[label+"."+key] = func(lv, rv string) error {
+				for _, side := range []struct {
+					value string
+					out   r4OutputsAccessObservation
+				}{{lv, left}, {rv, right}} {
+					if want, ok := side.out.expected[label][key]; ok {
+						if side.value != want {
+							return fmt.Errorf("%s.%s differs from its request source", label, key)
+						}
+					} else {
+						n, err := strconv.ParseInt(side.value, 10, 64)
+						win := side.out.windows[label]
+						if err != nil || n < 0 || n > win.End.Sub(win.Start).Milliseconds() {
+							return fmt.Errorf("%s.%s is outside its request window", label, key)
+						}
+					}
+				}
+				return nil
+			}
+		}
+		if protect {
+			want := right.obs.Logs[label][0].Attrs["route"].(string)
+			if label == "unmatched" {
+				want = "-"
+			}
+			cfg.Permitted = append(cfg.Permitted, r4PermittedTransform{
+				RuleID: "D13", Location: r4LogLocation(label, 0, "path"), Kind: r4TransformAccessLogPath, Expected: want,
+			})
+		}
+	}
+	return cfg
+}
+
 func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 	raw := r4ExpectsRaw(h)
 	for _, form := range r4NativeOutputForms("ACCCTRL", "ACCLOGAA\rACCLOGBB") {
 		t.Run(form.name, func(t *testing.T) {
-			type accessObservation struct {
-				obs      r4Observation
-				logs     []string
-				windows  map[string]identifierTimeWindow
-				expected map[string]map[string]string
-				reqs     []identifierBuiltRequest
-			}
-			probe := func(role string, input identifierRoleInput) accessObservation {
+			probe := func(role string, input identifierRoleInput) r4OutputsAccessObservation {
 				eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{Role: role + "-d13-" + form.name, Input: input, Rig: h.Rig})
 				defer eph.stop(t)
 				s := eph.Stack
@@ -2628,7 +2674,7 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					`UPDATE artifacts SET name = $1, slug = $1 WHERE issue_key = $2 AND name = 'd13-seed-clean.md'`, name, issue); err != nil {
 					t.Fatalf("%s seed exact legacy filename: %v", role, err)
 				}
-				out := accessObservation{
+				out := r4OutputsAccessObservation{
 					obs:      r4Observation{Role: role, Logs: map[string][]r4LogEntry{}},
 					windows:  map[string]identifierTimeWindow{},
 					expected: map[string]map[string]string{},
@@ -2705,46 +2751,9 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 				}
 				return out
 			}
-			config := func(left, right accessObservation, protect bool) r4ComparisonConfig {
-				cfg := r4ComparisonConfig{LogRunScopedAttrs: map[string]func(string, string) error{}, LogTimestampAttrs: map[string]identifierTimestampBinding{}}
-				for _, label := range []string{"matched", "unmatched"} {
-					cfg.LogTimestampAttrs[label+".time"] = identifierTimestampBinding{}
-					for _, key := range []string{"host", "address", "peer", "bytes", "elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms"} {
-						cfg.LogRunScopedAttrs[label+"."+key] = func(lv, rv string) error {
-							for _, side := range []struct {
-								value string
-								out   accessObservation
-							}{{lv, left}, {rv, right}} {
-								if want, ok := side.out.expected[label][key]; ok {
-									if side.value != want {
-										return fmt.Errorf("%s.%s differs from its request source", label, key)
-									}
-								} else {
-									n, err := strconv.ParseInt(side.value, 10, 64)
-									win := side.out.windows[label]
-									if err != nil || n < 0 || n > win.End.Sub(win.Start).Milliseconds() {
-										return fmt.Errorf("%s.%s is outside its request window", label, key)
-									}
-								}
-							}
-							return nil
-						}
-					}
-					if protect {
-						want := right.obs.Logs[label][0].Attrs["route"].(string)
-						if label == "unmatched" {
-							want = "-"
-						}
-						cfg.Permitted = append(cfg.Permitted, r4PermittedTransform{
-							RuleID: "D13", Location: r4LogLocation(label, 0, "path"), Kind: r4TransformAccessLogPath, Expected: want,
-						})
-					}
-				}
-				return cfg
-			}
 			// The head is compared with B, or in production mode, which runs no B, with W.
 			var wObs, bObs *r4Observation
-			var wOut, left accessObservation
+			var wOut, left r4OutputsAccessObservation
 			if identifierRunsWarning(h) {
 				wOut = probe("W", h.Inputs.Warning)
 				wObs, left = &wOut.obs, wOut
@@ -2754,7 +2763,7 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 				bOut := probe("B", h.Inputs.Base)
 				bObs, left = &bOut.obs, bOut
 				if wObs != nil {
-					wb = config(wOut, bOut, false)
+					wb = r4OutputsAccessConfig(wOut, bOut, false, false)
 				}
 			}
 			hOut := probe("H", h.Inputs.Head)
@@ -2765,13 +2774,81 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					r4RequireRaw(t, "H "+label+" access path", "D13", bPath, hPath)
 				}
 			}
-			r4NativeAssertHead(t, raw, "r4/outputs/accesslog/"+form.name, wObs, bObs, hOut.obs, r4WToBLoneCR(wb, hOut.reqs...), config(left, hOut, form.hasLoneCR))
+			r4NativeAssertHead(t, raw, "r4/outputs/accesslog/"+form.name, wObs, bObs, hOut.obs, r4WToBLoneCR(wb, hOut.reqs...), r4OutputsAccessConfig(left, hOut, form.hasLoneCR, true))
 			if form.hasLoneCR {
 				r4NativeAssertShown(t, raw, "r4/outputs/accesslog/"+form.name, "D13", r4NativeShown{lines: left.logs}, r4NativeShown{lines: hOut.logs},
 					r4NativeLoneCRTokens("path", form.value), nil)
 			}
 		})
 	}
+}
+
+// TestIdentifierR4OutputsAccessLinesBindDBCallsByComparison holds the accesslog case's access lines
+// (r4OutputsAccessConfig) to their db_calls: from W to B, a count of each side's own read compares
+// equal to another; a negative, fractional or non-numeric count fails at db_calls on either side,
+// also where both sides print the same one; to the head the counts compare exactly.
+func TestIdentifierR4OutputsAccessLinesBindDBCallsByComparison(t *testing.T) {
+	t.Parallel()
+	const host = "dispatch.example.test"
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	side := func(role string, from time.Duration, matchedCalls string) r4OutputsAccessObservation {
+		out := r4OutputsAccessObservation{
+			obs:      r4Observation{Role: role, Logs: map[string][]r4LogEntry{}},
+			windows:  map[string]identifierTimeWindow{},
+			expected: map[string]map[string]string{},
+		}
+		for i, read := range []struct{ label, path, status, calls string }{
+			{"matched", "/api/v1/issues/IDRF-1/artifacts/ACCCTRLORDAA.md", "200", matchedCalls},
+			{"unmatched", "/api/v1/no-such-route/ACCCTRLORDAA", "404", "0"},
+		} {
+			at := start.Add(from + time.Duration(i)*time.Second)
+			win := identifierTimeWindow{Start: at, End: at.Add(500 * time.Millisecond)}
+			line := fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=GET path=%s status=%s bytes=42 host=%s address=127.0.0.1 peer=127.0.0.1 elapsed_ms=3 db_ms=1 db_wait_ms=0 roster_wait_ms=0 db_calls=%s`,
+				at.Add(100*time.Millisecond).Format(time.RFC3339Nano), read.path, read.status, host, read.calls)
+			attrs := map[string]any{}
+			for key, value := range parseSlogTextLine(line) {
+				attrs[key] = value
+			}
+			out.obs.Logs[read.label] = []r4LogEntry{{Attrs: attrs, Window: win}}
+			out.windows[read.label] = win
+			out.expected[read.label] = map[string]string{"host": host, "address": "127.0.0.1", "peer": "127.0.0.1", "bytes": "42"}
+		}
+		return out
+	}
+	atDBCalls := func(res identifierComparisonResult) bool {
+		return !res.Equal && slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "log:matched[0].db_calls ") })
+	}
+	t.Run("w-to-b-6-and-8", func(t *testing.T) {
+		w, b := side("W", 0, "6"), side("B", time.Minute, "8")
+		if res := compareR4WToB(w.obs, b.obs, r4OutputsAccessConfig(w, b, false, false)); !res.Equal {
+			t.Errorf("from W to B, 6 and 8 statements of each side's own read must compare equal: %v", res.Differences)
+		}
+	})
+	for _, tc := range []struct{ name, w, b string }{
+		{"w-to-b-a-negative-count-on-b", "6", "-8"},
+		{"w-to-b-a-fractional-count-on-b", "6", "8.5"},
+		{"w-to-b-no-number-on-w", "six", "8"},
+		{"w-to-b-the-same-negative-count-on-each-side", "-8", "-8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, b := side("W", 0, tc.w), side("B", time.Minute, tc.b)
+			if res := compareR4WToB(w.obs, b.obs, r4OutputsAccessConfig(w, b, false, false)); !atDBCalls(res) {
+				t.Errorf("db_calls %q and %q must fail at log:matched[0].db_calls: %v", tc.w, tc.b, res.Differences)
+			}
+		})
+	}
+	t.Run("b-to-h-8-and-8", func(t *testing.T) {
+		b, h := side("B", 0, "8"), side("H", time.Minute, "8")
+		if res := compareR4BToH(b.obs, h.obs, r4OutputsAccessConfig(b, h, false, true)); !res.Equal {
+			t.Errorf("from B to the head, the same count must compare equal: %v", res.Differences)
+		}
+	})
+	t.Run("b-to-h-8-and-9", func(t *testing.T) {
+		b, h := side("B", 0, "8"), side("H", time.Minute, "9")
+		if res := compareR4BToH(b.obs, h.obs, r4OutputsAccessConfig(b, h, false, true)); !atDBCalls(res) {
+			t.Errorf("from B to the head, 8 and 9 statements must fail at log:matched[0].db_calls: %v", res.Differences)
+		}
+	})
 }
 
 func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
