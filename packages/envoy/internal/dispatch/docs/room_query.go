@@ -321,17 +321,8 @@ func (r *roomQueries) flushRooms(ctx context.Context, q store.Queryer, rooms []s
 	if len(others) == 0 {
 		return nil
 	}
-	earlier, err := processes.EarlierBatchedFlush(ctx, q)
-	if err != nil {
+	if _, err := processes.EarlierBatchedFlush(ctx, q); err != nil {
 		return err
-	}
-	if earlier {
-		for index, room := range rooms {
-			if _, _, _, err := r.askRead(ctx, reads[index], room, roomQueryFlush); err != nil {
-				return err
-			}
-		}
-		return nil
 	}
 	flushed := make([]string, 0, len(rooms))
 	for index, room := range rooms {
