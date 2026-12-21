@@ -30,12 +30,14 @@ body: |-
   `ACCEPT_FORBIDDEN` or `REPLY_FORBIDDEN`; a person at a browser whose sign-in resolves still gets
   that 403. On the Legion daemon's plan, attestation and role-holder writes and a step's rating and
   experiment writes, a personal token that holds `person` gets the rule's own `403 STEP_WRITER` or
-  `403 ROLE_HOLDER_FORBIDDEN` where Dispatch answered `404 ISSUE_NOT_FOUND` first. On the
-  attestation write and the commits write, a writer that holds no person and that the daemon's
-  rule refuses, such as the deployment's shared token naming another session, gets
-  `403 STEP_WRITER` for a key of no issue too, where Dispatch answered `404 ISSUE_NOT_FOUND` first;
-  the sight check and the project check still answer such a writer before the rule, as before. The
-  document socket reads its caller's sign-in once per upgrade.
+  `403 ROLE_HOLDER_FORBIDDEN` where Dispatch answered `404 ISSUE_NOT_FOUND` first. On every
+  Legion daemon write of `/api/v2` (a plan, the role-holder set and session set, a step and its
+  rating, experiment and commits, and an attestation) and on the attestation and commits writes of
+  `/api/v1`, a writer that holds no person and that the daemon's rule refuses, such as the
+  deployment's shared token naming another session, gets `403 STEP_WRITER` or
+  `403 ROLE_HOLDER_FORBIDDEN` for a key of no issue too, where Dispatch answered
+  `404 ISSUE_NOT_FOUND` first; the sight check and the project check still answer such a writer
+  before the rule, as before. The document socket reads its caller's sign-in once per upgrade.
 time: 2026-12-18T17:55:00Z
 custom:
   Issue: INFRA-7328
