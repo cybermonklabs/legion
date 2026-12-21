@@ -1,0 +1,554 @@
+---
+type: requirement
+id: formal-models-deep-checks-pass
+kind: behavior
+text:
+  - The formal models' deep checks pass on main.
+---
+type: check
+id: fixture-deep-mutex
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture mutex
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: At most one client of the fixture's lock holds it at a time.
+procedure_text:
+  - The deep run checks the fixture model at its deep bounds, by simulation and TLC, and runs the property's planted fault.
+  - The property must pass, and the planted fault must break it.
+failing_example:
+  - The planted fault acquire-without-guard, which lets a second client acquire the lock while the first holds it.
+---
+type: check
+id: fixture-deep-both-entered
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture bothEntered
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: Both clients of the fixture's lock can hold it in turn.
+procedure_text:
+  - The deep run searches the fixture model at its deep bounds for a run in which both clients have held the lock.
+  - It must find one.
+failing_example:
+  - A lock whose release never empties it, so no second client ever holds it.
+---
+type: check
+id: fixture-deep-lock-agrees
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: fixture lockAgrees
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: The fixture's Go lock agrees with the fixture model on the replayed traces.
+procedure_text:
+  - The deep run replays the model's traces against the Go lock and compares the holders after each state.
+  - The Go lock must also refuse each action that the model disables in that state.
+failing_example:
+  - A Go lock that lets a client acquire it while another client holds it.
+---
+type: check
+id: airlock-deep-t-one
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock T1
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A successful rewrite leaves the query and body unchanged, and only the headers that the kind names carry the real value.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - A rewrite that puts the real value in a header that the kind does not name.
+---
+type: check
+id: airlock-deep-t-one-structure
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock T1_structure
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A successful rewrite keeps the method, query, body, header order and header names after it removes the Cipher-Repository header, and leaves the unlisted headers unchanged.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - The planted faults lean-cipher-repository-forwarded, lean-method-carries-value and lean-repeat-header-of-name, each a change of the Lean model that the proof must not survive.
+---
+type: check
+id: airlock-deep-t-two
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock T2
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A successful rewrite keeps the destination, paths and query, uses a bound host on port 443 with matching TLS and Host names, and meets the path and method override checks.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - A rewrite that sends the request to a host that the binding does not name.
+---
+type: check
+id: airlock-deep-t-four
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock T4
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: Valid rules give every kind and inline rule at least one host, and every binding resolves to a kind with a host.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - A validation that accepts a kind with no host.
+---
+type: check
+id: airlock-deep-no-widen
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock no_widen
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: An accepted request meets both the kind's allow list and the binding's allow list.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - The planted fault lean-no-widen, a change of the Lean model that the proof must not survive.
+---
+type: check
+id: airlock-deep-rewrite-some-iff-allow
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock rewrite_some_iff_allow
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: The rewrite returns a request exactly when the decision allows it.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - A rewrite that returns a request for a decision that refuses it.
+---
+type: check
+id: airlock-deep-check-ok
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock check_ok
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A successful check establishes the binding, the kind and the conditions that it checked before it allows the request.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - The planted faults lean-carries-value and lean-method-override-parameter, each a change of the Lean model that the proof must not survive.
+---
+type: check
+id: airlock-deep-ite-ok-iff
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock ite_ok_iff
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A condition that causes a refusal is false whenever its conditional returns success.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - A conditional that returns success while its refusing condition is true.
+---
+type: check
+id: airlock-deep-swap-header-fst
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock swapHeader_fst
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: Substitution does not change the name of a header.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - A substitution that renames the header that it fills.
+---
+type: check
+id: airlock-deep-swap-header-of-not-allowed
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock swapHeader_of_not_allowed
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: Substitution does not change a header whose name the kind does not list.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - The planted fault lean-all-headers, a change of the Lean model that the proof must not survive.
+---
+type: check
+id: airlock-deep-filter-keep-header
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock filter_keepHeader
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: The rewrite's header filter removes the Cipher-Repository header in any case spelling and keeps the other headers.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - A filter that keeps a Cipher-Repository header spelled in lower case.
+---
+type: check
+id: airlock-deep-go-agrees
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock goAgrees
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: The Go airlock agrees with the Lean model on each decision and rewrite of its seed corpus and of the cases that fuzzing finds.
+procedure_text:
+  - The deep run runs the Go comparison over the committed seed corpus, then fuzzes it for the deep depth's fuzz time, and runs each planted fault of the property.
+  - The Go code and the Lean model must agree on each case, and each planted fault must break their agreement.
+failing_example:
+  - Each planted fault of this property changes the Go code so that it disagrees with the Lean model on some case.
+  - The faults are go-any-port, go-backslash, go-carries-value, go-cipher-repository-forwarded, go-dot-segment, go-dot-segment-parameter, go-double-encoding, go-double-encoding-raw-literals, go-empty-segment, go-encoded-slash, go-extra-header, go-hostless-entry, go-method-override, go-method-override-parameter, go-method-override-parameter-raw, go-method-parameter-ampersand-only, go-method-parameter-nul-kept, go-no-host-check, go-no-widen, go-override-kind-allow-only, go-path-rules-ungated, go-prefix-starts-with and go-row-ignores-host.
+---
+type: check
+id: agentsession-deep-no-lost-input
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession NoLostInput
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: An acknowledged input is in the session log exactly once, and no delivery is in it twice.
+procedure_text:
+  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
+  - The property must pass, and each planted fault must break it.
+failing_example:
+  - The planted fault ack-before-commit, in which the gateway acknowledges an input before it commits the input.
+---
+type: check
+id: agentsession-deep-no-second-start
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession NoSecondStart
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: The tool of each call starts at most once, and never after the log holds the outcome of the call.
+procedure_text:
+  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
+  - The property must pass, and each planted fault must break it.
+failing_example:
+  - The planted fault start-despite-refused-write, in which the executor releases the tool although its fenced start write was refused.
+  - The planted fault start-without-log-refusals, in which the fenced start write no longer refuses a call whose start or result the log holds.
+---
+type: check
+id: agentsession-deep-one-result-per-call
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession OneResultPerCall
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: The session log holds at most one tool result for each call.
+procedure_text:
+  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
+  - The property must pass, and each planted fault must break it.
+failing_example:
+  - The planted fault mark-may-have-run-after-result, in which a driver marks may-have-run each call that its reconcile answered missing, also a call whose result is in the log.
+---
+type: check
+id: agentsession-deep-fenced-writes
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession FencedWrites
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: Each driver write commits while the lease row holds the epoch of the writer, unexpired.
+procedure_text:
+  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
+  - The property must pass, and each planted fault must break it.
+failing_example:
+  - The planted fault reply-unfenced, in which a driver saves a model reply without the lease fence.
+---
+type: check
+id: agentsession-deep-checkpoint-keeps-pairs
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession CheckpointKeepsPairs
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: No checkpoint covers the model reply that made a call without also covering the result of the call.
+procedure_text:
+  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
+  - The property must pass, and each planted fault must break it.
+failing_example:
+  - The planted fault checkpoint-splits-pair, in which a compaction covers the whole log.
+---
+type: check
+id: agentsession-deep-may-have-run-only-without-record
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession MayHaveRunOnlyWithoutRecord
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A call is marked may-have-run only while the executor holds no record of its process.
+procedure_text:
+  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
+  - The property must pass, and each planted fault must break it.
+failing_example:
+  - The planted fault mark-may-have-run-with-record, in which a new driver marks each started call may-have-run without a question to the executor.
+  - The planted fault reconcile-starting-as-missing, in which a reconcile reports a call missing while its record says starting and its tool wrapper lives.
+---
+type: check
+id: agentsession-deep-not-started-only-without-start
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession NotStartedOnlyWithoutStart
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: An executor result says not started only for a call whose tool was never released.
+procedure_text:
+  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
+  - The property must pass, and each planted fault must break it.
+failing_example:
+  - The planted fault kill-running-as-not-started, in which a kill records a call whose tool was released as not started.
+---
+type: check
+id: agentsession-deep-no-start-after-newer-reconcile
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession NoStartAfterNewerReconcile
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: No process starts after a newer lease epoch reconciled its call or wrote in the session.
+procedure_text:
+  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
+  - The property must pass, and each planted fault must break it.
+failing_example:
+  - The planted fault start-without-fenced-write, in which the executor writes the start of a call without the lease fence.
+  - The planted fault reconcile-during-run, in which the executor answers the reconcile of a newer epoch between the fenced write of a run and the release of its tool.
+---
+type: check
+id: agentsession-deep-no-start-after-cancel
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession NoStartAfterCancel
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: No process starts whose start record committed after the cancel of its turn.
+procedure_text:
+  - The deep run checks the agent session model at its deep bounds, by simulation and TLC, and runs each planted fault of the property.
+  - The property must pass, and each planted fault must break it.
+failing_example:
+  - The planted fault start-after-cancel, in which the fenced start write no longer refuses a call of a cancelled turn.
+---
+type: check
+id: agentsession-deep-duplicate-acknowledged
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession duplicateAcknowledged
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A run reaches a state in which the gateway acknowledged a delivery that a client sent twice.
+procedure_text:
+  - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
+  - It must find one.
+failing_example:
+  - A gateway that never acknowledges a delivery that a client sent twice, so the duplicate path goes unchecked.
+---
+type: check
+id: agentsession-deep-stale-driver-active
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession staleDriverActive
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A run reaches a state in which a driver still acts under a lease epoch older than the epoch of the lease row.
+procedure_text:
+  - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
+  - It must find one.
+failing_example:
+  - A driver that stops at once when its lease runs out, so no stale driver is ever checked.
+---
+type: check
+id: agentsession-deep-attached-after-reconcile
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession attachedAfterReconcile
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A run reaches a state in which a newer epoch reconciled a running call and the executor then logged its real result.
+procedure_text:
+  - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
+  - It must find one.
+failing_example:
+  - An executor that drops the result of a call once a newer epoch reconciled the call.
+---
+type: check
+id: agentsession-deep-may-have-run-marked
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession mayHaveRunMarked
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A run reaches a state in which the log holds a may-have-run result.
+procedure_text:
+  - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
+  - It must find one.
+failing_example:
+  - A driver that never marks a call may-have-run.
+---
+type: check
+id: agentsession-deep-checkpoint-covers-call
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession checkpointCoversCall
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A run reaches a state in which a checkpoint covers a planned call.
+procedure_text:
+  - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
+  - It must find one.
+failing_example:
+  - A compaction that never covers a call.
+---
+type: check
+id: agentsession-deep-cancel-killed-running
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession cancelKilledRunning
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A run reaches a state in which the log holds the cancelled result of a killed call.
+procedure_text:
+  - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
+  - It must find one.
+failing_example:
+  - A cancel that never kills a running call.
+---
+type: check
+id: agentsession-deep-attached-while-starting
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession attachedWhileStarting
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A run reaches a state in which a newer epoch reconciled a call whose tool wrapper holds its tool at the gate after its executor crashed.
+procedure_text:
+  - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
+  - It must find one.
+failing_example:
+  - An executor whose restart drops each starting record.
+---
+type: check
+id: agentsession-deep-not-started-reported
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession notStartedReported
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A run reaches a state in which the log holds a not started result.
+procedure_text:
+  - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
+  - It must find one.
+failing_example:
+  - An executor that never reports a call as not started.
