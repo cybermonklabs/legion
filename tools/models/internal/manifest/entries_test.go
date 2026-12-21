@@ -58,35 +58,35 @@ func TestTemporalModuleRequiresEachCheckedTemporalProperty(t *testing.T) {
 	f.valid(1)
 }
 
-func TestTemporalModuleRunsAndFaultsAreInDeepBudget(t *testing.T) {
+func TestTemporalModuleRunsAndFaultsAreInDeepFit(t *testing.T) {
 	f := newFixture(t)
 	ex := temporalEntries(f)
 	for k, v := range ex {
 		f.depth("deep")["exhaustive"].(fields)[k] = v
 	}
 	f.fault()["violates"] = "live"
-	f.depth("deep")["exhaustive"].(fields)["timeout"] = "117m"
-	// A 1s transpile keeps the total about the checks: one for the safety entry, one for the live
-	// entry and one for the fault's patched tree.
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"transpile": "1s"}
-	// One combined hold, one temporal check, its fault and a witness:
-	// simulation's different entry cannot decide any of these TLC searches.
-	f.refused("depths.deep", "28083s")
+	// The combined hold, the temporal check and the witness run side by side, and the fault of the
+	// temporal property follows its row: two runs one after another.
+	f.depth("deep")["exhaustive"].(fields)["timeout"] = "117m"
+	f.valid(1)
+	f.depth("deep")["exhaustive"].(fields)["timeout"] = "150m"
+	f.refused("depths.deep", "at --jobs 4, the time term")
 }
 
-func TestTraceEntryBudgetSparesOnlyMatchingEntry(t *testing.T) {
+// A TLC check that a simulated trace in the same entry can decide waits for its simulated row; one
+// in another entry starts at once.
+func TestTraceEntryDecidesWhichTLCChecksWaitForSimulation(t *testing.T) {
 	f := newFixture(t)
-	f.write(fixtureMain, fixtureSource+"\nmodule wide { invariant mutex = true }\n")
-	sim := f.depth("deep")["simulate"].(fields)
-	sim["module"], sim["trace_module"] = "wide", "fixture"
-	ex := f.depth("deep")["exhaustive"].(fields)
-	ex["timeout"] = "117m"
-	// A 1s transpile keeps the total about the checks: one for the entry, one for the fault's tree.
-	ex["timeouts"] = fields{"transpile": "1s"}
-	// A hold batch and its fault remain; the witness uses fixture in both stages.
-	f.valid(1)
-	sim["trace_module"] = "wide"
-	// Make the trace module valid, but different from TLC.
+	f.model["faults"] = []fields{}
 	f.write(fixtureMain, fixtureSource+"\nmodule wide { invariant mutex = true val bothEntered = false }\n")
-	f.refused("depths.deep", "21062s")
+	sim := f.depth("deep")["simulate"].(fields)
+	sim["module"], sim["trace_module"], sim["timeout"] = "wide", "fixture", "100m"
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "117m", "witness": "117m", "transpile": "1s"}
+	waits := Fit(f.load().Models()[0], "deep", "", HostedRunner)
+	sim["trace_module"] = "wide"
+	starts := Fit(f.load().Models()[0], "deep", "", HostedRunner)
+	if waits.WorstMinutes <= 220 || starts.WorstMinutes >= 130 {
+		t.Fatalf("W = %v with the witness's trace in TLC's entry, %v without; want the first to wait for the 100-minute simulation", waits.WorstMinutes, starts.WorstMinutes)
+	}
 }

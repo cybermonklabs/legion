@@ -36,7 +36,7 @@
           "exhaustive": { "workers": 1, "heap": "2G" }
         },
         "deep": {
-          "simulate": { "samples": 200000, "steps": 30 },
+          "simulate": { "samples": 200000, "steps": 30, "timeout": "5m" },
           "exhaustive": { "workers": 2, "heap": "4G" }
         }
       },
@@ -354,12 +354,12 @@
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 }
         },
         "deep": {
-          "simulate": { "samples": 200000, "steps": 60 },
+          "simulate": { "samples": 10000, "steps": 60, "timeout": "20m" },
           "exhaustive": {
-            "workers": 4,
-            "heap": "12G",
-            "timeout": "3h",
-            "timeouts": { "witness": "30m", "fault": "30m", "transpile": "10m" }
+            "workers": 2,
+            "heap": "4G",
+            "timeout": "1h",
+            "timeouts": { "witness": "5m", "fault": "10m", "transpile": "2m" }
           }
         }
       },

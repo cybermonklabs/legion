@@ -153,12 +153,12 @@ func (s *session) removeTree(tree string) {
 // at the server's own sockets and connections, the command, which ends at the deadline, and after
 // a failed command the wait for the lock and the looks that tell whether the server still serves.
 // So a transpile takes at most one `transpile` bound, also the first of a run and the first after a
-// restart, as the deep budget and the Job deadline count it; a deadline passed gives that bound and
+// restart, as the fit rule and the Job deadline count it; a deadline passed gives that bound and
 // its field. The wait for the slot is outside the bound: it is time other checks spend inside their
 // own bounds, so counting it would make a verdict depend on the machine's load without making the
-// budget any tighter. While a checker waits for slots another holds them, and every holder is
-// bounded, so the sum of the bounds still bounds the run. The TLA+ is stdout, which begins with its
-// `---- MODULE` line; `--out` would write quint's JSON.
+// fit rule's figure any tighter. While a checker waits for slots another holds them, and every
+// holder is bounded, so the sum of the bounds still bounds the run. The TLA+ is stdout, which
+// begins with its `---- MODULE` line; `--out` would write quint's JSON.
 func (q *search) transpile(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, error) {
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))

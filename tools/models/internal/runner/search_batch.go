@@ -230,7 +230,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 
 // holdReruns runs alone each hold that a combined TLC violation left undecided. The reruns share
 // evenly what the combined run left of the hold bound, so the hold runs together stay within the
-// one hold bound that the deep budget and the Job deadline count, and no rerun's bound depends on
+// one hold bound that the fit rule and the Job deadline count, and no rerun's bound depends on
 // how long another took.
 func (q *search) holdReruns(holds []manifest.Property, held time.Duration, one func(context.Context, manifest.Property) searchBatch) func(context.Context, int) searchBatch {
 	share := max(0, (parseBound(q.timeout("hold", ""))-held)/time.Duration(len(holds))).Truncate(time.Millisecond)

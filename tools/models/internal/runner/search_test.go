@@ -440,7 +440,7 @@ func TestTLCUsesAPerRunBoundWhereNamedAndTheKindBoundElsewhere(t *testing.T) {
 	}
 }
 
-// The deep budget and the Job deadline count one hold run, so the holds that a combined violation
+// The fit rule and the Job deadline count one hold run, so the holds that a combined violation
 // leaves undecided rerun within what the combined TLC run left of the hold bound, evenly shared,
 // whatever the transpile took.
 func TestTLCHoldRerunsShareWhatTheCombinedRunLeftOfTheHoldBound(t *testing.T) {

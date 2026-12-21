@@ -163,7 +163,7 @@ func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
 		name, catalog string
 	}{
 		{"without exhaustive profile", catalog},
-		{"with exhaustive profile", strings.Replace(catalog, `"deep":{"simulate":{"samples":1,"steps":1}}`, `"deep":{"exhaustive":{"workers":1,"heap":"1G"}}`, 1)},
+		{"with exhaustive profile", strings.Replace(catalog, `"deep":{"simulate":{"samples":1,"steps":1,"timeout":"1m"}}`, `"deep":{"exhaustive":{"workers":1,"heap":"1G"}}`, 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := ciRepo(t, tc.catalog)
