@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -162,6 +163,14 @@ func TestMain(m *testing.M) {
 	// No record of a TLS handshake timeout runs the system's curl or keeps a stamp either
 	// (testTLSStampsEnv); a run as `legion` whose test names them takes them below.
 	tlsTimeoutCurl, tlsTimeoutStampDir = leakguardtest.NoCurl, tlsTimeoutStamps
+	if filepath.Base(os.Args[0]) == leakguardtest.PrepushFixtureName {
+		if err := configurePrepushFixture(os.Args[0]); err != nil {
+			fmt.Fprintln(os.Stderr, "configure pre-push fixture:", err)
+			os.Exit(2)
+		}
+		main()
+		return
+	}
 	if os.Getenv(testMainEnv) == "1" {
 		// A test's stand-in shared check is no copy of the pinned one, so the test names the
 		// public_leak_check.py its stand-in carries as the one the read rule was proven against
@@ -286,6 +295,35 @@ func TestMain(m *testing.M) {
 	// cloned once the run ends; a run that clones nothing, as every other test here, costs nothing,
 	// and with no LEGION_TEST_PG_DSN the cloning test is skipped (testpg.Clone).
 	os.Exit(testpg.Main("legion_cmd_test", func() int { return runWithoutTheOperatorsJJConfig(m) }))
+}
+
+// configurePrepushFixture uses the path of the kit's symlink, not the shared binary's path,
+// so each process uses the kit's state without adding a setting to the push's environment.
+func configurePrepushFixture(invoked string) error {
+	raw, err := os.ReadFile(invoked + ".json")
+	if err != nil {
+		return err
+	}
+	var config leakguardtest.PrepushFixture
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(config.TrustedList) {
+		return fmt.Errorf("the trusted list is not an absolute path: %q", config.TrustedList)
+	}
+	if config.Deadline != "" {
+		deadline, err := time.Parse(time.RFC3339Nano, config.Deadline)
+		if err != nil {
+			return err
+		}
+		programbound.SetDeadline(deadline)
+	}
+	dir := filepath.Dir(invoked)
+	ghRoleStateBase = filepath.Join(dir, "role-state")
+	tlsTimeoutStampDir = filepath.Join(dir, "tls-stamps")
+	prepushRepositoriesFile = config.TrustedList
+	prepushCheckPath = filepath.Join(dir, "hooks", "prepush-check")
+	return nil
 }
 
 // copyGORACE is the GORACE of every run of this binary as `legion` (or as one of its stand-ins) that
