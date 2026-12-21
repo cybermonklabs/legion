@@ -1220,6 +1220,10 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
 	m.claim.State, m.claim.Start = StateLaunching, StartWork{}
+	// The launch the wake runs is the operator's now (launchNow, askedLaunch), not the workflow
+	// start's or the machine's the wake was raised as.
+	m.takingOver = true
+	defer func() { m.takingOver = false }()
 	return true, m.runWake(ctx, dropped, false)
 }
 

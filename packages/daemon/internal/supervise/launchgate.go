@@ -24,22 +24,41 @@ func TryFactsOf(c Claim) TryFacts {
 	return TryFacts{State: c.State, Generation: c.Generation, StoppedStartRow: c.StoppedStartRow}
 }
 
-// launchOrigin is where a launch came from, which the launch gate weighs (admitTry).
+// launchOrigin is where a launch came from, which the launch gate weighs (admitTry). Its zero value
+// names none and is refused at the gate, so a launch whose call site leaves its origin out starts
+// nothing; every launch states one through its constructor (automaticLaunch, startedLaunch,
+// askedLaunch).
 type launchOrigin uint8
 
 const (
-	// launchAutomatic is the machine's own launch, the zero value: the boot's relaunch of a launch
-	// the previous daemon left, the rebuild's, a death's or a failure's relaunch, the admission at
-	// a reopened tree's open epoch, and the controller keeper's spawn.
-	launchAutomatic launchOrigin = iota
+	// launchUnset is no origin, the zero value, which the gate refuses.
+	launchUnset launchOrigin = iota
+	// launchAutomatic is the machine's own launch: the rebuild's, a death's or a failure's relaunch,
+	// the relaunch of a launch no process carries once the boot reconciles, the admission at a
+	// reopened tree's open epoch, the relaunch after an end from outside the pod, and the
+	// controller keeper's spawn.
+	launchAutomatic
 	// launchStarted is a workflow start's: the spawn or retry an outbox start row asked
-	// (RequestSpawn.StartRow, RequestRetry.StartRow).
+	// (RequestSpawn.StartRow, RequestRetry.StartRow), and the boot's relaunch of such a launch the
+	// previous daemon left unfinished, by the start row the claim kept (Claim.LastStartRow).
 	launchStarted
 	// launchAsked is one a person, the controller or an agent asked: the operator's spawn, an
-	// asked retry, a fresh session, and a retry no start row asked (the architect's retry of its
-	// reviewer, the controller keeper's).
+	// asked retry and the paced launch it takes over, a fresh session, and a retry no start row
+	// asked (the architect's retry of its reviewer, the controller keeper's).
 	launchAsked
 )
+
+func (o launchOrigin) String() string {
+	switch o {
+	case launchAutomatic:
+		return "automatic"
+	case launchStarted:
+		return "started"
+	case launchAsked:
+		return "asked"
+	}
+	return "unset"
+}
 
 // launchFrom is where a launch came from (origin) and, for a workflow start's, the outbox start
 // row it serves (startRow). Every try of the launch carries it (launchTry.from), the retries the
@@ -48,6 +67,19 @@ type launchFrom struct {
 	origin   launchOrigin
 	startRow int64
 }
+
+// automaticLaunch is the machine's own launch (launchAutomatic).
+func automaticLaunch() launchFrom { return launchFrom{origin: launchAutomatic} }
+
+// startedLaunch is a workflow start's launch, of the outbox start row row (launchStarted).
+func startedLaunch(row int64) launchFrom { return launchFrom{origin: launchStarted, startRow: row} }
+
+// askedLaunch is a launch a person, the controller or an agent asked (launchAsked).
+func askedLaunch() launchFrom { return launchFrom{origin: launchAsked} }
+
+// errLaunchOriginUnset answers a try whose launch names no origin (launchUnset): a call site left
+// it out, and the gate starts nothing for it.
+var errLaunchOriginUnset = errors.New("the launch names no origin: the try starts nothing")
 
 // admitTry is the launch gate: every try of every launch passes it right before the runtime is
 // asked to start the try's process (gateTry, from spawn and resume), after the try's write, its
@@ -78,7 +110,15 @@ type launchFrom struct {
 // The latch of a launch the previous daemon left unfinished (Deps.BootReconciled) is not asked
 // here: the boot relaunches such a claim only once its reconciliation has set the latch, the
 // rebuild arms such a relaunch only with the latch set (rebuild), and the latch is never cleared.
+//
+// A try whose launch names no origin (launchUnset) is refused before anything is read, and logged
+// at Error: a call site left its origin out.
 func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) {
+	if l.from.origin == launchUnset {
+		m.log.Error("supervise: a launch names no origin; the try starts nothing and the claim's session ends",
+			"generation", m.claim.Generation)
+		return false, errors.Join(errLaunchOriginUnset, m.ended(starting, daemonEnd, stopOwed))
+	}
 	reading, cancel := m.bounded(starting)
 	facts, err := m.deps.Store.AdmitTry(reading, m.current())
 	cancel()

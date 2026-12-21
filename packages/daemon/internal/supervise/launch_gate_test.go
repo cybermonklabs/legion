@@ -306,3 +306,155 @@ func TestAFencedClaudeStartOnAnotherProfileForgetsNothing(t *testing.T) {
 	}
 	r.wantNothingLost()
 }
+
+// launchedOrigin is the origin the newest "supervise: launched" line of token's machine names,
+// "" where the machine launched nothing.
+func launchedOrigin(h *harness, token claim.Token) string {
+	var origin string
+	for _, r := range h.records.of("supervise: launched") {
+		if c, ok := r.attr("claim"); ok && c.String() == string(token) {
+			if o, ok := r.attr("origin"); ok {
+				origin = o.String()
+			}
+		}
+	}
+	return origin
+}
+
+// Every place a launch is raised names where it came from, and the launch carries that origin to
+// the launch gate (admitTry) and to the line that records it (supervise: launched). Each row
+// raises a launch through one setter and pins the origin the launched line names: a workflow
+// start's spawn and retry, and the boot's relaunch of a workflow start's launch, are started; the
+// operator's spawn, an asked retry, a fresh session and the paced launch an operator's retry takes
+// over are asked; the controller keeper's spawn, the boot's relaunch of a launch no workflow start
+// raised, a death's relaunch and the relaunch of a launch no process carries are automatic. A
+// launch that names no origin is refused at the gate (launchUnset, errLaunchOriginUnset), so a
+// new setter cannot leave its origin out and still launch.
+//
+// Not walked here: the admission at a reopened tree's open epoch (admitForOpenRun), the relaunch
+// after an end from outside the pod, and the relaunch a replacement or a prompt failure makes
+// through launch; each states automaticLaunch() at its one call site.
+func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
+	t.Parallel()
+	queued := func(t *testing.T, c Claim) *harness {
+		holds := true
+		h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
+		return h
+	}
+	unfinished := func(start StartWork, row int64) Claim {
+		c := queuedClaim()
+		c.State, c.Generation, c.Start, c.LastStartRow = StateLaunching, 1, start, row
+		return c
+	}
+	failed := queuedClaim()
+	failed.State = StateFailed
+	for _, tc := range []struct {
+		name  string
+		raise func(t *testing.T) (*harness, claim.Token)
+		want  launchOrigin
+	}{
+		{"the operator's spawn", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, queuedClaim())
+			h.must(RequestSpawn{Claim: testToken, Exempt: true})
+			return h, testToken
+		}, launchAsked},
+		{"the controller keeper's spawn", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, queuedClaim())
+			h.must(RequestSpawn{Claim: testToken})
+			return h, testToken
+		}, launchAutomatic},
+		{"a workflow start's spawn", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, queuedClaim())
+			if err := h.m.StartedBy(h.ctx, 7, nil); err != nil {
+				t.Fatal(err)
+			}
+			h.must(RequestSpawn{Claim: testToken, Start: startOfPhase, StartRow: 7})
+			return h, testToken
+		}, launchStarted},
+		{"a workflow start's retry", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, failed)
+			if err := h.m.StartedBy(h.ctx, 7, nil); err != nil {
+				t.Fatal(err)
+			}
+			h.must(RequestRetry{Claim: testToken, Start: startOfPhase, StartRow: 7})
+			return h, testToken
+		}, launchStarted},
+		{"an asked retry", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, failed)
+			h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
+			return h, testToken
+		}, launchAsked},
+		{"a fresh session", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, queuedClaim())
+			h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
+			return h, testToken
+		}, launchAsked},
+		{"the boot's relaunch of a workflow start's launch", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, unfinished(startOfPhase, 7))
+			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
+				t.Fatalf("release = %t, %v", released, err)
+			}
+			h.must(RequestSpawn{Claim: testToken, Unfinished: true})
+			return h, testToken
+		}, launchStarted},
+		{"the boot's relaunch of a launch no workflow start raised", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, unfinished(StartWork{}, 0))
+			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
+				t.Fatalf("release = %t, %v", released, err)
+			}
+			h.must(RequestSpawn{Claim: testToken, Unfinished: true})
+			return h, testToken
+		}, launchAutomatic},
+		{"a death's relaunch", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, queuedClaim())
+			h.reach(StateReady)
+			h.dies()
+			h.relaunched()
+			return h, testToken
+		}, launchAutomatic},
+		{"the relaunch of a launch no process carries", func(t *testing.T) (*harness, claim.Token) {
+			h := queued(t, unfinished(StartWork{}, 0))
+			h.m.RelaunchUnfinished()
+			h.advance(testProbe)
+			return h, testToken
+		}, launchAutomatic},
+		{"the paced launch an operator's retry takes over", func(t *testing.T) (*harness, claim.Token) {
+			holds := true
+			h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
+			second := h.machineFor(wakeClaim(secondToken, StateQueued))
+			h.must(RequestSpawn{Claim: h.token})
+			if err := second.StartedBy(h.ctx, 7, nil); err != nil {
+				t.Fatal(err)
+			}
+			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase, StartRow: 7})
+			h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
+			return h, secondToken
+		}, launchAsked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, token := tc.raise(t)
+			if got := launchedOrigin(h, token); got != tc.want.String() {
+				t.Fatalf("the launch names the origin %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A launch that names no origin is refused at the gate: it starts nothing, and the claim's
+// session ends, queued (errLaunchOriginUnset).
+func TestALaunchThatNamesNoOriginStartsNothing(t *testing.T) {
+	t.Parallel()
+	holds := true
+	c := queuedClaim()
+	c.State, c.Generation = StateLaunching, 1
+	h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
+	err := h.insideDecision(h.m, func() error { return h.m.launchTries(h.ctx, launchTry{}, nil) })
+	h.wantStarts(testToken, 0)
+	if !errors.Is(err, errLaunchOriginUnset) {
+		t.Fatalf("the launch with no origin answered %v, want errLaunchOriginUnset", err)
+	}
+	if got := h.claim(); got.State != StateQueued || got.Locator != nil {
+		t.Fatalf("after the launch with no origin the claim is %s with process %+v, want it queued with none", got.State, got.Locator)
+	}
+}

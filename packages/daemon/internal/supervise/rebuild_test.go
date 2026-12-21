@@ -364,6 +364,7 @@ var rebuildFields = map[string]string{
 	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
 	"bootRelaunching":       "kept: whether the decision in flight is one of the boot's relaunch, set and cleared by that decision's handle (endBootRelaunch)",
 	"endingStart":           "kept: whether the decision in flight is the daemon's end of a session a pause did not ask, set and cleared by that decision (endSession)",
+	"takingOver":            "kept: whether an operator's retry is running the paced launch it took over, set and cleared around that wake's run (runDroppedLaunchForRetry)",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":         "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",

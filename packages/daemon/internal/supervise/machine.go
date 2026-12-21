@@ -2385,6 +2385,10 @@ type Machine struct {
 	// project pause did not ask (endSession), whose write ends the claim's newest start as a stop's
 	// and a close's do (ended, endsItsStart). It holds only for that decision.
 	endingStart bool
+	// takingOver is whether an operator's retry is running the paced launch it took over
+	// (runDroppedLaunchForRetry), whose launch is then the person's (launchNow, askedLaunch). It
+	// holds only while that wake runs.
+	takingOver bool
 	// relaunch is the relaunch relaunchLater left waiting, tried again when TimerRelaunch fires,
 	// with the kind of the launch it retries, and nil for none (waitingRelaunch). It lives as long
 	// as that timer: relaunchAgain takes it as the timer fires, and letGo disarms the timer and
@@ -3223,7 +3227,7 @@ func (m *Machine) RelaunchUnfinished() {
 	}
 	m.log.Info("supervise: the boot reconciliation succeeded; launching again at the probe interval a launch no process carries",
 		"generation", m.claim.Generation, "state", m.claim.State)
-	m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, m.launchFromTop(launchTry{}))
+	m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, m.launchFromTop(launchTry{from: automaticLaunch()}))
 	m.publish()
 }
 
@@ -4606,7 +4610,7 @@ func (m *Machine) dropStale(event, fence, got, held string) {
 // what that process ended (letGo, recordEnd); noEnd for a launch that lets none go. It is the
 // machine's own launch (launchAutomatic).
 func (m *Machine) launch(ctx context.Context, cause string) error {
-	return m.launchAfter(ctx, false, false, false, nil, cause, launchFrom{})
+	return m.launchAfter(ctx, false, false, false, nil, cause, automaticLaunch())
 }
 
 // launchAfter is launch, whose first try waits the backoff when charged: the launch follows a
@@ -4875,6 +4879,11 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	if !m.replaceEndedSession(ctx) {
 		m.replaceAgedSession(ctx, exempt)
 	}
+	// A paced launch an operator's retry takes over is the person's (runDroppedLaunchForRetry,
+	// takingOver), whatever origin the wake was raised with.
+	if m.takingOver {
+		from = askedLaunch()
+	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
 		stopFirst: stopsFirst(cause), from: from}, nil)
 }
@@ -5084,7 +5093,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.leftPodRoundAt(loc)
 			m.armBoot()
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
-				"resumed", way != wayNone, "resumedBy", string(way))
+				"resumed", way != wayNone, "resumedBy", string(way), "origin", l.from.origin.String(), "startRow", l.from.startRow)
 			m.podStarted(hold, loc)
 			profile := m.launchProfiles.Load()
 			recorded := false
@@ -6000,6 +6009,14 @@ var errForgetUnwritten = errors.New("the forget of a session another role profil
 // old profile's Claude Code transcript as a session of the new profile. A forget whose write did
 // not land starts nothing (errForgetUnwritten); its try ends as a try whose own write failed.
 func (m *Machine) startFresh(ctx context.Context, token string, l launchTry, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	// A profile change is a forget no answer of the runtime decided, which this start writes before
+	// its spec is built, so the launch gate is asked first (gateTry): a try the gate refuses
+	// forgets nothing. The spawn below asks it again, after the spec (spawn).
+	if cause == SessionLossProfileChanged {
+		if err := m.gateTry(ctx, l); err != nil {
+			return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
+		}
+	}
 	line, kept := forgetLine(cause), ""
 	fields = append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
 	if answer != nil {
@@ -6406,7 +6423,7 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 	}
 	relaunching()
 	if outside {
-		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside, launchFrom{})
+		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside, automaticLaunch())
 	}
 	return m.relaunchDeath(func() error {
 		return m.relaunchAfterFailure(ctx, m.endOutcome(runtime.OutcomeProcessDied, "died"), noEnd, recorded.Place)

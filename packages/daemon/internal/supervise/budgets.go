@@ -217,7 +217,7 @@ var FailureCauses = []FailureCause{
 // takes a place afresh. It is the machine's own launch (launchAutomatic).
 func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, ending string, place *wakepace.Place) error {
 	if !Charges(o) {
-		return m.launchAfter(ctx, false, false, false, place, ending, launchFrom{})
+		return m.launchAfter(ctx, false, false, false, place, ending, automaticLaunch())
 	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), func(ctx context.Context) error {
@@ -242,9 +242,9 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	// charge with it. A write the store would not take is owed and logged where it fails, and the
 	// launch goes on under it, as died's write of the decision does.
 	if charging && Charges(o) && m.awaitingRecord.empty() {
-		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending, launchFrom{}))
+		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending, automaticLaunch()))
 	}
-	return m.launchAfter(ctx, true, false, false, place, ending, launchFrom{})
+	return m.launchAfter(ctx, true, false, false, place, ending, automaticLaunch())
 }
 
 // chargeRelaunch counts o, an outcome the policy charges (Charges), against the launch budget,

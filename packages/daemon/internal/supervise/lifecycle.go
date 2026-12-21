@@ -543,7 +543,7 @@ func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch f
 		"error", stale, "delivery", m.claim.Pending.ID, "phase", string(start.Phase), "generation", start.Generation, "agent", string(start.Agent))
 	admitted := false
 	m.claim.State = StateQueued
-	err := m.revive(ctx, "relaunch", false, nil, start, "", launchFrom{}, func() {
+	err := m.revive(ctx, "relaunch", false, nil, start, "", automaticLaunch(), func() {
 		admitted = true
 		m.claim.State = StateLaunching
 		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""

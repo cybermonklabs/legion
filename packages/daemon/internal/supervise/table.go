@@ -3551,6 +3551,14 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 // machine's own otherwise: the boot's relaunch, the controller keeper's spawn (launchFrom).
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
+	// The boot's relaunch reads its owed mark again under the claim's lock: an end that landed
+	// between the boot's release and this relaunch, an operator's stop among them, ended it
+	// (letGo), and the relaunch then launches nothing.
+	if spawn.Unfinished && !m.claim.OwedBootRelaunch() {
+		m.log.Info("supervise: the boot's relaunch of a launch the previous daemon left is no longer owed; it launches nothing",
+			"state", m.claim.State, "generation", m.claim.Generation)
+		return nil
+	}
 	if !spawn.Unfinished {
 		start = spawn.Start
 		if err := m.startHolds(ctx, start); err != nil {
@@ -3562,15 +3570,28 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	var from launchFrom
+	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", spawnOrigin(m.claim, spawn), m.takingReadmission(spawn.Readmission))
+}
+
+// spawnOrigin is where the launch a spawn raises came from (launchFrom). A spawn an outbox start
+// row asked is that workflow start's (RequestSpawn.StartRow), and so is the boot's relaunch of a
+// workflow start's launch the previous daemon left unfinished (RequestSpawn.Unfinished over a
+// claim holding its start, Claim.Start), by the start row the claim kept (Claim.LastStartRow), so
+// a stop that ended that start fences the relaunch. The operator's spawn (RequestSpawn.Exempt) is
+// asked. Every other spawn is the machine's own: the boot's relaunch of a launch no workflow start
+// raised, and the controller keeper's spawn.
+func spawnOrigin(c Claim, spawn RequestSpawn) launchFrom {
 	switch {
+	case spawn.Unfinished && c.Start != (StartWork{}) && c.LastStartRow > 0:
+		return startedLaunch(c.LastStartRow)
 	case spawn.Unfinished:
+		return automaticLaunch()
 	case spawn.StartRow > 0:
-		from = launchFrom{origin: launchStarted, startRow: spawn.StartRow}
+		return startedLaunch(spawn.StartRow)
 	case spawn.Exempt:
-		from = launchFrom{origin: launchAsked}
+		return askedLaunch()
 	}
-	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", from, m.takingReadmission(spawn.Readmission))
+	return automaticLaunch()
 }
 
 // register records the session the agent became, once every name of it is held to this claim
@@ -3801,11 +3822,11 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	// or an agent's otherwise: an asked retry, the architect's retry of its reviewer, the
 	// controller keeper's retry of its claim (launchFrom).
 	var start StartWork
-	from := launchFrom{origin: launchAsked}
+	from := askedLaunch()
 	if r, ok := ev.(RequestRetry); ok {
 		start = r.Start
 		if r.StartRow > 0 {
-			from = launchFrom{origin: launchStarted, startRow: r.StartRow}
+			from = startedLaunch(r.StartRow)
 		}
 	}
 	if err := m.startHolds(ctx, start); err != nil {
