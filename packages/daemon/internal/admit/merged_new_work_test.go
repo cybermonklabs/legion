@@ -47,12 +47,19 @@ var mnwMerged = record.Merge{Number: 11, Head: "head-11", SHA: "merge-11", Base:
 // mnwFrom is the branch origin each next change of mnwMerged carries (record.IssueBranch.From).
 var mnwFrom = record.BranchFrom{Base: "main", MergedHead: "head-11"}
 
-// mnwIssue is key's record standing at at with status, in tree under parent, at generation, on
-// acme/widgets at main, handed to Legion, at Dispatch's sequence mnwSeq.
 func mnwIssue(key, tree string, parent *string, at phase.Phase, status string, generation uint64) record.Issue {
-	return record.Issue{Key: key, Tree: tree, Parent: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+	issue := record.Issue{Key: key, Tree: tree, Parent: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: key, Phase: at, Generation: generation, TreeGeneration: generation, Status: status, DispatchStatus: status,
 		Rank: "B", HandedOver: true, LastDispatchSeq: mnwSeq}
+	if at == phase.Verifying {
+		// These fixtures take the merge when it happens, before any seeded check read.
+		entry, err := json.Marshal(record.StoredWait{Entered: mnwMerged.MergedAt, EnteredGeneration: generation})
+		if err != nil {
+			panic(err)
+		}
+		issue.CloseWait = entry
+	}
+	return issue
 }
 
 // mnwSnapshot records mnwMerged as key's merge snapshot (ANSWERED).
@@ -1590,13 +1597,6 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 		mnwClosedRoot(t, pool, true, false)
 		child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
 		child.HandedOver = false
-		// The child entered verifying at its merge, at fixedNow in generation 1, as the merge stamps
-		// the entry (workflow's enterWait): a read counts only after an entry of its generation.
-		entry, err := json.Marshal(record.StoredWait{Entered: fixedNow, EnteredGeneration: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		child.CloseWait = entry
 		putIssue(t, pool, child)
 		mnwSnapshot(t, pool, mnwChild)
 
@@ -1857,6 +1857,37 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 			t.Fatalf("the requests of %s after a consumption of linger 2 = %+v, want none", mnwChild, requests)
 		}
 	})
+}
+
+func TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	seedCarry(t, pool, nil)
+	const pull = 43
+	rcMerging(t, pool, carryChild, pull)
+	rcMerge(t, pool, admission, carryChild, pull)
+
+	before := issue(t, pool, carryChild)
+	var entry record.StoredWait
+	if err := json.Unmarshal(before.CloseWait, &entry); err != nil {
+		t.Fatal(err)
+	}
+	if entry.Entered.IsZero() || entry.EnteredGeneration != 1 {
+		t.Fatalf("the taken merge did not stamp generation 1: %s", before.CloseWait)
+	}
+	handOver(t, pool, admission)
+
+	pass := rcCheck(carryChild, pull, "")
+	rcRead(t, pool, admission, carryChild, 1, time.Second, pass)
+	if got := issue(t, pool, carryChild); got.Phase != phase.Verifying || got.ClosedOnChecksAt != nil {
+		t.Fatalf("the read of generation 1 left %s in %s with close on checks %v, want verifying", carryChild, got.Phase, got.ClosedOnChecksAt)
+	}
+	rcRead(t, pool, admission, carryChild, 2, 2*time.Second, pass)
+	if got := issue(t, pool, carryChild); got.Phase != phase.Done || got.ClosedOnChecksAt == nil {
+		t.Fatalf("the passing read of generation 2 left %s in %s with close on checks %v and wait %s, want closed on checks", carryChild,
+			got.Phase, got.ClosedOnChecksAt, got.CloseWait)
+	}
 }
 
 // Today's two paths stand where D17 keeps them: an unfinished handed run is carried in place at the

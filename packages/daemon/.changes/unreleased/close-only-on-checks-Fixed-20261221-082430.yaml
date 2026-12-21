@@ -5,6 +5,7 @@ body: >-
   into the next change, whose merge must contain that commit itself; a later change does not read
   it again. A session cannot bypass verification with a status write. A controller
   can pause and resume the wait without losing its checks. A person's manual close records no pass.
+  A child handed over during verification waits for a fresh read in its new generation.
 time: 2026-12-21T08:24:30Z
 custom:
     Issue: INFRA-3570

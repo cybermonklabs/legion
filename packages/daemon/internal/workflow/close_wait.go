@@ -583,6 +583,19 @@ func enteredAt(issue record.Issue, now time.Time) (record.StoredWait, error) {
 	return stored, err
 }
 
+// StampCarriedVerification keeps the wait but requires a new read after the hand-over.
+func (e *Engine) StampCarriedVerification(issue *record.Issue) error {
+	if issue.Phase != phase.Verifying {
+		return nil
+	}
+	wait, err := enteredAt(*issue, e.now())
+	if err != nil {
+		return err
+	}
+	wait.Failed = nil
+	return putStoredWait(issue, wait)
+}
+
 // enterWait writes issue's stored wait as a merge's entry into verifying leaves it: the wait of
 // view (waitOf, over the wait the issue stored), entered at now in its generation and ended as the
 // merge ended its change (ended, mergedEntry), and, where the issue names no time since which its
