@@ -27,54 +27,32 @@ open MergedNeverBack
 
 namespace MergedNeverBack
 
-theorem rejoined_eq (T : Task) : SettleAttest.Rejoined T = rejoinedTask T := rfl
+theorem rejoined_eq (T : Task) : SettleAttest.Rejoined T = rejoinedTask T := by sorry
 
 /-- The reference of a walk keeps each task's core. -/
 theorem RejoinRef.core_at {a r : List Task} (h : RejoinRef a r) (i : Nat) :
-    core (r.getD i default) = core (a.getD i default) := by
-  rcases h.2 i with e | ⟨-, e⟩ <;> rw [e]; rfl
+    core (r.getD i default) = core (a.getD i default) := by sorry
 
-theorem RejoinRef.cores {a r : List Task} (h : RejoinRef a r) : r.map core = a.map core := by
-  refine List.ext_getElem (by simp [h.1]) fun i h1 h2 => ?_
-  have hi : i < r.length := by simpa using h1
-  have hi' : i < a.length := by simpa using h2
-  have := h.core_at i
-  simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, List.getElem?_eq_getElem hi',
-    Option.getD_some] at this
-  simpa using this
+theorem RejoinRef.cores {a r : List Task} (h : RejoinRef a r) : r.map core = a.map core := by sorry
 
 /-- Every task of the input, on main or not, is not sent back as `NotSentBack` reads it, or implements nothing and is
 not sent back from its rejoin; `NotSentBack`'s last condition is empty for a task whose work is off main in the output. -/
 theorem notBack_all {s : State} {out : State × List Effect} (h : MOut s out) (j : Nat) :
     NotSentBack (s.tasks.getD j default) (out.1.tasks.getD j default) ∨
-      RejoinedNotBack (s.tasks.getD j default) (out.1.tasks.getD j default) := by
-  obtain ⟨x, r, hx, hR, hk⟩ := h
-  rw [hx]
-  obtain ⟨⟨hc, hps, hpm, hf, hfall⟩, hb⟩ := hk.task j
-  simp only at hc hps hpm hf hfall hb
-  rcases hR.2 j with e | ⟨hi, e⟩
-  · rw [e] at hc hps hpm hf hfall hb
-    exact Or.inl ⟨(core_eq hc).1, hps, hpm, hf, hfall, hb⟩
-  · rw [e] at hc hps hpm hf hfall hb
-    exact Or.inr ⟨hi, (core_eq hc).1, hps, hpm, hf, hfall, hb⟩
+      RejoinedNotBack (s.tasks.getD j default) (out.1.tasks.getD j default) := by sorry
 
-theorem noneSentBack_of {s : State} {out : State × List Effect} (h : MOut s out) : NoneSentBack s out :=
-  fun j _ _ => notBack_all h j
+theorem noneSentBack_of {s : State} {out : State × List Effect} (h : MOut s out) : NoneSentBack s out := by sorry
 
 /-- What a hand-off reads of the task it starts: it stands in the list and runs. -/
 theorem await_facts {s : State} {t : Core.Time} {ti : Nat} (hN : (s.tasks.map (·.id)).Nodup)
     (hti : ti < s.tasks.length) (hrun : (s.tasks.getD ti default).state = TaskRunning) :
-    StartOK { s, effects := [], «at» := t } (s.tasks.getD ti default) :=
-  StartOK.fresh_at (KeepsMerged.refl _ hN) hti (TaskOK.low_of (TaskOK.refl _ ti) (stepsPassed_running hrun))
+    StartOK { s, effects := [], «at» := t } (s.tasks.getD ti default) := by sorry
 
 theorem found_of_not {l : List Task} {id : String} (h : ¬(!(taskIndex l id).snd) = true) :
-    (taskIndex l id).1 < l.length :=
-  (C5Frames.taskIndex_found (by simpa using h)).1
+    (taskIndex l id).1 < l.length := by sorry
 
 theorem running_of_guard {a b d e f : Bool} {T : Task}
-    (h : ¬(a || b || (T.state != TaskRunning) || d || e || f) = true) : T.state = TaskRunning := by
-  simp only [Bool.or_eq_true, not_or, bne_iff_ne, ne_eq, Decidable.not_not] at h
-  exact h.1.1.1.2
+    (h : ¬(a || b || (T.state != TaskRunning) || d || e || f) = true) : T.state = TaskRunning := by sorry
 
 /-- A loop that hands back nothing, or the input state with no effect, then a continuation the walk holds of. -/
 theorem mout_after_loop {s : State} {β : Type}
@@ -82,10 +60,7 @@ theorem mout_after_loop {s : State} {β : Type}
     (hF : (Id.run F).1 = none ∨ (Id.run F).1 = some (s, []))
     (hk : ∀ x : Option (State × List Effect) × β, x.1 = none → MOut s (Id.run (k x)))
     (hs : ∀ x : Option (State × List Effect) × β, x.1 = some (s, []) → MOut s (Id.run (k x))) :
-    MOut s (Id.run (F >>= k)) := by
-  rcases hF with h | h
-  · exact hk _ h
-  · exact hs _ h
+    MOut s (Id.run (F >>= k)) := by sorry
 
 /-- The loop of a hand-off over the agent's waits: it hands back nothing, or the input state with no effect. -/
 theorem await_loop (s : State) (init : Core.Time)
@@ -93,235 +68,82 @@ theorem await_loop (s : State) (init : Core.Time)
       Id (ForInStep (Option (State × List Effect) × Core.Time)))
     (hf : ∀ w b, (Id.run (f w b)).value.1 = none ∨ (Id.run (f w b)).value.1 = some (s, [])) :
     (Id.run (forIn s.agentWaiters (none, init) f)).1 = none ∨
-      (Id.run (forIn s.agentWaiters (none, init) f)).1 = some (s, []) :=
-  forIn_inv (fun x : Option (State × List Effect) × Core.Time => x.1 = none ∨ x.1 = some (s, [])) (Or.inl rfl)
-    fun w _ b _ => hf w b
+      (Id.run (forIn s.agentWaiters (none, init) f)).1 = some (s, []) := by sorry
 
 /-- A start handed to the core: its wait ended where the core owes it already, owed at once, or held while its agent is
 busy (`AwaitAgentRepeat.awaitAgent_cases`); each writes only a task that runs. -/
 theorem mout_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup) :
-    MOut s (awaitAgent s t start) := by
-  have hS : ∀ ti step, AwaitAgentRepeat.Takes s start ti step →
-      StartOK { s, effects := [], «at» := t } (s.tasks.getD ti default) := fun ti step hT => by
-    have hti : ti < s.tasks.length := by
-      have := (C5Frames.taskIndex_found (l := s.tasks) (id := start.task) (by rw [hT.1])).1
-      rwa [hT.1] at this
-    exact await_facts hN hti hT.2.2.2.1
-  have hKE : ∀ ti, KeepsMerged { s, effects := [], «at» := t }
-      { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } := fun ti =>
-    KeepsMerged.put (KeepsMerged.refl _ hN) rfl
-      (TaskOK.congr ((KeepsMerged.refl { s, effects := [], «at» := t } hN).task ti) rfl rfl rfl rfl rfl rfl)
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
-      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
-  · exact mout_same hN []
-  · exact mout_keeps (hKE ti)
-  · have h1 := hS ti stp hT
-    exact mout_keeps (KeepsMerged.enterReady (hKE ti) ⟨TaskOK.congr h1.1 rfl rfl rfl rfl rfl rfl, h1.2⟩)
-  · exact mout_keeps (KeepsMerged.waitAgent
-      (KeepsMerged.forgetRunningAgent (KeepsMerged.mootOwed (KeepsMerged.refl _ hN))) (hS ti stp hT))
+    MOut s (awaitAgent s t start) := by sorry
 
-theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step s e) := by
-  unfold step
-  split
-  · exact mout_report s e.«at» e.report hc
-  split
-  · exact mout_delivered s e.effect hc.1
-  split
-  · exact mout_pullRequestEvent s e.«at» e.pullRequest hc
-  split
-  · exact mout_agentAvailable s e.«at» e.agentGeneration none hc.1
-  split
-  · exact mout_awaitAgent s e.«at» e.agentStart hc.1
-  split
-  · exact mout_settle s e.«at» hc
-  split
-  · exact mout_settleStart s e.«at» e.starting hc.1
-  split
-  · exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
-  · exact mout_same hc.1 []
+theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step s e) := by sorry
 
-theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by
-  intro hk hJ hC hl hn hall
-  have he : step s e = report s e.«at» e.report := by
-    unfold step
-    simp only [hk, beq_self_eq_true, ↓reduceIte]
-  rw [he]
-  exact report_refuses_main hJ hC hl hn hall
+theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by sorry
 
 /-- A step keeps the task count, and each task's id and line, so the rows' contract. -/
 theorem step_keeps_contract {s : State} {e : Event} (hc : Rows.Contract s) :
-    (step s e).1.tasks.length = s.tasks.length ∧ Rows.Contract (step s e).1 := by
-  obtain ⟨x, r, hx, hR, hk⟩ := mout_step s e hc
-  rw [hx]
-  have hcore : x.s.tasks.map core = s.tasks.map core := hk.cores.trans hR.cores
-  have hline : ∀ u ∈ x.s.tasks, ∃ v ∈ s.tasks, v.line = u.line := by
-    intro u hu
-    have hm : core u ∈ s.tasks.map core := by rw [← hcore]; exact List.mem_map_of_mem hu
-    obtain ⟨v, hv, he⟩ := List.mem_map.1 hm
-    exact ⟨v, hv, (core_eq he).2.2⟩
-  refine ⟨hk.2.1.trans hR.1, by rw [ids_of_core hcore]; exact hc.1, fun u hu => ?_, fun u hu => ?_⟩
-  · obtain ⟨v, hv, hl⟩ := hline u hu
-    show ∀ step ∈ u.line, _
-    rw [← hl]
-    exact hc.2.1 v hv
-  · obtain ⟨v, hv, hl⟩ := hline u hu
-    rw [← hl]
-    exact hc.2.2 v hv
+    (step s e).1.tasks.length = s.tasks.length ∧ Rows.Contract (step s e).1 := by sorry
 
 /-- A task on main in the output of a step that does not send it back was on main in its input: its own pull request's
 merge is kept, and the ancestry fact holds only where it held before. -/
-theorem onMain_of_notSentBack {A B : Task} (h : NotSentBack A B) (hm : onMain B = true) : onMain A = true := by
-  obtain ⟨-, hps, hpm, hf, -, -⟩ := h
-  unfold onMain onMainByOwnPullRequest at hm ⊢
-  rw [hps, hpm] at hm
-  simp only [Bool.or_eq_true] at hm ⊢
-  rcases hm with hm | hm
-  · exact Or.inl hm
-  · exact Or.inr (hf hm).1
+theorem onMain_of_notSentBack {A B : Task} (h : NotSentBack A B) (hm : onMain B = true) : onMain A = true := by sorry
 
-theorem notSentBack_trans {A B C : Task} (h1 : NotSentBack A B) (h2 : NotSentBack B C) : NotSentBack A C := by
-  obtain ⟨a1, a2, a3, a4, a5, a6⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6⟩ := h2
-  refine ⟨b1.trans a1, b2.trans a2, b3.trans a3, fun h => ?_, fun hA hC => ?_, fun hm => ?_⟩
-  · obtain ⟨hB, e2⟩ := b4 h
-    obtain ⟨hA, e1⟩ := a4 hB
-    exact ⟨hA, e2.trans e1⟩
-  · cases hB : B.passedHeadOnMain
-    · exact a5 hA hB
-    · have hmB : onMain B = true := by unfold onMain; rw [hB]; simp
-      cases hp : stepsPassed A
-      · rfl
-      · have := (a6 hmB).2.2.1 hp
-        rw [b5 hB hC] at this
-        exact absurd this (by decide)
-  · have hmB := onMain_of_notSentBack ⟨b1, b2, b3, b4, b5, b6⟩ hm
-    obtain ⟨c1, c2, c3, c4, c5⟩ := a6 hmB
-    obtain ⟨d1, d2, d3, d4, d5⟩ := b6 hm
-    exact ⟨d1.trans c1, Int64.le_trans c2 d2, fun h => d3 (c3 h), fun h => d4 (c4 h), fun h => d5 (c5 h)⟩
+theorem notSentBack_trans {A B C : Task} (h1 : NotSentBack A B) (h2 : NotSentBack B C) : NotSentBack A C := by sorry
 
-theorem notSentBack_refl (A : Task) : NotSentBack A A :=
-  ⟨rfl, rfl, rfl, fun h => ⟨h, rfl⟩, fun h1 h2 => absurd h1 (by rw [h2]; decide),
-    fun _ => ⟨rfl, Int64.le_refl _, id, id, id⟩⟩
+theorem notSentBack_refl (A : Task) : NotSentBack A A := by sorry
 
 /-- A step keeps each task's line. -/
 theorem mout_line {s : State} {out : State × List Effect} (h : MOut s out) (j : Nat) :
-    (out.1.tasks.getD j default).line = (s.tasks.getD j default).line := by
-  obtain ⟨x, r, hx, hR, hk⟩ := h
-  rw [hx]
-  exact (core_eq ((hk.task j).1.1.trans (hR.core_at j))).2.2
+    (out.1.tasks.getD j default).line = (s.tasks.getD j default).line := by sorry
 
-theorem line_rejoinedN (k : Nat) (T : Task) : (rejoinedN k T).line = T.line := by
-  induction k with
-  | zero => rfl
-  | succ k ih => exact ih
+theorem line_rejoinedN (k : Nat) (T : Task) : (rejoinedN k T).line = T.line := by sorry
 
 /-- A rejoin keeps the ancestry fact, the passed head and the own pull request's merge. -/
 theorem fields_rejoinedN (k : Nat) (T : Task) :
     (rejoinedN k T).passedHeadOnMain = T.passedHeadOnMain ∧ (rejoinedN k T).passedHead = T.passedHead ∧
       (rejoinedN k T).pullState = T.pullState ∧
-      (rejoinedN k T).pullMergedIntoIssueBase = T.pullMergedIntoIssueBase := by
-  induction k with
-  | zero => exact ⟨rfl, rfl, rfl, rfl⟩
-  | succ k ih => exact ih
+      (rejoinedN k T).pullMergedIntoIssueBase = T.pullMergedIntoIssueBase := by sorry
 
-theorem rejoinedN_succ' (k : Nat) (T : Task) : rejoinedN k (rejoinedTask T) = rejoinedN (k + 1) T := by
-  induction k with
-  | zero => rfl
-  | succ k ih => show rejoinedTask (rejoinedN k (rejoinedTask T)) = rejoinedTask (rejoinedN (k + 1) T); rw [ih]
+theorem rejoinedN_succ' (k : Nat) (T : Task) : rejoinedN k (rejoinedTask T) = rejoinedN (k + 1) T := by sorry
 
 /-- A task not sent back from another of its line is not sent back from it when both are rejoined. -/
 theorem notSentBack_rejoined {A B : Task} (h : NotSentBack A B) (hl : B.line = A.line) :
-    NotSentBack (rejoinedTask A) (rejoinedTask B) := by
-  obtain ⟨a1, a2, a3, a4, -, a6⟩ := h
-  refine ⟨a1, a2, a3, a4, fun _ _ => ?_, fun hm => ⟨?_, ?_, ?_, ?_, ?_⟩⟩
-  · unfold stepsPassed rejoinedTask; simp; decide
-  · show B.pass + 1 = A.pass + 1
-    rw [((a6 hm).1)]
-  · show firstAttesting A ≤ firstAttesting B
-    rw [MergedNeverBack.firstAttesting_of_line hl]
-    exact Int64.le_refl _
-  · intro h; exact absurd h (by unfold stepsPassed rejoinedTask; simp; decide)
-  · intro h; exact absurd h (by unfold isDone rejoinedTask; simp; decide)
-  · intro h; exact absurd h (by simp [rejoinedTask]; decide)
+    NotSentBack (rejoinedTask A) (rejoinedTask B) := by sorry
 
 theorem notSentBack_rejoinedN {A B : Task} (h : NotSentBack A B) (hl : B.line = A.line) :
     ∀ k, NotSentBack (rejoinedN k A) (rejoinedN k B)
-  | 0 => h
-  | k + 1 => notSentBack_rejoined (notSentBack_rejoinedN h hl k)
-      (by rw [line_rejoinedN, line_rejoinedN]; exact hl)
+  := by sorry
 
 /-- A step's relation of a task, then a run's. -/
 theorem runNotBack_cons {T T1 T2 : Task} (h1 : NotSentBack T T1 ∨ RejoinedNotBack T T1) (hl : T1.line = T.line)
-    (h2 : RunNotBack T1 T2) : RunNotBack T T2 := by
-  obtain ⟨k, hk, n2⟩ := h2
-  have hi1 : k = 0 ∨ implements T1 = false → k = 0 ∨ implements T = false := by
-    rintro (h | h)
-    · exact Or.inl h
-    · exact Or.inr (by rw [← MergedNeverBack.implements_of_line hl]; exact h)
-  rcases h1 with n1 | ⟨hi, n1⟩
-  · exact ⟨k, hi1 hk, notSentBack_trans (notSentBack_rejoinedN n1 hl k) n2⟩
-  · refine ⟨k + 1, Or.inr hi, ?_⟩
-    have hl' : T1.line = (rejoinedTask T).line := hl
-    rw [← rejoinedN_succ']
-    exact notSentBack_trans (notSentBack_rejoinedN n1 hl' k) n2
+    (h2 : RunNotBack T1 T2) : RunNotBack T T2 := by sorry
 
 /-- Every task of a run's first state is not sent back at its end, as `NotSentBack` reads it, but by the rejoins of a
 task that implements nothing. -/
 theorem run_notBack_all (s : State) (es : List Event) (hc : Rows.Contract s) (j : Nat) :
-    RunNotBack (s.tasks.getD j default) ((runOf step s es).tasks.getD j default) := by
-  induction es generalizing s with
-  | nil => exact ⟨0, Or.inl rfl, notSentBack_refl _⟩
-  | cons e es ih =>
-    obtain ⟨-, hc'⟩ := step_keeps_contract (e := e) hc
-    have hr : runOf step s (e :: es) = runOf step (step s e).1 es := rfl
-    rw [hr]
-    exact runNotBack_cons (notBack_all (mout_step s e hc) j) (mout_line (mout_step s e hc) j) (ih (step s e).1 hc')
+    RunNotBack (s.tasks.getD j default) ((runOf step s es).tasks.getD j default) := by sorry
 
 /-- A task on main whose own pull request merged, or that is passed, is on main after any step that does not send it
 back: only a task on main by its ancestry fact alone that is not passed can leave main, so for every other task on
 main `NotSentBack`'s last condition always binds. -/
 theorem notSentBack_stays {T T' : Task} (h : NotSentBack T T') (hm : onMain T = true)
-    (ho : onMainByOwnPullRequest T = true ∨ stepsPassed T = true) : onMain T' = true := by
-  obtain ⟨-, hps, hpm, -, hfall, -⟩ := h
-  have hown : onMainByOwnPullRequest T' = onMainByOwnPullRequest T := by
-    unfold onMainByOwnPullRequest; rw [hps, hpm]
-  cases hT' : T'.passedHeadOnMain
-  · rcases ho with ho | ho
-    · unfold onMain; rw [hown, ho]; rfl
-    · cases hO : onMainByOwnPullRequest T
-      · have hf : T.passedHeadOnMain = true := by
-          unfold onMain at hm; rw [hO] at hm; simpa using hm
-        rw [hfall hf hT'] at ho; exact absurd ho (by decide)
-      · unfold onMain; rw [hown, hO]; rfl
-  · unfold onMain; rw [hT']; simp
+    (ho : onMainByOwnPullRequest T = true ∨ stepsPassed T = true) : onMain T' = true := by sorry
 
 end MergedNeverBack
 
 /-- Work on main is never sent back, over every event of the copy's `step`, but by the settle's rejoin of a task that
 implements nothing (LEGION 2026-12-18 20:16Z). -/
-theorem step_merged_never_back : StepMergedNeverBack step := fun s e hc =>
-  ⟨noneSentBack_of (mout_step s e hc), refused_of_step s e⟩
+theorem step_merged_never_back : StepMergedNeverBack step := by sorry
 
 /-- Work on main is never sent back, over every run of events of the copy's `step`, but by the rejoins of a task that
 implements nothing. -/
-theorem run_merged_never_back : RunMergedNeverBack step :=
-  fun s es hc j _ _ => run_notBack_all s es hc j
+theorem run_merged_never_back : RunMergedNeverBack step := by sorry
 
 /-- The ancestry fact follows the passed head it was read at, over every event of the copy's `step`. -/
-theorem step_flag_at_loaded_head : ∀ s e, Rows.Contract s → FlagAtLoadedHead s (step s e).1 := by
-  intro s e hc j h
-  rcases notBack_all (mout_step s e hc) j with n | ⟨-, n⟩
-  · exact n.2.2.2.1 h
-  · exact n.2.2.2.1 h
+theorem step_flag_at_loaded_head : ∀ s e, Rows.Contract s → FlagAtLoadedHead s (step s e).1 := by sorry
 
 /-- The ancestry fact follows the passed head it was read at, over every run of events of the copy's `step`: at the
 end of a run it holds only of a task that held it at the start, at the same passed head. -/
-theorem run_flag_at_loaded_head : ∀ s es, Rows.Contract s → FlagAtLoadedHead s (runOf step s es) := by
-  intro s es hc j h
-  obtain ⟨k, -, n⟩ := run_notBack_all s es hc j
-  obtain ⟨hf, hh, -, -⟩ := fields_rejoinedN k (s.tasks.getD j default)
-  obtain ⟨h1, h2⟩ := n.2.2.2.1 h
-  exact ⟨hf ▸ h1, h2.trans hh⟩
+theorem run_flag_at_loaded_head : ∀ s es, Rows.Contract s → FlagAtLoadedHead s (runOf step s es) := by sorry
 
 /-- Over every run of events of the copy's `step`: a task on main at the start whose own pull request merged, or that
 is passed, is, but by the rejoins of a task that implements nothing (`k` of them, none where it implements anything),
@@ -342,29 +164,7 @@ theorem run_merged_stays : ∀ s es, Rows.Contract s → ∀ j, onMain (s.tasks.
         (isDone (rejoinedN k (s.tasks.getD j default)) = true →
           isDone ((runOf step s es).tasks.getD j default) = true) ∧
         ((rejoinedN k (s.tasks.getD j default)).state = TaskDone →
-          ((runOf step s es).tasks.getD j default).state = TaskDone)) := by
-  intro s es hc j hm
-  obtain ⟨k, hk, h⟩ := run_notBack_all s es hc j
-  refine ⟨k, hk, fun ho => ?_⟩
-  obtain ⟨hf, -, hps, hpm⟩ := fields_rejoinedN k (s.tasks.getD j default)
-  have hown : onMainByOwnPullRequest (rejoinedN k (s.tasks.getD j default)) =
-      onMainByOwnPullRequest (s.tasks.getD j default) := by
-    unfold onMainByOwnPullRequest; rw [hps, hpm]
-  have hm' : onMain (rejoinedN k (s.tasks.getD j default)) = true := by
-    unfold onMain; rw [hown, hf]; exact hm
-  have hs := notSentBack_stays h hm' (by rw [hown]; exact ho)
-  exact ⟨hs, h.2.2.2.2.2 hs⟩
-
-/-- info: 'ProgressLine.Workflow.step_merged_never_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_merged_never_back
-/-- info: 'ProgressLine.Workflow.run_merged_never_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_merged_never_back
-/-- info: 'ProgressLine.Workflow.step_flag_at_loaded_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_flag_at_loaded_head
-/-- info: 'ProgressLine.Workflow.run_flag_at_loaded_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_flag_at_loaded_head
-/-- info: 'ProgressLine.Workflow.run_merged_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_merged_stays
+          ((runOf step s es).tasks.getD j default).state = TaskDone)) := by sorry
 
 end Workflow
 

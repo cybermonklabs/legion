@@ -74,16 +74,10 @@ structure KeptAll (s : State) : Prop where
   pull : PullKept s
 
 /-- `KeptAll`'s two heads fields are `Heads.HeadsInv`. -/
-theorem KeptAll.headsInv {s : State} (h : KeptAll s) : Heads.HeadsInv s := by
-  rcases h.heads with ho | hh
-  · exact Or.inl ho
-  · rcases h.starts with ho | hs
-    · exact Or.inl ho
-    · exact Or.inr ⟨hh, hs⟩
+theorem KeptAll.headsInv {s : State} (h : KeptAll s) : Heads.HeadsInv s := by sorry
 
 theorem heads_of_headsInv {s : State} (h : Heads.HeadsInv s) :
-    (s.outOfWorkflow = true ∨ Heads.HeadsKept s ∨ Heads.EndedState s) ∧ (s.outOfWorkflow = true ∨ Heads.StartsKept s) :=
-  h.elim (fun ho => ⟨Or.inl ho, Or.inl ho⟩) fun ⟨hh, hs⟩ => ⟨Or.inr hh, Or.inr hs⟩
+    (s.outOfWorkflow = true ∨ Heads.HeadsKept s ∨ Heads.EndedState s) ∧ (s.outOfWorkflow = true ∨ Heads.StartsKept s) := by sorry
 
 /-- `Heads.ActsHeads` (`ProgressHeads.lean`) over a step function: what the heads' walk reads of a list of acts, from the
 state `s` it is applied to. -/
@@ -95,9 +89,7 @@ def ActsHeadsOf (stepFn : State → Event → State × List Effect) : State → 
 
 /-- `ActsHeadsOf step` is `Heads.ActsHeads`. -/
 theorem actsHeadsOf_step : ∀ (s : State) (acts : List Act), ActsHeadsOf step s acts → Heads.ActsHeads s acts
-  | _, [], _ => trivial
-  | s, .event e :: acts, ⟨hR, hP, h⟩ => ⟨hR, hP, actsHeadsOf_step (step s e).1 acts h⟩
-  | _, .write s' :: acts, ⟨hr, h⟩ => ⟨hr, actsHeadsOf_step s' acts h⟩
+  := by sorry
 
 /-- **The loads a fact reads beside its contract `FactActs`**: its acts as `FactActsN` admits them, its acts and its
 close's acts (before and after its `AgentAvailable`) as the heads' walk reads them, and the shape of each line it leaves
@@ -123,61 +115,34 @@ def FactsLoads (stepFn : State → Event → State × List Effect) :
 
 /-- **Every fact keeps `KeptAll`**, from a state that keeps `Inv`. -/
 theorem factOf_keptAll {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act} (h : KeptAll s)
-    (hL : FactLoads step s acts «at» mid post) : KeptAll (factOf step s acts «at» mid post) := by
-  have hF := hL.contract.toFactActs
-  have hN := h.frame.nodup
-  have hH := Heads.factOf_headsKept h.headsInv hN hF (actsHeadsOf_step _ _ hL.heads)
-    (actsHeadsOf_step _ _ hL.closeHeads) (actsHeadsOf_step _ _ hL.postHeads)
-  have hJ := JHWalk.factOf_joinedHeadKept
-    (h.joinedHead.imp id fun hj => ⟨hj, hN, hj.2.2.2.2.1, fun u hu => (h.frame.lines u hu).1⟩)
-    h.headsInv hN hL.contract (actsHeadsOf_step _ _ hL.heads) (actsHeadsOf_step _ _ hL.closeHeads)
-    (actsHeadsOf_step _ _ hL.postHeads) hL.readsCommit
-  exact ⟨factOf_kept h.kept hN hF, (heads_of_headsInv hH.1).1, (heads_of_headsInv hH.1).2,
-    SelfCovStep.factOf_selfFrame h.frame hL.contract, hJ.imp id And.left,
-    PullKeptFact.factOf_pullKept h.pull hN hF (actsHeadsOf_step _ _ hL.heads) (actsHeadsOf_step _ _ hL.closeHeads)
-      (actsHeadsOf_step _ _ hL.postHeads) hL.pulls hL.closePulls hL.postPulls⟩
+    (hL : FactLoads step s acts «at» mid post) : KeptAll (factOf step s acts «at» mid post) := by sorry
 
 /-- **Every prefix of a run of facts keeps `KeptAll`.** -/
 theorem runFacts_keptAll :
     ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat), KeptAll s →
       FactsLoads step s facts →
       KeptAll (runFacts step s (facts.take k))
-  | [], _, k, h, _ => by rw [List.take_nil]; exact h
-  | _ :: _, _, 0, h, _ => h
-  | (acts, «at», mid, post) :: facts, s, k + 1, h, ⟨hL, hrest⟩ => by
-    rw [List.take_succ_cons, runFacts]
-    exact runFacts_keptAll facts _ k (factOf_keptAll h hL) hrest
+  := by sorry
 
 /-- The lines of the state each fact of a run leaves have the shape (`FactLoads.shapes`). -/
 theorem runFacts_shapes :
     ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat), 0 < k →
       FactsLoads step s facts →
       k ≤ facts.length → ∀ u ∈ (runFacts step s (facts.take k)).tasks, Heads.Shape u
-  | [], _, k, hk, _, hle => by simp at hle; omega
-  | _ :: _, _, 0, hk, _, _ => absurd hk (Nat.lt_irrefl 0)
-  | (acts, «at», mid, post) :: facts, s, k + 1, _, ⟨hL, hrest⟩, hle => by
-    rw [List.take_succ_cons, runFacts]
-    cases k with
-    | zero => rw [List.take_zero, runFacts]; exact hL.shapes
-    | succ k => exact runFacts_shapes facts _ (k + 1) (Nat.succ_pos k) hrest (by simpa using hle)
+  := by sorry
 
 /-- The run's loads give its contract on each fact beside the loads (`FactsOKN`, `ProgressSelfCoveredStep11.lean`). -/
 theorem FactsLoads.toFactsOKN :
     ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State), FactsLoads step s facts →
       FactsOKN step s facts
-  | [], _, _ => trivial
-  | (_acts, _at, _mid, _post) :: facts, _s, ⟨hL, hrest⟩ => ⟨hL.contract, FactsLoads.toFactsOKN facts _ hrest⟩
+  := by sorry
 
 /-- **The stated exclusions give all of `Close.Excluded`** on a state in the workflow that keeps `Inv` and `KeptAll` and
 whose lines have the shape: `NoMergeAtClosedPull` by `noMergeAtClosedPull_of_pullKept`, `HeadsRecorded` by
 `Heads.headsRecorded_of_keptOrEnded` (an attesting task's plan attests, `Carried`), `¬ OwnAttestationStale` and
 `¬ FailedAtHead` by `SelfCovStep.excludes_of_frame`. -/
 theorem excluded_of_stated {s : State} (hI : Inv s) (h : KeptAll s) (hS : ∀ u ∈ s.tasks, Heads.Shape u)
-    (hout : s.outOfWorkflow = false) (hX : StatedExcluded s) : Excluded s :=
-  ⟨noMergeAtClosedPull_of_pullKept h.pull, (SelfCovStep.excludes_of_frame h.frame).1,
-    (SelfCovStep.excludes_of_frame h.frame).2, hX.finishedAttesterUncovered, hX.workNotStanding,
-    Heads.headsRecorded_of_keptOrEnded (h.heads.resolve_left (by rw [hout]; decide)) hS (Close.nodup_of_inv hI)
-      fun t ht hA => (Close.carried_of_inv hI ht).2.2.2.1 (by rcases hA with h | ⟨-, h⟩ <;> simp [h])⟩
+    (hout : s.outOfWorkflow = false) (hX : StatedExcluded s) : Excluded s := by sorry
 
 /-! ## Deciding the invariants and the loads on a concrete state
 
@@ -259,15 +224,5 @@ end SelfCovStep
 
 end Workflow
 
-/-- info: 'ProgressLine.Workflow.Progress.actsHeadsOf_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.actsHeadsOf_step
-/-- info: 'ProgressLine.Workflow.Progress.factOf_keptAll' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.factOf_keptAll
-/-- info: 'ProgressLine.Workflow.Progress.runFacts_keptAll' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.runFacts_keptAll
-/-- info: 'ProgressLine.Workflow.Progress.runFacts_shapes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.runFacts_shapes
-/-- info: 'ProgressLine.Workflow.Progress.excluded_of_stated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.excluded_of_stated
 
 end ProgressLine

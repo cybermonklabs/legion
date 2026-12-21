@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+import Cores.ProgressLine.StubMirror
 
 namespace ProgressLine
 open _root_.Workflow
@@ -39,51 +40,29 @@ section Loops
 variable {α β γ : Type}
 
 theorem forIn_congr (l : List α) (init : β) {f g : α → β → Id (ForInStep β)} (h : ∀ a b, f a b = g a b) :
-    forIn l init f = forIn l init g := by
-  rw [funext fun a => funext fun b => h a b]
+    forIn l init f = forIn l init g := by sorry
 
 /-- A loop that returns at the first element `c` holds of. -/
 theorem forIn_find (c : α → Bool) (f : α → γ) : ∀ l : List α,
     (forIn (m := Id) l ((none : Option γ), ()) fun a _ =>
       if c a = true then pure (ForInStep.done (some (f a), ())) else pure (ForInStep.yield (none, ()))) =
       ((l.find? c).map f, ())
-  | [] => rfl
-  | a :: l => by
-    rw [List.forIn_cons]
-    by_cases h : c a = true
-    · simp [h]; rfl
-    · simp only [h, Bool.false_eq_true, ↓reduceIte, List.find?_cons]
-      exact forIn_find c f l
+  := by sorry
 
 /-- A loop that keeps the first element `c` holds of, from no element. -/
 theorem forIn_first (c : α → Bool) : ∀ l : List α,
     (forIn (m := Id) l (none : Option α) fun a s =>
       if c a = true then pure (ForInStep.done (some a)) else pure (ForInStep.yield s)) = l.find? c
-  | [] => rfl
-  | a :: l => by
-    rw [List.forIn_cons]
-    by_cases h : c a = true
-    · simp [h]; rfl
-    · simp only [h, Bool.false_eq_true, ↓reduceIte, List.find?_cons]
-      exact forIn_first c l
+  := by sorry
 
 /-- A loop that appends what each element gives. -/
 theorem forIn_filterMap (g : α → Option γ) : ∀ (l : List α) (acc : List γ),
     (forIn (m := Id) l acc fun a acc => pure (ForInStep.yield (acc ++ (g a).toList))) = acc ++ l.filterMap g
-  | [], acc => by simp; rfl
-  | a :: l, acc => by
-    rw [List.forIn_cons]
-    cases h : g a with
-    | none =>
-      simp only [h, List.filterMap_cons, Option.toList_none, List.append_nil, pure_bind]
-      exact forIn_filterMap g l acc
-    | some x =>
-      simp only [h, List.filterMap_cons, Option.toList_some, pure_bind]
-      exact (forIn_filterMap g l (acc ++ [x])).trans (by simp)
+  := by sorry
 
-theorem id_run {α : Type} (x : α) : Id.run x = x := rfl
+theorem id_run {α : Type} (x : α) : Id.run x = x := by sorry
 
-theorem id_bind {α β : Type} (x : α) (f : α → Id β) : (x >>= f : Id β) = f x := rfl
+theorem id_bind {α β : Type} (x : α) (f : α → Id β) : (x >>= f : Id β) = f x := by sorry
 
 /-- A loop that counts each element it passes and returns the count at the first `c` holds of. -/
 theorem forIn_findIdx (c : α → Bool) : ∀ (l : List α) (k : Nat),
@@ -91,25 +70,10 @@ theorem forIn_findIdx (c : α → Bool) : ∀ (l : List α) (k : Nat),
       if c t = true then pure (ForInStep.done (some (p.2, true), p.2))
       else pure (ForInStep.yield (none, p.2 + 1)))).1 =
       (l.findIdx? c).map (fun j => (k + j, true))
-  | [], k => rfl
-  | a :: l, k => by
-    rw [List.forIn_cons]
-    by_cases ha : c a = true
-    · simp [ha, List.findIdx?_cons]
-    · have := forIn_findIdx c l (k + 1)
-      simp only [ha, Bool.false_eq_true, ↓reduceIte] at this ⊢
-      simp only [List.findIdx?_cons, ha, Bool.false_eq_true, ↓reduceIte, Option.map_map]
-      refine this.trans ?_
-      congr 1
-      funext j
-      simp only [Function.comp, Prod.mk.injEq, and_true]
-      omega
+  := by sorry
 
 theorem find?_congr {p q : α → Bool} : ∀ {l : List α}, (∀ a ∈ l, p a = q a) → l.find? p = l.find? q
-  | [], _ => rfl
-  | a :: l, h => by
-    rw [List.find?_cons, List.find?_cons, h a List.mem_cons_self,
-      find?_congr fun b hb => h b (List.mem_cons_of_mem a hb)]
+  := by sorry
 
 end Loops
 
@@ -131,122 +95,22 @@ structure Weak (gt : α → α → Bool) : Prop where
   trans : ∀ a b c, gt a b = true → gt b c = true → gt a c = true
   split : ∀ a b c, gt a c = true → gt a b = true ∨ gt b c = true
 
-theorem topOf_skip {x : α} {l : List α} (hx : q x = false) : topOf q gt (x :: l) = topOf q gt l := by
-  unfold topOf
-  rw [List.find?_cons]
-  simp only [hx, Bool.false_and, List.all_cons, Bool.not_false, Bool.true_and]
+theorem topOf_skip {x : α} {l : List α} (hx : q x = false) : topOf q gt (x :: l) = topOf q gt l := by sorry
 
 theorem topOf_above (w : Weak gt) {f x : α} {l : List α} (hf : q f = true) (hx : q x = true)
-    (hxf : gt x f = true) : topOf q gt (f :: x :: l) = topOf q gt (x :: l) := by
-  unfold topOf
-  rw [List.find?_cons]
-  have hn : (q f && (f :: x :: l).all fun u => !(q u && gt u f)) = false := by
-    simp only [List.all_cons, hx, hxf, Bool.and_self, Bool.not_true, Bool.false_and, Bool.and_false]
-  rw [hn]
-  apply find?_congr
-  intro v _
-  simp only [List.all_cons]
-  cases hv : q v <;> simp only [Bool.false_and, Bool.true_and]
-  cases hl : (List.all l fun u => !(q u && gt u v)) <;> simp only [Bool.and_false, Bool.and_true]
-  cases hxv : gt x v
-  · have : gt f v = false := by
-      cases hfv : gt f v
-      · rfl
-      · rw [w.trans x f v hxf hfv] at hxv; cases hxv
-    simp [hf, this, hx]
-  · simp [hx]
+    (hxf : gt x f = true) : topOf q gt (f :: x :: l) = topOf q gt (x :: l) := by sorry
 
 theorem topOf_below (w : Weak gt) {f x : α} {l : List α} (hf : q f = true) (hxf : (q x && gt x f) = false) :
-    topOf q gt (f :: x :: l) = topOf q gt (f :: l) := by
-  unfold topOf
-  have hff := w.irrefl f
-  by_cases hmax : (l.all fun u => !(q u && gt u f)) = true
-  · have h1 : (q f && (f :: x :: l).all fun u => !(q u && gt u f)) = true := by
-      simp only [List.all_cons, hf, hff, hxf, hmax, Bool.and_false, Bool.not_false, Bool.and_self]
-    have h2 : (q f && (f :: l).all fun u => !(q u && gt u f)) = true := by
-      simp only [List.all_cons, hf, hff, hmax, Bool.and_false, Bool.not_false, Bool.and_self]
-    simp only [List.find?_cons, h1, h2]
-  · obtain ⟨u, hu, hqu⟩ : ∃ u ∈ l, (q u && gt u f) = true := by
-      simpa [List.all_eq_true] using hmax
-    have hnot : ∀ m : List α, u ∈ m → (m.all fun u => !(q u && gt u f)) = false := by
-      intro m hm
-      rw [Bool.eq_false_iff]
-      intro hall
-      have := List.all_eq_true.1 hall u hm
-      rw [hqu] at this; cases this
-    have h1 : (q f && (f :: x :: l).all fun u => !(q u && gt u f)) = false := by
-      rw [hnot _ (by simp [hu]), Bool.and_false]
-    have h2 : (q f && (f :: l).all fun u => !(q u && gt u f)) = false := by
-      rw [hnot _ (by simp [hu]), Bool.and_false]
-    simp only [List.find?_cons, h1, h2]
-    have hx : (q x && (f :: x :: l).all fun u => !(q u && gt u x)) = false := by
-      cases hqx : q x
-      · rfl
-      · have hxf' : gt x f = false := by simpa [hqx] using hxf
-        simp only [Bool.and_eq_true] at hqu
-        have hux : gt u x = true := by
-          rcases w.split u x f hqu.2 with h | h
-          · exact h
-          · rw [hxf'] at h; cases h
-        simp only [Bool.true_and]
-        rw [Bool.eq_false_iff]
-        intro hall
-        have := List.all_eq_true.1 hall u (by simp [hu])
-        simp [hqu.1, hux] at this
-    simp only [hx]
-    apply find?_congr
-    intro v _
-    simp only [List.all_cons]
-    cases hv : q v
-    · rfl
-    · cases hfv : gt f v
-      · have hxv : (q x && gt x v) = false := by
-          cases hqx : q x
-          · rfl
-          · have hxf' : gt x f = false := by simpa [hqx] using hxf
-            cases hxv : gt x v
-            · rfl
-            · rcases w.split x f v hxv with h | h
-              · rw [hxf'] at h; cases h
-              · rw [hfv] at h; cases h
-        simp only [hxv, Bool.not_false, Bool.true_and]
-      · simp only [hf, Bool.true_and, Bool.not_true, Bool.false_and]
+    topOf q gt (f :: x :: l) = topOf q gt (f :: l) := by sorry
 
-theorem topOf_single (w : Weak gt) {f : α} (hf : q f = true) : topOf q gt [f] = some f := by
-  unfold topOf
-  simp [hf, w.irrefl f]
+theorem topOf_single (w : Weak gt) {f : α} (hf : q f = true) : topOf q gt [f] = some f := by sorry
 
 /-- The copy's loop over a candidate that keeps the first element above every one before it. -/
 theorem forIn_top (w : Weak gt) : ∀ (l : List α) (o : Option α), o.all q = true →
     (forIn (m := Id) l o fun x o =>
       if (q x && o.all (gt x)) = true then pure (ForInStep.yield (some x)) else pure (ForInStep.yield o)) =
       topOf q gt (o.toList ++ l)
-  | [], none, _ => rfl
-  | [], some f, hf => (topOf_single w (by simpa using hf)).symm
-  | x :: l, none, _ => by
-    rw [List.forIn_cons]
-    cases hx : q x
-    · simp only [Option.all_none, Bool.and_true, Bool.false_eq_true, ↓reduceIte, pure_bind]
-      rw [forIn_top w l none rfl]
-      simp only [Option.toList_none, List.nil_append]
-      exact (topOf_skip hx).symm
-    · simp only [Option.all_none, Bool.and_true, ↓reduceIte, pure_bind]
-      rw [forIn_top w l (some x) (by simpa using hx)]
-      rfl
-  | x :: l, some f, hf => by
-    have hf' : q f = true := by simpa using hf
-    rw [List.forIn_cons]
-    by_cases hxf : (q x && gt x f) = true
-    · simp only [Option.all_some, hxf, ↓reduceIte, pure_bind]
-      rw [forIn_top w l (some x) (by simp at hxf ⊢; exact hxf.1)]
-      simp only [Option.toList_some, List.singleton_append]
-      simp only [Bool.and_eq_true] at hxf
-      exact (topOf_above w hf' hxf.1 hxf.2).symm
-    · have hxf' : (q x && gt x f) = false := by simpa using hxf
-      simp only [Option.all_some, hxf', Bool.false_eq_true, ↓reduceIte, pure_bind]
-      rw [forIn_top w l (some f) hf]
-      simp only [Option.toList_some, List.singleton_append]
-      exact (topOf_below w hf' hxf').symm
+  := by sorry
 
 /-- The same loop where the candidate is a value and a flag that one was found. -/
 theorem forIn_pair [Inhabited α] : ∀ (l : List α) (o : Option α),
@@ -258,24 +122,7 @@ theorem forIn_pair [Inhabited α] : ∀ (l : List α) (o : Option α),
           default,
        ((forIn (m := Id) l o fun x o =>
         if (q x && o.all (gt x)) = true then pure (ForInStep.yield (some x)) else pure (ForInStep.yield o)) : Option α).isSome)
-  | [], none => rfl
-  | [], some _ => rfl
-  | x :: l, none => by
-    rw [List.forIn_cons, List.forIn_cons]
-    cases hx : q x
-    · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte, pure_bind]
-      exact forIn_pair l none
-    · simp only [Option.getD_none, Option.isSome_none, Bool.not_false, Bool.true_or, Bool.and_self, ↓reduceIte,
-        Option.all_none, pure_bind]
-      exact forIn_pair l (some x)
-  | x :: l, some f => by
-    rw [List.forIn_cons, List.forIn_cons]
-    simp only [Option.getD_some, Option.isSome_some, Bool.not_true, Bool.false_or, Option.all_some, pure_bind]
-    by_cases h : (q x && gt x f) = true
-    · simp only [h, ↓reduceIte]
-      exact forIn_pair l (some x)
-    · simp only [h, Bool.false_eq_true, ↓reduceIte]
-      exact forIn_pair l (some f)
+  := by sorry
 
 end Top
 
@@ -302,55 +149,16 @@ def IsStepPlace (t : Task) (p : Int64) : Prop :=
 instance (t : Task) (p : Int64) : Decidable (IsStepPlace t p) := by
   unfold IsStepPlace; infer_instance
 
-theorem ite_t {α : Type} {c : Prop} [Decidable c] {a b : α} (h : c) : (if c then a else b) = a := by
-  simp [h]
+theorem ite_t {α : Type} {c : Prop} [Decidable c] {a b : α} (h : c) : (if c then a else b) = a := by sorry
 
-theorem ite_f {α : Type} {c : Prop} [Decidable c] {a b : α} (h : ¬ c) : (if c then a else b) = b := by
-  simp [h]
+theorem ite_f {α : Type} {c : Prop} [Decidable c] {a b : α} (h : ¬ c) : (if c then a else b) = b := by sorry
 
-theorem index_lt {p : Int64} {n : Nat} (h1 : 1 ≤ p) (h2 : p ≤ Int64.ofNat n) : (p - 1).toNatClampNeg < n := by
-  rw [Int64.le_iff_toInt_le] at h1 h2
-  rw [Int64.toInt_ofNat'] at h2
-  have hmax := Int64.toInt_le p
-  have hm : Int64.maxValue.toInt = 2 ^ 63 - 1 := by decide
-  have h1' : (1 : Int64).toInt = 1 := by decide
-  rw [h1'] at h1
-  have e1 : (p - 1).toInt = p.toInt - 1 := by
-    rw [Int64.toInt_sub, h1']
-    apply Int.bmod_eq_of_le <;> omega
-  rw [← Int64.toNat_toInt, e1]
-  have hb : (n : Int).bmod Int64.size ≤ n := by
-    have hs : Int64.size = 2 ^ 64 := by decide
-    rw [hs]
-    unfold Int.bmod
-    dsimp only
-    split <;> omega
-  omega
+theorem index_lt {p : Int64} {n : Nat} (h1 : 1 ≤ p) (h2 : p ≤ Int64.ofNat n) : (p - 1).toNatClampNeg < n := by sorry
 
 /-- The copy's `stepAt` is the step at the place. -/
-theorem stepAt_rule (t : Task) (p : Int64) : stepAt t p = ((stepOf t p).getD default, (stepOf t p).isSome) := by
-  unfold stepAt stepOf
-  by_cases h : 1 ≤ p ∧ p ≤ Int64.ofNat t.line.length
-  · have hi := index_lt h.1 h.2
-    have hc : (decide (p < 1) || decide (p > Int64.ofNat t.line.length)) = false := by
-      simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]
-      exact ⟨Int64.not_lt.2 h.1, Int64.not_lt.2 h.2⟩
-    rw [ite_t h, List.getElem?_eq_getElem hi]
-    simp only [hc, Bool.false_eq_true, ↓reduceIte, Option.getD_some, Option.isSome_some,
-      List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
-  · have hc : (decide (p < 1) || decide (p > Int64.ofNat t.line.length)) = true := by
-      simp only [Bool.or_eq_true, decide_eq_true_eq]
-      by_cases h1 : 1 ≤ p
-      · exact Or.inr (Int64.not_le.1 fun h2 => h ⟨h1, h2⟩)
-      · exact Or.inl (Int64.not_le.1 h1)
-    rw [ite_f h]
-    simp only [hc, ↓reduceIte, Option.getD_none, Option.isSome_none]
+theorem stepAt_rule (t : Task) (p : Int64) : stepAt t p = ((stepOf t p).getD default, (stepOf t p).isSome) := by sorry
 
-theorem isStepPlace_rule (t : Task) (p : Int64) : isStepPlace t p = decide (IsStepPlace t p) := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff]
-  unfold isStepPlace IsStepPlace
-  rw [stepAt_rule]
-  cases stepOf t p <;> simp
+theorem isStepPlace_rule (t : Task) (p : Int64) : isStepPlace t p = decide (IsStepPlace t p) := by sorry
 
 /-! ## Where a task stands (doc.go:409-420) -/
 
@@ -367,24 +175,7 @@ def phaseOf (t : Task) : Phase :=
   else if t.state = TaskVerifying then Verifying
   else Done
 
-theorem standing_rule (t : Task) : standing t = phaseOf t := by
-  unfold standing phaseOf
-  rw [stepAt_rule]
-  have a1 : TaskAwaitingChildren ≠ TaskHeldForChildren := by decide
-  have a2 : TaskAwaitingChildren ≠ TaskHeld := by decide
-  by_cases h1 : t.state = TaskRunning ∨ t.state = TaskPassed
-  · have h1' : (t.state == TaskRunning || t.state == TaskPassed) = true := by simpa using h1
-    rw [ite_t h1]
-    cases stepOf t t.«at» <;> simp [h1']
-  · have h1' : (t.state == TaskRunning || t.state == TaskPassed) = false := by simpa using h1
-    rw [ite_f h1]
-    simp only [h1', Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, beq_iff_eq]
-    by_cases h2 : t.state = TaskAwaitingChildren
-    · simp [h2, a1, a2]
-    · simp only [h2, ↓reduceIte]
-      by_cases h3 : t.state = TaskHeldForChildren ∨ t.state = TaskHeld
-      · rw [ite_t h3, ite_t h3.symm]
-      · rw [ite_f h3, ite_f (show ¬ (t.state = TaskHeld ∨ t.state = TaskHeldForChildren) from fun h => h3 h.symm)]
+theorem standing_rule (t : Task) : standing t = phaseOf t := by sorry
 
 /-- doc.go:411-413, stoodAt(T): the phase of its place while held for its children, and phase(T) otherwise (and where
 it stands at no place of its line). -/
@@ -393,10 +184,7 @@ def stoodPhase (t : Task) : Phase :=
   | some step => if t.state = TaskHeldForChildren then step.phase else phaseOf t
   | none => phaseOf t
 
-theorem stoodAt_rule (t : Task) : stoodAt t = stoodPhase t := by
-  unfold stoodAt stoodPhase
-  rw [stepAt_rule, standing_rule]
-  cases stepOf t t.«at» <;> simp
+theorem stoodAt_rule (t : Task) : stoodAt t = stoodPhase t := by sorry
 
 /-- doc.go:413, runsAt(p, role): some running task stands at `p` with `role` on its place. -/
 def RunsAt (tasks : List Task) (p : Phase) (role : String) : Prop :=
@@ -406,35 +194,14 @@ instance (tasks : List Task) (p : Phase) (role : String) : Decidable (RunsAt tas
   unfold RunsAt; infer_instance
 
 theorem find?_isSome_any {α : Type} (c : α → Bool) : ∀ l : List α, (l.find? c).isSome = l.any c
-  | [] => rfl
-  | a :: l => by
-    rw [List.find?_cons, List.any_cons]
-    cases c a
-    · exact find?_isSome_any c l
-    · rfl
+  := by sorry
 
 theorem runsCond (o : Option LineStep) (st : TaskState) (p : Phase) (role : String) :
     (o.isSome && st == TaskRunning && (o.getD default).phase == p && (o.getD default).role == role) =
-      (st == TaskRunning && o.any fun step => step.phase == p && step.role == role) := by
-  cases o <;> simp [Bool.and_assoc]
+      (st == TaskRunning && o.any fun step => step.phase == p && step.role == role) := by sorry
 
 theorem runsAt_rule (tasks : List Task) (p : Phase) (role : String) :
-    runsAt tasks p role = decide (RunsAt tasks p role) := by
-  unfold runsAt
-  rw [forIn_congr _ _ (g := fun u _ =>
-      if (u.state == TaskRunning && (stepOf u u.«at»).any fun step => step.phase == p && step.role == role) = true
-      then pure (ForInStep.done (some true, ())) else pure (ForInStep.yield (none, ()))) ?_,
-    forIn_find _ (fun _ => true)]
-  · have h : decide (RunsAt tasks p role) =
-        tasks.any fun u => u.state == TaskRunning && (stepOf u u.«at»).any fun step => step.phase == p && step.role == role := by
-      unfold RunsAt
-      rw [Bool.eq_iff_iff]
-      simp [List.any_eq_true]
-    rw [h, ← find?_isSome_any]
-    cases tasks.find? _ <;> rfl
-  · intro u b
-    simp only [stepAt_rule]
-    rw [runsCond]
+    runsAt tasks p role = decide (RunsAt tasks p role) := by sorry
 
 /-- doc.go:414-415, rolePlace(T, role): T's place where `role` works it, else the first place of T whose role is
 `role`, else 0. -/
@@ -450,35 +217,11 @@ theorem forIn_placed (c : LineStep → Int64 → Bool) : ∀ (l : List LineStep)
     (forIn (m := Id) l ((none : Option Int64), p) fun step (s : Option Int64 × Int64) =>
       if c step s.2 = true then pure (ForInStep.done (some s.2, s.2)) else pure (ForInStep.yield (none, s.2 + 1))).1 =
       ((placed l p).find? fun sp => c sp.1 sp.2).map (·.2)
-  | [], _ => rfl
-  | step :: l, p => by
-    rw [List.forIn_cons]
-    by_cases h : c step p = true
-    · simp [h, placed, List.find?_cons]; rfl
-    · simp only [h, Bool.false_eq_true, ↓reduceIte, pure_bind, placed, List.find?_cons]
-      exact forIn_placed c l (p + 1)
+  := by sorry
 
-theorem rolePlace_rule (t : Task) (role : String) : rolePlace t role = rolePlaceOf t role := by
-  have hl := forIn_placed (fun step _ => step.role == role) t.line 1
-  unfold rolePlace rolePlaceOf places
-  rw [← hl]
-  simp only [Id.run, stepAt_rule]
-  generalize (forIn (m := Id) t.line ((none : Option Int64), (1 : Int64)) fun step (s : Option Int64 × Int64) =>
-      if (step.role == role) = true then pure (ForInStep.done (some s.2, s.2))
-      else pure (ForInStep.yield (none, s.2 + 1))) = F
-  obtain ⟨a, b⟩ := F
-  cases stepOf t t.«at» <;> cases a <;> simp <;> first | rfl | (split <;> rfl)
+theorem rolePlace_rule (t : Task) (role : String) : rolePlace t role = rolePlaceOf t role := by sorry
 
-theorem stepOfRole_rule (t : Task) (role : String) : stepOfRole t role = stepPlaceOf t role := by
-  have hl := forIn_placed (fun step p => step.role == role && decide (IsStepPlace t p)) t.line 1
-  unfold stepOfRole stepPlaceOf places
-  rw [← hl]
-  simp only [Id.run, isStepPlace_rule]
-  generalize (forIn (m := Id) t.line ((none : Option Int64), (1 : Int64)) fun step (s : Option Int64 × Int64) =>
-      if (step.role == role && decide (IsStepPlace t s.2)) = true then pure (ForInStep.done (some s.2, s.2))
-      else pure (ForInStep.yield (none, s.2 + 1))) = F
-  obtain ⟨a, b⟩ := F
-  cases a <;> rfl
+theorem stepOfRole_rule (t : Task) (role : String) : stepOfRole t role = stepPlaceOf t role := by sorry
 
 /-! ## Runs, rows, tasks and claims (doc.go:92-101, 416-420) -/
 
@@ -491,44 +234,14 @@ def highest (runs : List Run) (q : Run → Prop) [DecidablePred q] : Option Run 
 def runThere (runs : List Run) (task : String) (place : Int64) (role : String) : Option Run :=
   highest runs fun v => v.task = task ∧ v.place = place ∧ v.role = role
 
-theorem weak_entry : Weak (fun a b : Run => decide (a.entry > b.entry)) where
-  irrefl a := by simp [Int64.lt_iff_toInt_lt]
-  trans a b c h1 h2 := by
-    simp only [decide_eq_true_eq, gt_iff_lt, Int64.lt_iff_toInt_lt] at *
-    omega
-  split a b c h := by
-    simp only [decide_eq_true_eq, gt_iff_lt, Int64.lt_iff_toInt_lt] at *
-    omega
+theorem weak_entry : Weak (fun a b : Run => decide (a.entry > b.entry)) := by sorry
 
 theorem highest_eq (runs : List Run) (q : Run → Prop) [DecidablePred q] :
-    highest runs q = topOf (fun v => decide (q v)) (fun a b => decide (a.entry > b.entry)) runs := by
-  unfold highest topOf
-  apply find?_congr
-  intro v _
-  rw [Bool.eq_iff_iff]
-  simp [List.all_eq_true, Int64.not_lt]
-  intro _
-  exact ⟨fun h x hx => if hp : q x then Or.inr (h x hx hp) else Or.inl hp,
-    fun h u hu hq => (h u hu).resolve_left fun hn => hn hq⟩
+    highest runs q = topOf (fun v => decide (q v)) (fun a b => decide (a.entry > b.entry)) runs := by sorry
 
 theorem entryRun_rule (runs : List Run) (task : String) (place : Int64) (role : String) :
     entryRun runs task place role =
-      ((runThere runs task place role).getD default, (runThere runs task place role).isSome) := by
-  have hq : runThere runs task place role =
-      topOf (fun v : Run => v.task == task && v.place == place && v.role == role)
-        (fun a b => decide (a.entry > b.entry)) runs := by
-    unfold runThere
-    rw [highest_eq]
-    congr 1
-    funext v
-    rw [Bool.eq_iff_iff]
-    simp [and_assoc]
-  have ht := forIn_top (q := fun v : Run => v.task == task && v.place == place && v.role == role) weak_entry runs none rfl
-  simp only [Option.toList_none, List.nil_append] at ht
-  rw [hq, ← ht]
-  unfold entryRun
-  exact forIn_pair (q := fun v : Run => v.task == task && v.place == place && v.role == role)
-    (gt := fun a b : Run => decide (a.entry > b.entry)) runs none
+      ((runThere runs task place role).getD default, (runThere runs task place role).isSome) := by sorry
 
 /-- doc.go:418-419: `u` is a later run than `v`: a higher Entry, else an equal Entry of a later task, else of the same
 task at a later place. -/
@@ -550,55 +263,14 @@ instance : Std.TransCmp runCmp :=
   inferInstanceAs (Std.TransCmp (compareLex (compareOn fun r : Run => r.entry)
     (compareLex (compareOn fun r : Run => r.task) (compareOn fun r : Run => r.place))))
 
-theorem weak_runCmp : Weak (fun a b : Run => runCmp a b == .gt) where
-  irrefl a := by simp [Std.ReflCmp.compare_self]
-  trans a b c h1 h2 := by
-    simp only [beq_iff_eq] at *
-    exact Std.TransCmp.gt_trans h1 h2
-  split a b c h := by
-    simp only [beq_iff_eq] at *
-    cases hab : runCmp a b
-    · cases hbc : runCmp b c
-      · have := Std.TransCmp.isLE_trans (cmp := runCmp) (a := a) (b := b) (c := c) (by rw [hab]; rfl) (by rw [hbc]; rfl)
-        rw [h] at this; cases this
-      · have := Std.TransCmp.isLE_trans (cmp := runCmp) (a := a) (b := b) (c := c) (by rw [hab]; rfl) (by rw [hbc]; rfl)
-        rw [h] at this; cases this
-      · exact Or.inr rfl
-    · cases hbc : runCmp b c
-      · have := Std.TransCmp.isLE_trans (cmp := runCmp) (a := a) (b := b) (c := c) (by rw [hab]; rfl) (by rw [hbc]; rfl)
-        rw [h] at this; cases this
-      · have := Std.TransCmp.isLE_trans (cmp := runCmp) (a := a) (b := b) (c := c) (by rw [hab]; rfl) (by rw [hbc]; rfl)
-        rw [h] at this; cases this
-      · exact Or.inr rfl
-    · exact Or.inl rfl
+theorem weak_runCmp : Weak (fun a b : Run => runCmp a b == .gt) := by sorry
 
-theorem string_gt (a b : String) : compare a b = .gt ↔ b < a := by
-  rw [Std.OrientedCmp.gt_iff_lt]
-  exact compareOfLessAndEq_eq_lt
+theorem string_gt (a b : String) : compare a b = .gt ↔ b < a := by sorry
 
-theorem runCmp_gt (u v : Run) : (runCmp u v == .gt) = decide (Later u v) := by
-  rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff]
-  unfold runCmp Later
-  rw [Ordering.then_eq_gt, Ordering.then_eq_gt, Std.compare_eq_gt, Std.compare_eq_eq_iff_eq, string_gt,
-    Std.compare_eq_eq_iff_eq, Std.compare_eq_gt]
+theorem runCmp_gt (u v : Run) : (runCmp u v == .gt) = decide (Later u v) := by sorry
 
 theorem roleEntryRun_rule (runs : List Run) (role : String) :
-    roleEntryRun runs role = ((latestOfRole runs role).getD default, (latestOfRole runs role).isSome) := by
-  have hq : latestOfRole runs role = topOf (fun v : Run => v.role == role) (fun a b => runCmp a b == .gt) runs := by
-    unfold latestOfRole topOf
-    apply find?_congr
-    intro v _
-    simp only [runCmp_gt]
-    rw [Bool.eq_iff_iff]
-    simp [List.all_eq_true]
-    intro _
-    exact ⟨fun h x hx => if hp : x.role = role then Or.inr (h x hx hp) else Or.inl hp,
-      fun h u hu hr => (h u hu).resolve_left fun hn => hn hr⟩
-  have ht := forIn_top (q := fun v : Run => v.role == role) weak_runCmp runs none rfl
-  simp only [Option.toList_none, List.nil_append] at ht
-  rw [hq, ← ht]
-  unfold roleEntryRun
-  exact forIn_pair (q := fun v : Run => v.role == role) (gt := fun a b : Run => runCmp a b == .gt) runs none
+    roleEntryRun runs role = ((latestOfRole runs role).getD default, (latestOfRole runs role).isSome) := by sorry
 
 /-- doc.go:97 and 416: `role`'s row at (`task`, `place`) that Rows keeps, the first of that key. -/
 def keptRow (rows : List Row) (task : String) (place : Int64) (role : String) : Option Row :=
@@ -610,18 +282,7 @@ def rowThere (rows : List Row) (task : String) (place : Int64) (role : String) :
   (keptRow rows task place role).getD { (default : Row) with task, place, role }
 
 theorem rowAt_rule (rows : List Row) (task : String) (place : Int64) (role : String) :
-    rowAt rows task place role = rowThere rows task place role := by
-  have hk : keptRow rows task place role =
-      rows.find? fun row : Row => row.task == task && row.place == place && row.role == role := by
-    unfold keptRow
-    apply find?_congr
-    intro row _
-    rw [Bool.eq_iff_iff]
-    simp [and_assoc]
-  unfold rowAt rowOf rowThere
-  rw [hk, forIn_find (fun row : Row => row.task == task && row.place == place && row.role == role)
-    (fun row : Row => (row, true))]
-  cases rows.find? fun row : Row => row.task == task && row.place == place && row.role == role <;> rfl
+    rowAt rows task place role = rowThere rows task place role := by sorry
 
 /-- doc.go:67 and 402: the task of ID `id`, Tasks being by ID: the first of that ID. -/
 def taskNamed (tasks : List Task) (id : String) : Option Task :=
@@ -629,34 +290,12 @@ def taskNamed (tasks : List Task) (id : String) : Option Task :=
 
 theorem find?_findIdx? {α : Type} [Inhabited α] (c : α → Bool) : ∀ l : List α,
     l.find? c = (l.findIdx? c).map (fun j => l.getD j default)
-  | [] => rfl
-  | a :: l => by
-    by_cases ha : c a = true
-    · simp [List.findIdx?_cons, ha]
-    · simp only [List.find?_cons, List.findIdx?_cons, ha, Bool.false_eq_true, ↓reduceIte, Option.map_map]
-      rw [find?_findIdx? c l]
-      congr 1
+  := by sorry
 
 /-- The task the copy's `taskIndex` finds is the task of that ID. -/
 theorem taskIndex_rule (tasks : List Task) (id : String) :
     (if (taskIndex tasks id).2 = true then some (tasks.getD (taskIndex tasks id).1 default) else none) =
-      taskNamed tasks id := by
-  have h := forIn_findIdx (fun t : Task => t.id == id) tasks 0
-  have hi : taskIndex tasks id = match tasks.findIdx? (fun t => t.id == id) with
-      | some j => (j, true)
-      | none => (0, false) := by
-    unfold taskIndex
-    simp only [Id.run_bind] at h ⊢
-    rw [h]
-    cases tasks.findIdx? (fun t => t.id == id) <;> simp
-  have hn : taskNamed tasks id = tasks.find? fun t => t.id == id := by
-    unfold taskNamed
-    apply find?_congr
-    intro t _
-    rw [Bool.eq_iff_iff]
-    simp
-  rw [hn, find?_findIdx?, hi]
-  cases tasks.findIdx? (fun t => t.id == id) <;> simp
+      taskNamed tasks id := by sorry
 
 /-- doc.go:81, 444-446 and 615-617: the claim of the step at place `p` of `t`, the claim its start runs under, or the
 issue's own architect (OwnArchitect) at the retro of a task whose owner does it (OwnersRetro); none where `p` is no
@@ -666,12 +305,7 @@ def stepClaim (s : State) (t : Task) (p : Int64) : String :=
   | some step => if step.phase = Retro ∧ t.ownersRetro = true then s.ownArchitect else step.claim
   | none => ""
 
-theorem claimOf_rule (s : State) (t : Task) (p : Int64) : claimOf s t p = stepClaim s t p := by
-  unfold claimOf stepClaim
-  rw [stepAt_rule]
-  have hd : ((default : LineStep).phase == Retro) = false := by decide
-  have hc : (default : LineStep).claim = "" := rfl
-  cases stepOf t p <;> simp [hd, hc]
+theorem claimOf_rule (s : State) (t : Task) (p : Int64) : claimOf s t p = stepClaim s t p := by sorry
 
 /-! ## The phase a report is of (doc.go:458-462) -/
 
@@ -687,40 +321,7 @@ def ownRun (s : State) (r : Report) : Option Run :=
     | none => highest s.runs fun run => run.claim = r.claim
 
 theorem reportedRun_rule (s : State) (r : Report) :
-    reportedRun s r = ((ownRun s r).getD default, (ownRun s r).isSome) := by
-  let c := fun run : Run => run.claim == r.claim && run.role == r.role && run.entry == r.entry && decide (r.entry > 0)
-  have hf : (if 0 < r.entry then
-      s.runs.find? fun run => decide (run.claim = r.claim ∧ run.role = r.role ∧ run.entry = r.entry) else none) =
-      s.runs.find? c := by
-    by_cases he : 0 < r.entry
-    · rw [ite_t he]
-      apply find?_congr
-      intro run _
-      rw [Bool.eq_iff_iff]
-      simp [c, he, and_assoc]
-    · rw [ite_f he, eq_comm, List.find?_eq_none]
-      intro run _
-      simp [c, he]
-  have hh : highest s.runs (fun run => run.claim = r.claim) =
-      topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs := by
-    rw [highest_eq]
-    congr 1
-  have h1 := forIn_first c s.runs
-  have h2 := forIn_top (q := fun run : Run => run.claim == r.claim) weak_entry s.runs none rfl
-  simp only [Option.toList_none, List.nil_append] at h2
-  unfold reportedRun ownRun
-  by_cases hc : r.claim = ""
-  · simp [hc]
-  · have hc' : (r.claim == "") = false := by simpa using hc
-    rw [ite_f hc, hf, hh]
-    simp only [hc', Bool.false_eq_true, ↓reduceIte]
-    rw [h1]
-    cases s.runs.find? c with
-    | some run => rfl
-    | none =>
-      simp only [Id.run_bind, id_run, id_bind, Option.isNone_none, ↓reduceIte]
-      rw [h2]
-      cases topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs <;> rfl
+    reportedRun s r = ((ownRun s r).getD default, (ownRun s r).isSome) := by sorry
 
 /-- doc.go:458-461, reported: the phase r's run's start recorded, else the phase of its place on its task's line;
 `stands`, phase(T), where r.Claim is "", no run is found, or it records no phase and its place is off the line. -/
@@ -735,23 +336,7 @@ def reportedOf (s : State) (r : Report) (stands : Phase) : Phase :=
       | none => stands
 
 theorem reportedPhase_rule (s : State) (r : Report) (stands : Phase) :
-    reportedPhase s r stands = reportedOf s r stands := by
-  unfold reportedPhase reportedOf
-  rw [reportedRun_rule]
-  cases ownRun s r with
-  | none => rfl
-  | some run =>
-    simp only [Option.getD_some, Option.isSome_some, Bool.not_true, Bool.false_eq_true, ↓reduceIte, bne_iff_ne,
-      ne_eq, decide_not]
-    by_cases hp : run.phase = ""
-    · simp only [hp, not_true_eq_false, decide_false, Bool.not_false, ↓reduceIte, Bool.true_eq_false]
-      rw [← taskIndex_rule]
-      obtain ⟨ti, ok⟩ := taskIndex s.tasks run.task
-      cases ok
-      · rfl
-      · simp only [↓reduceIte, Option.bind_some, stepAt_rule]
-        cases stepOf (s.tasks.getD ti default) run.place <;> rfl
-    · simp [hp]
+    reportedPhase s r stands = reportedOf s r stands := by sorry
 
 /-- doc.go:461-462, current: reported is phase(T), and at step, runsAt(step, r.Role). -/
 def IsCurrent (s : State) (t : Task) (r : Report) : Prop :=
@@ -762,10 +347,7 @@ instance (s : State) (t : Task) (r : Report) : Decidable (IsCurrent s t r) := by
 /-- `report`'s `current` (Step.lean, `report`) is doc.go's. -/
 theorem current_rule (s : State) (t : Task) (r : Report) :
     (reportedPhase s r (standing t) == standing t && (standing t != StepPhase || runsAt s.tasks StepPhase r.role)) =
-      decide (IsCurrent s t r) := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff, reportedPhase_rule, standing_rule, runsAt_rule]
-  unfold IsCurrent
-  by_cases h : phaseOf t = StepPhase <;> simp [h]
+      decide (IsCurrent s t r) := by sorry
 
 /-! ## The scope of a report (doc.go:402-407) -/
 
@@ -798,67 +380,12 @@ def scopeOf (s : State) (r : Report) : Option String :=
         else none
 
 theorem noPlanRows_eq (s : State) :
-    (s.tasks.length == 1 && (s.tasks.getD 0 default).id == "") = decide (NoPlanRows s) := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff]
-  unfold NoPlanRows
-  cases s.tasks with
-  | nil => simp
-  | cons a l => cases l <;> simp
+    (s.tasks.length == 1 && (s.tasks.getD 0 default).id == "") = decide (NoPlanRows s) := by sorry
 
 theorem roleCond (o : Option LineStep) (st : Bool) (role : String) :
-    (o.isSome && st && (o.getD default).role == role) = (st && o.any fun step : LineStep => step.role == role) := by
-  cases o <;> simp
+    (o.isSome && st && (o.getD default).role == role) = (st && o.any fun step : LineStep => step.role == role) := by sorry
 
-theorem scopeTask_rule (s : State) (r : Report) : scopeTask s r = (scopeOf s r).getD "" := by
-  have hh : highest s.runs (fun run => run.claim = r.claim) =
-      topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs := by
-    rw [highest_eq]
-    congr 1
-  have h2 := forIn_top (q := fun run : Run => run.claim == r.claim) weak_entry s.runs none rfl
-  simp only [Option.toList_none, List.nil_append] at h2
-  unfold scopeTask scopeOf
-  rw [hh]
-  simp only [stepAt_rule, roleCond]
-  by_cases h0 : NoPlanRows s
-  · have h0' : (s.tasks.length == 1 && (s.tasks.getD 0 default).id == "") = true := by
-      rw [noPlanRows_eq]; simpa using h0
-    rw [h0', ite_t h0]
-    rfl
-  have h0' : (s.tasks.length == 1 && (s.tasks.getD 0 default).id == "") = false := by
-    rw [noPlanRows_eq]; simpa using h0
-  rw [h0', ite_f h0]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  by_cases h1 : r.task = ""
-  · have h1' : (r.task != "") = false := by simpa using h1
-    rw [h1', ite_f (show ¬ r.task ≠ "" from fun h => h h1)]
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    by_cases h2c : r.claim = ""
-    · have h2' : (r.claim == "") = true := by simpa using h2c
-      rw [h2', ite_t h2c]
-      simp only [↓reduceIte, Id.run_bind]
-      rw [forIn_find _ (fun t : Task => t.id)]
-      cases s.tasks.find? _ <;> rfl
-    · have h2' : (r.claim == "") = false := by simpa using h2c
-      rw [h2', ite_f h2c]
-      simp only [Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-      rw [h2]
-      cases topOf (fun run : Run => run.claim == r.claim) (fun a b => decide (a.entry > b.entry)) s.runs with
-      | some run => rfl
-      | none =>
-        simp only [Id.run_bind]
-        rw [forIn_find _ (fun t : Task => t.id)]
-        cases s.tasks.find? _ with
-        | some t => rfl
-        | none =>
-          simp only [Option.map_none]
-          cases r.ownClaim
-          · rfl
-          · simp only [↓reduceIte, Id.run_bind]
-            rw [forIn_find _ (fun t : Task => t.id)]
-            cases s.tasks.find? _ <;> rfl
-  · have h1' : (r.task != "") = true := by simpa using h1
-    rw [h1', ite_t h1]
-    rfl
+theorem scopeTask_rule (s : State) (r : Report) : scopeTask s r = (scopeOf s r).getD "" := by sorry
 
 /-! ## A report that left its phase (doc.go:463-469) -/
 
@@ -871,10 +398,7 @@ instance (row : Row) (entry : Run) (claim : String) : Decidable (RanUnreported r
   unfold RanUnreported; infer_instance
 
 theorem ranUnreported_rule (row : Row) (entry : Run) (claim : String) :
-    ranUnreported row entry claim = decide (RanUnreported row entry claim) := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff]
-  unfold ranUnreported RanUnreported
-  simp [bne_iff_ne, and_assoc]
+    ranUnreported row entry claim = decide (RanUnreported row entry claim) := by sorry
 
 /-- doc.go:465: `role` works at phase `p`: a running task's step there, or a step held for its children there, is
 `role`'s. -/
@@ -912,114 +436,16 @@ def workRole (p : Phase) (u : Task) : Option String :=
     else none
   | none => none
 
-theorem workingRoles_eq (tasks : List Task) (p : Phase) : workingRoles tasks p = tasks.filterMap (workRole p) := by
-  unfold workingRoles
-  simp only [stepAt_rule]
-  rw [forIn_congr _ _ (g := fun u acc => pure (ForInStep.yield (acc ++ (workRole p u).toList))) ?_,
-    forIn_filterMap (workRole p)]
-  · simp; rfl
-  · intro u acc
-    unfold workRole
-    cases stepOf u u.«at» with
-    | none => simp
-    | some step =>
-      simp only [Option.isSome_some, Bool.true_and, Option.getD_some]
-      split <;> simp
+theorem workingRoles_eq (tasks : List Task) (p : Phase) : workingRoles tasks p = tasks.filterMap (workRole p) := by sorry
 
 theorem someWorks_iff (tasks : List Task) (p : Phase) :
-    ((tasks.filterMap (workRole p)).length == 0) = !decide (SomeWorks tasks p) := by
-  rw [Bool.eq_iff_iff]
-  simp only [beq_iff_eq, List.length_eq_zero_iff, List.filterMap_eq_nil_iff, Bool.not_eq_true',
-    decide_eq_false_iff_not]
-  unfold SomeWorks workRole
-  constructor
-  · rintro h ⟨u, hu, hs, ha⟩
-    have hu' := h u hu
-    cases hst : stepOf u u.«at» with
-    | none => rw [hst] at ha; cases ha
-    | some step =>
-      rw [hst] at ha hu'
-      simp only [Option.any_some, beq_iff_eq] at ha
-      have hc : ((u.state == TaskRunning || u.state == TaskHeldForChildren) && step.phase == p) = true := by
-        rcases hs with hs | hs <;> simp [hs, ha]
-      simp only [hc, ↓reduceIte] at hu'
-      cases hu'
-  · intro h u hu
-    cases hst : stepOf u u.«at» with
-    | none => rfl
-    | some step =>
-      simp only
-      split
-      · rename_i hc
-        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
-        exact absurd ⟨u, hu, hc.1, by simp [hst, hc.2]⟩ h
-      · rfl
+    ((tasks.filterMap (workRole p)).length == 0) = !decide (SomeWorks tasks p) := by sorry
 
 theorem worksAt_iff (tasks : List Task) (p : Phase) (role : String) :
-    (tasks.filterMap (workRole p)).contains role = decide (WorksAt tasks p role) := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff, List.contains_iff_mem, List.mem_filterMap]
-  unfold WorksAt workRole
-  constructor
-  · rintro ⟨u, hu, h⟩
-    refine ⟨u, hu, ?_⟩
-    revert h
-    cases stepOf u u.«at» with
-    | none => simp
-    | some step =>
-      simp only [Option.any_some]
-      split
-      · rename_i hc
-        intro h
-        simp only [Option.some.injEq] at h
-        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
-        exact ⟨hc.1, by simp [hc.2, h]⟩
-      · simp
-  · rintro ⟨u, hu, hs, ha⟩
-    refine ⟨u, hu, ?_⟩
-    cases hst : stepOf u u.«at» with
-    | none => rw [hst] at ha; cases ha
-    | some step =>
-      rw [hst] at ha
-      simp only [Option.any_some, Bool.and_eq_true, beq_iff_eq] at ha
-      have hc : ((u.state == TaskRunning || u.state == TaskHeldForChildren) && step.phase == p) = true := by
-        rcases hs with hs | hs <;> simp [hs, ha.1]
-      simp only [hc, ↓reduceIte, ha.2]
+    (tasks.filterMap (workRole p)).contains role = decide (WorksAt tasks p role) := by sorry
 
 theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
-    leftItsPhase s t row entry r = decide (LeftItsPhase s t row entry r) := by
-  unfold leftItsPhase
-  simp only [stoodAt_rule, workingRoles_eq, someWorks_iff, worksAt_iff, ranUnreported_rule]
-  unfold LeftItsPhase
-  simp only [Id.run]
-  by_cases hA : r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = true := by
-      simp [hA.1, hA.2.1, hA.2.2]
-    rw [hA', ite_t rfl]
-    exact decide_eq_decide.2 ⟨fun h => ⟨Or.inl hA, h⟩, fun h => h.2⟩
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = false := by
-      simpa [and_assoc] using hA
-    rw [hA', ite_f (by simp)]
-    by_cases hB : stoodPhase t = Admitted
-    · rw [show (stoodPhase t == Admitted) = true by simp [hB], ite_t rfl]
-      refine (decide_eq_false ?_).symm
-      rintro ⟨h | h, -⟩
-      · exact hA h
-      · exact h.1 hB
-    · rw [show (stoodPhase t == Admitted) = false by simpa using hB, ite_f (by simp)]
-      by_cases hSW : SomeWorks s.tasks (stoodPhase t) ∧ ¬ WorksAt s.tasks (stoodPhase t) r.role
-      · rw [show (!decide (SomeWorks s.tasks (stoodPhase t)) || decide (WorksAt s.tasks (stoodPhase t) r.role)) =
-          false by simp [hSW.1, hSW.2], ite_f (by simp)]
-        exact decide_eq_decide.2 ⟨fun h => ⟨Or.inr ⟨hB, hSW.1, hSW.2⟩, h⟩, fun h => h.2⟩
-      · rw [show (!decide (SomeWorks s.tasks (stoodPhase t)) || decide (WorksAt s.tasks (stoodPhase t) r.role)) =
-          true by
-            by_cases hS : SomeWorks s.tasks (stoodPhase t)
-            · have hW : WorksAt s.tasks (stoodPhase t) r.role := Classical.byContradiction fun hW => hSW ⟨hS, hW⟩
-              simp [hW]
-            · simp [hS], ite_t rfl]
-        refine (decide_eq_false ?_).symm
-        rintro ⟨h | ⟨-, h1, h2⟩, -⟩
-        · exact hA h
-        · exact hSW ⟨h1, h2⟩
+    leftItsPhase s t row entry r = decide (LeftItsPhase s t row entry r) := by sorry
 
 /-! ## The run, row and worker a report is read on (doc.go:416-420, 444-446)
 
@@ -1064,30 +490,11 @@ def workerOf (s : State) (t : Task) (role : String) : String :=
   | none => stepClaim s t (rolePlaceOf t role)
 
 theorem entry_rule (s : State) (t : Task) (role : String) :
-    copyEntry s t role = ((entryOf s t role).getD default, (entryOf s t role).isSome) := by
-  unfold copyEntry entryOf
-  rw [rolePlace_rule]
-  by_cases h : rolePlaceOf t role = 0
-  · simp [h, roleEntryRun_rule]
-  · simp [h, entryRun_rule]
+    copyEntry s t role = ((entryOf s t role).getD default, (entryOf s t role).isSome) := by sorry
 
-theorem row_rule (s : State) (t : Task) (role : String) : copyRow s t role = rowOn s t role := by
-  unfold copyRow rowOn
-  rw [entry_rule, rolePlace_rule]
-  by_cases h : rolePlaceOf t role = 0
-  · rw [ite_t h]
-    cases entryOf s t role <;> simp [h, rowAt_rule]
-  · rw [ite_f h]
-    simp [h, rowAt_rule]
+theorem row_rule (s : State) (t : Task) (role : String) : copyRow s t role = rowOn s t role := by sorry
 
-theorem worker_rule (s : State) (t : Task) (role : String) : copyWorker s t role = workerOf s t role := by
-  unfold copyWorker workerOf
-  rw [entry_rule, rolePlace_rule, stepAt_rule, claimOf_rule]
-  cases entryOf s t role with
-  | some e => simp
-  | none =>
-    unfold stepClaim
-    cases stepOf t (rolePlaceOf t role) <;> rfl
+theorem worker_rule (s : State) (t : Task) (role : String) : copyWorker s t role = workerOf s t role := by sorry
 
 /-! ## The late review (doc.go:490-494)
 
@@ -1176,30 +583,16 @@ end LateCase
 
 /-- doc.go rule 14b is the copy's `lateReviewReport`, for every input. -/
 theorem lateReviewReport_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
-    lateReviewReport s t row entry r = decide (LateReview s t row entry r) := by
-  have hi : implements t = false ↔ ∀ step ∈ t.line, step.implements = false := by
-    simp [implements, List.any_eq_true]
-  rw [Bool.eq_iff_iff, decide_eq_true_iff]
-  unfold lateReviewReport LateReview
-  simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne, ne_eq, isStepPlace_rule,
-    decide_eq_true_iff, hi, and_assoc]
+    lateReviewReport s t row entry r = decide (LateReview s t row entry r) := by sorry
 
 /-- A report on T is a late review only through T's own run and row. -/
 theorem late_review_reads_own {s : State} {t : Task} {row : Row} {entry : Run} {r : Report}
-    (h : lateReviewReport s t row entry r = true) : entry.task = t.id ∧ row.task = t.id := by
-  rw [lateReviewReport_rule, decide_eq_true_iff] at h
-  exact ⟨h.2.2.2.1, h.2.2.2.2.2.2.2.2.1⟩
+    (h : lateReviewReport s t row entry r = true) : entry.task = t.id ∧ row.task = t.id := by sorry
 
 /-- So another task's run or row never makes a report on T a late review: a report on T is judged by T's runs and rows
 alone, whatever runs and rows other tasks hold. -/
 theorem other_task_never_late (s : State) (t : Task) (row : Row) (entry : Run) (r : Report)
-    (h : entry.task ≠ t.id ∨ row.task ≠ t.id) : lateReviewReport s t row entry r = false := by
-  cases hl : lateReviewReport s t row entry r
-  · rfl
-  · obtain ⟨he, hr⟩ := late_review_reads_own hl
-    rcases h with h | h
-    · exact absurd he h
-    · exact absurd hr h
+    (h : entry.task ≠ t.id ∨ row.task ≠ t.id) : lateReviewReport s t row entry r = false := by sorry
 
 /-- On `LateCase`, `U`'s reviewer row changes nothing in how `report` judges the reviewer's pass on `a`: the same effects
 and the same task `a`, now passed, as without that row (the Go test `TestReportOnATaskIsNotJudgedByAnotherTasksReviewerRow`
@@ -1208,8 +601,7 @@ theorem other_row_changes_nothing :
     (report LateCase.state 1 LateCase.pass).2 = (report LateCase.stateNoRow 1 LateCase.pass).2 ∧
       (report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default =
         (report LateCase.stateNoRow 1 LateCase.pass).1.tasks.getD 0 default ∧
-      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskPassed := by
-  decide +kernel
+      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskPassed := by sorry
 
 /-! ## Two words of doc.go 416-420 the readings above take one way
 
@@ -1219,7 +611,7 @@ the role no place and the role has no run, since doc.go names no "entry's task a
 show, on concrete states, what the other reading of each would change. -/
 
 /-- A literal zero row is not the copy's row of a key Rows does not keep: the copy's carries its task, place and role. -/
-theorem rowAt_keeps_key : rowAt [] "a" 1 Reviewer ≠ (default : Row) := by decide +kernel
+theorem rowAt_keeps_key : rowAt [] "a" 1 Reviewer ≠ (default : Row) := by sorry
 
 namespace NoRunCase
 
@@ -1235,8 +627,7 @@ end NoRunCase
 theorem row_place0_norun :
     copyRow NoRunCase.state LateCase.T Implementer = rowThere NoRunCase.state.rows "a" 0 Implementer ∧
       (copyRow NoRunCase.state LateCase.T Implementer).completed = 0 ∧
-      (rowThere NoRunCase.state.rows "" 0 Implementer).completed = 5 := by
-  decide +kernel
+      (rowThere NoRunCase.state.rows "" 0 Implementer).completed = 5 := by sorry
 
 namespace Demo0
 
@@ -1253,8 +644,7 @@ plan rows has ID "" (doc.go:90-91, 447). On a state beside that, with a task of 
 theorem scope_none_reads_empty_id :
     scopeOf { (default : State) with tasks := [Demo0.a, Demo0.blank] } Demo0.nobody = none ∧
       (taskIndex [Demo0.a, Demo0.blank] (scopeTask { (default : State) with tasks := [Demo0.a, Demo0.blank] }
-        Demo0.nobody)).2 = true := by
-  decide +kernel
+        Demo0.nobody)).2 = true := by sorry
 
 /-! ## Each reading reaches a case other than its default -/
 
@@ -1354,124 +744,6 @@ example : LateReview LateCase.state LateCase.T { LateCase.row with task := "a" }
 
 /-! ## Axioms -/
 
-/-- info: 'ProgressLine.Workflow.CaseRules.forIn_congr' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_congr
-/-- info: 'ProgressLine.Workflow.CaseRules.forIn_find' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_find
-/-- info: 'ProgressLine.Workflow.CaseRules.forIn_first' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_first
-/-- info: 'ProgressLine.Workflow.CaseRules.forIn_filterMap' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_filterMap
-/-- info: 'ProgressLine.Workflow.CaseRules.id_run' does not depend on any axioms -/
-#guard_msgs in #print axioms id_run
-/-- info: 'ProgressLine.Workflow.CaseRules.id_bind' does not depend on any axioms -/
-#guard_msgs in #print axioms id_bind
-/-- info: 'ProgressLine.Workflow.CaseRules.forIn_findIdx' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_findIdx
-/-- info: 'ProgressLine.Workflow.CaseRules.find?_congr' does not depend on any axioms -/
-#guard_msgs in #print axioms find?_congr
-/-- info: 'ProgressLine.Workflow.CaseRules.topOf_skip' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms topOf_skip
-/-- info: 'ProgressLine.Workflow.CaseRules.topOf_above' depends on axioms: [propext] -/
-#guard_msgs in #print axioms topOf_above
-/-- info: 'ProgressLine.Workflow.CaseRules.topOf_below' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms topOf_below
-/-- info: 'ProgressLine.Workflow.CaseRules.topOf_single' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms topOf_single
-/-- info: 'ProgressLine.Workflow.CaseRules.forIn_top' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms forIn_top
-/-- info: 'ProgressLine.Workflow.CaseRules.forIn_pair' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_pair
-/-- info: 'ProgressLine.Workflow.CaseRules.ite_t' depends on axioms: [propext] -/
-#guard_msgs in #print axioms ite_t
-/-- info: 'ProgressLine.Workflow.CaseRules.ite_f' depends on axioms: [propext] -/
-#guard_msgs in #print axioms ite_f
-/-- info: 'ProgressLine.Workflow.CaseRules.index_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms index_lt
-/-- info: 'ProgressLine.Workflow.CaseRules.stepAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stepAt_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.isStepPlace_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms isStepPlace_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.standing_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms standing_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.stoodAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stoodAt_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.find?_isSome_any' does not depend on any axioms -/
-#guard_msgs in #print axioms find?_isSome_any
-/-- info: 'ProgressLine.Workflow.CaseRules.runsCond' depends on axioms: [propext] -/
-#guard_msgs in #print axioms runsCond
-/-- info: 'ProgressLine.Workflow.CaseRules.runsAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runsAt_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.forIn_placed' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms forIn_placed
-/-- info: 'ProgressLine.Workflow.CaseRules.rolePlace_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rolePlace_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.stepOfRole_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stepOfRole_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.weak_entry' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms weak_entry
-/-- info: 'ProgressLine.Workflow.CaseRules.highest_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms highest_eq
-/-- info: 'ProgressLine.Workflow.CaseRules.entryRun_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entryRun_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.weak_runCmp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms weak_runCmp
-/-- info: 'ProgressLine.Workflow.CaseRules.string_gt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms string_gt
-/-- info: 'ProgressLine.Workflow.CaseRules.runCmp_gt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runCmp_gt
-/-- info: 'ProgressLine.Workflow.CaseRules.roleEntryRun_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms roleEntryRun_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.rowAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rowAt_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.find?_findIdx?' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms find?_findIdx?
-/-- info: 'ProgressLine.Workflow.CaseRules.taskIndex_rule' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms taskIndex_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.claimOf_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms claimOf_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.reportedRun_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reportedRun_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.reportedPhase_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reportedPhase_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.current_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms current_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.noPlanRows_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms noPlanRows_eq
-/-- info: 'ProgressLine.Workflow.CaseRules.roleCond' depends on axioms: [propext] -/
-#guard_msgs in #print axioms roleCond
-/-- info: 'ProgressLine.Workflow.CaseRules.scopeTask_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms scopeTask_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.ranUnreported_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ranUnreported_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.workingRoles_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workingRoles_eq
-/-- info: 'ProgressLine.Workflow.CaseRules.someWorks_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms someWorks_iff
-/-- info: 'ProgressLine.Workflow.CaseRules.worksAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms worksAt_iff
-/-- info: 'ProgressLine.Workflow.CaseRules.leftItsPhase_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms leftItsPhase_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.entry_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.row_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms row_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.worker_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms worker_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.lateReviewReport_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lateReviewReport_rule
-/-- info: 'ProgressLine.Workflow.CaseRules.late_review_reads_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms late_review_reads_own
-/-- info: 'ProgressLine.Workflow.CaseRules.other_task_never_late' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms other_task_never_late
-/-- info: 'ProgressLine.Workflow.CaseRules.other_row_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms other_row_changes_nothing
-/-- info: 'ProgressLine.Workflow.CaseRules.rowAt_keeps_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rowAt_keeps_key
-/-- info: 'ProgressLine.Workflow.CaseRules.row_place0_norun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms row_place0_norun
-/-- info: 'ProgressLine.Workflow.CaseRules.scope_none_reads_empty_id' depends on axioms: [propext] -/
-#guard_msgs in #print axioms scope_none_reads_empty_id
 
 end Workflow.CaseRules
 

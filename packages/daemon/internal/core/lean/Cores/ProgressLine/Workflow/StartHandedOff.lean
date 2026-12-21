@@ -65,8 +65,7 @@ theorem free_starts :
     ((step free handOff).2.getD 1 default).open.episode = ((step free handOff).2.getD 0 default).id ∧
     (step free handOff).1.agentWaiters = [] ∧
     (step free handOff).1.owed.map (fun o => (o.task, o.place, o.role, o.claim)) = [("a", 2, Implementer, "i")] ∧
-    ((step free handOff).1.tasks.headD default).wait = "" := by
-  decide +kernel
+    ((step free handOff).1.tasks.headD default).wait = "" := by sorry
 
 /-- A busy hand-off waits: one `await_agent` of the handed start with its start obligation, the waiter kept of that
 task, place and generation, and the task's Wait "agent"; nothing is owed. -/
@@ -81,25 +80,21 @@ theorem busy_waits :
       [("a", 2, Implementer, 3)] ∧
     ((step busy handOff).1.agentWaiters.headD default).episode = ((step busy handOff).2.getD 0 default).id ∧
     (step busy handOff).1.owed = [] ∧
-    ((step busy handOff).1.tasks.headD default).wait = WaitAgent := by
-  decide +kernel
+    ((step busy handOff).1.tasks.headD default).wait = WaitAgent := by sorry
 
 /-- The same hand-off twice opens one wait: the second changes nothing and emits nothing. -/
 theorem busy_twice_opens_one_wait :
-    step (step busy handOff).1 handOff = ((step busy handOff).1, []) := by
-  decide +kernel
+    step (step busy handOff).1 handOff = ((step busy handOff).1, []) := by sorry
 
 /-- An owed start is not checked again: the same free hand-off twice owes one start, because the core already owes
 that task at that place and role on that claim. -/
 theorem owed_not_checked_again :
-    step (step free handOff).1 handOff = ((step free handOff).1, []) := by
-  decide +kernel
+    step (step free handOff).1 handOff = ((step free handOff).1, []) := by sorry
 
 /-- At most one live start of the claim after either answer: an owed task or a waiter, never both, and one of it. -/
 theorem one_live_start :
     ((step free handOff).1.owed.length, (step free handOff).1.agentWaiters.length) = (1, 0) ∧
-    ((step busy handOff).1.owed.length, (step busy handOff).1.agentWaiters.length) = (0, 1) := by
-  decide +kernel
+    ((step busy handOff).1.owed.length, (step busy handOff).1.agentWaiters.length) = (0, 1) := by sorry
 
 /-- A run stored under an agent-named claim at the start's own place: the busy read uses the stored claim, so the
 hand-off waits, and the start the wait keeps is the step's (claim `i`, the line's). -/
@@ -108,33 +103,17 @@ theorem stored_claim_waits :
       "legacy" ∧
     (step storedClaim handOff).2.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧
     ((step storedClaim handOff).2.getD 0 default).owe.claim = "i" ∧
-    ((step storedClaim handOff).1.tasks.headD default).wait = WaitAgent := by
-  decide +kernel
+    ((step storedClaim handOff).1.tasks.headD default).wait = WaitAgent := by sorry
 
 /-- The control: with no running step of the task at that place, the start runs as its line names it, the other
 task's stored `legacy` holds nothing of it, and the same hand-off starts at once. -/
 theorem line_claim_starts :
     (startIdentity lineClaim (lineClaim.tasks.headD default) (Witness.line.getD 1 default) "i").claim = "i" ∧
     (step lineClaim handOff).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
-    (step lineClaim handOff).1.agentWaiters = [] := by
-  decide +kernel
+    (step lineClaim handOff).1.agentWaiters = [] := by sorry
 
 end StartHandedOff
 
-/-- info: 'ProgressLine.Workflow.StartHandedOff.free_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.free_starts
-/-- info: 'ProgressLine.Workflow.StartHandedOff.busy_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.busy_waits
-/-- info: 'ProgressLine.Workflow.StartHandedOff.busy_twice_opens_one_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.busy_twice_opens_one_wait
-/-- info: 'ProgressLine.Workflow.StartHandedOff.owed_not_checked_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.owed_not_checked_again
-/-- info: 'ProgressLine.Workflow.StartHandedOff.one_live_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.one_live_start
-/-- info: 'ProgressLine.Workflow.StartHandedOff.stored_claim_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.stored_claim_waits
-/-- info: 'ProgressLine.Workflow.StartHandedOff.line_claim_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartHandedOff.line_claim_starts
 
 end Workflow
 

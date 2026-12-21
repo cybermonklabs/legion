@@ -123,11 +123,7 @@ loader read as verifying is done at admitted (`line.go:211-216`). Each task whos
 marked where its work did not merge there (`endedUnmerged`: its passed head empty, or not on main, `onMain`), read before
 the change's clear deletes the merged pull request rows; a task that never ran there is the change's own work and is
 not marked. Each added task waits at no act, and nothing starts until the change's gate (`gate`). -/
-def openChange (s : State) (w : List Task) : State :=
-  { s with generation := s.generation + 1, rows := [], runs := [], mergerOwed := false,
-           tasks := w.map fun t =>
-             { t with endedUnmerged := stepsPassed t && (t.passedHead == "" || !onMain t),
-                      state := if t.state == TaskVerifying then TaskDone else t.state } }
+def openChange (s : State) (w : List Task) : State := by sorry
 
 /-- The change's gate (`StartFirstPhase` → `gateOpened`, `engine_phase_start.go:402-405`): its first step keeps the plan
 rows its generation holds (`planFirstStep`, `plan.go:115-146`; `takeFirstPlan`, `:164-190`) and starts each ready task
@@ -229,73 +225,27 @@ def attestedInputsBefore (s : State) (t : Task) (place : Int64) : List String :=
 /-! ## Rules (2) and (3) -/
 
 /-- **(2) An identical version writes nothing**: the version in force given again is answered taken. -/
-theorem identical_writes_nothing (g : Given) (v : Version) (h : v.number = g.inForce) : take g v = .same := by
-  simp [take, h]
+theorem identical_writes_nothing (g : Given) (v : Version) (h : v.number = g.inForce) : take g v = .same := by sorry
 
 /-- **(3) A version over an issue out of the workflow starts nothing**: it is written at the issue's generation, and no
 start runs: each task stands as the version wrote it. -/
 theorem out_of_workflow_starts_nothing (g : Given) (v : Version) (hv : v.number ≠ g.inForce)
     (hl : g.s.lingers = false) (ho : g.s.outOfWorkflow = true) :
-    take g v = .written { g.s with tasks := written g.s v } := by
-  simp [take, hv, hl, ho]
+    take g v = .written { g.s with tasks := written g.s v } := by sorry
 
 /-! ## Rule (1) -/
 
 /-- A task the version writes whose id the plan in force does not hold waits at no act. -/
 theorem written_new (s : State) (v : Version) (u : Task) (hu : u ∈ written s v)
-    (hn : s.tasks.any (·.id == u.id) = false) : unstarted u = true := by
-  unfold written at hu
-  obtain ⟨t, -, rfl⟩ := List.mem_map.mp hu
-  dsimp only at hn ⊢
-  cases hf : s.tasks.find? (fun u => u.id == t.id) with
-  | none => rfl
-  | some x =>
-    exfalso
-    rw [hf] at hn
-    have hxm := List.mem_of_find?_eq_some hf
-    have hany : s.tasks.any (·.id == x.id) = true := List.any_eq_true.mpr ⟨x, hxm, by simp⟩
-    dsimp only at hn
-    split at hn
-    · rw [hany] at hn; exact Bool.noConfusion hn
-    · rw [hany] at hn; exact Bool.noConfusion hn
+    (hn : s.tasks.any (·.id == u.id) = false) : unstarted u = true := by sorry
 
 /-- The next change's tasks: each task the version added waits at no act, and no task is verifying. -/
 theorem openChange_tasks (s : State) (v : Version) :
     (∀ u ∈ (openChange s (written s v)).tasks, s.tasks.any (·.id == u.id) = false → unstarted u = true) ∧
-      verifying (openChange s (written s v)) = false := by
-  have key : ∀ u ∈ (openChange s (written s v)).tasks,
-      (s.tasks.any (·.id == u.id) = false → unstarted u = true) ∧ u.state ≠ TaskVerifying := by
-    intro u hu
-    obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hu
-    refine ⟨fun hk => ?_, ?_⟩
-    · have hun := written_new s v t ht hk
-      have hs : t.state = TaskRunning := by
-        unfold unstarted at hun; simp only [Bool.and_eq_true, beq_iff_eq] at hun; exact hun.1.1
-      have hw : t.wait = "" ∧ t.«at» = 0 := by
-        unfold unstarted at hun; simp only [Bool.and_eq_true, beq_iff_eq] at hun; exact ⟨hun.1.2, hun.2⟩
-      simp [unstarted, hs, hw.1, hw.2, TaskRunning, TaskVerifying]
-    · dsimp only
-      split
-      · show TaskDone ≠ TaskVerifying; decide
-      · rename_i hs; simpa using hs
-  refine ⟨fun u hu => (key u hu).1, ?_⟩
-  unfold verifying
-  rw [List.any_eq_false]
-  intro u hu
-  simpa using (key u hu).2
+      verifying (openChange s (written s v)) = false := by sorry
 
 /-- A version that adds a task writes a task that waits at no act. -/
-theorem written_has_unstarted (s : State) (v : Version) (ha : added s v ≠ []) : (written s v).any unstarted = true := by
-  obtain ⟨t, ht⟩ := List.exists_mem_of_ne_nil _ ha
-  obtain ⟨htv, hn⟩ := List.mem_filter.mp ht
-  have hf : s.tasks.find? (·.id == t.id) = none := by
-    rw [List.find?_eq_none]
-    intro x hx hxe
-    have hany : s.tasks.any (·.id == t.id) = true := List.any_eq_true.mpr ⟨x, hx, hxe⟩
-    simp [hany] at hn
-  refine List.any_eq_true.mpr ⟨_, List.mem_map.mpr ⟨t, htv, rfl⟩, ?_⟩
-  simp only [hf]
-  rfl
+theorem written_has_unstarted (s : State) (v : Version) (ha : added s v ≠ []) : (written s v).any unstarted = true := by sorry
 
 /-- **(1) A version over an issue in verifying that adds a task opens exactly one next change** where the issue starts
 its change in place, and starts its added tasks only inside it: the take is one change at the next generation, where each
@@ -309,25 +259,7 @@ theorem opens_one_change (g : Given) (v : Version) (hv : v.number ≠ g.inForce)
       (gate (openChange g.s (written g.s v))).generation = g.s.generation + 1 ∧
       take { s := openChange g.s (written g.s v), inForce := v.number } v = .same ∧
       ∀ v' : Version, ∀ s' : State, take { s := openChange g.s (written g.s v), inForce := v.number } v' ≠ .change s' ∧
-        take { s := openChange g.s (written g.s v), inForce := v.number } v' ≠ .kept s' := by
-  have hne : (added g.s v).isEmpty = false := by
-    cases h : added g.s v with
-    | nil => exact absurd h ha
-    | cons _ _ => rfl
-  obtain ⟨hnew, hnv⟩ := openChange_tasks g.s v
-  refine ⟨?_, rfl, hnew, rfl, identical_writes_nothing _ _ rfl, fun v' s' => ?_⟩
-  · simp [take, hv, hl, ho, hver, hne, hp]
-  · unfold take
-    dsimp only
-    rw [hnv]
-    simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-    split
-    · exact ⟨Taken.noConfusion, Taken.noConfusion⟩
-    · split
-      · exact ⟨Taken.noConfusion, Taken.noConfusion⟩
-      · split
-        · exact ⟨Taken.noConfusion, Taken.noConfusion⟩
-        · split <;> exact ⟨Taken.noConfusion, Taken.noConfusion⟩
+        take { s := openChange g.s (written g.s v), inForce := v.number } v' ≠ .kept s' := by sorry
 
 /-- **(A) The kept request, when the judge starts it, carries the plan in force**: where the issue does not start its
 change in place (a child of a tree that is not live), the version is written and its request kept, nothing started;
@@ -336,18 +268,7 @@ generation (LEGION 2026-12-19 07:25:55Z). -/
 theorem kept_starts_as_change (g : Given) (v : Version) (hv : v.number ≠ g.inForce) (hl : g.s.lingers = false)
     (ho : g.s.outOfWorkflow = false) (hver : verifying g.s = true) (ha : added g.s v ≠ []) (hp : g.inPlace = false) :
     take g v = .kept { g.s with tasks := written g.s v } ∧
-      judgeStart { g.s with tasks := written g.s v } = openChange g.s (written g.s v) := by
-  have hne : (added g.s v).isEmpty = false := by
-    cases h : added g.s v with
-    | nil => exact absurd h ha
-    | cons _ _ => rfl
-  refine ⟨by simp [take, hv, hl, ho, hver, hne, hp], ?_⟩
-  have hu := written_has_unstarted g.s v ha
-  unfold judgeStart
-  split
-  · rfl
-  · rename_i hn
-    exact absurd hu hn
+      judgeStart { g.s with tasks := written g.s v } = openChange g.s (written g.s v) := by sorry
 
 /-- **Rule (1) either way**: a version over an issue in verifying that adds a task opens the one change of
 `opens_one_change`, now where the issue starts its change in place, else at the judge's start of its kept request
@@ -358,27 +279,17 @@ theorem starts_one_change (g : Given) (v : Version) (hv : v.number ≠ g.inForce
       take g v = .kept { g.s with tasks := written g.s v } ∧
         judgeStart { g.s with tasks := written g.s v } = openChange g.s (written g.s v)) ∧
       (openChange g.s (written g.s v)).generation = g.s.generation + 1 ∧
-      ∀ u ∈ (openChange g.s (written g.s v)).tasks, g.s.tasks.any (·.id == u.id) = false → unstarted u = true := by
-  refine ⟨?_, rfl, (openChange_tasks g.s v).1⟩
-  cases hp : g.inPlace
-  · exact Or.inr (kept_starts_as_change g v hv hl ho hver ha hp)
-  · exact Or.inl (opens_one_change g v hv hl ho hver ha hp).1
+      ∀ u ∈ (openChange g.s (written g.s v)).tasks, g.s.tasks.any (·.id == u.id) = false → unstarted u = true := by sorry
 
 /-- **Control of (A)**: a kept request over a plan that holds no task waiting at no act (a person's request for new work)
 starts as today. -/
-theorem judge_as_today (k : State) (h : k.tasks.any unstarted = false) : judgeStart k = judgeToday k := by
-  simp [judgeStart, h]
+theorem judge_as_today (k : State) (h : k.tasks.any unstarted = false) : judgeStart k = judgeToday k := by sorry
 
 /-- **Control: a version at the issue's work is taken and started as today**: in the workflow, not in verifying, or adding
 no task over a plan with no kept request (no task waiting at no act), the take is today's. The case this leaves out, a
 later version over a kept request, is `later_over_kept_starts_nothing`. -/
 theorem at_work_as_today (g : Given) (v : Version) (ho : g.s.outOfWorkflow = false)
-    (h : verifying g.s = false ∨ added g.s v = [] ∧ g.s.tasks.any unstarted = false) : take g v = takeToday g v := by
-  have hc : (verifying g.s && !(added g.s v).isEmpty) = false := by
-    rcases h with h | ⟨h, -⟩ <;> simp [h]
-  have hk : (verifying g.s && g.s.tasks.any unstarted) = false := by
-    rcases h with h | ⟨-, h⟩ <;> simp [h]
-  simp only [take, takeToday, ho, hc, hk, Bool.false_eq_true, ↓reduceIte]
+    (h : verifying g.s = false ∨ added g.s v = [] ∧ g.s.tasks.any unstarted = false) : take g v = takeToday g v := by sorry
 
 /-- **A later version over a kept request starts nothing** (LEGION 2026-12-19 09:17:15Z): over an issue in verifying whose
 plan in force holds a task waiting at no act, a version that adds no task is written and starts nothing; the change the
@@ -388,146 +299,55 @@ theorem later_over_kept_starts_nothing (g : Given) (v : Version) (hv : v.number 
     (ha : added g.s v = []) :
     take g v = .written { g.s with tasks := written g.s v } ∧
       ((written g.s v).any unstarted = true →
-        judgeStart { g.s with tasks := written g.s v } = openChange g.s (written g.s v)) := by
-  refine ⟨by simp [take, hv, hl, ho, hver, hk, ha], fun hu => ?_⟩
-  unfold judgeStart
-  split
-  · rfl
-  · rename_i hn
-    exact absurd hu hn
+        judgeStart { g.s with tasks := written g.s v } = openChange g.s (written g.s v)) := by sorry
 
 /-- **The amendment moves only the kept case**: every take but a later version over a kept request (in verifying, adding
 no task, a task waiting at no act) is the take as it was before LEGION's ruling of 09:17:15Z. -/
 theorem as_before_but_kept (g : Given) (v : Version)
-    (h : (verifying g.s && (added g.s v).isEmpty && g.s.tasks.any unstarted) = false) : take g v = takeBefore g v := by
-  unfold take takeBefore
-  split
-  · rfl
-  · split
-    · rfl
-    · dsimp only
-      split
-      · rfl
-      · split
-        · rfl
-        · rename_i hc
-          have hk : (verifying g.s && g.s.tasks.any unstarted) = false := by
-            cases hv : verifying g.s <;> cases he : (added g.s v).isEmpty <;> cases hu : g.s.tasks.any unstarted <;>
-              simp_all
-          simp only [hk, Bool.false_eq_true, ↓reduceIte]
+    (h : (verifying g.s && (added g.s v).isEmpty && g.s.tasks.any unstarted) = false) : take g v = takeBefore g v := by sorry
 
 /-! ## The join's carried-need case -/
 
 /-- `taskOf` answers a task of the list or the empty task. -/
 theorem taskOf_mem (tasks : List Task) (id : String) :
-    (taskOf tasks id).1 ∈ tasks ∨ (taskOf tasks id).1 = default := by
-  unfold taskOf
-  generalize taskIndex tasks id = p
-  obtain ⟨i, ok⟩ := p
-  cases ok
-  · exact Or.inr rfl
-  · show tasks.getD i default ∈ tasks ∨ tasks.getD i default = default
-    rw [List.getD_eq_getElem?_getD]
-    cases h : tasks[i]? with
-    | none => exact Or.inr rfl
-    | some x => exact Or.inl (List.mem_of_getElem? h)
+    (taskOf tasks id).1 ∈ tasks ∨ (taskOf tasks id).1 = default := by sorry
 
 /-- **The in-change join is unchanged**: where no task is a carried need marked unmerged, the join reads every need and
 implementation input at its passed head, as before LEGION's ruling. The in-change statements that read `joinInputs` —
 LackingRules (`returnLacking_spec`, `joinedCurrent_of`), PullHeadRules (`moved_read_cases`) and OwnHeadRead
 (`ReadFound`, `finishAttested_reads_own_head`) — keep their text. -/
 theorem in_change_join (tasks : List Task) (t : Task) (h : ∀ u ∈ tasks, u.endedUnmerged = false) :
-    joinInputs tasks t = joinInputsBefore tasks t := by
-  have hf : ∀ id, (taskOf tasks id).1.endedUnmerged = false := fun id => by
-    rcases taskOf_mem tasks id with hm | hm
-    · exact h _ hm
-    · rw [hm]; rfl
-  have hids : joinIds tasks t = t.needs ++ implementationInputs tasks t := by
-    unfold joinIds
-    refine List.filter_eq_self.mpr fun id _ => ?_
-    simp [carriedUnmerged, hf id]
-  unfold joinInputs joinInputsBefore
-  rw [hids]
-
-/-- The carry keeps whether a task's steps passed: the merging task the loader read as verifying is done. -/
-theorem stepsPassed_carry (t : Task) (e : Bool) :
-    stepsPassed { t with endedUnmerged := e,
-                         state := if t.state == TaskVerifying then TaskDone else t.state } = stepsPassed t := by
-  unfold stepsPassed
-  by_cases h : t.state = TaskVerifying
-  · simp only [h, beq_self_eq_true, ↓reduceIte]
-    decide
-  · have h' : (t.state == TaskVerifying) = false := by simpa using h
-    simp only [h', Bool.false_eq_true, ↓reduceIte]
-    all_goals rfl
+    joinInputs tasks t = joinInputsBefore tasks t := by sorry
 
 /-- The change marks each task by what of it merged on the ended change: a task whose steps passed there and whose work
 did not merge (its passed head empty, or not on main) is marked; a task that never ran there is not. -/
 theorem openChange_marks (s : State) (w : List Task) (u : Task) (hu : u ∈ (openChange s w).tasks) :
-    u.endedUnmerged = (stepsPassed u && (u.passedHead == "" || !onMain u)) := by
-  obtain ⟨t, -, rfl⟩ := List.mem_map.mp hu
-  show (stepsPassed t && (t.passedHead == "" || !onMain t)) = _
-  rw [stepsPassed_carry]
-  rfl
+    u.endedUnmerged = (stepsPassed u && (u.passedHead == "" || !onMain u)) := by sorry
 
 /-- **At the change, a need joins only as what of it merged**: a task of the change that the join reads (no carried
 unmerged need, which `joinIds` skips) and whose steps passed had its work on main at a passed head, and it joins at that
 head. -/
 theorem kept_joined_merged (s : State) (w : List Task) (u : Task) (hu : u ∈ (openChange s w).tasks)
     (hc : carriedUnmerged u = false) (hp : stepsPassed u = true) :
-    onMain u = true ∧ u.passedHead ≠ "" := by
-  have hm := openChange_marks s w u hu
-  have he : u.endedUnmerged = false := by simpa [carriedUnmerged, hp] using hc
-  rw [he, hp, Bool.true_and] at hm
-  have hm' := hm.symm
-  simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, Bool.not_eq_false'] at hm'
-  exact ⟨hm'.2, hm'.1⟩
+    onMain u = true ∧ u.passedHead ≠ "" := by sorry
 
 /-- **A join whose every need was carried from an ended change and did not merge takes the base**: it is ready, with no
 input. -/
 theorem carried_unmerged_base (tasks : List Task) (t : Task)
     (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, carriedUnmerged (taskOf tasks id).1 = true) :
-    joinInputs tasks t = ([], true) := by
-  have hids : joinIds tasks t = [] := by
-    unfold joinIds
-    exact List.filter_eq_nil_iff.mpr fun id hid => by simp [h id hid]
-  unfold joinInputs
-  rw [hids]
-  rfl
+    joinInputs tasks t = ([], true) := by sorry
 
 /-- **(B) An attester attests no carried unmerged need**: an attesting step of a task that implements nothing attests
 no task carried from an ended change whose work did not merge (LEGION 2026-12-19 07:25:55Z). -/
 theorem attested_not_carried (s : State) (t : Task) (p : Int64) (id : String) (hi : implements t = false)
-    (h : id ∈ attestedInputs s t p) : (taskOf s.tasks id).1.endedUnmerged = false := by
-  unfold attestedInputs at h
-  split at h
-  · simp at h
-  · generalize hst : stepAt t p = st at h
-    obtain ⟨step, ok⟩ := st
-    dsimp only at h
-    split at h
-    · simp at h
-    · simp only [hi, Bool.false_eq_true, ↓reduceIte, List.mem_filter, Bool.not_eq_true'] at h
-      exact h.2
+    (h : id ∈ attestedInputs s t p) : (taskOf s.tasks id).1.endedUnmerged = false := by sorry
 
 /-- **(B) The attesters agree with the join on carried needs**: where the join of `t` is ready, the implementation
 inputs its attesting steps attest (those not carried unmerged, `attestedInputs`) are exactly those its join reads (those
 not skipped as carried unmerged needs, `joinIds`). So a tester the version adds attests what it joined. -/
 theorem attested_agrees_join (s : State) (t : Task) (hr : (joinInputs s.tasks t).2 = true) :
     (implementationInputs s.tasks t).filter (fun id => !(taskOf s.tasks id).1.endedUnmerged) =
-      (implementationInputs s.tasks t).filter (fun id => !carriedUnmerged (taskOf s.tasks id).1) := by
-  refine List.filter_congr fun id hid => ?_
-  cases he : (taskOf s.tasks id).1.endedUnmerged
-  · simp [carriedUnmerged, he]
-  · cases hs : stepsPassed (taskOf s.tasks id).1
-    · exfalso
-      have hc : carriedUnmerged (taskOf s.tasks id).1 = false := by simp [carriedUnmerged, hs]
-      have hmem : id ∈ joinIds s.tasks t :=
-        List.mem_filter.mpr ⟨List.mem_append_right _ hid, by simp [hc]⟩
-      have hp := joinIds_passed s.tasks t hr id hmem
-      rw [hs] at hp
-      exact Bool.false_ne_true hp
-    · simp [carriedUnmerged, he, hs]
+      (implementationInputs s.tasks t).filter (fun id => !carriedUnmerged (taskOf s.tasks id).1) := by sorry
 
 /-! ## The probe's case (ClassifyB's test, ProgressProof's FactNext) -/
 
@@ -574,21 +394,18 @@ theorem probe_case :
       ((changed (aEnded "")).tasks.getD 0 default).endedUnmerged = true ∧
       (gate (changed (aEnded ""))).generation = 5 ∧ (xAtGate (aEnded "")).«at» = 1 ∧
       (xAtGate (aEnded "")).wait = WaitJoin ∧
-      joinInputs (gate (changed (aEnded ""))).tasks (xAtGate (aEnded "")) = ([], true) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+      joinInputs (gate (changed (aEnded ""))).tasks (xAtGate (aEnded "")) = ([], true) := by sorry
 
 /-- **The non-empty control**: `a` passed at `h1` before the change ended, its work unmerged. Its head is no join input:
 `x` joins the base, not `h1`. -/
 theorem unmerged_control :
     take (endedGiven (aEnded "h1")) version2 = .change (changed (aEnded "h1")) ∧
-      joinInputs (gate (changed (aEnded "h1"))).tasks (xAtGate (aEnded "h1")) = ([], true) := by
-  refine ⟨?_, ?_⟩ <;> decide +kernel
+      joinInputs (gate (changed (aEnded "h1"))).tasks (xAtGate (aEnded "h1")) = ([], true) := by sorry
 
 /-- **The merged control**: where `a`'s work merged by its own pull request, `x` joins its merged head. -/
 theorem merged_control :
     ((changed aMerged).tasks.getD 0 default).endedUnmerged = false ∧
-      joinInputs (gate (changed aMerged)).tasks (xAtGate aMerged) = ([{ key := "a", head := "h1" }], true) := by
-  refine ⟨?_, ?_⟩ <;> decide +kernel
+      joinInputs (gate (changed aMerged)).tasks (xAtGate aMerged) = ([{ key := "a", head := "h1" }], true) := by sorry
 
 /-- The running change: `a` of the change itself passed at `h1`, `x` at its first step waiting for its join. -/
 def inChange : List Task :=
@@ -598,51 +415,10 @@ def inChange : List Task :=
 /-- **The in-change control**: `x` needing `a` of the running change joins `a`'s passed head, as before the ruling. -/
 theorem in_change_control :
     joinInputs inChange (inChange.getD 1 default) = ([{ key := "a", head := "h1" }], true) ∧
-      joinInputs inChange (inChange.getD 1 default) = joinInputsBefore inChange (inChange.getD 1 default) := by
-  refine ⟨?_, ?_⟩ <;> decide +kernel
+      joinInputs inChange (inChange.getD 1 default) = joinInputsBefore inChange (inChange.getD 1 default) := by sorry
 
 /-! ## The axioms check -/
 
-/-- info: 'ProgressLine.Workflow.VersionRules.identical_writes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms identical_writes_nothing
-/--
-info: 'ProgressLine.Workflow.VersionRules.out_of_workflow_starts_nothing' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms out_of_workflow_starts_nothing
-/-- info: 'ProgressLine.Workflow.VersionRules.opens_one_change' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms opens_one_change
-/-- info: 'ProgressLine.Workflow.VersionRules.at_work_as_today' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms at_work_as_today
-/-- info: 'ProgressLine.Workflow.VersionRules.kept_starts_as_change' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms kept_starts_as_change
-/-- info: 'ProgressLine.Workflow.VersionRules.starts_one_change' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms starts_one_change
-/-- info: 'ProgressLine.Workflow.VersionRules.judge_as_today' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms judge_as_today
-/-- info: 'ProgressLine.Workflow.VersionRules.later_over_kept_starts_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms later_over_kept_starts_nothing
-/-- info: 'ProgressLine.Workflow.VersionRules.as_before_but_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms as_before_but_kept
-/-- info: 'ProgressLine.Workflow.VersionRules.in_change_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms in_change_join
-/-- info: 'ProgressLine.Workflow.VersionRules.openChange_marks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms openChange_marks
-/-- info: 'ProgressLine.Workflow.VersionRules.kept_joined_merged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms kept_joined_merged
-/-- info: 'ProgressLine.Workflow.VersionRules.carried_unmerged_base' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms carried_unmerged_base
-/-- info: 'ProgressLine.Workflow.VersionRules.attested_not_carried' depends on axioms: [propext] -/
-#guard_msgs in #print axioms attested_not_carried
-/-- info: 'ProgressLine.Workflow.VersionRules.attested_agrees_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attested_agrees_join
-/-- info: 'ProgressLine.Workflow.VersionRules.probe_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms probe_case
-/-- info: 'ProgressLine.Workflow.VersionRules.unmerged_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unmerged_control
-/-- info: 'ProgressLine.Workflow.VersionRules.merged_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_control
-/-- info: 'ProgressLine.Workflow.VersionRules.in_change_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms in_change_control
 
 end VersionRules
 

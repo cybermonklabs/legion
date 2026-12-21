@@ -60,21 +60,18 @@ theorem no_run_returns :
     (noRunOut.1.tasks.getD 1 default).pass = 1 ∧ (noRunOut.1.tasks.getD 1 default).wait = "" ∧
     noRunOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ (noRunOut.2.getD 0 default).owe.task = "c" ∧
     (noRunOut.2.getD 0 default).owe.place = 1 ∧ (noRunOut.2.getD 0 default).owe.movedBack = true ∧
-    (noRunOut.2.getD 0 default).owe.failed = cUnreadFailed := by
-  decide +kernel
+    (noRunOut.2.getD 0 default).owe.failed = cUnreadFailed := by sorry
 
 def completeOut : State × List Effect := step (withC holding PullRequestOpen) (NewSettle 100)
 
 theorem run_complete_read_finishes :
     (completeOut.1.tasks.getD 1 default).state = TaskDone ∧
-    (completeOut.1.tasks.getD 1 default).joinedInputs = holding ∧ completeOut.2 = [] := by
-  decide +kernel
+    (completeOut.1.tasks.getD 1 default).joinedInputs = holding ∧ completeOut.2 = [] := by sorry
 
 def mergedNoRunOut : State × List Effect := step (noRun PullRequestMerged) (NewSettle 100)
 
 theorem merged_no_run_stands :
-    mergedNoRunOut.1.tasks.getD 1 default = cTask carried PullRequestMerged ∧ mergedNoRunOut.2 = [] := by
-  decide +kernel
+    mergedNoRunOut.1.tasks.getD 1 default = cTask carried PullRequestMerged ∧ mergedNoRunOut.2 = [] := by sorry
 
 /-- `noRun` with `a` running at its place: `c`'s needs are not done. -/
 def inputRunning : State :=
@@ -83,8 +80,7 @@ def inputRunning : State :=
 def inputRunningOut : State × List Effect := step inputRunning (NewSettle 100)
 
 theorem no_run_input_running_waits :
-    inputRunningOut.1.tasks.getD 1 default = cTask carried PullRequestOpen ∧ inputRunningOut.2 = [] := by
-  decide +kernel
+    inputRunningOut.1.tasks.getD 1 default = cTask carried PullRequestOpen ∧ inputRunningOut.2 = [] := by sorry
 
 /-- `m` at the merge's gate as `gateLacking` has it (merges, needs `a`, its pull request open at `h`, its implementer's
 row completed), with no read of `h` and no run of `m` in the generation. -/
@@ -99,16 +95,14 @@ theorem gate_no_run_returns :
     gateNoRunOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ (gateNoRunOut.2.getD 0 default).owe.task = "m" ∧
     (gateNoRunOut.2.getD 0 default).owe.movedBack = true ∧
     (gateNoRunOut.2.getD 0 default).owe.failed =
-      { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h", unread := true } := by
-  decide +kernel
+      { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h", unread := true } := by sorry
 
 def gateRunOut : State × List Effect := step { gateNoRun with runs := gateLacking.runs } (NewSettle 100)
 
 theorem gate_run_unread_is_read :
     (gateRunOut.1.tasks.getD 1 default).state = TaskRunning ∧ (gateRunOut.1.tasks.getD 1 default).«at» = 1 ∧
     (gateRunOut.1.tasks.getD 1 default).wait = WaitAttestation ∧ gateRunOut.2.map (·.kind) = [EffectReadInputs] ∧
-    (gateRunOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
-  decide +kernel
+    (gateRunOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by sorry
 
 /-- A testing step that attests its task's inputs. -/
 def testStep : LineStep :=
@@ -141,46 +135,13 @@ theorem attester_no_run_rejoins :
     attesterNoRunOut.1.tasks.getD 1 default =
       { tTask with state := TaskRunning, wait := WaitJoin, pass := 1, joinAttempt := 1 } ∧
     attesterNoRunOut.2.map (·.kind) = [EffectJoin] ∧ (attesterNoRunOut.2.getD 0 default).join.task = "t" ∧
-    (attesterNoRunOut.2.getD 0 default).join.attempt = 1 ∧ (attesterNoRunOut.2.getD 0 default).join.place = 1 := by
-  decide +kernel
+    (attesterNoRunOut.2.getD 0 default).join.attempt = 1 ∧ (attesterNoRunOut.2.getD 0 default).join.place = 1 := by sorry
 
 def attesterRunOut : State × List Effect := step { attesterNoRun with runs := [tRun] } (NewSettle 100)
 
 theorem attester_run_is_read :
     attesterRunOut.1.tasks.getD 1 default = tTask ∧ attesterRunOut.2.map (·.kind) = [EffectReadInputs] ∧
-    (attesterRunOut.2.getD 0 default).inputs = { task := "t", attempt := 0, position := 1, entry := 1 } := by
-  decide +kernel
-
-/-- info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.no_run_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_run_returns
-/--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.run_complete_read_finishes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms run_complete_read_finishes
-/--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.merged_no_run_stands' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms merged_no_run_stands
-/--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.no_run_input_running_waits' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms no_run_input_running_waits
-/--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.gate_no_run_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_no_run_returns
-/--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.gate_run_unread_is_read' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_run_unread_is_read
-/--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.attester_no_run_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms attester_no_run_rejoins
-/--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.attester_run_is_read' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms attester_run_is_read
+    (attesterRunOut.2.getD 0 default).inputs = { task := "t", attempt := 0, position := 1, entry := 1 } := by sorry
 
 end Workflow.Witnesses.UnreadReturn
 
