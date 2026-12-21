@@ -18,7 +18,7 @@ The test inventory is a whole-graph check in the `targets` job or a test leg.
 ## Lint that decides
 
 On a pull request that is not a draft, lint decides `ci-ok` in two places.
-`pr-title` runs two steps after its text check, and each fails the job, and so `ci-ok`: "Check the whole tree with Biome" (`.github/scripts/check-biome-tree.sh`, the Biome that `bun.lock` pins over the whole tree) and "Check the changed shell files with ShellCheck" (`.github/scripts/shellcheck-changed.sh` through `.github/scripts/with-legion-base.sh`, over each shell file the change adds or edits since `base.txt`'s commit, at error severity).
+`pr-title` runs two steps after its text check, and each fails the job, and so `ci-ok`: "Check the whole tree with Biome" (`.github/scripts/check-biome-tree.sh`, the Biome that `bun.lock` pins over the whole tree) and "Check the changed shell files with ShellCheck" (`.github/scripts/shellcheck-changed.sh` through `.github/scripts/with-legion-base.sh`, over each shell file the change adds or edits since `base.txt`'s commit, at error severity, with the ShellCheck that `.github/actions/install-shellcheck` puts first on PATH just before: the release `.github/ci-tools.yaml`'s shellcheck rows pin, which the Bazel target declares too).
 A draft's `pr-title` runs neither.
 Their Bazel targets, `//.github/scripts:check_biome_tree` and `//.github/scripts:shellcheck_changed`, are `external`, and the second has a long timeout, so a pull request's legs leave them out ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)) and the merge group or the train runs them.
 

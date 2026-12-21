@@ -9,8 +9,9 @@
 # the class, or this script or the version pin below, which decide the check.
 #
 # ShellCheck is the program named shellcheck first on PATH: the Bazel target declares it
-# (bazel/tools/defs.bzl's tool of that name, the release .github/ci-tools.yaml's row pins), so no
-# host program answers. It must print the version
+# (bazel/tools/defs.bzl's tool of that name) and the pr-title job installs it
+# (.github/actions/install-shellcheck), each the release .github/ci-tools.yaml's shellcheck rows
+# pin, so no host program answers. It must print the version
 # `tools/quality/internal/tools/shellcheck.go#shellcheckVersion` names, the one the quality report
 # holds its own ShellCheck to, so the gate and the report run one ShellCheck release, and a new
 # release reaches the gate only with a change to that line, which checks every shell file.

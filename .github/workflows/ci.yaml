@@ -328,6 +328,9 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: .github/scripts/check-biome-tree.sh
 
+      - if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+        uses: ./.github/actions/install-shellcheck
+
       - name: Check the changed shell files with ShellCheck
         if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: |
