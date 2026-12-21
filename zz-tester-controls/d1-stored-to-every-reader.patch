@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -299,7 +299,7 @@
+ // read fewer issues than it may not, reads the parents of the issues it may read. The size decides
+ // only which read is cheaper, since both find the same cut roots.
+ var (
+-	v2ReaderSeesEveryProject = access.EveryProjectClause("$19")
++	v2ReaderSeesEveryProject = "true"
+ 	v2ReaderHidesTheLesser   = `(select coalesce(sum(p.next_number) filter (where not ` + access.ProjectClause("p.key", "$19") + `), 0)
+ 			<= coalesce(sum(p.next_number) filter (where ` + access.ProjectClause("p.key", "$19") + `), 0) from projects p)`
+ 	v2ReaderCuts           = `not (` + v2ReaderSeesEveryProject + `)`

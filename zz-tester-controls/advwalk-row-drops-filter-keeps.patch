@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/api/issue_queries.go
++++ b/packages/envoy/internal/dispatch/api/issue_queries.go
+@@ -922,7 +922,7 @@
+ 	seedJoin, seedSeen, childSeen := "", "", ""
+ 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
+ 	if seen != nil {
+-		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, ` and `+seen("si"), ` and `+seen("c")
++		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, "", ""
+ 		narrow = `and (t.to_id = any($11::text[]) or $12::boolean or $13::boolean)`
+ 	}
+ 	children := refs.IssueChildrenLateral("c", "a.key")
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -1040,7 +1040,7 @@
+ 	), filter_advances_chain as not materialized (
+ 		select c.start collate "C" as start, c.key as issue_key, c.depth
+ 		from filter_chain c
+-		where c.seen_open and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
++		where (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
+ 	), filter_advances_current as (
+ 		` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.from_id in (select issue_key from filter_advances_chain)`) + `
+ 	), filter_advances as (

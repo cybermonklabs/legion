@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/issues.go
++++ b/packages/envoy/internal/dispatch/refs/issues.go
+@@ -688,7 +688,7 @@
+ // IssuePriorityTermsOnSeen are IssuePriorityTermsOn over a chain walked for one reader, keeping
+ // the rows of IssuePrioritySeenOpen.
+ func IssuePriorityTermsOnSeen(chain string) string {
+-	return issuePriorityTermsKeeping(chain, IssuePrioritySeenOpen)
++	return issuePriorityTermsKeeping(chain, "c.priority_open")
+ }
+ 
+ // issuePriorityTermsKeeping is the text of IssuePriorityTermsOn and IssuePriorityTermsOnSeen:

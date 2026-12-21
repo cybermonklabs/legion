@@ -1,0 +1,14 @@
+d1-stored-to-every-reader	A build that serves the stored membership of priority_members and issue_resolved to every reader once their fills are done
+po-changed-through-project-only	a build that only tests project= against the reader (the horizon entry of issue_last_event without the reader's project clause)
+privscan-private-project-scanned	The build at 121f2e14 scans the private project under project={the private project} (a named project the reader may not see is not left out before the changed_after scan)
+descent-not-stopping-at-d4	a build whose priority walk does not stop at d4 (the descent's step into a child with no test of the reader)
+advwalk-row-drops-filter-keeps	a build that drops the entry from the row alone, not from filter_advances_chain or advances_spread (also: e6 under advances=access-01&own=true, as at 121f2e14)
+progress-counts-hidden-child	The build at 121f2e14 counts c3 in p's progress
+rowprio-inherits-from-hidden	The build at 121f2e14 answers g2 the priority it inherits from c3 (a row's priority chain with no test of the reader)
+rowadv-inherits-from-hidden	The build at 121f2e14 answers the outsider g2 and e5 with {id: access-01, inherited: true} (a row's advances chain with no test of the reader)
+j1-plain-list-alone	A build that applies J1 on the plain list alone (the filtered texts' priority filter climbs past a hidden issue)
+j1-level-arm-alone	a build that applies J1 to the level arm alone (priority=none does not read a cut row as one with no priority)
+j1-out-of-ancestor-text	a build that leaves J1 out of the ancestor= text (its chain over ancestor_nodes tests no reader)
+overcut-any-hidden-ancestor	A build that cuts every inherited entry and priority of a row with any hidden ancestor
+undercut-between-row-and-stater	a build that cuts only between a row and the issue that states an entry
+stream-clean-close	A build that ends a broken stream with a clean close
