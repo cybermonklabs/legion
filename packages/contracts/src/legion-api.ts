@@ -3985,7 +3985,7 @@ export const LegionPlanRegisterRequest = z.strictObject({
  * person has answered, since entry 20261220224631 (merged-work-verifies) a stop of a task of an
  * issue whose merged work verifies (`MERGED_WORK_VERIFIES`), where no task runs and a later version
  * that adds a task opens the issue's next change, while one that removes the task drops it only
- * where it has not started, every task of an issue whose experiment's group runs the project's
+ * while it waits or is stopped, every task of an issue whose experiment's group runs the project's
  * default steps, since its owner stops none of its tasks (`PLAN_NOT_TAKEN`, contract 220), and,
  * since entry 20261125161152 (gate-basis), a stop of a parent that waits in `awaiting_children` on its open Dispatch
  * children (`WAITING_ON_CHILDREN`, naming them and what the architect can do about each). A stop

@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    `LegionTaskStopRequest`'s contract names the daemon's refusal `MERGED_WORK_VERIFIES` (entry 20261220224631, merged-work-verifies): a stop of a task of an issue whose merged work verifies writes nothing, and the task is dropped by a later version of the plan only where it has not started.
+    `LegionTaskStopRequest`'s contract names the daemon's refusal `MERGED_WORK_VERIFIES` (entry 20261220224631, merged-work-verifies): a stop of a task of an issue whose merged work verifies writes nothing, and a later version of the plan drops the task only while it waits or is stopped.
 time: 2026-12-20T22:29:04Z
 custom:
     Issue: INFRA-3570

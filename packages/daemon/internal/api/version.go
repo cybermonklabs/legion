@@ -3623,7 +3623,7 @@ const DaemonAPIFirstFloor = 293
 // later version of the plan, or stops it once the person has answered. An issue whose merged work
 // verifies is refused `409 MERGED_WORK_VERIFIES` with nothing written: no task of it runs then, a
 // later version of the plan that adds a task opens its next change, and one that removes the task
-// drops it only where it has not started. A
+// drops it only while it waits or is stopped. A
 // stopped task starts again at its first step on a later version of the plan that changes it
 // (register_plan), or on a root on a person's `todo`; one that never started waits for its gate
 // and its line first, as any task does before its first step. `POST

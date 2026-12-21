@@ -5,7 +5,7 @@ package api
 // of the issue runs while its merged work verifies, and a stop taken then held the issue in a phase
 // in which its close and its next change never ran. The words say that a later version of the plan
 // that adds a task opens the issue's next change, and that one that removes the task drops it only
-// where it has not started. No request or answer shape changes, and no value table widens.
+// while it waits or is stopped. No request or answer shape changes, and no value table widens.
 const mergedWorkVerifiesContract = 20261220224631
 
 func init() {

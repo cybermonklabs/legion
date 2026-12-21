@@ -400,7 +400,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // phase verifying), so does the judge of a next change (startChangeIfDue), and a todo releases no
 // stopped task while a task verifies (releaseHeldRoot). No task of the issue runs while its merged
 // work verifies; a version that adds a task opens its next change, and one that removes the task
-// drops it only where it has not started. It is the one read of that rule, which both stop doors
+// drops it only while it waits or is stopped. It is the one read of that rule, which both stop doors
 // take: the owner's stop (stopWhileVerifyingRefusal, through taskStopped) and the boot's stop of a
 // task whose step no role may start (stopLostRoles).
 func (e *Engine) verifyingBlocksStop(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
