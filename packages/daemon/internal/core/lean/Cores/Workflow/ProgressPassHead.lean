@@ -722,9 +722,19 @@ theorem Ph.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal}
   ok_unfold [Workflow.mootAgentTask]
   repeat' ph_step
 
+theorem Ph.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal} (h : Ph st) :
+    Ph (mootAgentMember st task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' ph_step
+
 theorem Ph.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Ph st) :
     Ph (waitAgent st t step start since) := by
   ok_unfold [Workflow.waitAgent]
+  repeat' ph_step
+
+theorem Ph.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe} {since : Core.Time}
+    (h : Ph st) : Ph (waitMember st t place step start since) := by
+  ok_unfold [Workflow.waitMember]
   repeat' ph_step
 
 theorem Ph.spend {st : Stepping} {r : Report} (h : Ph st) : Ph (spend st r) := h
@@ -913,6 +923,43 @@ theorem Ph.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
   ok_unfold [Workflow.enterReady]
   repeat' ph_step
 
+theorem Ph.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Ph st) : Ph (enterMember st t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  repeat' ph_step
+
+theorem Ph.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Ph st → Ph (enterMembers st t mb c reason ps told)
+  | [], _, _, h => h
+  | _ :: _, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact Ph.enterMembers (Ph.enterMember h)
+
+theorem Ph.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Ph st) : Ph (enterGroup st t mb c reason n) := by
+  unfold Workflow.enterGroup
+  exact Ph.enterMembers (Ph.mootAgentTask (ph_update h))
+
+/-- A group's hand-off to its members (`handMembers`): each member's entry (`Ph.enterMember`). -/
+theorem Ph.handMembers {ti : Nat} {start : Owe} :
+    ∀ (ps : List Int64) (st : Stepping), Ph st → Ph (handMembers ti start ps st)
+  | [], _, h => h
+  | _ :: ps, st, h => by
+    simp only [Workflow.handMembers]
+    split
+    · exact Ph.handMembers ps st h
+    · exact Ph.handMembers ps _ (Ph.enterMember h)
+
+/-- A group's hand-off (`handGroup`): its members' entries, with the group's reports carried, which the rule does
+not read. -/
+theorem Ph.handGroup {st : Stepping} {ti : Nat} {start : Owe} (h : Ph st) : Ph (handGroup st ti start) := by
+  have key : ∀ (start' : Owe) (cy : List GroupReport),
+      Ph (Workflow.handMembers ti start' (groupOf (st.s.tasks.getD ti default)) { st with carry := cy }) :=
+    fun _ _ => Ph.handMembers _ _ h
+  unfold Workflow.handGroup
+  dsimp only
+  exact key _ _
+
 theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Ph st) : Ph (enter st t mb c reason n) := by
   ok_unfold [Workflow.enter]
@@ -1036,11 +1083,12 @@ theorem phR_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Op
 
 theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassReadHead s) :
     PhR (awaitAgent s at_ start) := by
-  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, stp, -, -, -, hc⟩ |
-      ⟨ti, stp, since, -, -, hc⟩ <;> rw [hc]
+  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, stp, -, -, -, -, hc⟩ |
+      ⟨ti, stp, since, -, -, -, hc⟩ | ⟨ti, stp, -, -, hc⟩ <;> rw [hc]
   · exact h
-  · exact Ph.enterReady (st := { s, effects := [], «at» := at_ }) h
+  · exact Ph.enterReady (st := { s, effects := [], «at» := at_, carry := start.groupReports }) h
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
+  · exact Ph.handGroup (st := { s, effects := [], «at» := at_ }) h
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
   Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h)))))

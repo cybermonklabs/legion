@@ -1,5 +1,6 @@
 import Cores.Workflow.StartRunFrame
 import Cores.Workflow.Rows.StartsExact
+import Cores.Workflow.StartMemberNotLost
 
 /-!
 # One run for each start handed to the core: the promotion's start (INFRA-3570 S2)
@@ -21,11 +22,15 @@ The decision (option (a)): the caller opens no run of a start it hands the core;
   generation, so nothing of it ran at the place, and admission opens none.
 - `handoff_opens_one_run`: a hand-off from a state with at most one open run per task, place and role
   (`OpenRunsApart`, the store's `step_starts_open_run`) and that contract leaves at most one run per task, place and
-  role once its owe is carried; it opens at most one run, at the start's task, place and role.
+  role once its owes are carried; it opens at most one run at each place, of the start's task: at the start's place
+  and role, or, at a task in a group of joined steps, at the place of each member it starts, with that member's role
+  (CHECK, 2026-12-21 03:56Z). `handoff_opens_one_run_ungrouped` is its statement before groups, at a task in no group:
+  one run in total, at the start's place and role. `HandOffWitness` is the group's hand-off that opens two runs, beside
+  its control at a task in no group.
 - `settle_start_clears`: the settle before a start leaves no open run at its place, so in the Go's order (settle,
   then the start) the core never holds two runs of a place. The cost falls on the settle: `settle_start_ends_none`,
   under the contract the settle ends no run of the issue's generation at that place, and `handoff_one_run` puts the
-  Go's order together: one start, one run.
+  Go's order together: one start, one run at each place (`handoff_one_run_ungrouped`: one run, at a task in no group).
 - `CallerRunFault`: the state the contract excludes, today's engine (the caller's run open at the place, generation
   and role): the hand-off alone leaves two runs at that place, and in the Go's order the settle ends the caller's run
   stopped and the core owes a second start. `handoff_needs_the_contract` is the statement without the contract,
@@ -136,17 +141,18 @@ theorem pairwise_of_length_le_one {α : Type} {R : α → α → Prop} : ∀ {l 
   | [_], _ => List.pairwise_singleton _ _
   | _ :: _ :: _, h => by simp at h
 
-/-- The runs a step left open beside at most one run its owes open, which no run of the generation left open shares
-a task and place with, are apart where the runs left open are. -/
+/-- The runs a step left open beside the runs its owes open, apart from one another and from every run of the
+generation left open at their task and place, are apart where the runs left open are. -/
 theorem apart_owed {s : State} {out : State × List Effect} (hap : OpenRunsApart out.1)
-    (hlen : (owedRuns s out.2).length ≤ 1) (hg : out.1.generation = s.generation)
+    (hpw : (owedRuns s out.2).Pairwise (fun a b => ¬ (a.task = b.task ∧ a.place = b.place ∧ a.role = b.role)))
+    (hg : out.1.generation = s.generation)
     (hx : ∀ a ∈ out.1.openRuns, ∀ b ∈ owedRuns s out.2, a.generation = s.generation →
       ¬ (a.task = b.task ∧ a.place = b.place)) :
     OpenRunsApart (withOwedRuns s out) := by
   unfold OpenRunsApart at hap ⊢
   show ((out.1.openRuns ++ owedRuns s out.2).filter _).Pairwise _
   rw [List.filter_append, List.pairwise_append]
-  refine ⟨hap, pairwise_of_length_le_one (Nat.le_trans (List.length_filter_le _ _) hlen), ?_⟩
+  refine ⟨hap, hpw.filter _, ?_⟩
   intro a ha b hb hab
   have ha' := List.mem_filter.1 ha
   have hgen : a.generation = s.generation := by
@@ -156,23 +162,272 @@ theorem apart_owed {s : State} {out : State × List Effect} (hap : OpenRunsApart
     exact h2.1
   exact hx a ha'.1 b (List.mem_filter.1 hb).1 hgen ⟨hab.1, hab.2.1⟩
 
+/-- Runs at most one at each place are apart. -/
+theorem pairwise_apart_of_place : ∀ (l : List OpenRun), (∀ p, (l.filter (·.place == p)).length ≤ 1) →
+    l.Pairwise (fun a b => ¬ (a.task = b.task ∧ a.place = b.place ∧ a.role = b.role))
+  | [], _ => List.Pairwise.nil
+  | a :: l, h => by
+    refine List.Pairwise.cons (fun b hb hab => ?_) (pairwise_apart_of_place l fun p => Nat.le_trans ?_ (h p))
+    · have h1 := h a.place
+      rw [List.filter_cons] at h1
+      simp only [beq_self_eq_true, ↓reduceIte, List.length_cons] at h1
+      have h2 := List.length_pos_of_mem (List.mem_filter.2 ⟨hb, by simp [hab.2.1]⟩ :
+        b ∈ l.filter (·.place == a.place))
+      omega
+    · rw [List.filter_cons]
+      split <;> simp
+
+/-- The runs a step's owes open at a place, where each `owe_task` that opens a run is of task `id`: at most its
+starts of `id` at that place. -/
+theorem owedRuns_place_le (s : State) (id : String) (p : Int64) :
+    ∀ effs : List Effect, (∀ g ∈ effs, opensRun g = true → g.owe.task = id) →
+      ((owedRuns s effs).filter (·.place == p)).length ≤ effs.countP (startAt (id, p))
+  | [], _ => by simp [owedRuns]
+  | g :: l, h => by
+    have ih := owedRuns_place_le s id p l fun x hx => h x (List.mem_cons_of_mem _ hx)
+    have hg := h g List.mem_cons_self
+    have hc : l.countP (startAt (id, p)) ≤ (g :: l).countP (startAt (id, p)) := by
+      rw [List.countP_cons]
+      split <;> omega
+    unfold owedRuns at ih ⊢
+    by_cases ho : opensRun g = true
+    · by_cases hp : g.owe.place = p
+      · have hk : g.kind = EffectOweTask := by
+          simp only [opensRun, Bool.and_eq_true, beq_iff_eq] at ho
+          exact ho.1
+        have hs : startAt (id, p) g = true := by simp [startAt, hk, hg ho, hp]
+        have hcount : (g :: l).countP (startAt (id, p)) = l.countP (startAt (id, p)) + 1 := by
+          rw [List.countP_cons]
+          simp [hs]
+        have hq : ((runOfOwe s.generation g).place == p) = true := by simp [runOfOwe, hp]
+        simp only [List.filter_cons, ho, ↓reduceIte, List.map_cons, hq, List.length_cons, hcount]
+        omega
+      · have hq : ((runOfOwe s.generation g).place == p) = false := by simp [runOfOwe, hp]
+        simp only [List.filter_cons, ho, ↓reduceIte, List.map_cons, hq, Bool.false_eq_true]
+        omega
+    · have ho' : opensRun g = false := by simpa using ho
+      simp only [List.filter_cons, ho', Bool.false_eq_true, ↓reduceIte]
+      omega
+
+/-! ## A group's hand-off: the owes of its members -/
+
+/-- A member with a run of the generation open at its place is started (`memberStarted`). -/
+theorem memberStarted_of_open {s : State} {t : Task} {p : Int64}
+    (h : ∃ u ∈ s.openRuns, u.task = t.id ∧ u.place = p ∧ u.generation = s.generation) :
+    memberStarted s t p = true := by
+  obtain ⟨u, hu, ht, hp, hg⟩ := h
+  unfold memberStarted
+  split
+  · rfl
+  · split
+    · rfl
+    · exact List.any_eq_true.2 ⟨u, hu, by simp [ht, hp, hg]⟩
+
+/-- A hand-off enters no member whose run of the generation is open at its place: it makes no start of the task
+there. The members before it keep that run and the generation (`HandGroup.enterMember_adds`). -/
+theorem handMembers_open_count (ti : Nat) (start : Owe) (p : Int64) :
+    ∀ (ps : List Int64) (st : Stepping), (∀ q ∈ ps, isStepPlace (st.s.tasks.getD ti default) q = true) →
+      (∃ u ∈ st.s.openRuns, u.task = (st.s.tasks.getD ti default).id ∧ u.place = p ∧
+        u.generation = st.s.generation) →
+      Rows.count (startAt ((st.s.tasks.getD ti default).id, p)) (handMembers ti start ps st) ≤
+        Rows.count (startAt ((st.s.tasks.getD ti default).id, p)) st
+  | [], _, _, _ => Nat.le_refl _
+  | q :: ps, st, hsp, hu => by
+    have hsp' : ∀ x ∈ ps, isStepPlace (st.s.tasks.getD ti default) x = true :=
+      fun x hx => hsp x (List.mem_cons_of_mem _ hx)
+    have hstarted : memberStarted st.s (st.s.tasks.getD ti default) p = true := memberStarted_of_open hu
+    simp only [handMembers]
+    split
+    · exact handMembers_open_count ti start p ps st hsp' hu
+    · rename_i hq
+      have hqp : q ≠ p := fun h => hq (by rw [h]; exact hstarted)
+      have hm := Rows.enterMember_tasks st (st.s.tasks.getD ti default) q start.movedBack start.report start.reason
+        default true start.failed (hsp q List.mem_cons_self)
+      have hA := HandGroup.enterMember_adds st (st.s.tasks.getD ti default) q start.movedBack start.report
+        start.reason default true start.failed (hsp q List.mem_cons_self)
+      have hu' : ∃ u ∈ (enterMember st (st.s.tasks.getD ti default) q start.movedBack start.report start.reason
+            default true start.failed).s.openRuns,
+          u.task = ((enterMember st (st.s.tasks.getD ti default) q start.movedBack start.report start.reason
+            default true start.failed).s.tasks.getD ti default).id ∧ u.place = p ∧
+          u.generation = (enterMember st (st.s.tasks.getD ti default) q start.movedBack start.report start.reason
+            default true start.failed).s.generation := by
+        rw [hm, hA.2.1, hA.2.2.2.2.1]
+        exact hu
+      have ih := handMembers_open_count ti start p ps _ (by rw [hm]; exact hsp') hu'
+      rw [hm] at ih
+      have he := count_startAt_enterMember ((st.s.tasks.getD ti default).id, p) st (st.s.tasks.getD ti default) q
+        start.movedBack start.report start.reason default true start.failed
+      have hb : ((st.s.tasks.getD ti default).id == ((st.s.tasks.getD ti default).id, p).1 &&
+          q == ((st.s.tasks.getD ti default).id, p).2) = false := by
+        simp [hqp]
+      exact Nat.le_trans ih (le_of_ind_false he hb)
+
+/-- An `owe_task` whose role is not the role of `T`'s step at its place. -/
+def badRole (T : Task) (f : Effect) : Bool :=
+  f.kind == EffectOweTask && f.owe.role != (stepAt T f.owe.place).1.role
+
+theorem badRole_moot (T : Task) : ∀ f : Effect, f.kind = EffectMoot → badRole T f = false := by
+  intro f h; simp [badRole, h, EffectMoot, EffectOweTask]
+
+theorem count_badRole_owe (T : Task) (st : Stepping) (o : Owe) :
+    Rows.count (badRole T) (owe st EffectOweTask o) =
+      Rows.count (badRole T) st + (if (o.role != (stepAt T o.place).1.role) = true then 1 else 0) := by
+  simp only [Rows.count, owe, emit, List.countP_append, List.countP_singleton, badRole]
+  simp (config := { decide := true }) [EffectOpen, EffectOweTask]
+
+theorem count_badRole_waitMember (T : Task) (st : Stepping) (t : Task) (place : Int64) (step : LineStep)
+    (start : Owe) (since : Core.Time) :
+    Rows.count (badRole T) (waitMember st t place step start since) = Rows.count (badRole T) st := by
+  have := Rows.count_mootAgentMember (badRole T) (badRole_moot T) st t.id place Core.EntrySuperseded
+  unfold waitMember
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, Rows.count, emit, List.countP_append,
+    List.countP_singleton, badRole]
+  simp only [Rows.count] at this
+  simp (config := { decide := true }) [EffectOpen, EffectOweTask, EffectAwaitAgent, this]
+
+set_option maxHeartbeats 2000000 in
+/-- A member's entry at a step that is no merge owes its start with the role of the step at its place. -/
+theorem count_badRole_enterReady (T : Task) (q : Int64) (st : Stepping) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
+    (hm : (stepAt T q).1.phase ≠ Merging) :
+    Rows.count (badRole T) (enterReady st (memberView T q) (stepAt T q).1 claim mb c reason ended fromAgent failed) =
+      Rows.count (badRole T) st := by
+  have hm' : ((stepAt T q).1.phase == Merging) = false := by simpa using hm
+  have hmo := badRole_moot T
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
+    ↓reduceIte, Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_forget,
+    Rows.count_remember, Rows.count_rememberHeld, Rows.count_mootOwed _ hmo, Rows.count_mootAgentTask _ hmo,
+    Rows.count_mootAgentMember _ hmo, Rows.count_mk, count_badRole_owe, ite_self]
+  simp (config := { decide := true }) only [badRole, memberView, bne_self_eq_false, EffectNotice, EffectOweTask,
+    String.reduceBEq, Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]
+  repeat' split
+  all_goals first | omega | rfl | (simp_all; done)
+
+theorem count_badRole_enterMember (st : Stepping) (T : Task) (q : Int64) (mb : Bool) (c : Handoff)
+    (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) (hm : (stepAt T q).1.phase ≠ Merging) :
+    Rows.count (badRole T) (enterMember st T q mb c reason told fa fd) = Rows.count (badRole T) st := by
+  have hr : ∀ (x : Stepping) (claim : String),
+      Rows.count (badRole T) (enterReady x (memberView T q) (stepAt T q).1 claim mb c reason told fa fd) =
+        Rows.count (badRole T) x := fun x claim =>
+    count_badRole_enterReady T q x claim mb c reason told fa fd hm
+  have hmo := fun x m b => Rows.count_mootOwed (badRole T) (badRole_moot T) x m b
+  have hwm := fun x step start since => count_badRole_waitMember T x T q step start since
+  unfold enterMember
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  simp only [Rows.count_ite, Rows.count_ite', Rows.count_tellEnded, Rows.count_mk, hmo, hwm, hr]
+  simp (config := { decide := true }) only [badRole, EffectNotice, EffectOweTask, String.reduceBEq, Bool.false_and,
+    Bool.false_eq_true, and_false, ↓reduceIte, Nat.add_zero]
+  repeat' split
+  all_goals first | omega | rfl | (simp_all; done)
+
+theorem count_badRole_handMembers (ti : Nat) (start : Owe) :
+    ∀ (ps : List Int64) (st : Stepping), (∀ q ∈ ps, isStepPlace (st.s.tasks.getD ti default) q = true) →
+      Rows.count (badRole (st.s.tasks.getD ti default)) (handMembers ti start ps st) =
+        Rows.count (badRole (st.s.tasks.getD ti default)) st
+  | [], _, _ => rfl
+  | q :: ps, st, hsp => by
+    have hsp' : ∀ x ∈ ps, isStepPlace (st.s.tasks.getD ti default) x = true :=
+      fun x hx => hsp x (List.mem_cons_of_mem _ hx)
+    simp only [handMembers]
+    split
+    · exact count_badRole_handMembers ti start ps st hsp'
+    · have hm := Rows.enterMember_tasks st (st.s.tasks.getD ti default) q start.movedBack start.report start.reason
+        default true start.failed (hsp q List.mem_cons_self)
+      have ih := count_badRole_handMembers ti start ps _ (by rw [hm]; exact hsp')
+      rw [hm] at ih
+      rw [ih]
+      exact count_badRole_enterMember st _ q _ _ _ _ _ _ (isStepPlace_eq_true (hsp q List.mem_cons_self)).2.2
+
+/-- A group's hand-off from a stepping that emitted nothing makes no start of a task and place that is not one of
+its task's members. -/
+theorem handGroup_count_other (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe) (k : String × Int64)
+    (hsp : ∀ q ∈ groupOf (s.tasks.getD ti default), isStepPlace (s.tasks.getD ti default) q = true)
+    (hk : ¬ ((s.tasks.getD ti default).id = k.1 ∧ k.2 ∈ groupOf (s.tasks.getD ti default))) :
+    Rows.count (startAt k) (handGroup { s, effects := [], «at» := at_ } ti start) = 0 := by
+  have key : ∀ (start' : Owe) (cy : List GroupReport),
+      Rows.count (startAt k) (handMembers ti start' (groupOf (s.tasks.getD ti default))
+        { s, effects := [], «at» := at_, carry := cy }) = 0 :=
+    fun _ cy => Nat.le_zero.mp ((count_startAt_handMembers k ti _ _ { s, effects := [], «at» := at_, carry := cy }
+      (groupOf_nodup _) hsp).1 hk)
+  simp only [handGroup, Rows.count_mk]
+  exact key _ _
+
+/-- A group's hand-off from a stepping that emitted nothing makes no start at a member's place where a run of the
+generation is open. -/
+theorem handGroup_count_open (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe) (p : Int64)
+    (hsp : ∀ q ∈ groupOf (s.tasks.getD ti default), isStepPlace (s.tasks.getD ti default) q = true)
+    (hu : ∃ u ∈ s.openRuns, u.task = (s.tasks.getD ti default).id ∧ u.place = p ∧ u.generation = s.generation) :
+    Rows.count (startAt ((s.tasks.getD ti default).id, p)) (handGroup { s, effects := [], «at» := at_ } ti start) =
+      0 := by
+  have key : ∀ (start' : Owe) (cy : List GroupReport),
+      Rows.count (startAt ((s.tasks.getD ti default).id, p)) (handMembers ti start' (groupOf (s.tasks.getD ti default))
+        { s, effects := [], «at» := at_, carry := cy }) = 0 :=
+    fun _ cy => Nat.le_zero.mp (handMembers_open_count ti _ p _ { s, effects := [], «at» := at_, carry := cy } hsp hu)
+  simp only [handGroup, Rows.count_mk]
+  exact key _ _
+
+/-- A group's hand-off from a stepping that emitted nothing owes each start with the role of the step at its place. -/
+theorem handGroup_badRole (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe)
+    (hsp : ∀ q ∈ groupOf (s.tasks.getD ti default), isStepPlace (s.tasks.getD ti default) q = true) :
+    Rows.count (badRole (s.tasks.getD ti default)) (handGroup { s, effects := [], «at» := at_ } ti start) = 0 := by
+  have key : ∀ (start' : Owe) (cy : List GroupReport),
+      Rows.count (badRole (s.tasks.getD ti default)) (handMembers ti start' (groupOf (s.tasks.getD ti default))
+        { s, effects := [], «at» := at_, carry := cy }) = 0 :=
+    fun _ cy => count_badRole_handMembers ti _ _ { s, effects := [], «at» := at_, carry := cy } hsp
+  simp only [handGroup, Rows.count_mk]
+  exact key _ _
+
+/-- What a group's hand-off from a stepping that emitted nothing owes: each `owe_task` is of the task, at a member's
+place where no run of the generation is open, with the role of the member's step; and at most one start of the task
+at each place. -/
+theorem handGroup_owes (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe)
+    (hsp : ∀ q ∈ groupOf (s.tasks.getD ti default), isStepPlace (s.tasks.getD ti default) q = true) :
+    (∀ g ∈ (handGroup { s, effects := [], «at» := at_ } ti start).effects, g.kind = EffectOweTask →
+      g.owe.task = (s.tasks.getD ti default).id ∧ g.owe.place ∈ groupOf (s.tasks.getD ti default) ∧
+      g.owe.role = (stepAt (s.tasks.getD ti default) g.owe.place).1.role ∧
+      ∀ u ∈ s.openRuns, u.generation = s.generation → ¬ (u.task = g.owe.task ∧ u.place = g.owe.place)) ∧
+    ∀ p, (handGroup { s, effects := [], «at» := at_ } ti start).effects.countP
+      (startAt ((s.tasks.getD ti default).id, p)) ≤ 1 := by
+  refine ⟨fun g hg hk => ?_, fun p => count_startAt_handGroup _ _ ti start (by rfl)⟩
+  have hs : startAt (g.owe.task, g.owe.place) g = true := by simp [startAt, hk]
+  have hpos : 0 < (handGroup { s, effects := [], «at» := at_ } ti start).effects.countP
+      (startAt (g.owe.task, g.owe.place)) := by
+    first | exact List.countP_pos_iff.2 ⟨g, hg, hs⟩ | exact List.countP_pos.2 ⟨g, hg, hs⟩
+  have hin : (s.tasks.getD ti default).id = g.owe.task ∧ g.owe.place ∈ groupOf (s.tasks.getD ti default) := by
+    by_cases hn : (s.tasks.getD ti default).id = g.owe.task ∧ g.owe.place ∈ groupOf (s.tasks.getD ti default)
+    · exact hn
+    · exact absurd (handGroup_count_other s at_ ti start (g.owe.task, g.owe.place) hsp hn)
+        (Nat.pos_iff_ne_zero.1 hpos)
+  refine ⟨hin.1.symm, hin.2, ?_, fun u hu hgen hut => ?_⟩
+  · have h0 := List.countP_eq_zero.1 (handGroup_badRole s at_ ti start hsp) g hg
+    simpa [badRole, hk] using h0
+  · rw [← hin.1] at hpos
+    exact absurd (handGroup_count_open s at_ ti start g.owe.place hsp
+      ⟨u, hu, hut.1.trans hin.1.symm, hut.2, hgen⟩) (Nat.pos_iff_ne_zero.1 hpos)
+
 end RunOnce
 
 open RunOnce Rows
 
 /-- A hand-off from a state with at most one open run per task, place and role, whose handed start has no run of the
 issue's generation open at its task and place (`HandOffUnopened`), leaves at most one run per task, place and role
-once its owe is carried: it opens at most one run, at the start's task, place and role. -/
+once its owes are carried: it opens at most one run at each place, of the start's task, at the start's place and
+role, or, at a task in a group of joined steps, at the place of each member it starts, with that member's role. -/
 theorem handoff_opens_one_run (s : State) (e : Event) (he : e.kind = EventAwaitAgent) (hap : OpenRunsApart s)
     (hu : HandOffUnopened s e.agentStart) :
-    OpenRunsApart (withOwedRuns s (step s e)) ∧ (owedRuns s (step s e).2).length ≤ 1 ∧
+    OpenRunsApart (withOwedRuns s (step s e)) ∧
+      (∀ p, ((owedRuns s (step s e).2).filter (·.place == p)).length ≤ 1) ∧
       ∀ r ∈ owedRuns s (step s e).2,
-        r.generation = s.generation ∧ r.task = e.agentStart.task ∧ r.place = e.agentStart.place ∧
-          r.role = e.agentStart.role := by
+        r.generation = s.generation ∧ r.task = e.agentStart.task ∧
+          (r.place = e.agentStart.place ∧ r.role = e.agentStart.role ∨
+            grouped (s.tasks.getD (taskIndex s.tasks e.agentStart.task).1 default) = true ∧
+              r.place ∈ groupOf (s.tasks.getD (taskIndex s.tasks e.agentStart.task).1 default) ∧
+              r.role = (stepAt (s.tasks.getD (taskIndex s.tasks e.agentStart.task).1 default) r.place).1.role) := by
   rw [step_awaitAgent_eq he]
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := e.«at» } := rf_init s e.«at»
-  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, -, -, h⟩ |
-      ⟨ti, stp, since, -, -, h⟩ <;> rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, -, -, -, h⟩ |
+      ⟨ti, stp, since, -, -, -, h⟩ | ⟨ti, stp, hT, hg, h⟩ <;> rw [h]
   · refine ⟨?_, by simp [owedRuns], by simp [owedRuns]⟩
     simpa [withOwedRuns, owedRuns] using hap
   · -- the free start: one owe, at the start's task, place and role
@@ -193,7 +448,8 @@ theorem handoff_opens_one_run (s : State) (e : Event) (he : e.kind = EventAwaitA
       intro out0 h
       subst h
       unfold AwaitAgentRepeat.owes
-      have := Rows.starts_enterReady_le (s.tasks.getD ti default).id { s, effects := [], «at» := e.«at» }
+      have := Rows.starts_enterReady_le (s.tasks.getD ti default).id
+        { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports }
         (s.tasks.getD ti default) stp e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason
         default true e.agentStart.failed
       simpa [Rows.one, Rows.starts, Rows.count] using this
@@ -224,7 +480,9 @@ theorem handoff_opens_one_run (s : State) (e : Event) (he : e.kind = EventAwaitA
       have hg' := List.mem_filter.1 hg
       obtain ⟨h1, h2, h3⟩ := hfields g hg'.1 hg'.2
       exact ⟨rfl, h1, h2, h3⟩
-    refine ⟨apart_owed (out := (out.s, out.effects)) (hap.sublist hrf.1 hrf.2) hlen hrf.2 ?_, hlen, hmem⟩
+    refine ⟨apart_owed (out := (out.s, out.effects)) (hap.sublist hrf.1 hrf.2) (pairwise_of_length_le_one hlen)
+      hrf.2 ?_, fun p => Nat.le_trans (List.length_filter_le _ _) hlen,
+      fun r hr => ⟨(hmem r hr).1, (hmem r hr).2.1, Or.inl (hmem r hr).2.2⟩⟩
     intro a ha b hb hga hab
     obtain ⟨-, hbt, hbp, -⟩ := hmem b hb
     exact hu a (hrf.1.subset ha) hga (hab.1.trans hbt) (hab.2.trans hbp)
@@ -243,6 +501,62 @@ theorem handoff_opens_one_run (s : State) (e : Event) (he : e.kind = EventAwaitA
     show OpenRunsApart { out.s with openRuns := out.s.openRuns ++ owedRuns s out.effects }
     rw [hnone, List.append_nil]
     exact hap.sublist hrf.1 hrf.2
+  · -- a group's hand-off: an owe at each member it starts, of its step's role, where no run of it is open
+    have hid : (s.tasks.getD ti default).id = e.agentStart.task := by
+      have hf := C5Frames.taskIndex_found (show (taskIndex s.tasks e.agentStart.task).2 = true by rw [hT.1])
+      rw [hT.1] at hf
+      exact hf.2.2
+    have hidx : (taskIndex s.tasks e.agentStart.task).1 = ti := by rw [hT.1]
+    have hsp : ∀ q ∈ groupOf (s.tasks.getD ti default), isStepPlace (s.tasks.getD ti default) q = true :=
+      fun q hq => mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hq
+    obtain ⟨hown, hplace⟩ := handGroup_owes s e.«at» ti e.agentStart hsp
+    have hrf : Rf s.openRuns s.generation (handGroup { s, effects := [], «at» := e.«at» } ti e.agentStart) :=
+      Rf.handGroup h0
+    generalize handGroup { s, effects := [], «at» := e.«at» } ti e.agentStart = out at hown hplace hrf ⊢
+    have hkind : ∀ g, opensRun g = true → g.kind = EffectOweTask := fun g ho => by
+      simp only [opensRun, Bool.and_eq_true, beq_iff_eq] at ho
+      exact ho.1
+    have hfields : ∀ r ∈ owedRuns s out.effects, r.generation = s.generation ∧
+        r.task = (s.tasks.getD ti default).id ∧ r.place ∈ groupOf (s.tasks.getD ti default) ∧
+        r.role = (stepAt (s.tasks.getD ti default) r.place).1.role ∧
+        ∀ u ∈ s.openRuns, u.generation = s.generation → ¬ (u.task = r.task ∧ u.place = r.place) := by
+      intro r hr
+      obtain ⟨g, hg, rfl⟩ := List.mem_map.1 hr
+      have hg' := List.mem_filter.1 hg
+      obtain ⟨h1, h2, h3, h4⟩ := hown g hg'.1 (hkind g hg'.2)
+      exact ⟨rfl, h1, h2, h3, h4⟩
+    have hpl : ∀ p, ((owedRuns s out.effects).filter (·.place == p)).length ≤ 1 := fun p =>
+      Nat.le_trans (owedRuns_place_le s _ p out.effects fun g hg ho => (hown g hg (hkind g ho)).1) (hplace p)
+    refine ⟨apart_owed (out := (out.s, out.effects)) (hap.sublist hrf.1 hrf.2) (pairwise_apart_of_place _ hpl)
+      hrf.2 ?_, hpl, fun r hr => ?_⟩
+    · intro a ha b hb hga hab
+      exact (hfields b hb).2.2.2.2 a (hrf.1.subset ha) hga hab
+    · obtain ⟨h1, h2, h3, h4, -⟩ := hfields r hr
+      refine ⟨h1, h2.trans hid, Or.inr ?_⟩
+      rw [hidx]
+      exact ⟨hg, h3, h4⟩
+
+/-- The hand-off at a task in no group of joined steps, as `handoff_opens_one_run` was stated before groups: it opens
+at most one run, at the start's task, place and role. -/
+theorem handoff_opens_one_run_ungrouped (s : State) (e : Event) (he : e.kind = EventAwaitAgent)
+    (hap : OpenRunsApart s) (hu : HandOffUnopened s e.agentStart)
+    (hg : grouped (s.tasks.getD (taskIndex s.tasks e.agentStart.task).1 default) = false) :
+    OpenRunsApart (withOwedRuns s (step s e)) ∧ (owedRuns s (step s e).2).length ≤ 1 ∧
+      ∀ r ∈ owedRuns s (step s e).2,
+        r.generation = s.generation ∧ r.task = e.agentStart.task ∧ r.place = e.agentStart.place ∧
+          r.role = e.agentStart.role := by
+  obtain ⟨h1, h2, h3⟩ := handoff_opens_one_run s e he hap hu
+  have h3' : ∀ r ∈ owedRuns s (step s e).2, r.generation = s.generation ∧ r.task = e.agentStart.task ∧
+      r.place = e.agentStart.place ∧ r.role = e.agentStart.role := fun r hr => by
+    obtain ⟨a, b, c | ⟨c, -⟩⟩ := h3 r hr
+    · exact ⟨a, b, c⟩
+    · rw [hg] at c
+      exact absurd c (by decide)
+  refine ⟨h1, ?_, h3'⟩
+  have hf : (owedRuns s (step s e).2).filter (·.place == e.agentStart.place) = owedRuns s (step s e).2 :=
+    List.filter_eq_self.2 fun r hr => by simp [(h3' r hr).2.2.1]
+  rw [← hf]
+  exact h2 _
 
 /-- The settle before a start of `p` leaves no open run at `p`'s task and place, of any generation: every run there
 is over (`Restarts`). -/
@@ -309,13 +623,14 @@ theorem settle_start_ends_none (s : State) (at_ : Core.Time) (start : Owe) (hu :
   exact hu r hr (hrg ▸ hgen) (hrt ▸ ht) (hrp ▸ hp)
 
 /-- The hand-off in the Go's order (`giveStarts`: the settle of the place, then the start, then the carrier's own
-settle of the place before its run): the core holds at most one run per task, place and role once its owe is carried
-and opens at most one; under the hand-off's contract the first settle ends no run of the issue's generation at the
-place; and the carrier's settle ends no run there at all. One start, one run. -/
+settle of the place before its run): the core holds at most one run per task, place and role once its owes are carried
+and opens at most one at each place; under the hand-off's contract the first settle ends no run of the issue's
+generation at the place; and the carrier's settle ends no run there at all. One start, one run at each place. -/
 theorem handoff_one_run (s : State) (at_ : Core.Time) (start : Owe) (hap : OpenRunsApart s) :
     let settled := settleStart s at_ { task := start.task, place := start.place }
     let out := step settled.1 (NewAwaitAgent at_ start)
-    OpenRunsApart (withOwedRuns settled.1 out) ∧ (owedRuns settled.1 out.2).length ≤ 1 ∧
+    OpenRunsApart (withOwedRuns settled.1 out) ∧
+      (∀ p, ((owedRuns settled.1 out.2).filter (·.place == p)).length ≤ 1) ∧
       (∀ g ∈ (settleStart out.1 at_ { task := start.task, place := start.place }).2, g.kind = EffectEndStep →
         ¬ (g.step.task = start.task ∧ g.step.place = start.place)) ∧
       (HandOffUnopened s start → ∀ g ∈ settled.2, g.kind = EffectEndStep → g.step.task = start.task →
@@ -338,6 +653,32 @@ theorem handoff_one_run (s : State) (at_ : Core.Time) (start : Owe) (hap : OpenR
     ([], out.1.owed, out.1.lastEffect) (fun _ h => h) (by simp) g hg hk
   have hk2 := step_runs_sublist settled.1 (NewAwaitAgent at_ start)
   exact hclear r (hk2.1.subset hr) ⟨hrt ▸ hgp.1, hrp ▸ hgp.2⟩
+
+/-- The settle before a start writes no task. -/
+theorem settleStart_tasks (s : State) (at_ : Core.Time) (p : StartPlace) : (settleStart s at_ p).1.tasks = s.tasks :=
+  endOverRuns_tasks _ _
+
+/-- The hand-off in the Go's order at a task in no group of joined steps, as `handoff_one_run` was stated before
+groups: the core opens at most one run. -/
+theorem handoff_one_run_ungrouped (s : State) (at_ : Core.Time) (start : Owe) (hap : OpenRunsApart s)
+    (hg : grouped (s.tasks.getD (taskIndex s.tasks start.task).1 default) = false) :
+    let settled := settleStart s at_ { task := start.task, place := start.place }
+    let out := step settled.1 (NewAwaitAgent at_ start)
+    OpenRunsApart (withOwedRuns settled.1 out) ∧ (owedRuns settled.1 out.2).length ≤ 1 ∧
+      (∀ g ∈ (settleStart out.1 at_ { task := start.task, place := start.place }).2, g.kind = EffectEndStep →
+        ¬ (g.step.task = start.task ∧ g.step.place = start.place)) ∧
+      (HandOffUnopened s start → ∀ g ∈ settled.2, g.kind = EffectEndStep → g.step.task = start.task →
+        g.step.place = start.place → g.step.generation ≠ s.generation) := by
+  intro settled out
+  obtain ⟨h1, -, h3, h4⟩ := handoff_one_run s at_ start hap
+  have hk1 := settleStart_runsKept s at_ { task := start.task, place := start.place }
+  have hap1 : OpenRunsApart settled.1 := hap.sublist hk1.1 hk1.2
+  have hclear := settle_start_clears s at_ { task := start.task, place := start.place }
+  have hu1 : HandOffUnopened settled.1 start := fun r hr _ ht hp => hclear r hr ⟨ht, hp⟩
+  have hg1 : grouped (settled.1.tasks.getD (taskIndex settled.1.tasks start.task).1 default) = false := by
+    rw [show settled.1.tasks = s.tasks from settleStart_tasks s at_ _]
+    exact hg
+  exact ⟨h1, (handoff_opens_one_run_ungrouped settled.1 (NewAwaitAgent at_ start) rfl hap1 hu1 hg1).2.1, h3, h4⟩
 
 /-! ## The promotion's start: the table case under (a), and the state the contract excludes -/
 
@@ -448,10 +789,46 @@ theorem unopened_holds :
 theorem unopened_by_theorem :
     OpenRunsApart (withOwedRuns unopened (step unopened handOff)) ∧
       (owedRuns unopened (step unopened handOff).2).length ≤ 1 :=
-  let h := handoff_opens_one_run unopened handOff rfl unopened_holds.1 unopened_holds.2.1
+  let h := handoff_opens_one_run_ungrouped unopened handOff rfl unopened_holds.1 unopened_holds.2.1
+    (by decide +kernel)
   ⟨h.1, h.2.1⟩
 
 end CallerRunFault
+
+/-! ### A group's hand-off opens a run at each member it starts -/
+
+namespace HandOffWitness
+
+open C5Witness S2Witness
+
+/-- `handoff_opens_one_run` as stated before groups. -/
+def OldHandOffOpensOneRun : Prop :=
+  ∀ (s : State) (e : Event), e.kind = EventAwaitAgent → OpenRunsApart s → HandOffUnopened s e.agentStart →
+    OpenRunsApart (withOwedRuns s (step s e)) ∧ (owedRuns s (step s e).2).length ≤ 1 ∧
+      ∀ r ∈ owedRuns s (step s e).2,
+        r.generation = s.generation ∧ r.task = e.agentStart.task ∧ r.place = e.agentStart.place ∧
+          r.role = e.agentStart.role
+
+/-- The group's hand-off (`S2Witness.groupFree`, both members free) opens two runs, one at each member's place with
+its step's role; no run was open, so the contract holds. -/
+theorem two_runs_witness :
+    grouped (groupFree.tasks.getD 0 default) = true ∧ HandOffUnopened groupFree memberStart2 ∧
+    (owedRuns groupFree (step groupFree handOff).2).map (fun r => (r.place, r.role)) =
+      [(2, Tester), (3, "checker")] := by
+  decide +kernel
+
+/-- The control: the same hand-off at a task in no group opens one run, at the start's place and role. -/
+theorem one_run_control :
+    grouped (soloFree.tasks.getD 0 default) = false ∧
+    (owedRuns soloFree (step soloFree handOff).2).map (fun r => (r.place, r.role)) = [(2, Tester)] := by
+  decide +kernel
+
+theorem old_handoff_opens_one_run_refuted : ¬ OldHandOffOpensOneRun := fun h => by
+  have h1 := (h groupFree handOff rfl (by unfold OpenRunsApart; decide +kernel) two_runs_witness.2.1).2.1
+  have h2 : (owedRuns groupFree (step groupFree handOff).2).length = 2 := by decide +kernel
+  omega
+
+end HandOffWitness
 
 /-- info: 'Workflow.handoff_opens_one_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handoff_opens_one_run
@@ -461,6 +838,18 @@ end CallerRunFault
 #guard_msgs in #print axioms settle_start_ends_none
 /-- info: 'Workflow.handoff_one_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handoff_one_run
+/-- info: 'Workflow.handoff_opens_one_run_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms handoff_opens_one_run_ungrouped
+/-- info: 'Workflow.handoff_one_run_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms handoff_one_run_ungrouped
+/-- info: 'Workflow.HandOffWitness.two_runs_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms HandOffWitness.two_runs_witness
+/-- info: 'Workflow.HandOffWitness.one_run_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms HandOffWitness.one_run_control
+/--
+info: 'Workflow.HandOffWitness.old_handoff_opens_one_run_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms HandOffWitness.old_handoff_opens_one_run_refuted
 /-- info: 'Workflow.PromotionStart.starts_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms PromotionStart.starts_once
 /-- info: 'Workflow.CallerRunFault.caller_run_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/

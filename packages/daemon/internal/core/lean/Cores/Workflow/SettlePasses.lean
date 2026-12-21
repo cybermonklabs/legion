@@ -289,22 +289,26 @@ theorem by_bool {b : Bool} {Q R G : Prop} (h1 : b = true → Q) (h2 : b = false 
 theorem Entry.prefix {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) : ∃ l, effs.map unId = B.effects.map unId ++ l := by
+  have hG := SettleAttest.entry_group_effects h
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h3 hh hc ha))
-      · refine by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho)) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
-          (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho)) (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
-          (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
+    · cases hg : (grouped T' && isStepPlace T' T'.«at»)
+      · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+        · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h3 hh hc hg ha))
+        · refine by_prop (h4 hh hc hg ha)
+            (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
+            (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho)) (fun hr => ?_)
+          obtain ⟨i5, i6, i7⟩ := hr
+          refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
+            (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho)) (fun hr => ?_)
+          obtain ⟨j6, j7⟩ := hr
+          exact by_bool j6 j7 (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
+            (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
+      · obtain ⟨m, hm⟩ := hG hh hc hg
+        exact ⟨m.map unId, by rw [hm, List.map_append]⟩
     · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h2 hh hc))
   · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h1 hh))
 

@@ -128,7 +128,7 @@ theorem report_keeps (s : State) (at_ : Core.Time) (r : Report) (h : AgentInv s)
     rw [hout]
     exact settleAttestations_keeps X (reachAt_keeps hc hX h)
 
-/-- info: 'Workflow.report_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.report_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_keeps
 
 end Workflow

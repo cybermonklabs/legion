@@ -53,6 +53,7 @@
       "Cores.Workflow.Witnesses.WorkStandsGap",
       "Cores.Workflow.StartHandedOff",
       "Cores.Workflow.StartOneDecider",
+      "Cores.Workflow.StartMemberNotLost",
       "Cores.Workflow.StartAgentExclusive",
       "Cores.Workflow.Faults.StartAlwaysWaits",
       "Cores.Workflow.Faults.StartWhileBusy",
@@ -141,7 +142,9 @@
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Faults.HeldGroupReport",
       "Cores.Workflow.Faults.MemberRunEnd",
-      "Cores.Workflow.JoinRules"
+      "Cores.Workflow.JoinRules",
+      "Cores.Workflow.ReportTaken",
+      "Cores.Workflow.HandGroupFacts"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -322,6 +325,21 @@
       "name": "Workflow.C5Reach.report_takenAt",
       "module": "Cores.Workflow.C5Reach",
       "test": "TestLean_C5Reach_report_takenAt"
+    },
+    {
+      "name": "Workflow.C5Reach.report_takenRead",
+      "module": "Cores.Workflow.ReportTaken",
+      "test": "TestLean_ReportTaken_report_takenRead"
+    },
+    {
+      "name": "Workflow.C5Reach.ReachG.groupTaken_under",
+      "module": "Cores.Workflow.ReportTaken",
+      "test": "TestLean_ReportTaken_groupTaken_under"
+    },
+    {
+      "name": "Workflow.C5Reach.ReportTaken.member_finishesRead",
+      "module": "Cores.Workflow.ReportTaken",
+      "test": "TestLean_ReportTaken_member_finishesRead"
     },
     {
       "name": "Workflow.endOverRuns_pass",
@@ -5214,9 +5232,24 @@
       "test": "TestLean_await_agent_owes_free_start"
     },
     {
-      "name": "Workflow.await_agent_opens_at_most_one",
+      "name": "Workflow.await_agent_opens_distinct",
       "module": "Cores.Workflow.C5",
-      "test": "TestLean_await_agent_opens_at_most_one"
+      "test": "TestLean_await_agent_opens_distinct"
+    },
+    {
+      "name": "Workflow.await_agent_opens_at_most_one_ungrouped",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_await_agent_opens_at_most_one_ungrouped"
+    },
+    {
+      "name": "Workflow.await_agent_opens_two_members_witness",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_await_agent_opens_two_members_witness"
+    },
+    {
+      "name": "Workflow.await_agent_opens_one_ungrouped_control",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_await_agent_opens_one_ungrouped_control"
     },
     {
       "name": "Workflow.await_agent_free_coverage",

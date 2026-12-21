@@ -398,7 +398,8 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
   rw [AwaitAgentRepeat.awaitAgent_owes s e.«at» e.agentStart n (stepAt t t.«at»).1 hT hF hO hwaits]
   have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hmerge
   refine ⟨?_, ?_, ?_, ?_⟩
-  · have h := Rows.opens_enterReady_eq { s, effects := [], «at» := e.«at» } (s.tasks.getD n default)
+  · have h := Rows.opens_enterReady_eq { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports }
+      (s.tasks.getD n default)
       (stepAt t t.«at»).1 e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason
       default true e.agentStart.failed hmerge
     simp only [Rows.opens, Rows.count] at h
@@ -410,7 +411,8 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
   · unfold AwaitAgentRepeat.owes
     exact Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hmerge
   · unfold AwaitAgentRepeat.owes
-    rw [hgetD, enterReady_agent_owe { s, effects := [], «at» := e.«at» } t (stepAt t t.«at»).1 e.agentStart.claim
+    rw [hgetD, enterReady_agent_owe { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports } t
+      (stepAt t t.«at»).1 e.agentStart.claim
       e.agentStart.movedBack e.agentStart.report e.agentStart.reason default e.agentStart.failed
       (by rw [hm']; rfl) (by rw [hm']; rfl)]
     simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]

@@ -235,8 +235,9 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   starts it before the next one), and each task that holds it can move. The blockers are well founded: an earlier held
   start that blocks `t` stands at a lower index (`EarlierHolds`: `j < i`), and its task's move is a smaller `NextMove`
   (the type is inductive), so every chain of held starts blocking each other is finite and ends in a held start a
-  running step blocks, whose task moves (`HeldChain.chain_ends`); no held start blocks itself through a chain
-  (`HeldChain.earlier_wf`, `ProgressHeldChain.lean`). -/
+  running step blocks, or in a joined step's own wait (`MemberWait`), whose task moves (`HeldChain.chain_ends`,
+  `HeldChain.memberWait_moves`); no held start blocks itself through a chain (`HeldChain.earlier_wf`,
+  `ProgressHeldChain.lean`). -/
   | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → Blocked s i →
       (∀ a, OccupantHolds s i a → ∃ u ∈ s.tasks, u.id = a.task) →
       (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →

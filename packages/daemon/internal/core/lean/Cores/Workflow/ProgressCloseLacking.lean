@@ -361,9 +361,7 @@ theorem rowsOf_inputTail (st : Stepping) (id : String) (input : Task) (why : Fai
   rw [ProgressEntry.inputTail_loop, rows_markAgentWait]
   show rowOf (enter { st with s.tasks := st.s.tasks.set (taskIndex st.s.tasks id).1 input } input true carried ""
     default).s.rows x p r = _
-  rcases SettleAttest.entry_rows hE with h | ⟨row, hrow, h⟩
-  · rw [h]
-  · rw [h, SettleAttest.rowOf_putRow_ne (by rw [hrow]; exact hx)]
+  exact SettleAttest.entry_rows hE x (Ne.symm hx) p r
 
 /-- A return of the input `id` writes the rows of that input alone: its leave of its place (`leftFrom`, LEGION
 2026-12-19 04:37:14Z) writes no row. -/

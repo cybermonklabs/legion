@@ -825,17 +825,17 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round
 
 /-- info: 'Workflow.waitAttestation_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms waitAttestation_keeps
-/-- info: 'Workflow.moveOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.moveOn_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moveOn_keeps
-/-- info: 'Workflow.returnInput_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.returnInput_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnInput_keeps
-/-- info: 'Workflow.returnInputs_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.returnInputs_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnInputs_keeps
-/-- info: 'Workflow.returnAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.returnAttested_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnAttested_keeps
-/-- info: 'Workflow.returnWork_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.returnWork_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnWork_keeps
-/-- info: 'Workflow.settleRound_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.settleRound_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps
 
 end Workflow

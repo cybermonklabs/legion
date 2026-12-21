@@ -4,20 +4,30 @@ import Cores.Workflow.StartAgentMove
 # The per-agent invariant through a release, a delivery and a pull request event
 
 S2 of the one-decider plan (INFRA-6532): `AgentInv` (the loader's contract `RunningSnapshot`, the occupants of live
-starts apart `OccupantsApart`, and distinct task ids) holds after three events of the copy's `step`:
+starts apart `OccupantsApart`, and distinct task ids) holds after these events of the copy's `step`:
 
 - `delivered_keeps`: a delivery closes the owed starts it names (`closeOwed`), which starts nothing.
-- `agentAvailable_keeps`: an agent-available fact, or a held start's work point. Each stale held start is mooted;
-  each held start the event starts is held again (`holdsStart`, its task in a state other than running) or entered
-  ready (`enterReady … true …`). The ready entry puts in the occupant `rememberRunningAgent` records, whose names are
-  the agent the release read free: `agentWaitReady` found no other occupant, not held by its children, under the
-  agent the start runs as (`ready_facts`). Each release changes the occupants the next waiter reads, so the loop
-  carries `AgentInv` from one waiter to the next.
-- `pullRequest_keeps`: a pull request event changes only the pull request, tells the owner, or moves the
-  implementing task on, which `moveOn_keeps` (`StartAgentMove.lean`) covers.
+- `agentAvailable_keeps`: an agent-available fact, or a held start's work point. The reconciling pass withdraws each
+  stale held start (`reconcile_keeps`): a stale wait holds nothing (`WaitsAt` reads only valid waits, CHECK's ruling of
+  2026-12-21), so no task's liveness changes. The starting pass (`StartPass`, read off the copy by `startPass_loop`)
+  starts each held start the event names whose agent is free (`startFrom_keeps`):
+  - its task's own wait (`StartFromOwn`, `fromOwn_keeps`) holds the task at its retro, or enters its place: the merge
+    taken or already in the issue's base (`quiet_keeps`), or the start owed, its occupant put in under the agent the
+    release read free (`owe_keeps`; `wait_free`: `agentWaitReady` found no other task's occupant under it);
+  - a standing member's own wait (`StartFromMember`, `fromMember_keeps`) enters the member's place. At its task's own
+    place that is a live start like a release (`owe_keeps`). At another place the member's occupant stands where its
+    task does not, so it is no live start of the task, and the task's own start reads as before (`aside_keeps`).
+- `pullRequest_keeps_of`: a pull request event changes only the pull request, tells the owner, moves the implementing
+  task on, ends its hold or applies its step as work on main, or settles the group its task stands at (`settleGroup`,
+  whose invariant `StartAgentGroup.lean` proves).
 
-A release puts its task's occupant in by task (`put`), with no forget before it, so its shape is `PutAgents`, not the
-entry's `EntryAgents`; `put_quiet` and `put_started` are `entered_quiet` and `entered_started` for that shape.
+`ownStart_clears`: the start of a held start of a task in no group takes that wait out and leaves the task waiting for
+nothing.
+
+Kernel-checked: `StaleWait` (the membership-only reading of a held start that CHECK replaced: under it the reconciling
+pass makes a task a live start with no occupant), `SharedMemberAgent` (two members of one task share an agent in the
+loader's snapshot, so occupants are kept apart only across tasks), and `TwoOccupants` (a member's start leaves two
+occupants of one task, which the contract before groups refused).
 -/
 
 namespace Workflow
@@ -28,123 +38,7 @@ set_option linter.unusedSimpArgs false
 
 namespace StartAgentRelease
 
-/-! ## The fields the invariant reads -/
-
-/-- The fields the invariant reads beside the tasks. -/
-structure Kept (X Y : State) : Prop where
-  owed : Y.owed = X.owed
-  agents : Y.runningAgents = X.runningAgents
-  known : Y.runningAgentsKnown = X.runningAgentsKnown
-  arch : Y.ownArchitect = X.ownArchitect
-
-theorem tellEnded_default (st : Stepping) : tellEnded st default = st := by
-  unfold tellEnded
-  have : ((default : Notice).kind != "") = false := by decide
-  simp only [this, Bool.false_eq_true, ↓reduceIte]
-
-theorem holdRetro_fields (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) :
-    ∃ t' : Task, (holdRetro st ti t hold default).s.tasks = st.s.tasks.set ti t' ∧ t'.id = t.id ∧
-      t'.state = TaskHeldForChildren ∧ Kept st.s (holdRetro st ti t hold default).s := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure, putTask, tellEnded_default]
-  split
-  · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
-theorem awaitChildren_fields (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice) :
-    (awaitChildren st ti t mb c r n).s.tasks = st.s.tasks.set ti { t with state := TaskAwaitingChildren } ∧
-      Kept st.s (awaitChildren st ti t mb c r n).s := by
-  obtain ⟨cs, h⟩ := awaitChildren_eq st ti t mb c r n
-  rw [h]
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-
-/-- A start `holdsStart` holds: the task at its index is put, of its id, in a state other than running. -/
-theorem holdsStart_held {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String}
-    (hh : (holdsStart st t mb c r default).1 = true) :
-    ∃ t' : Task, (holdsStart st t mb c r default).2.s.tasks = st.s.tasks.set (taskIndex st.s.tasks t.id).1 t' ∧
-      t'.id = t.id ∧ t'.state ≠ TaskRunning ∧ Kept st.s (holdsStart st t mb c r default).2.s := by
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t (default : Notice).phase
-    · rw [holdsStart_none rfl hr hc] at hh
-      simp at hh
-    · rw [holdsStart_children rfl hr hc]
-      obtain ⟨h1, h2⟩ := awaitChildren_fields st (taskIndex st.s.tasks t.id).1 t mb c default
-      exact ⟨_, h1, rfl, awaitingChildren_ne_running, h2⟩
-  · rw [holdsStart_retro rfl hr]
-    obtain ⟨t', h1, h2, h3, h4⟩ := holdRetro_fields st (taskIndex st.s.tasks t.id).1 t (retroHoldOf st.s t).1
-    exact ⟨t', h1, h2, by rw [h3]; exact heldForChildren_ne_running, h4⟩
-
-/-- A start `holdsStart` does not hold: at most the told record of the task's retro hold is reset. -/
-theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String}
-    (hh : (holdsStart st t mb c r default).1 = false) :
-    (holdsStart st t mb c r default).2 = st ∨
-      (holdsStart st t mb c r default).2 =
-        { st with s.tasks := st.s.tasks.set (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } } := by
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t (default : Notice).phase
-    · rw [holdsStart_none rfl hr hc]
-      split
-      · exact Or.inr rfl
-      · exact Or.inl rfl
-    · rw [holdsStart_children rfl hr hc] at hh
-      simp at hh
-  · rw [holdsStart_retro rfl hr] at hh
-    simp at hh
-
-/-- A held start's ready entry at a merge the issue may take: the task verifies, and no occupant is put in. -/
-theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
-    (c : Handoff) (reason : String) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s t) = true) :
-    (enterReady st t step claim mb c reason default true failed).s.tasks =
-        st.s.tasks.set (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } ∧
-      (enterReady st t step claim mb c reason default true failed).s.owed =
-        st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgents = st.s.runningAgents ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgentsKnown =
-        st.s.runningAgentsKnown ∧
-      (enterReady st t step claim mb c reason default true failed).s.ownArchitect = st.s.ownArchitect := by
-  rw [enterReady_agent_take st t step claim mb c reason default failed ht]
-  unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, putTask, tellEnded_default, emit_eq]
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
-
-/-- A held start's ready entry at a merge already in the issue's base: the task stays, and no occupant is put in. -/
-theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
-    (c : Handoff) (reason : String) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = true) :
-    (enterReady st t step claim mb c reason default true failed).s.tasks = st.s.tasks ∧
-      (enterReady st t step claim mb c reason default true failed).s.owed =
-        st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgents = st.s.runningAgents ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgentsKnown =
-        st.s.runningAgentsKnown ∧
-      (enterReady st t step claim mb c reason default true failed).s.ownArchitect = st.s.ownArchitect := by
-  rw [enterReady_agent_mergedBase st t step claim mb c reason default failed ht hmb, tellEnded_default]
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-
-/-- A held start's ready entry at any other step: the task stays, it is owed, and its step's agent is put in as
-`startedAgents` states. -/
-theorem enterReady_owe_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
-    (c : Handoff) (reason : String) (failed : FailedInput)
-    (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = false) :
-    (enterReady st t step claim mb c reason default true failed).s.tasks = st.s.tasks ∧
-      (∃ n : Owed, (enterReady st t step claim mb c reason default true failed).s.owed =
-        st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ++ [n] ∧
-        n.task = t.id) ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgents =
-        startedAgents st.s t step claim ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgentsKnown =
-        st.s.runningAgentsKnown ∧
-      (enterReady st t step claim mb c reason default true failed).s.ownArchitect = st.s.ownArchitect := by
-  rw [enterReady_agent_owe st t step claim mb c reason default failed ht hmb, tellEnded_default,
-    rememberRunningAgent_started]
-  split <;> exact ⟨rfl, ⟨_, rfl, rfl⟩, rfl, rfl, rfl⟩
-
-/-! ## A wait the release reads -/
+/-! ## A wait the start reads -/
 
 /-- A held start `invalidAgentWait` keeps is still wanted by its task's step at its place. -/
 theorem invalidAgentWait_wants {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "") :
@@ -158,7 +52,8 @@ theorem invalidAgentWait_wants {s : State} {w : AgentWaiter} (h : invalidAgentWa
     exact absurd h (by decide)
   rw [ite_eq_right hg] at h
   dsimp only at h
-  by_cases hk : KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place
+  by_cases hk : KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place ∨
+      memberStanding (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place = true
   · rw [ite_eq_right (not_not_intro hk)] at h
     by_cases hw : WantsWait s (s.tasks.getD (taskIndex s.tasks w.task).1 default) w
     · exact hw
@@ -167,45 +62,78 @@ theorem invalidAgentWait_wants {s : State} {w : AgentWaiter} (h : invalidAgentWa
   · rw [ite_eq_left hk] at h
     exact absurd h (by decide)
 
-/-- What a release reads of the held start `i` it starts: its task is at a place of the list, the start's claim is
-the step's, and no other occupant, not held by its children, shares the agent the start runs as. -/
-theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.runningAgentsKnown = true)
+/-- What the start of the held start `i` reads where its agent is free (`agentWaitReady`): the start's claim is its
+task's step's at the wait's place, and no other task's occupant, not held by its children, shares the agent the start
+runs as, read at the member's place for a standing member (`waitView`). -/
+theorem wait_free {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.runningAgentsKnown = true)
     (hw : s.agentWaiters.getD i default = w) (ht : s.tasks.getD (taskIndex s.tasks w.task).1 default = t)
     (hv : invalidAgentWait s w = "") (hr : agentWaitReady s i = true) :
-    (taskIndex s.tasks w.task).1 < s.tasks.length ∧ claimOf s t t.«at» = w.claim ∧
+    claimOf s t w.place = w.claim ∧
       ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
-        agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩ = false := by
+        agentsMatch (startIdentity s (waitView t w.place) (stepAt t w.place).1 w.claim) ⟨b.agent, b.claimAgent⟩ =
+          false := by
   have hf := invalidAgentWait_found hv
-  obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
+  obtain ⟨-, -, hid⟩ := C5Frames.taskIndex_found hf
   rw [ht] at hid
-  have hat : t.«at» = w.place := by rw [← ht]; exact invalidAgentWait_at hv
   obtain ⟨hst, -, hcl, -⟩ := invalidAgentWait_wants hv
   rw [ht] at hst hcl
-  refine ⟨hlt, by rw [hat]; exact hcl, ?_⟩
+  refine ⟨hcl, ?_⟩
   obtain ⟨-, -, hnr, -⟩ := (waitReady_iff s i).2 hr
   rw [hw] at hnr
-  unfold WaitAgentOf at hnr
-  rw [taskWithId_eq, ite_eq_left hf, ht] at hnr
-  dsimp only at hnr
-  rw [ite_eq_left hst, ← hat] at hnr
+  have hsv : stepAt (waitView t w.place) w.place = stepAt t w.place := by
+    unfold waitView
+    split
+    · exact stepAt_congr rfl _
+    · rfl
+  have hag : WaitAgentOf s w = startIdentity s (waitView t w.place) (stepAt t w.place).1 w.claim := by
+    unfold WaitAgentOf
+    rw [taskWithId_eq, ite_eq_left hf, ht]
+    dsimp only
+    rw [hsv, ite_eq_left hst]
+  rw [hag] at hnr
   unfold RunsUnder at hnr
   rw [ite_eq_left hk] at hnr
   intro b hb hbt hbc
-  cases hm : agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩
+  cases hm : agentsMatch (startIdentity s (waitView t w.place) (stepAt t w.place).1 w.claim) ⟨b.agent, b.claimAgent⟩
   · rfl
   · exact (hnr ⟨b, hb, fun h => hbt (h.trans hid.symm), hbc, (sameAgent_iff _ _).2 hm⟩).elim
 
-/-! ## Occupants put in by task, without a forget -/
+/-! ## The queue a start leaves -/
 
-/-- The running agents a release leaves: the input's, or the input's with one occupant of `x` put in. -/
+/-- A list with the element at `j` taken out keeps every other element. -/
+theorem mem_remove_of_ne {α : Type} [Inhabited α] {l : List α} {j : Nat} {y : α} (hy : y ∈ l)
+    (hne : y ≠ l.getD j default) : y ∈ l.take j ++ l.drop (j + 1) := by
+  rw [← List.eraseIdx_eq_take_drop_succ, List.mem_eraseIdx_iff_getElem]
+  obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.1 hy
+  refine ⟨k, hk, fun hkj => hne ?_, rfl⟩
+  subst hkj
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some]
+
+/-- A start takes the held start at `j`, of the task `x`, out of the queue: the waits of every other task stay. -/
+theorem sameWaits_remove {a b : State} {j : Nat} {x : String} (hx : (a.agentWaiters.getD j default).task = x)
+    (hb : b.agentWaiters = a.agentWaiters.take j ++ a.agentWaiters.drop (j + 1)) : SameWaitsBut a b x := by
+  intro w hw
+  rw [hb]
+  constructor
+  · intro h
+    rcases List.mem_append.1 h with h | h
+    · exact List.mem_of_mem_take h
+    · exact List.mem_of_mem_drop h
+  · intro h
+    exact mem_remove_of_ne h fun he => hw (by rw [he]; exact hx)
+
+/-! ## Occupants put in -/
+
+/-- The running agents a start leaves: the input's, or the input's with one occupant of `x` put in, in the copy's
+order by task, then place (`startedAgents`, `heldRetroAgents`). -/
 def PutAgents (L R : List AgentOccupant) (x : String) : Prop :=
-  R = L ∨ ∃ v : AgentOccupant, v.task = x ∧ R = put L v byTask
+  R = L ∨ ∃ v : AgentOccupant, v.task = x ∧ R = put L v byTaskPlace
 
 theorem PutAgents.find? {L R : List AgentOccupant} {x : String} (h : PutAgents L R x)
     {p : AgentOccupant → Bool} (hp : ∀ y, y.task = x → p y = false) : R.find? p = L.find? p := by
   rcases h with rfl | ⟨v, hv, rfl⟩
   · rfl
-  · exact find?_put (hp v hv) (fun y hy => hp y (hy.trans hv))
+  · exact find?_put (hp v hv) (fun y hy _ => hp y (hy.trans hv))
 
 theorem PutAgents.mem {L R : List AgentOccupant} {x : String} (h : PutAgents L R x) {a : AgentOccupant}
     (ha : a ∈ R) (hax : a.task ≠ x) : a ∈ L := by
@@ -219,73 +147,27 @@ theorem PutAgents.keep {L R : List AgentOccupant} {x : String} (h : PutAgents L 
     (ha : a ∈ L) (hax : a.task ≠ x) : a ∈ R := by
   rcases h with rfl | ⟨v, hv, rfl⟩
   · exact ha
-  · exact mem_put_of_ne ha (by rw [hv]; exact hax)
+  · exact mem_put_of_task_ne ha (by rw [hv]; exact hax)
 
-theorem PutAgents.sorted {L R : List AgentOccupant} {x : String} (h : PutAgents L R x)
-    (hl : L.Pairwise (fun a b => a.task < b.task)) : R.Pairwise (fun a b => a.task < b.task) := by
-  rcases h with rfl | ⟨v, -, rfl⟩
-  · exact hl
-  · exact put_pairwise_task hl v
+/-- A change that keeps the running agents is an entry's shape of them. -/
+theorem entryAgents_self (L : List AgentOccupant) (x : String) : EntryAgents L L x :=
+  ⟨fun _ ha _ => ha, fun _ ha _ => ha, id, fun _ _ => rfl⟩
 
-theorem frame_agent {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X)
-    (hR : PutAgents B.runningAgents S.runningAgents x) {u : Task} (hux : u.id ≠ x) : agentOf S u = agentOf B u := by
-  unfold agentOf startIdentity
-  rw [claimOf_frame F.arch, F.known, hR.find? (fun y hy => by
-    have h0 : (y.task == u.id) = false := by rw [hy]; simpa using Ne.symm hux
-    simp only [h0, Bool.false_and])]
+theorem PutAgents.entry {L R : List AgentOccupant} {x : String} (h : PutAgents L R x) : EntryAgents L R x := by
+  rcases h with rfl | ⟨v, hv, rfl⟩
+  · exact entryAgents_self _ _
+  · exact (entryAgents_self L x).put hv
 
-/-- A release that leaves its task no live start keeps the contract and the occupants apart. -/
-theorem put_quiet {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X)
-    (hR : PutAgents B.runningAgents S.runningAgents x) (hsnap : SnapshotBut B [x]) (hap : ApartBut B [x])
-    (hX : ¬ (LiveTask S X ∧ Reserves S X)) : RunningSnapshot S ∧ OccupantsApart S := by
-  obtain ⟨hk, hsorted, hcov⟩ := hsnap
-  have hnotx : ∀ z, LiveId S z → z ≠ x := by
-    rintro z ⟨u, hu, huz, hlu, hru⟩ hzx
-    exact hX (F.same hu (huz.trans hzx) ▸ ⟨hlu, hru⟩)
-  refine ⟨⟨by rw [F.known]; exact hk, hR.sorted hsorted, ?_⟩, ?_⟩
-  · intro u hu hlu hru
-    have hux : u.id ≠ x := fun h => hnotx _ ⟨u, hu, rfl, hlu, hru⟩ h
-    obtain ⟨a, ha, hat, hac, hao⟩ :=
-      hcov u (F.other hu hux) (by simpa using hux) ((F.live hux).1 hlu) ((F.reserves u).1 hru)
-    exact ⟨a, hR.keep ha (by rw [hat]; exact hux), hat, hac, by rw [frame_agent F hR hux]; exact hao⟩
-  · intro a ha b hb hab hac hbc hla hlb
-    have hax := hnotx _ hla
-    have hbx := hnotx _ hlb
-    exact hap a (hR.mem ha hax) b (hR.mem hb hbx) hab (by simpa using hax) (by simpa using hbx) hac hbc
-      (F.liveId hax hla) (F.liveId hbx hlb)
+/-- `startedAgents` puts in at most one occupant, of its task at its place. -/
+theorem startedAgents_at (s : State) (t : Task) (step : LineStep) (claim : String) :
+    startedAgents s t step claim = s.runningAgents ∨ ∃ v : AgentOccupant, v.task = t.id ∧ v.place = t.«at» ∧
+      startedAgents s t step claim = put s.runningAgents v byTaskPlace := by
+  unfold startedAgents
+  split
+  · exact Or.inr ⟨_, rfl, rfl, rfl⟩
+  · exact Or.inl rfl
 
-/-- A release that starts its task keeps the contract and the occupants apart, where the occupant it puts in holds
-the agent the start runs as and shares it with no other occupant not held by its children. -/
-theorem put_started {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X) {v : AgentOccupant}
-    (hv : v.task = x) (hR : S.runningAgents = put B.runningAgents v byTask) (hvc : v.childrenHeld = false)
-    (hvo : Occupies v (agentOf S X))
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ x → b.childrenHeld = false →
-      agentsMatch ⟨v.agent, v.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false)
-    (hsnap : SnapshotBut B [x]) (hap : ApartBut B [x]) : RunningSnapshot S ∧ OccupantsApart S := by
-  obtain ⟨hk, hsorted, hcov⟩ := hsnap
-  have hE : PutAgents B.runningAgents S.runningAgents x := Or.inr ⟨v, hv, hR⟩
-  have hsorted' := hE.sorted hsorted
-  have hvmem : v ∈ S.runningAgents := by rw [hR]; exact mem_put_self _ _ _
-  have honly : ∀ y ∈ S.runningAgents, y.task = x → y = v :=
-    fun y hy hyx => unique_of_pairwise hsorted' hy hvmem (hyx.trans hv.symm)
-  refine ⟨⟨by rw [F.known]; exact hk, hsorted', ?_⟩, ?_⟩
-  · intro u hu hlu hru
-    by_cases hux : u.id = x
-    · rw [F.same hu hux]
-      exact ⟨v, hvmem, hv.trans F.putId.symm, hvc, hvo⟩
-    · obtain ⟨a, ha, hat, hac, hao⟩ :=
-        hcov u (F.other hu hux) (by simpa using hux) ((F.live hux).1 hlu) ((F.reserves u).1 hru)
-      exact ⟨a, hE.keep ha (by rw [hat]; exact hux), hat, hac, by rw [frame_agent F hE hux]; exact hao⟩
-  · intro a ha b hb hab hac hbc hla hlb
-    by_cases hax : a.task = x
-    · rw [honly a ha hax]
-      have hbx : b.task ≠ x := fun h => hab (hax.trans h.symm)
-      exact hfree b (hE.mem hb hbx) hbx hbc
-    · by_cases hbx : b.task = x
-      · rw [honly b hb hbx, agentsMatch_comm]
-        exact hfree a (hE.mem ha hax) hax hac
-      · exact hap a (hE.mem ha hax) b (hE.mem hb hbx) hab (by simpa using hax) (by simpa using hbx) hac hbc
-          (F.liveId hax hla) (F.liveId hbx hlb)
+/-! ## The frames a start leaves -/
 
 theorem inv_of_frame {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X)
     (h : RunningSnapshot S ∧ OccupantsApart S) : AgentInv S := by
@@ -293,11 +175,6 @@ theorem inv_of_frame {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryF
   unfold C5Frames.DistinctTasks
   rw [F.tasks, C5Frames.map_id_set (F.indexId.trans F.putId.symm)]
   exact F.distinct
-
-theorem index_set {l : List Task} (hd : (l.map (·.id)).Nodup) {ti : Nat} (hti : ti < l.length) {x : Task}
-    (hx : x.id = (l.getD ti default).id) : taskIndex (l.set ti x) x.id = (ti, true) := by
-  rw [hx]
-  exact C5Frames.reload hd hti (C5Frames.map_id_set hx.symm)
 
 theorem owed_same {B S : State} (h : S.owed = B.owed) (u : Task) : OwedAt S u ↔ OwedAt B u := by
   unfold OwedAt
@@ -325,203 +202,490 @@ theorem startIdentity_congr {s s' : State} {t t' : Task} (hk : s'.runningAgentsK
   unfold startIdentity
   rw [hk, hr, hid, hat]
 
-/-! ## One release -/
+/-- Two tasks of one line and one owner's retro read one claim at each place. -/
+theorem claimOf_congr {s : State} {u t : Task} (hl : u.line = t.line) (ho : u.ownersRetro = t.ownersRetro)
+    (p : Int64) : claimOf s u p = claimOf s t p := by
+  unfold claimOf
+  rw [stepAt_congr hl p, ho]
 
-/-- The ready entry of a released start keeps the invariant: `H` is the loop's state `B` with the released task `t`
-put at its index as `t2`, of the same id, place, line and owner's retro. -/
-theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim : String} {mb : Bool}
-    {c : Handoff} {reason : String} {failed : FailedInput}
-    (hB : AgentInv B) (hti : ti < B.tasks.length) (ht : B.tasks.getD ti default = t)
-    (hHt : H.s.tasks = B.tasks.set ti t2) (hHk : Kept B H.s)
-    (h2id : t2.id = t.id) (h2at : t2.«at» = t.«at») (h2line : t2.line = t.line)
-    (h2or : t2.ownersRetro = t.ownersRetro) (hclaim : claimOf B t t.«at» = claim)
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
-      agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false) :
-    AgentInv (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s := by
-  have hd : C5Frames.DistinctTasks B := hB.2.2
-  have hsnap := snapshotBut_of hB.1 [t.id]
-  have hap := apartBut_of' hB.2.1 [t.id]
-  have hk : B.runningAgentsKnown = true := hB.1.1
-  have hidB : (B.tasks.getD ti default).id = t.id := by rw [ht]
-  have hstep : stepAt t2 t2.«at» = stepAt t t.«at» := by unfold stepAt; rw [h2line, h2at]
-  have hclaim2 : ∀ S : State, S.ownArchitect = B.ownArchitect → claimOf S t2 t2.«at» = claim := by
-    intro S hS
-    rw [← hclaim]
-    unfold claimOf
-    rw [hstep, h2or, hS]
-  have hindex : (taskIndex H.s.tasks t2.id).1 = ti := by
-    rw [hHt, index_set hd hti (h2id.trans hidB.symm)]
-  have frame : ∀ (S : State) (X : Task), X.id = t.id → S.tasks = B.tasks.set ti X →
-      S.runningAgentsKnown = B.runningAgentsKnown → S.ownArchitect = B.ownArchitect →
-      (∀ u : Task, u.id ≠ t.id → (OwedAt S u ↔ OwedAt B u)) → EntryFrame B S ti t.id X :=
-    fun S X hX hS hk' ha' ho' => ⟨hd, hti, hidB, hX, hS, hk', ha', ho'⟩
-  have hm : ∀ o : Owed, (o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) = true →
-      o.task = t.id := fun o h => by
-    simp only [Bool.and_eq_true, beq_iff_eq] at h
-    exact h.1.1.trans h2id
-  by_cases htk : ((stepAt t t.«at»).1.phase == Merging && takesMergeAtMove H.s t2) = true
-  · -- the merge is taken: the task verifies, and no occupant is put in
-    obtain ⟨hSt, hSo, hSr, hSk, hSa⟩ := enterReady_take_fields H t2 _ claim mb c reason failed htk
-    generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s = S
-      at hSt hSo hSr hSk hSa ⊢
-    rw [hindex, hHt, List.set_set] at hSt
-    have F := frame S { t2 with state := TaskVerifying } h2id hSt (hSk.trans hHk.known) (hSa.trans hHk.arch)
-      (owed_filter (fun o => o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) hm []
-        (fun _ h => absurd h List.not_mem_nil) (by rw [hSo, hHk.owed, List.append_nil]))
-    exact inv_of_frame F (put_quiet F (Or.inl (hSr.trans hHk.agents)) hsnap hap
-      (fun h => verifying_ne_running h.1.1))
-  have htk' : ((stepAt t t.«at»).1.phase == Merging && takesMergeAtMove H.s t2) = false := by simpa using htk
-  by_cases hmb : ((stepAt t t.«at»).1.phase == Merging && t2.pullState == PullRequestMerged &&
-      t2.pullMergedIntoIssueBase) = true
-  · -- the merge is in the issue's base already: the task stays at its merge, which reserves no agent
-    obtain ⟨hSt, hSo, hSr, hSk, hSa⟩ := enterReady_base_fields H t2 _ claim mb c reason failed htk' hmb
-    generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s = S
-      at hSt hSo hSr hSk hSa ⊢
-    have F := frame S t2 h2id (hSt.trans hHt) (hSk.trans hHk.known) (hSa.trans hHk.arch)
-      (owed_filter (fun o => o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) hm []
-        (fun _ h => absurd h List.not_mem_nil) (by rw [hSo, hHk.owed, List.append_nil]))
-    refine inv_of_frame F (put_quiet F (Or.inl (hSr.trans hHk.agents)) hsnap hap ?_)
-    rintro ⟨-, -, -, -, -, hmg, -⟩
-    simp only [Bool.and_eq_true, beq_iff_eq] at hmb
-    exact hmg (by rw [hstep]; exact hmb.1.1)
-  have hmb' : ((stepAt t t.«at»).1.phase == Merging && t2.pullState == PullRequestMerged &&
-      t2.pullMergedIntoIssueBase) = false := by simpa using hmb
-  -- the start is owed
-  obtain ⟨hSt, ⟨n, hSo, hn⟩, hSr, hSk, hSa⟩ := enterReady_owe_fields H t2 _ claim mb c reason failed htk' hmb'
-  generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s = S
-    at hSt hSo hSr hSk hSa ⊢
-  have F := frame S t2 h2id (hSt.trans hHt) (hSk.trans hHk.known) (hSa.trans hHk.arch)
-    (owed_filter (fun o => o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) hm [n]
-      (fun o ho => by rw [List.mem_singleton.1 ho, hn, h2id]) (by rw [hSo, hHk.owed]))
-  have hSk' : S.runningAgentsKnown = true := (hSk.trans hHk.known).trans hk
-  by_cases hg : H.s.runningAgentsKnown = true ∧ t2.id ≠ "" ∧ claim ≠ "" ∧ (stepAt t t.«at»).1.owner = false ∧
-      (stepAt t t.«at»).1.phase ≠ Merging
-  · -- the step reserves an agent: its occupant is put in, under the agent the release read free
-    have hI : startIdentity H.s t2 (stepAt t t.«at»).1 claim = startIdentity B t (stepAt t t.«at»).1 claim :=
-      startIdentity_congr hHk.known hHk.agents h2id h2at _ _
+/-- A start that puts its task, of id `x`, at index `i` as `X` and leaves it no live start keeps the invariant. -/
+theorem quiet_keeps {B S : State} {i : Nat} {x : String} {X : Task} (hB : AgentInv B)
+    (hS : S.tasks = B.tasks.set i X) (hi : i < B.tasks.length) (hid : (B.tasks.getD i default).id = x)
+    (hXid : X.id = x) (hk : S.runningAgentsKnown = B.runningAgentsKnown) (ha : S.ownArchitect = B.ownArchitect)
+    (hg : S.generation = B.generation) (hw : SameWaitsBut B S x)
+    (ho : ∀ u : Task, u.id ≠ x → (OwedAt S u ↔ OwedAt B u))
+    (hR : EntryAgents B.runningAgents S.runningAgents x) (hX : ¬ (LiveTask S X ∧ Reserves S X)) : AgentInv S := by
+  have hv : SameValidBut B S x := by
+    have h := SameValidBut.set hg ha hS (hid.trans hXid.symm)
+    rwa [hXid] at h
+  have F : EntryFrame B S i x X := ⟨hB.2.2, hi, hid, hXid, hS, hk, ha, ho, hw, hv⟩
+  exact inv_of_frame F (entered_quiet F hR (snapshotBut_of hB.1 _) (apartBut_of' hB.2.1 _) hX)
+
+/-- A start owed at its task's own place keeps the invariant: the task `Y`, put at index `i` as `X` of its id, place,
+line and owner's retro, is owed its step `step` under `claim`, and its occupant is put in as `startedAgents` puts it,
+under an agent no other task's occupant holds (`hfree`, the busy read the start passed). -/
+theorem owe_keeps {B S : State} {i : Nat} {X Y : Task} {step : LineStep} {claim : String} (hB : AgentInv B)
+    (hS : S.tasks = B.tasks.set i X) (hra : S.runningAgents = startedAgents B Y step claim)
+    (hi : i < B.tasks.length) (hid : (B.tasks.getD i default).id = Y.id)
+    (hXY : X.id = Y.id ∧ X.«at» = Y.«at» ∧ X.line = Y.line ∧ X.ownersRetro = Y.ownersRetro)
+    (hstep : (stepAt Y Y.«at»).1 = step) (hk : S.runningAgentsKnown = B.runningAgentsKnown)
+    (ha : S.ownArchitect = B.ownArchitect) (hg : S.generation = B.generation) (hw : SameWaitsBut B S Y.id)
+    (ho : ∀ u : Task, u.id ≠ Y.id → (OwedAt S u ↔ OwedAt B u)) (hclaim : claimOf B Y Y.«at» = claim)
+    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ Y.id → b.childrenHeld = false →
+      agentsMatch (startIdentity B Y step claim) ⟨b.agent, b.claimAgent⟩ = false) : AgentInv S := by
+  obtain ⟨hXid, hXat, hXl, hXo⟩ := hXY
+  have hv : SameValidBut B S Y.id := by
+    have h := SameValidBut.set hg ha hS (hid.trans hXid.symm)
+    rwa [hXid] at h
+  have F : EntryFrame B S i Y.id X := ⟨hB.2.2, hi, hid, hXid, hS, hk, ha, ho, hw, hv⟩
+  have hsnap := snapshotBut_of hB.1 [Y.id]
+  have hap := apartBut_of' hB.2.1 [Y.id]
+  have hkB : B.runningAgentsKnown = true := hB.1.1
+  have hXst : stepAt X X.«at» = stepAt Y Y.«at» := by rw [stepAt_congr hXl, hXat]
+  have hXcl : claimOf S X X.«at» = claim := by
+    rw [claimOf_frame ha, claimOf_congr hXl hXo, hXat, hclaim]
+  by_cases hc : B.runningAgentsKnown = true ∧ Y.id ≠ "" ∧ claim ≠ "" ∧ step.owner = false ∧ step.phase ≠ Merging
+  · -- the step reserves an agent: its occupant is put in, under the agent the start read free
     let v : AgentOccupant :=
-      { task := t2.id, place := t2.«at», agent := (startIdentity B t (stepAt t t.«at»).1 claim).planned,
-        claimAgent := (startIdentity B t (stepAt t t.«at»).1 claim).claim, childrenHeld := false }
-    have hra : S.runningAgents = put B.runningAgents v byTask := by
-      rw [hSr]
+      { task := Y.id, place := Y.«at», agent := (startIdentity B Y step claim).planned,
+        claimAgent := (startIdentity B Y step claim).claim, childrenHeld := false }
+    have hra' : S.runningAgents = put B.runningAgents v byTaskPlace := by
+      rw [hra]
       unfold startedAgents
-      rw [ite_eq_left hg, hI, hHk.agents]
-    have hsorted' : (put B.runningAgents v byTask).Pairwise (fun a b => a.task < b.task) :=
-      put_pairwise_task hsnap.2.1 v
-    have hcl : (startIdentity B t (stepAt t t.«at»).1 claim).claim ≠ "" :=
-      startIdentity_claim_ne B t _ hg.2.2.1
-    refine inv_of_frame F (put_started F (v := v) h2id hra rfl ?_ ?_ hsnap hap)
+      exact if_pos hc
+    have hE : EntryAgents B.runningAgents S.runningAgents Y.id := by
+      rw [hra']
+      exact (entryAgents_self _ _).put rfl
+    have hsorted' : (put B.runningAgents v byTaskPlace).Pairwise OccBefore := put_pairwise_occ hsnap.2.1 v
+    have hvmem : v ∈ S.runningAgents := by
+      rw [hra']
+      exact mem_put_self _ _ _
+    have hcl : (startIdentity B Y step claim).claim ≠ "" := startIdentity_claim_ne B Y step hc.2.2.1
+    refine inv_of_frame F (entered_started F (v := v) rfl hXat.symm hE hvmem rfl ?_ ?_ hsnap hap)
     · -- the occupant holds the agent the start runs as
       unfold agentOf
-      rw [hstep]
+      rw [hXst, hstep, hXcl, startIdentity_congr (s := S) (s' := S) rfl rfl hXid hXat]
       unfold startIdentity
-      rw [hSk', hra]
+      rw [hk, hkB, hra']
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       rw [find?_unique hsorted' (mem_put_self _ _ _)
-        (p := fun o => o.task == t2.id && o.place == t2.«at» && o.claimAgent != "")
+        (p := fun o => o.task == Y.id && o.place == Y.«at» && o.claimAgent != "")
         (by simp only [v, beq_self_eq_true, Bool.true_and, bne_iff_ne, ne_eq]; exact hcl)
-        (fun y hy => by simp only [Bool.and_eq_true, beq_iff_eq] at hy; exact hy.1.1)]
-      exact ⟨startIdentity_planned B t _ claim, rfl⟩
-    · -- the release read the agent free
+        (fun y hy => by simp only [Bool.and_eq_true, beq_iff_eq] at hy; exact hy.1)]
+      exact ⟨startIdentity_planned B Y step claim, rfl⟩
+    · -- the start read the agent free
       exact fun b hb hbt hbc => hfree b hb hbt hbc
   · -- the step reserves no agent: no occupant is put in
-    have hra : S.runningAgents = B.runningAgents := by
-      rw [hSr]
+    have hra' : S.runningAgents = B.runningAgents := by
+      rw [hra]
       unfold startedAgents
-      rw [ite_eq_right hg, hHk.agents]
-    refine inv_of_frame F (put_quiet F (Or.inl hra) hsnap hap ?_)
-    rintro ⟨-, hid, -, hcl, how, hmg, -⟩
-    apply hg
-    refine ⟨hHk.known.trans hk, hid, ?_, ?_, ?_⟩
-    · rw [← hclaim2 S (hSa.trans hHk.arch)]
-      exact hcl
-    · rw [← hstep]
-      exact how
-    · rw [← hstep]
-      exact hmg
+      exact if_neg hc
+    refine inv_of_frame F (entered_quiet F (by rw [hra']; exact entryAgents_self _ _) hsnap hap ?_)
+    rintro ⟨-, hrid, -, hrcl, hrow, hrmg, -⟩
+    apply hc
+    refine ⟨hkB, by rw [← hXid]; exact hrid, fun h => hrcl (by rw [hXcl]; exact h), ?_, ?_⟩
+    · rw [← hstep, ← hXst]
+      exact hrow
+    · rw [← hstep, ← hXst]
+      exact hrmg
 
-/-- A release of the held start of `t`, at index `ti` of the loop's state `B`, keeps the invariant where
-`holdsStart` holds the task: its retro waits for children, or it waits for its open children. -/
-theorem release_hold {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String}
-    (hB : AgentInv B) (hti : ti < B.tasks.length) (ht : B.tasks.getD ti default = t)
-    (h3t : st3.s.tasks = B.tasks.set ti { t with wait := "" }) (h3k : Kept B st3.s)
-    (hh : (holdsStart st3 { t with wait := "" } mb c r default).1 = true) :
-    AgentInv (rememberHeldRetroAgent (holdsStart st3 { t with wait := "" } mb c r default).2
-      ({ t with wait := "" } : Task).id).s := by
-  have hd : C5Frames.DistinctTasks B := hB.2.2
-  have hidB : (B.tasks.getD ti default).id = t.id := by rw [ht]
-  have hidx : taskIndex st3.s.tasks ({ t with wait := "" } : Task).id = (ti, true) := by
-    rw [h3t]
-    exact index_set hd hti hidB.symm
-  obtain ⟨t', hHt, h'id0, h'st, hHk⟩ := holdsStart_held hh
-  have h'id : t'.id = t.id := h'id0
-  rw [hidx] at hHt
-  generalize (holdsStart st3 { t with wait := "" } mb c r default).2 = H at hHt hHk ⊢
-  dsimp only at hHt
-  rw [h3t, List.set_set] at hHt
-  show AgentInv (rememberHeldRetroAgent H t.id).s
-  have hHidx : taskIndex H.s.tasks t.id = (ti, true) := by
-    rw [hHt, ← h'id]
-    exact index_set hd hti (h'id.trans hidB.symm)
-  have hget : H.s.tasks.getD (taskIndex H.s.tasks t.id).1 default = t' := by
-    rw [hHidx, hHt]
-    exact C5Frames.getD_set_self hti
-  have hput : PutAgents H.s.runningAgents (rememberHeldRetroAgent H t.id).s.runningAgents t.id := by
-    by_cases hs : t'.state = TaskHeldForChildren
-    · rw [rememberHeldRetroAgent_agents H t.id t' (by rw [hHidx]) hget hs]
-      rcases heldRetroAgents_cases H.s t' with h | ⟨v, hv, h⟩
+/-- A start of the member of `T`'s group at the place `p`, another place than `T`'s own, keeps the invariant: `T`
+stays as it stands; the queue loses the member's held start (`j`, of `T` at `p`); the owed starts change only at `T`'s
+place `p`; and the occupants gain at most one of `T` at `p`. `T`'s own start, at its own place, reads as before, and an
+occupant of `T` at `p` is no live start, since `T` does not stand at `p`. -/
+theorem aside_keeps {B S : State} {i j : Nat} {T : Task} {p : Int64} {m : Owed → Bool} {n : Owed}
+    (hB : AgentInv B) (hi : i < B.tasks.length) (hT : B.tasks.getD i default = T) (hp : p ≠ T.«at»)
+    (hS : S.tasks = B.tasks) (hk : S.runningAgentsKnown = B.runningAgentsKnown)
+    (ha : S.ownArchitect = B.ownArchitect) (hg : S.generation = B.generation)
+    (hwq : S.agentWaiters = B.agentWaiters.take j ++ B.agentWaiters.drop (j + 1))
+    (hwj : (B.agentWaiters.getD j default).task = T.id ∧ (B.agentWaiters.getD j default).place = p)
+    (hSo : S.owed = B.owed.filter (fun o => !m o) ++ [n])
+    (hm : ∀ o, m o = true → o.task = T.id ∧ o.place = p) (hn : n.task = T.id ∧ n.place = p)
+    (hra : S.runningAgents = B.runningAgents ∨
+      ∃ v : AgentOccupant, v.task = T.id ∧ v.place = p ∧ S.runningAgents = put B.runningAgents v byTaskPlace) :
+    AgentInv S := by
+  obtain ⟨⟨hkB, hsorted, hcov⟩, hap, hd⟩ := hB
+  -- no task stands at the member's place under `T`'s id
+  have hoff : ∀ u ∈ B.tasks, ¬ (u.id = T.id ∧ u.«at» = p) := by
+    rintro u hu ⟨huid, huat⟩
+    apply hp
+    rw [← huat, same_task hd hi hu (huid.trans (congrArg Task.id hT).symm), hT]
+  have hwm : ∀ w : AgentWaiter, ¬ (w.task = T.id ∧ w.place = p) → (w ∈ S.agentWaiters ↔ w ∈ B.agentWaiters) := by
+    intro w hw
+    rw [hwq]
+    constructor
+    · intro h
+      rcases List.mem_append.1 h with h | h
+      · exact List.mem_of_mem_take h
+      · exact List.mem_of_mem_drop h
+    · intro h
+      exact mem_remove_of_ne h fun he => hw (by rw [he]; exact hwj)
+  have hom : ∀ o : Owed, ¬ (o.task = T.id ∧ o.place = p) → (o ∈ S.owed ↔ o ∈ B.owed) := by
+    intro o ho
+    rw [hSo, List.mem_append, List.mem_filter, List.mem_singleton]
+    constructor
+    · rintro (⟨h, -⟩ | rfl)
+      · exact h
+      · exact absurd hn ho
+    · intro h
+      refine Or.inl ⟨h, ?_⟩
+      cases hmo : m o
+      · simp only [hmo, Bool.not_false]
+      · exact absurd (hm o hmo) ho
+  have hlive : ∀ u ∈ B.tasks, (LiveTask S u ↔ LiveTask B u) := by
+    intro u hu
+    have hnot := hoff u hu
+    have hO : OwedAt S u ↔ OwedAt B u := by
+      unfold OwedAt
+      constructor
+      · rintro ⟨o, ho, h1, h2, h3⟩
+        exact ⟨o, (hom o fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).1 ho, h1, h2, h3⟩
+      · rintro ⟨o, ho, h1, h2, h3⟩
+        exact ⟨o, (hom o fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).2 ho, h1, h2, h3⟩
+    have hW : WaitsAt S u ↔ WaitsAt B u := by
+      unfold WaitsAt
+      constructor
+      · rintro ⟨w, hw, h1, h2, h3⟩
+        exact ⟨w, (hwm w fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).1 hw, h1, h2,
+          (invalidAgentWait_congr hg hS ha w).symm.trans h3⟩
+      · rintro ⟨w, hw, h1, h2, h3⟩
+        exact ⟨w, (hwm w fun h => hnot ⟨h1.symm.trans h.1, h2.symm.trans h.2⟩).2 hw, h1, h2,
+          (invalidAgentWait_congr hg hS ha w).trans h3⟩
+    rw [liveTask_iff, liveTask_iff, hO, hW]
+  have hres : ∀ u : Task, Reserves S u ↔ Reserves B u := fun u => by
+    unfold Reserves
+    rw [claimOf_frame ha]
+  -- a test for an occupant of a task at its place holds of no occupant of `T` at `p`
+  have hq : ∀ u ∈ B.tasks, ∀ x : AgentOccupant, x.task = T.id → x.place = p →
+      (x.task == u.id && x.place == u.«at» && x.claimAgent != "") = false := by
+    intro u hu x hx hx'
+    rw [hx, hx']
+    cases h1 : (T.id == u.id)
+    · simp
+    · cases h2 : (p == u.«at»)
+      · simp
+      · exact absurd ⟨(beq_iff_eq.1 h1).symm, (beq_iff_eq.1 h2).symm⟩ (hoff u hu)
+  have hagent : ∀ u ∈ B.tasks, agentOf S u = agentOf B u := by
+    intro u hu
+    unfold agentOf startIdentity
+    rw [claimOf_frame ha, hk]
+    rcases hra with hra | ⟨v, hvt, hvp, hra⟩
+    · rw [hra]
+    · rw [hra, find?_put (hq u hu v hvt hvp) (fun x hx1 hx2 => hq u hu x (hx1.trans hvt) (hx2.trans hvp))]
+  have hliveId : ∀ z q, LiveId S z q → LiveId B z q ∧ ¬ (z = T.id ∧ q = p) := by
+    rintro z q ⟨u, hu, huz, huq, hlu, hru⟩
+    rw [hS] at hu
+    exact ⟨⟨u, hu, huz, huq, (hlive u hu).1 hlu, (hres u).1 hru⟩,
+      fun h => hoff u hu ⟨huz.trans h.1, huq.trans h.2⟩⟩
+  have hmemS : ∀ a ∈ S.runningAgents, a ∈ B.runningAgents ∨ (a.task = T.id ∧ a.place = p) := by
+    intro a ha'
+    rcases hra with hra | ⟨v, hvt, hvp, hra⟩
+    · rw [hra] at ha'
+      exact Or.inl ha'
+    · rw [hra] at ha'
+      rcases mem_put ha' with h | rfl
       · exact Or.inl h
-      · exact Or.inr ⟨v, hv.trans h'id, h⟩
-    · rw [rememberHeldRetroAgent_other H t.id (by rw [hget]; exact hs)]
-      exact Or.inl rfl
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq H t.id
-  rw [hra] at hput ⊢
-  rw [hHk.agents, h3k.agents] at hput
-  have F : EntryFrame B { H.s with runningAgents := ra } ti t.id t' :=
-    ⟨hd, hti, hidB, h'id, hHt, hHk.known.trans h3k.known, hHk.arch.trans h3k.arch,
-      fun u _ => owed_same (hHk.owed.trans h3k.owed) u⟩
-  exact inv_of_frame F (put_quiet F hput (snapshotBut_of hB.1 _) (apartBut_of' hB.2.1 _) (fun h => h'st h.1.1))
+      · exact Or.inr ⟨hvt, hvp⟩
+  refine ⟨⟨by rw [hk]; exact hkB, ?_, ?_⟩, ?_, ?_⟩
+  · rcases hra with hra | ⟨v, -, -, hra⟩
+    · rw [hra]
+      exact hsorted
+    · rw [hra]
+      exact put_pairwise_occ hsorted v
+  · intro u hu hlu hru
+    rw [hS] at hu
+    obtain ⟨a, ha', hat, hap', hac, hao⟩ := hcov u hu ((hlive u hu).1 hlu) ((hres u).1 hru)
+    refine ⟨a, ?_, hat, hap', hac, by rw [hagent u hu]; exact hao⟩
+    rcases hra with hra | ⟨v, hvt, hvp, hra⟩
+    · rw [hra]
+      exact ha'
+    · rw [hra]
+      exact mem_put_of_ne ha' fun h =>
+        hoff u hu ⟨hat.symm.trans (h.1.trans hvt), hap'.symm.trans (h.2.trans hvp)⟩
+  · intro a ha' b hb hab hac hbc hla hlb
+    obtain ⟨hla', hna⟩ := hliveId _ _ hla
+    obtain ⟨hlb', hnb⟩ := hliveId _ _ hlb
+    exact hap a ((hmemS a ha').resolve_right hna) b ((hmemS b hb).resolve_right hnb) hab hac hbc hla' hlb'
+  · unfold C5Frames.DistinctTasks
+    rw [hS]
+    exact hd
 
-/-- A release of the held start of `t`, at index `ti` of the loop's state `B`, keeps the invariant where
-`holdsStart` does not hold the task: its ready entry. -/
-theorem release_enter {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff}
-    {claim reason : String} {failed : FailedInput}
-    (hB : AgentInv B) (hti : ti < B.tasks.length) (ht : B.tasks.getD ti default = t)
-    (h3t : st3.s.tasks = B.tasks.set ti { t with wait := "" }) (h3k : Kept B st3.s)
-    (hclaim : claimOf B t t.«at» = claim)
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
-      agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false)
-    (hh : (holdsStart st3 { t with wait := "" } mb c reason default).1 = false) :
-    AgentInv (enterReady (holdsStart st3 { t with wait := "" } mb c reason default).2
-      ((holdsStart st3 { t with wait := "" } mb c reason default).2.s.tasks.getD ti default) (stepAt t t.«at»).1 claim mb c
-      reason default true failed).s := by
-  have hd : C5Frames.DistinctTasks B := hB.2.2
-  have hidB : (B.tasks.getD ti default).id = t.id := by rw [ht]
-  have hidx : taskIndex st3.s.tasks ({ t with wait := "" } : Task).id = (ti, true) := by
-    rw [h3t]
-    exact index_set hd hti hidB.symm
-  have hfacts := holdsStart_free hh
-  generalize (holdsStart st3 { t with wait := "" } mb c reason default).2 = H at hfacts ⊢
-  obtain ⟨t2, hHt, h2id, h2at, h2line, h2or, hHk⟩ : ∃ t2 : Task, H.s.tasks = B.tasks.set ti t2 ∧ t2.id = t.id ∧
-      t2.«at» = t.«at» ∧ t2.line = t.line ∧ t2.ownersRetro = t.ownersRetro ∧ Kept B H.s := by
-    rcases hfacts with rfl | rfl
-    · exact ⟨_, h3t, rfl, rfl, rfl, rfl, h3k⟩
-    · refine ⟨{ t with wait := "", retroHeldTold := [] }, ?_, rfl, rfl, rfl, rfl,
-        h3k.owed, h3k.agents, h3k.known, h3k.arch⟩
-      show st3.s.tasks.set (taskIndex st3.s.tasks _).1 _ = _
-      rw [hidx]
-      dsimp only
-      rw [h3t, List.set_set]
-  have hget : H.s.tasks.getD ti default = t2 := by
-    rw [hHt]
-    exact C5Frames.getD_set_self hti
-  rw [hget]
-  exact ready_keeps hB hti ht hHt hHk h2id h2at h2line h2or hclaim hfree
+/-! ## One start of a held start -/
 
-/-- A pull request event keeps the invariant wherever a move of the implementing task, a merge's end of its hold, and
-the end of a hold as work on main keep it: it changes only the pull request and the time of the move, tells the owner,
-moves the task on (`moveOn`), enters it again at its place (`endHold`), or moves it on as work on main
-(`applyOnMain`). -/
+/-- The start of the held start `j` that is its task's own wait keeps the invariant: the retro's hold holds the task,
+or the task's place is entered from the wait: the merge taken or already in the issue's base, or the start owed. -/
+theorem fromOwn_keeps {B : Stepping} {j : Nat} {s' : State} {effs : List Effect}
+    (hv : invalidAgentWait B.s (B.s.agentWaiters.getD j default) = "") (hready : agentWaitReady B.s j = true)
+    (hms : memberStanding (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
+      (B.s.agentWaiters.getD j default).place = false)
+    (h : StartFromOwn B j s' effs) (hB : AgentInv B.s) : AgentInv s' := by
+  let w := B.s.agentWaiters.getD j default
+  let T := B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default
+  let T₀ : Task := { T with wait := "" }
+  let waiting : Task := if HoldPoint T₀ then { T₀ with retroHeldTold := [] } else T₀
+  let take := (stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s waiting
+  let mergedBase := (stepAt T T.«at»).1.phase == Merging && waiting.pullState == PullRequestMerged &&
+    waiting.pullMergedIntoIssueBase
+  have hf := invalidAgentWait_found hv
+  obtain ⟨hlt, -, hidT⟩ := C5Frames.taskIndex_found hf
+  have hidT' : w.task = T.id := hidT.symm
+  have hms' : memberStanding T w.place = false := hms
+  have hat : T.«at» = w.place := invalidAgentWait_at_own hv hms
+  have hwv : waitView T w.place = T := by simp only [waitView, hms', Bool.false_eq_true, ↓reduceIte]
+  obtain ⟨hcl0, hfree0⟩ := wait_free (i := j) (w := w) (t := T) hB.1.1 rfl rfl hv hready
+  have hcl : claimOf B.s T T.«at» = w.claim := by
+    rw [hat]
+    exact hcl0
+  have hfree : ∀ b ∈ B.s.runningAgents, b.task ≠ T.id → b.childrenHeld = false →
+      agentsMatch (startIdentity B.s T (stepAt T T.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩ = false := by
+    intro b hb hbt hbc
+    have h0 := hfree0 b hb hbt hbc
+    rw [hwv, ← hat] at h0
+    exact h0
+  have hws : SameWaitsBut B.s s' T.id := sameWaits_remove (a := B.s) (j := j) hidT' (StartFromOwn.frame h).1
+  unfold StartFromOwn at h
+  dsimp only at h
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  rcases hr0 : (retroHoldOf B.s T₀).2 with _ | _
+  · rcases htk : take with _ | _
+    · rcases hmb : mergedBase with _ | _
+      · -- the start owed from the wait
+        obtain ⟨hs, -⟩ := h4 hr0 htk hmb
+        subst hs
+        refine owe_keeps hB rfl rfl hlt rfl ?_ rfl rfl rfl rfl hws ?_ hcl hfree
+        · split <;> exact ⟨rfl, rfl, rfl, rfl⟩
+        · exact owed_filter _ (fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1) _
+            (fun o ho => by simp only [List.mem_singleton] at ho; subst ho; rfl) rfl
+      · -- the merge already in the issue's base: the task stays at its merge, which reserves no agent
+        obtain ⟨hs, -⟩ := h3 hr0 htk hmb
+        subst hs
+        refine quiet_keeps hB rfl hlt rfl ?_ rfl rfl rfl hws
+          (owed_filter _ (fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1) []
+            (fun _ h => absurd h List.not_mem_nil) (List.append_nil _).symm) (entryAgents_self _ _) ?_
+        · split <;> rfl
+        · rintro ⟨-, -, -, -, -, hmg, -⟩
+          have hmb' := hmb
+          simp only [mergedBase, Bool.and_eq_true, beq_iff_eq] at hmb'
+          apply hmg
+          split <;> exact hmb'.1.1
+    · -- the merge taken: the task verifies
+      obtain ⟨hs, -⟩ := h2 hr0 htk
+      subst hs
+      refine quiet_keeps hB rfl hlt rfl ?_ rfl rfl rfl hws
+        (owed_filter _ (fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1) []
+          (fun _ h => absurd h List.not_mem_nil) (List.append_nil _).symm) (entryAgents_self _ _)
+        (fun hX => verifying_ne_running hX.1.1)
+      split <;> rfl
+  · -- the retro's hold: the task is held for its children
+    obtain ⟨hs, -⟩ := h1 hr0
+    subst hs
+    exact quiet_keeps hB rfl hlt rfl rfl rfl rfl rfl hws (fun _ _ => Iff.rfl)
+      (PutAgents.entry (heldRetroAgents_cases B.s T)) (fun hX => heldForChildren_ne_running hX.1.1)
+
+/-- The start of the held start `j` that is a standing member's own wait keeps the invariant: the member's place is
+entered from the wait. At its task's own place that is a live start like a release; at another place the member's
+occupant is no live start of its task, and the task's own start reads as before. -/
+theorem fromMember_keeps {B : Stepping} {j : Nat} {s' : State} {effs : List Effect}
+    (hv : invalidAgentWait B.s (B.s.agentWaiters.getD j default) = "") (hready : agentWaitReady B.s j = true)
+    (hms : memberStanding (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
+      (B.s.agentWaiters.getD j default).place = true)
+    (h : StartFromMember B j s' effs) (hB : AgentInv B.s) : AgentInv s' := by
+  let w := B.s.agentWaiters.getD j default
+  let T := B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default
+  let take := (stepAt T w.place).1.phase == Merging && takesMergeAtMove B.s (memberView T w.place)
+  let mergedBase := (stepAt T w.place).1.phase == Merging &&
+    (memberView T w.place).pullState == PullRequestMerged && (memberView T w.place).pullMergedIntoIssueBase
+  have hf := invalidAgentWait_found hv
+  obtain ⟨hlt, -, hidT⟩ := C5Frames.taskIndex_found hf
+  have hidT' : w.task = T.id := hidT.symm
+  have hms' : memberStanding T w.place = true := hms
+  have hwv : waitView T w.place = memberView T w.place := by simp only [waitView, hms', ↓reduceIte]
+  obtain ⟨hcl, hfree0⟩ := wait_free (i := j) (w := w) (t := T) hB.1.1 rfl rfl hv hready
+  have hfree : ∀ b ∈ B.s.runningAgents, b.task ≠ T.id → b.childrenHeld = false →
+      agentsMatch (startIdentity B.s (memberView T w.place) (stepAt T w.place).1 w.claim) ⟨b.agent, b.claimAgent⟩ =
+        false := by
+    intro b hb hbt hbc
+    have h0 := hfree0 b hb hbt hbc
+    rw [hwv] at h0
+    exact h0
+  have hself : B.s.tasks = B.s.tasks.set (taskIndex B.s.tasks w.task).1 T := (C5Frames.set_getD_self _ _).symm
+  have hws : SameWaitsBut B.s s' T.id := sameWaits_remove (a := B.s) (j := j) hidT' (StartFromMember.frame h).1
+  unfold StartFromMember at h
+  dsimp only at h
+  obtain ⟨m1, m2, m3⟩ := h
+  by_cases hp : w.place = T.«at»
+  · -- the member at its task's own place: a live start like a release
+    rcases htk : take with _ | _
+    · rcases hmb : mergedBase with _ | _
+      · obtain ⟨hs, -⟩ := m3 htk hmb
+        subst hs
+        refine owe_keeps hB hself rfl hlt rfl ⟨rfl, hp.symm, rfl, rfl⟩ rfl rfl rfl rfl hws ?_
+          ((claimOf_congr (u := memberView T w.place) (t := T) rfl rfl _).trans hcl) hfree
+        exact owed_filter _ (fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1) _
+          (fun o ho => by simp only [List.mem_singleton] at ho; subst ho; rfl) rfl
+      · -- the merge already in the issue's base: the task's step is a merge, which reserves no agent
+        obtain ⟨hs, -⟩ := m2 htk hmb
+        subst hs
+        refine quiet_keeps hB hself hlt rfl rfl rfl rfl rfl hws
+          (owed_filter _ (fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1) []
+            (fun _ h => absurd h List.not_mem_nil) (List.append_nil _).symm) (entryAgents_self _ _) ?_
+        rintro ⟨-, -, -, -, -, hmg, -⟩
+        have hmb' := hmb
+        simp only [mergedBase, Bool.and_eq_true, beq_iff_eq] at hmb'
+        exact hmg (by rw [← hp]; exact hmb'.1.1)
+    · -- the merge taken: the task verifies
+      obtain ⟨hs, -⟩ := m1 htk
+      subst hs
+      exact quiet_keeps hB rfl hlt rfl rfl rfl rfl rfl hws
+        (owed_filter _ (fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1) []
+          (fun _ h => absurd h List.not_mem_nil) (List.append_nil _).symm) (entryAgents_self _ _)
+        (fun hX => verifying_ne_running hX.1.1)
+  · -- a member at another place: its step is a step place of the group, no merge, so its start is owed
+    have hmem : w.place ∈ groupOf T := (memberStanding_parts hms').2.2.2
+    have hst : isStepPlace T T.«at» = true := by
+      cases hs : isStepPlace T T.«at»
+      · exact (hp (by simpa [groupOf, hs] using hmem)).elim
+      · rfl
+    have hnm : (stepAt T w.place).1.phase ≠ Merging :=
+      (isStepPlace_eq_true (mem_groupOf_isStepPlace hst hmem)).2.2
+    have hb : ((stepAt T w.place).1.phase == Merging) = false := by simpa using hnm
+    have htk : take = false := by
+      show ((stepAt T w.place).1.phase == Merging && takesMergeAtMove B.s (memberView T w.place)) = false
+      rw [hb, Bool.false_and]
+    have hmb : mergedBase = false := by
+      show ((stepAt T w.place).1.phase == Merging && (memberView T w.place).pullState == PullRequestMerged &&
+        (memberView T w.place).pullMergedIntoIssueBase) = false
+      rw [hb, Bool.false_and, Bool.false_and]
+    obtain ⟨hs, -⟩ := m3 htk hmb
+    subst hs
+    refine aside_keeps hB hlt rfl hp rfl rfl rfl rfl rfl ⟨hidT', rfl⟩ rfl ?_ ⟨rfl, rfl⟩ (startedAgents_at _ _ _ _)
+    intro o h
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    exact ⟨h.1.1, h.1.2⟩
+
+/-- A start of a held start the event may start keeps the invariant: its task's own wait (`fromOwn_keeps`) or a
+standing member's (`fromMember_keeps`). -/
+theorem startFrom_keeps {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (hr : StartReady B.s j)
+    (h : StartFrom B j s' effs) (hB : AgentInv B.s) : AgentInv s' := by
+  have hv : invalidAgentWait B.s (B.s.agentWaiters.getD j default) = "" := (staleWait_eq _ _).symm.trans hr.2.2.1
+  have hready : agentWaitReady B.s j = true := (waitReady_iff _ _).1 hr.2.2.2
+  unfold StartFrom at h
+  dsimp only at h
+  cases hms : memberStanding
+      (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
+      (B.s.agentWaiters.getD j default).place
+  · exact fromOwn_keeps hv hready hms (h.1 hms) hB
+  · exact fromMember_keeps hv hready hms (h.2 hms) hB
+
+/-- The start of a held start of a task in no group of joined steps (`agentAvailable`'s start of its task's own wait,
+`StartFromOwn`) takes that wait, the one at its task's place, out of the queue, and puts its task back at its index, of
+its id and place, waiting for nothing. -/
+theorem ownStart_clears {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (hr : StartReady B.s j)
+    (h : StartFrom B j s' effs)
+    (hg : grouped (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default) = false) :
+    s'.agentWaiters = B.s.agentWaiters.take j ++ B.s.agentWaiters.drop (j + 1) ∧
+      (B.s.agentWaiters.getD j default).task =
+        (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).id ∧
+      (B.s.agentWaiters.getD j default).place =
+        (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at» ∧
+      ∃ X : Task, s'.tasks = B.s.tasks.set (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 X ∧
+        X.id = (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).id ∧
+        X.«at» = (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at» ∧
+        X.wait = "" := by
+  let w := B.s.agentWaiters.getD j default
+  let T := B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default
+  let T₀ : Task := { T with wait := "" }
+  let waiting : Task := if HoldPoint T₀ then { T₀ with retroHeldTold := [] } else T₀
+  let take := (stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s waiting
+  let mergedBase := (stepAt T T.«at»).1.phase == Merging && waiting.pullState == PullRequestMerged &&
+    waiting.pullMergedIntoIssueBase
+  have hv : invalidAgentWait B.s (B.s.agentWaiters.getD j default) = "" := (staleWait_eq _ _).symm.trans hr.2.2.1
+  have hf := invalidAgentWait_found hv
+  obtain ⟨-, -, hidT⟩ := C5Frames.taskIndex_found hf
+  have hms : memberStanding (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
+      (B.s.agentWaiters.getD j default).place = false := by
+    simp only [memberStanding, hg, Bool.and_false, Bool.false_and]
+  have hat := invalidAgentWait_at_own hv hms
+  refine ⟨(StartFrom.frame h).1, hidT.symm, hat.symm, ?_⟩
+  unfold StartFrom at h
+  dsimp only at h
+  have h := h.1 hms
+  unfold StartFromOwn at h
+  dsimp only at h
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  rcases hr0 : (retroHoldOf B.s T₀).2 with _ | _
+  · rcases htk : take with _ | _
+    · rcases hmb : mergedBase with _ | _
+      · obtain ⟨hs, -⟩ := h4 hr0 htk hmb
+        subst hs
+        refine ⟨_, rfl, ?_⟩
+        split <;> exact ⟨rfl, rfl, rfl⟩
+      · obtain ⟨hs, -⟩ := h3 hr0 htk hmb
+        subst hs
+        refine ⟨_, rfl, ?_⟩
+        split <;> exact ⟨rfl, rfl, rfl⟩
+    · obtain ⟨hs, -⟩ := h2 hr0 htk
+      subst hs
+      refine ⟨_, rfl, ?_⟩
+      split <;> exact ⟨rfl, rfl, rfl⟩
+  · obtain ⟨hs, -⟩ := h1 hr0
+    subst hs
+    exact ⟨_, rfl, rfl, rfl, rfl⟩
+
+/-! ## The passes of an agent-available fact -/
+
+/-- The reconciling pass withdraws only stale held starts: a stale held start holds nothing (`WaitsAt`), so every
+task's held start at its place stays held, and the invariant holds after it. -/
+theorem reconcile_keeps (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (reconciled s at_).s := by
+  have hw : (reconciled s at_).s.agentWaiters =
+      s.agentWaiters.filter (fun w => w.episode == 0 || staleWait s w == "") := rfl
+  refine calm_keeps (calm_of_tasks (X := s) (Y := (reconciled s at_).s) rfl rfl rfl rfl (fun o ho => ho) ?_) h
+  rintro u - ⟨w, hwm, h1, h2, h3⟩
+  refine ⟨w, ?_, h1, h2, ?_⟩
+  · rw [hw, List.mem_filter]
+    refine ⟨hwm, ?_⟩
+    rw [staleWait_eq, h3]
+    simp
+  · rw [invalidAgentWait_congr (s1 := (reconciled s at_).s) (s2 := s) rfl rfl rfl w]
+    exact h3
+
+/-- A starting pass keeps the invariant: each start of a held start keeps it (`startFrom_keeps`), and each held start
+it passes over changes nothing. -/
+theorem pass_keeps {point : Option WorkPoint} :
+    ∀ (n j : Nat) (B R : Stepping), StartPass point n j B R → AgentInv B.s → AgentInv R.s
+  | 0, _, B, R, h, hB => by
+    have hR : R = B := h
+    rw [hR]
+    exact hB
+  | n + 1, j, B, R, h, hB => by
+    by_cases hr : StartReady B.s j ∧ Names point B.s j
+    · obtain ⟨s', effs, hs, hp⟩ := h.1 hr
+      exact pass_keeps n j _ R hp (startFrom_keeps hr.1 hs hB)
+    · exact pass_keeps n (j + 1) B R (h.2 hr) hB
+
+/-- The copy's starting loop, from a stepping that meets the invariant, leaves one that meets it, wherever each pass
+starts the held start at its index or passes over it (`startPass_loop`'s premise, which `start_hf` proves of the
+copy's loop). -/
+theorem pass_inv (point : Option WorkPoint) (generation : Int64) (at_ : Core.Time)
+    (f : AgentWaiter → Stepping × Nat → Id (ForInStep (Stepping × Nat)))
+    (hf : ∀ a (b : Stepping × Nat), b.1.s.generation = generation → ∃ b', f a b = pure (ForInStep.yield b') ∧
+      b'.1.s.generation = generation ∧
+      (StartReady b.1.s b.2 ∧ Names point b.1.s b.2 ∧ StartFrom b.1 b.2 b'.1.s b'.1.effects ∧ b'.2 = b.2 ∨
+        ¬ (StartReady b.1.s b.2 ∧ Names point b.1.s b.2) ∧ b' = (b.1, b.2 + 1)))
+    (xs : List AgentWaiter) (b : Stepping × Nat) (hg : b.1.s.generation = generation) (h : AgentInv b.1.s) :
+    AgentInv (forIn xs b f).run.1.s :=
+  pass_keeps _ _ _ _ (startPass_loop point generation at_ f hf xs b hg) h
+
+/-- A pull request event of a task that stands at a group (`groupEvent`) names a task of the list. -/
+theorem groupEvent_index {s : State} {p : PullRequestEvent} (h : groupEvent s p = true) :
+    (taskIndex s.tasks p.task).1 < s.tasks.length := by
+  simp only [groupEvent, Bool.and_eq_true] at h
+  exact (C5Frames.taskIndex_found h.1.1.1).1
+
+/-- A pull request event keeps the invariant wherever a move of the implementing task, a merge's end of its hold, the
+end of a hold as work on main, and a group's settle keep it: it settles the group its task stands at (`settleGroup`),
+or changes only the pull request and the time of the move, tells the owner, moves the task on (`moveOn`), enters it
+again at its place (`endHold`), or moves it on as work on main (`applyOnMain`). -/
 theorem pullRequest_keeps_of
     (hmove : ∀ (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord),
       ti < st.s.tasks.length → AgentInv st.s → AgentInv (moveOn st ti carried ended worked).s)
@@ -530,17 +694,29 @@ theorem pullRequest_keeps_of
     (hmain : ∀ (st : Stepping) (at' : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
       (head : String), ti < st.s.tasks.length → AgentInv st.s →
       AgentInv (applyOnMain st at' ti carried ended worked head).s)
+    (hgroup : ∀ (st : Stepping) (ti : Nat), ti < st.s.tasks.length → AgentInv st.s → AgentInv (settleGroup st ti).s)
     (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (pullRequestEvent s at_ p).1 := by
   unfold pullRequestEvent
   simp only [Id.run_bind, id_bind, id_pure, id_run]
   have hc : ∀ X : State, X.tasks = s.tasks → X.owed = s.owed → X.runningAgents = s.runningAgents →
-      X.runningAgentsKnown = s.runningAgentsKnown → X.ownArchitect = s.ownArchitect → AgentInv X :=
-    fun X h1 h2 h3 h4 h5 => calm_keeps (calm_of_tasks h1 h4 h5 h3 (fun o ho => by rw [h2] at ho; exact ho)) h
+      X.runningAgentsKnown = s.runningAgentsKnown → X.ownArchitect = s.ownArchitect →
+      X.agentWaiters = s.agentWaiters → X.generation = s.generation → AgentInv X :=
+    fun X h1 h2 h3 h4 h5 h6 h7 => calm_keeps (calm_of_tasks h1 h4 h5 h3 (fun o ho => by rw [h2] at ho; exact ho)
+      (waits_of_eq h6 h7 h1 h5)) h
+  split
+  · -- the task stands at a group: the group settles on the pull request as the event leaves it
+    rename_i hge
+    simp only [Stepping.out]
+    split
+    · refine hgroup _ _ ?_ ?_
+      · exact groupEvent_index hge
+      · exact hc _ rfl rfl rfl rfl rfl rfl rfl
+    · exact hc _ rfl rfl rfl rfl rfl rfl rfl
   split
   · exact h
   split
-  · exact hc _ rfl rfl rfl rfl rfl
+  · exact hc _ rfl rfl rfl rfl rfl rfl rfl
   rename_i hfound
   have hf : (taskIndex s.tasks p.task).2 = true := by
     cases hb : (taskIndex s.tasks p.task).2
@@ -549,103 +725,337 @@ theorem pullRequest_keeps_of
     · rfl
   have hti := (C5Frames.taskIndex_found hf).1
   split
-  · exact hc _ rfl rfl rfl rfl rfl
+  · exact hc _ rfl rfl rfl rfl rfl rfl rfl
   split
-  · exact hc _ rfl rfl rfl rfl rfl
+  · exact hc _ rfl rfl rfl rfl rfl rfl rfl
   split
   · split
     · split
-      · exact hmain _ _ _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl)
+      · exact hmain _ _ _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl)
       · -- `endHold`'s state does not read the run it ends, so any one stands for it.
-        exact hend _ _ _ default hti (hc _ rfl rfl rfl rfl rfl)
-    · exact hc _ rfl rfl rfl rfl rfl
+        exact hend _ _ _ default hti (hc _ rfl rfl rfl rfl rfl rfl rfl)
+    · exact hc _ rfl rfl rfl rfl rfl rfl rfl
   · split
     · split
-      · exact hmove _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl)
-      · exact hc _ rfl rfl rfl rfl rfl
+      · exact hmove _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl)
+      · exact hc _ rfl rfl rfl rfl rfl rfl rfl
     · split
-      · exact hc _ rfl rfl rfl rfl rfl
-      · exact hc _ rfl rfl rfl rfl rfl
+      · exact hc _ rfl rfl rfl rfl rfl rfl rfl
+      · exact hc _ rfl rfl rfl rfl rfl rfl rfl
 
 end StartAgentRelease
 
 open StartAgentRelease
 
-set_option hygiene false in
-/-- A pass of `agentAvailable`'s reconciling loop, from `hb : AgentInv b.1.s`: a stale held start is mooted, which
-changes neither the tasks, the owed starts nor the running agents. -/
-local macro "moot_pass" : tactic => `(tactic| (
-  split
-  · split
-    · exact calm_keeps (calm_of_tasks rfl rfl rfl rfl (fun o h => h)) hb
-    · exact hb
-  · exact hb))
-
-set_option hygiene false in
-/-- A pass of `agentAvailable`'s starting loop, from `hb : AgentInv b.1.s`: a held start the event does not start
-changes nothing; one it starts is held again or entered. -/
-local macro "release_pass" : tactic => `(tactic| (
-  split
-  · exact hb
-  · rename_i hc
-    simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hc
-    obtain ⟨⟨⟨⟨-, -⟩, h3⟩, -⟩, h5⟩ := hc
-    have h3' : invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) = "" := by simpa using h3
-    have h5' : agentWaitReady b.1.s b.2 = true := by simpa using h5
-    obtain ⟨hlt, hcl, hfree⟩ := ready_facts hb.1.1 rfl rfl h3' h5'
-    split
-    · rename_i hh
-      dsimp only [Id.run, ForInStep.value]
-      exact release_hold hb hlt rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hh
-    · rename_i hh
-      dsimp only [Id.run, ForInStep.value]
-      exact release_enter hb hlt rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hcl hfree (by simpa using hh)))
-
 /-- A delivered owed start is closed: the invariant holds after it. -/
 theorem delivered_keeps (s : State) (e : Core.EffectID) (h : AgentInv s) :
     AgentInv (closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e) Core.Delivered).s := by
-  refine calm_keeps (calm_of_tasks ?_ ?_ ?_ ?_ ?_) h <;> rw [closeOwed_eq]
-  intro o ho
-  exact (List.mem_filter.1 ho).1
+  refine calm_keeps (calm_of_tasks ?_ ?_ ?_ ?_ ?_ ?_) h <;> rw [closeOwed_eq]
+  · intro o ho
+    exact (List.mem_filter.1 ho).1
+  · exact waits_of_eq rfl rfl rfl rfl
 
-/-- An agent-available fact, or a held start's work point, keeps the invariant: each stale held start is mooted,
-and each held start it starts is held again or entered, its occupant put in under the agent its release read
-free. -/
+/-- An agent-available fact, or a held start's work point, keeps the invariant: the reconciling pass withdraws only
+stale held starts (`reconcile_keeps`), and the starting pass keeps it start by start (`pass_inv`). -/
 theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) (point : Option WorkPoint)
     (h : AgentInv s) : AgentInv (agentAvailable s at_ generation point).1 := by
   unfold agentAvailable
-  split
-  · exact h
-  · simp only [Id.run_bind, id_bind, id_pure, id_run]
-    split
-    · split
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
-        intro _ _ b hb
-        moot_pass
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s)
-          (forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_) ?_
-        · intro _ _ b hb
-          moot_pass
-        · intro _ _ b hb
-          release_pass
-    · split
-      · exact h
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
-        intro _ _ b hb
-        release_pass
+  by_cases hgen : generation = s.generation
+  · have hg' : (generation != s.generation) = false := by rw [hgen]; exact bne_self_eq_false _
+    cases point with
+    | none =>
+      simp only [hg', Bool.false_eq_true, ↓reduceIte, Option.isNone_none]
+      rw [reconcile_eq s at_ _ ?hrec]
+      case hrec => intro a q i; rfl
+      simp only [id_bind]
+      have hrl : (reconciled s at_).s.lingers = s.lingers := rfl
+      rw [hrl]
+      cases hl : s.lingers
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        refine pass_inv none generation at_ _ ?hf (reconciled s at_).s.agentWaiters (reconciled s at_, 0)
+          hgen.symm (reconcile_keeps s at_ h)
+        start_hf none, generation
+      · simp only [↓reduceIte]
+        exact reconcile_keeps s at_ h
+    | some pt =>
+      simp only [hg', Bool.false_eq_true, ↓reduceIte, Option.isNone_some]
+      cases hl : s.lingers
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        refine pass_inv (some pt) generation at_ _ ?hf s.agentWaiters ({ s, effects := [], «at» := at_ }, 0)
+          hgen.symm h
+        start_hf (some pt), generation
+      · simp only [↓reduceIte]
+        exact h
+  · have hg' : (generation != s.generation) = true := by simpa using hgen
+    simp only [hg', ↓reduceIte]
+    exact h
 
-/-- A pull request event keeps the invariant: it changes only the pull request and the time of the move, tells the
-owner, moves the implementing task on (`moveOn_keeps`), enters it again at its place (`endHold_keeps`), or moves it on
-as work on main (`applyOnMain_keeps`). -/
-theorem pullRequest_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
-    AgentInv (pullRequestEvent s at_ p).1 :=
-  pullRequest_keeps_of moveOn_keeps endHold_keeps applyOnMain_keeps s at_ p h
+/-! ## A stale held start read as held
+
+CHECK's ruling of 2026-12-21: a held start counts in `WaitsAt` only while it is valid (`invalidAgentWait` is `""`).
+Under the reading it replaced, any held start of a task at its place (`WaitsAtAny`), the reconciling pass broke the
+invariant: task `a` stands at its tester (place 2), the first member of a group with a checker, waiting for nothing,
+and its first member's held start, of generation 2, stands in the queue, so `a` read as no live start and needed no
+occupant; task `b` runs its tester under the same claim agent `t`. The agent-available fact of generation 3 withdraws
+the stale held start and starts nothing: `a` is a live start with no occupant, beside `b` under `t` (`witness`). Under
+`WaitsAt` the stale held start holds nothing, so that state is outside `AgentInv` from the start. The control: the held
+start is of generation 3, valid, and stays held behind `b`; the invariant holds before and after (`control`). -/
+
+namespace StaleWait
+
+def planner : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p" }
+
+def tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t" }
+
+/-- The checker, joined to the tester before it. -/
+def checker : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", together := true }
+
+def line : List LineStep := [planner, tester, checker]
+
+/-- `a`'s tester's held start at place 2, of the generation `g`. -/
+def waiter (g : Int64) : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := g, task := "a", place := 2, role := tester.role, claim := tester.claim,
+    agent := (agentOfStep tester tester.claim).planned, claimAgent := (agentOfStep tester tester.claim).claim,
+    episode := 5,
+    start := { (default : Owe) with
+      task := "a", place := 2, role := tester.role, claim := tester.claim, phase := tester.phase } }
+
+/-- `a` and `b` at their testers, both waiting for nothing; `a`'s first member's start held from generation `g`, `b`
+running under the claim agent `t`. -/
+def state (g : Int64) : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true,
+    tasks := [{ (default : Task) with id := "a", line, «at» := 2, state := TaskRunning },
+              { (default : Task) with id := "b", line, «at» := 2, state := TaskRunning }],
+    runningAgents := [{ task := "b", place := 2, agent := "", claimAgent := "t", childrenHeld := false }],
+    agentWaiters := [waiter g] }
+
+/-- The reading CHECK replaced: any held start of the task at its place, valid or stale. -/
+def WaitsAtAny (s : State) (t : Task) : Prop := ∃ w ∈ s.agentWaiters, w.task = t.id ∧ w.place = t.«at»
+
+instance (s : State) (t : Task) : Decidable (WaitsAtAny s t) := by unfold WaitsAtAny; infer_instance
+
+/-- `LiveTask` under `WaitsAtAny`. -/
+def LiveTaskAny (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧
+    ((t.wait = "" ∧ ¬ WaitsAtAny s t) ∨ ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role)
+
+instance (s : State) (t : Task) : Decidable (LiveTaskAny s t) := by unfold LiveTaskAny; infer_instance
+
+/-- `RunningSnapshot` under `WaitsAtAny`. -/
+def RunningSnapshotAny (s : State) : Prop :=
+  s.runningAgentsKnown = true ∧ s.runningAgents.Pairwise OccBefore ∧
+    ∀ t ∈ s.tasks, LiveTaskAny s t → Reserves s t →
+      ∃ a ∈ s.runningAgents, a.task = t.id ∧ a.place = t.«at» ∧ a.childrenHeld = false ∧ Occupies a (agentOf s t)
+
+instance (s : State) : Decidable (RunningSnapshotAny s) := by unfold RunningSnapshotAny; infer_instance
+
+/-- `LiveId` under `WaitsAtAny`. -/
+def LiveIdAny (s : State) (id : String) (place : Int64) : Prop :=
+  ∃ t ∈ s.tasks, t.id = id ∧ t.«at» = place ∧ LiveTaskAny s t ∧ Reserves s t
+
+instance (s : State) (id : String) (place : Int64) : Decidable (LiveIdAny s id place) := by
+  unfold LiveIdAny; infer_instance
+
+/-- `OccupantsApart` under `WaitsAtAny`. -/
+def OccupantsApartAny (s : State) : Prop :=
+  ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, a.task ≠ b.task → a.childrenHeld = false →
+    b.childrenHeld = false → LiveIdAny s a.task a.place → LiveIdAny s b.task b.place →
+      agentsMatch ⟨a.agent, a.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false
+
+instance (s : State) : Decidable (OccupantsApartAny s) := by unfold OccupantsApartAny; infer_instance
+
+/-- `AgentInv` under `WaitsAtAny`. -/
+def AgentInvAny (s : State) : Prop := RunningSnapshotAny s ∧ OccupantsApartAny s ∧ C5Frames.DistinctTasks s
+
+/-- Under the membership-only reading the state meets the invariant, the fact withdraws the stale held start and starts
+nothing, and the invariant fails after it, with two live starts of the claim agent `t`. Under `WaitsAt` the state is
+outside `AgentInv`: its held start is stale. -/
+theorem witness :
+    AgentInvAny (state 2) ∧ invalidAgentWait (state 2) (waiter 2) ≠ "" ∧
+    (agentAvailable (state 2) 0 3 none).1.agentWaiters.length = 0 ∧
+    ¬ AgentInvAny (agentAvailable (state 2) 0 3 none).1 ∧
+    ¬ OneLiveStartPerAgent (agentAvailable (state 2) 0 3 none).1 ∧
+    ¬ AgentInv (state 2) := by
+  unfold AgentInvAny AgentInv C5Frames.DistinctTasks
+  decide +kernel
+
+/-- The control: the held start is of generation 3, valid; the state meets the invariant, the fact keeps the held
+start (`b` holds its agent), and the invariant holds after it. -/
+theorem control :
+    invalidAgentWait (state 3) (waiter 3) = "" ∧ AgentInv (state 3) ∧
+    (agentAvailable (state 3) 0 3 none).1.agentWaiters.map (·.episode) = [5] ∧
+    AgentInv (agentAvailable (state 3) 0 3 none).1 := by
+  unfold AgentInv C5Frames.DistinctTasks
+  decide +kernel
+
+end StaleWait
+
+/-! ## Members of one task sharing an agent
+
+Task `a` stands at its tester (place 2), in a group with a checker at place 3, and both steps name the planned agent
+`x`. The tester runs (an open run of the generation), so the checker waits for `x` (`memberBusy`: another member of its
+group runs on it), and the record lists the waiting checker as running all the same (`core/workflow/group.go:319-322`):
+the loader gives `a` an occupant at 2 and one at 3, both under `x`. The contract holds and the occupants are apart,
+since apartness is over occupants of distinct tasks; an apartness over occupants of distinct task and place would be
+false of this loader state (`witness`). The control: the checker names another agent; the same facts hold, and no two
+occupants share an agent (`control`). -/
+
+namespace SharedMemberAgent
+
+def planner : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p" }
+
+/-- The tester, under the planned agent `x`. -/
+def tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "x" }
+
+/-- The checker, joined to the tester before it, under the planned agent `agent`. -/
+def checker (agent : String) : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", agent, together := true }
+
+/-- The checker's held start at place 3 (`waitMember`). -/
+def waiter (agent : String) : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "a", place := 3, role := "checker", claim := "c",
+    agent := (agentOfStep (checker agent) "c").planned, claimAgent := (agentOfStep (checker agent) "c").claim,
+    episode := 5,
+    start := { (default : Owe) with task := "a", place := 3, role := "checker", claim := "c", phase := StepPhase } }
+
+/-- `a` at its tester, whose run is open, its checker under `agent` waiting, and the loader's occupants of both. -/
+def state (agent : String) : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true,
+    tasks := [{ (default : Task) with id := "a", line := [planner, tester, checker agent], «at» := 2,
+                state := TaskRunning }],
+    openRuns := [{ (default : OpenRun) with
+                   task := "a", place := 2, role := Tester, claim := "t", entry := 1, generation := 3 }],
+    runningAgents := [{ task := "a", place := 2, agent := "x", claimAgent := "t", childrenHeld := false },
+                      { task := "a", place := 3, agent, claimAgent := "c", childrenHeld := false }],
+    agentWaiters := [waiter agent] }
+
+/-- Occupants of distinct task and place, neither held by its children, share no agent. -/
+def ApartByPlace (s : State) : Prop :=
+  ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, (a.task ≠ b.task ∨ a.place ≠ b.place) → a.childrenHeld = false →
+    b.childrenHeld = false → agentsMatch ⟨a.agent, a.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false
+
+instance (s : State) : Decidable (ApartByPlace s) := by unfold ApartByPlace; infer_instance
+
+/-- The checker naming `x` waits for it, its held start is valid, the contract holds and the occupants of distinct
+tasks are apart, but the two occupants of `a` share `x`. -/
+theorem witness :
+    memberBusy (state "x") (memberView ((state "x").tasks.getD 0 default) 3) (checker "x") "c" = true ∧
+    invalidAgentWait (state "x") (waiter "x") = "" ∧ C5Frames.DistinctTasks (state "x") ∧
+    RunningSnapshot (state "x") ∧ OccupantsApart (state "x") ∧ ¬ ApartByPlace (state "x") := by
+  unfold C5Frames.DistinctTasks
+  decide +kernel
+
+/-- The control: the checker naming another agent is free; the contract holds, the occupants are apart, and no two
+occupants share an agent. -/
+theorem control :
+    memberBusy (state "k") (memberView ((state "k").tasks.getD 0 default) 3) (checker "k") "c" = false ∧
+    invalidAgentWait (state "k") (waiter "k") = "" ∧ RunningSnapshot (state "k") ∧ OccupantsApart (state "k") ∧
+    ApartByPlace (state "k") := by
+  decide +kernel
+
+end SharedMemberAgent
+
+/-! ## A member's start leaves two occupants of one task
+
+Task `a` stands at its tester (place 2), in a group with a checker at place 3, its tester running on its occupant, its
+checker waiting for its agent. The agent-available fact starts the checker (`startMemberWait`), whose occupant the copy
+puts in beside the tester's (`rememberRunningAgent` orders occupants by task, then place): two occupants of `a`, which
+the contract before groups (`RunningSnapshotOld`: one occupant per task, in ascending task order) refuses, while
+`AgentInv` holds (`witness`). The control: task `a` in no group, waiting for its tester's agent; its own wait's start
+leaves one occupant, and both contracts hold (`control`). -/
+
+namespace TwoOccupants
+
+def planStep : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p" }
+
+/-- The checker's step of a group, joined to the tester's step before it. -/
+def checkStep : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", together := true }
+
+def testStep : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t" }
+
+/-- Planning, then a group of the tester's step and the checker's step (places 2 and 3). -/
+def line : List LineStep := [planStep, testStep, checkStep]
+
+/-- Task `a`, running at place 2, the group's first member, waiting for nothing. -/
+def task : Task := { (default : Task) with id := "a", line, «at» := 2, state := TaskRunning }
+
+/-- The occupant of task `a` at `place`, holding the agent of `step`. -/
+def occupantAt (place : Int64) (step : LineStep) : AgentOccupant :=
+  { task := "a", place, agent := (agentOfStep step step.claim).planned,
+    claimAgent := (agentOfStep step step.claim).claim, childrenHeld := false }
+
+/-- The member at place 3 waits for its agent (`waitMember`). -/
+def waitAt3 : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "a", place := 3, role := checkStep.role, claim := checkStep.claim,
+    agent := (agentOfStep checkStep checkStep.claim).planned,
+    claimAgent := (agentOfStep checkStep checkStep.claim).claim, episode := 5,
+    start := { (default : Owe) with
+      task := "a", place := 3, role := checkStep.role, claim := checkStep.claim, phase := checkStep.phase } }
+
+/-- The member at place 2 runs on the tester's agent; the member at place 3 waits for the checker's. -/
+def before : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, tasks := [task],
+    runningAgents := [occupantAt 2 testStep], agentWaiters := [waitAt3] }
+
+/-- `before` meets the invariant, its member's wait is valid and ready, and the agent-available fact starts the member
+at place 3 beside the one at place 2: the contract before groups fails after it, and `AgentInv` holds. -/
+theorem witness :
+    AgentInv before ∧ invalidAgentWait before waitAt3 = "" ∧ agentWaitReady before 0 = true ∧
+    ((agentAvailable before 0 3 none).1.runningAgents.map fun o => (o.task, o.place)) = [("a", 2), ("a", 3)] ∧
+    AgentInv (agentAvailable before 0 3 none).1 ∧ ¬ RunningSnapshotOld (agentAvailable before 0 3 none).1 := by
+  unfold AgentInv C5Frames.DistinctTasks RunningSnapshotOld
+  decide +kernel
+
+/-- Task `a` in no group, at its tester, waiting for its agent. -/
+def soloTask : Task :=
+  { (default : Task) with id := "a", line := [planStep, testStep], «at» := 2, state := TaskRunning, wait := WaitAgent }
+
+/-- `a`'s own wait for its tester's agent. -/
+def waitAt2 : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "a", place := 2, role := testStep.role, claim := testStep.claim,
+    agent := (agentOfStep testStep testStep.claim).planned,
+    claimAgent := (agentOfStep testStep testStep.claim).claim, episode := 5,
+    start := { (default : Owe) with
+      task := "a", place := 2, role := testStep.role, claim := testStep.claim, phase := testStep.phase } }
+
+def solo : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, tasks := [soloTask], agentWaiters := [waitAt2] }
+
+/-- The control: the start of `a`'s own wait leaves one occupant of `a`, and both contracts hold. -/
+theorem control :
+    AgentInv solo ∧ invalidAgentWait solo waitAt2 = "" ∧ agentWaitReady solo 0 = true ∧
+    ((agentAvailable solo 0 3 none).1.runningAgents.map fun o => (o.task, o.place)) = [("a", 2)] ∧
+    AgentInv (agentAvailable solo 0 3 none).1 ∧ RunningSnapshotOld (agentAvailable solo 0 3 none).1 := by
+  unfold AgentInv C5Frames.DistinctTasks RunningSnapshotOld
+  decide +kernel
+
+end TwoOccupants
 
 /-- info: 'Workflow.delivered_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms delivered_keeps
 /-- info: 'Workflow.agentAvailable_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms agentAvailable_keeps
-/-- info: 'Workflow.pullRequest_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pullRequest_keeps
+/-- info: 'Workflow.StaleWait.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StaleWait.witness
+/-- info: 'Workflow.StaleWait.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StaleWait.control
+/-- info: 'Workflow.SharedMemberAgent.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SharedMemberAgent.witness
+/-- info: 'Workflow.SharedMemberAgent.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SharedMemberAgent.control
+/-- info: 'Workflow.TwoOccupants.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms TwoOccupants.witness
+/-- info: 'Workflow.TwoOccupants.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms TwoOccupants.control
 
 end Workflow
