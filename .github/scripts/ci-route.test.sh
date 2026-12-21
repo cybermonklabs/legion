@@ -445,19 +445,21 @@ PLANNING_FAULTS = [(name, targets) for name in ("merge group", "merge bot stagin
 # ci-ok judges the decision before any job.
 PLANNING_FAULT_VARIANTS = [(name, targets) for name in (
     "merge group re-run", "merge bot staging push re-run", "merge bot staging push of an upper-case id",
-    "merge bot staging push with no id", "train re-run by sjawhar-agent[bot]",
+    "merge bot staging push with no id", "train re-run by sjawhar-agent[bot]", "train re-run by sjawhar",
     "train with daily-comparison", "pull request opened", "pull request ready for review",
     f"pull request unlabeled {HELD}", "pull request labeled another label", "pull request unlabeled another label")
     for targets in ("failure", "skipped")]
 # The admitted routes whose ci-ok does not start, each the fixture of a case above: every named
-# dispatch and both releases. After a planning fault no build or test job may start. A failed
+# dispatch and every release. After a planning fault no build or test job may start. A failed
 # targets fails the run; a run whose every job skipped concludes skipped, which GitHub counts as a
 # pass, so targets' own `if:` must start it on each of them, and only a planted skip reaches that
 # run.
 UNJUDGED_FAULTS = [(name, targets) for name in (
     "named test-arm64 on a branch", "named test-browser on a branch", "named test-x86_64 on a branch",
-    "named job on main", "named job on a force-march ref by another actor", "named test-arm64 with daily-comparison",
-    "release at a tag", "release on a branch")
+    "named job on main", "named job on a force-march ref by another actor",
+    "named job on a force-march ref by another actor, re-run by sjawhar", "named job on the train prefix in another case",
+    "named test-arm64 with daily-comparison", "release at a tag", "release on a branch",
+    "release on the train prefix in another case")
     for targets in ("failure", "skipped")]
 
 
@@ -2695,7 +2697,7 @@ class Verdict(unittest.TestCase):
         # guard, since a refusal fails targets.
         refused = cases["test-browser on the train"]
         self.assertEqual(mismatches(document, refused), [])
-        self.assertIn("a refused route starts work jobs ['test-browser']",
+        self.assertIn("a refused route starts ['test-browser']",
                       mismatches(unguarded("test-browser", " || inputs.job == 'test-browser'"), refused))
         # A ci-ok that starts on every dispatch, a targets whose failure fails no run, and a targets
         # that skips itself on a dispatch are each named on every case they reach.
