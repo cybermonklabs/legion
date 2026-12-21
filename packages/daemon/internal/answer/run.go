@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -189,6 +190,28 @@ func (r *run) answer(parent context.Context) Reply {
 	return reply
 }
 
+// The RPC client calls the starter's completion callback immediately after cmd.Wait.
+// For a remote runner that child is the relay, not the Oh My Pi process it talks to.
+func (r *run) startAnswerChild(cmd *exec.Cmd) (func(), error) {
+	done, err := r.e.start(cmd)
+	if err != nil {
+		return nil, err
+	}
+	started := time.Now().UTC()
+	kind := "omp"
+	if len(cmd.Args) > 1 && cmd.Args[1] == "answer-relay" {
+		kind = "relay"
+	}
+	return func() {
+		if state := cmd.ProcessState; state != nil {
+			r.log.Info("answers: RPC child exited", "question", r.req.Question.ID, "session", r.req.Agent.Session,
+				"child_kind", kind, "pid", state.Pid(), "process_started_at", started,
+				"exit_status", state.ExitCode(), "exit_result", state.String())
+		}
+		done()
+	}, nil
+}
+
 // converse writes the answer's own settings, with the request's fallback chains
 // (writeAnswerSettings), starts the answer's Oh My Pi, offers the tools and checks the tools the
 // process holds; for a question answered again (Request.Again), it reads what the session holds of
@@ -211,7 +234,7 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	}
 	p := r.e.process(r.req, work)
 	path, args := r.e.launch(p)
-	r.client, err = omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: r.e.start, Log: r.log})
+	r.client, err = omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: r.startAnswerChild, Log: r.log})
 	if err != nil {
 		return faulted(OmpFailed, "%v", err)
 	}
