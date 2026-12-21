@@ -1180,6 +1180,7 @@ fast_only() {
   [ "$(field route)" = pull_request ]
 }
 
+# What CI restores or installs at a path a test reads from a variable rather than from PATH.
 # <restores output>=<the variable its tests declare in env_inherit>.
 VARIABLE_RESTORES=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN worker-tar-cache=LEGION_WORKER_TAR_CACHE)
 

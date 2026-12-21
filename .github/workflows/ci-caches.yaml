@@ -697,11 +697,20 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    cache-mode: write
+    outputs:
+      key: ${{ steps.lookup.outputs.cache-primary-key }}
+      filled: ${{ steps.lookup.outputs.cache-hit != 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # BuildKit reads just these local inputs when the build targets tar.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.dockerignore
+            /packages/daemon/docker/worker.Dockerfile
+            /packages/daemon/docker/tar/apply-patches.sh
+            /packages/daemon/docker/tar/patches/
       - id: lookup
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -740,11 +749,50 @@ jobs:
           outputs: type=cacheonly
           cache-from: ${{ steps.restore-prior.outputs.cache-matched-key && format('type=local,src={0}/worker-tar-cache-prior', runner.temp) || '' }}
           cache-to: type=local,dest=${{ runner.temp }}/worker-tar-cache,mode=min
+      - name: Check that the export has its manifest and blobs
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: |
+          archive="$RUNNER_TEMP/worker-tar-cache"
+          blob() {
+            if [[ ! $1 =~ ^sha256:[0-9a-f]{64}$ ]] || [ ! -s "$archive/blobs/sha256/${1#sha256:}" ]; then
+              echo "::error::The BuildKit export is missing a manifest or blob: $1" >&2
+              return 1
+            fi
+          }
+          manifest=$(jq -er '.manifests | map(select(.annotations["org.opencontainers.image.ref.name"] == "latest")) | select(length == 1) | .[0].digest' "$archive/index.json")
+          blob "$manifest"
+          digests=$(jq -er 'select(.layers | length > 0) | .config.digest, .layers[].digest' "$archive/blobs/sha256/${manifest#sha256:}")
+          while IFS= read -r digest; do
+            blob "$digest"
+          done <<< "$digests"
       - if: github.ref == 'refs/heads/main' && steps.lookup.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/worker-tar-cache
           key: ${{ steps.lookup.outputs.cache-primary-key }}
+
+  # why: .github/ci-notes/ci-job-worker-image.md#how-ci-reuses-the-tar-compile
+  worker-tar-cache-superseded:
+    needs: worker-tar-cache
+    if: needs.worker-tar-cache.outputs.filled == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Delete superseded tar cache entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEEP: ${{ needs.worker-tar-cache.outputs.key }}
+          REF: ${{ github.ref }}
+        run: .github/scripts/cache-superseded.sh hash worker-tar-v1
 
   # why: .github/ci-notes/ci-caches.md#the-prepush-strace-recorder
   prepush-strace:

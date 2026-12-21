@@ -1525,6 +1525,7 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
         cache = str(options.get("cache-from", ""))
         # This one archive is the previous output of the cache-only tar fill on main.
         # BuildKit checks its records against the same Dockerfile and context we read below.
+        # The Bazel build imports the same archive through packages/daemon/worker-image.sh.
         tar_cache_only = (
             str(workflow) == ".github/workflows/ci-caches.yaml"
             and job_name == "worker-tar-cache"
