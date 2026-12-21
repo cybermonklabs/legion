@@ -2010,10 +2010,12 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 	if !goesOn {
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, "")
 	}
-	// The reviewer's run ends failed by its own report, named before the move that ends it, which
-	// leaves it as it is (nameJoinEnds, nameMoveEnd).
-	if err := e.nameJoinEnds(ctx, s, []joinedStep{step}, 0); err != nil {
-		return false, err
+	// The reviewer's run ends failed by its own report, at the head the report decides at, named
+	// before the move that ends it, which leaves an end its settlement named as it is (nameMoveEnd).
+	for _, at := range standingSteps(s) {
+		if err := e.nameEnd(ctx, s.issue, at, StepEnd{Result: ResultFailed, Report: row.HandoffRecord, Commit: s.reported.head}); err != nil {
+			return false, err
+		}
 	}
 	return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 }

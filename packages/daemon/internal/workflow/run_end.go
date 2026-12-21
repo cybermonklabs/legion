@@ -442,11 +442,14 @@ func (runs *factRuns) named() []string {
 // returns to, and the report handoff names (endOfTransition). The move names it on the task as it
 // stood, before the write that moves it. At a join it names the end of the run of each step of it
 // (standingSteps), leaving each end the join's own move named already by the step's own report
-// (nameJoinEnds) as it is.
+// (nameJoinEnds) as it is. A move on a report that alone decides its review step (s.reported,
+// reportedMove) ends the review's run at the head the report decides at, not at a GitHub
+// decision's head beside it (reviewedCommitOf), and leaves an end its settlement named already
+// (settleByReport's fail of work on main, which goes on) as it is.
 func (e *Engine) nameMoveEnd(ctx context.Context, s TaskScope, trigger TriggerKind, to stepSite, handoff record.PhaseRow) error {
 	steps := standingSteps(s)
 	for _, step := range steps {
-		if len(steps) > 1 {
+		if len(steps) > 1 || s.reported != nil {
 			named, err := e.endNamed(ctx, s.issue, step)
 			if err != nil {
 				return err
@@ -455,7 +458,11 @@ func (e *Engine) nameMoveEnd(ctx context.Context, s TaskScope, trigger TriggerKi
 				continue
 			}
 		}
-		if err := e.nameEnd(ctx, s.issue, step, endOfTransition(s.walk, trigger, step.at, to, handoff)); err != nil {
+		end := endOfTransition(s.walk, trigger, step.at, to, handoff)
+		if s.reported != nil && trigger == TriggerReviewApproved && s.reported.head != "" {
+			end.Commit = s.reported.head
+		}
+		if err := e.nameEnd(ctx, s.issue, step, end); err != nil {
 			return err
 		}
 	}
