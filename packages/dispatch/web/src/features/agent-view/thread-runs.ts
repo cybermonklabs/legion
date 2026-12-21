@@ -1,4 +1,8 @@
-import type { AgentStreamSubagentState, AgentStreamToolStatus } from "@legion/contracts";
+import type {
+  AgentStreamSubagentState,
+  AgentStreamToolCallView,
+  AgentStreamToolStatus,
+} from "@legion/contracts";
 
 import { AGENT_EVENT_PART, type AgentEventData, type AgentToolArtifact } from "./conversation";
 import { type KeyedMessage, messageKey } from "./dispatch-marks";
@@ -21,6 +25,16 @@ export type RunKind = (typeof RUN_KINDS)[number];
 
 /** What a run holds, by kind: a call by its id, a notice by its turn's key. */
 export type RunMember = `call:${string}` | `turn:${string}`;
+
+/** The member the call `toolCallId` is. */
+export function callMember(toolCallId: string): RunMember {
+  return `call:${toolCallId}`;
+}
+
+/** The member the notice of the turn `key` is. */
+export function turnMember(key: string): RunMember {
+  return `turn:${key}`;
+}
 
 /** One run: consecutive calls of one kind, across the turns that hold them, and after a run of
  *  subagent calls each runtime notice that follows at once and names a child of the run. */
@@ -48,16 +62,17 @@ export interface RunPlace {
 }
 
 /**
- * The runs of a thread, and each turn whose parts are all later members of a run, which draws with
- * no gap and no heading of its own above them, so a folded run is one line and an open one one
- * block. No turn is merged, moved or dropped: each keeps its own element and its key.
+ * The runs of a thread, and each turn whose parts are all later members of a run, by the run's
+ * first member, which draws with no gap and no heading of its own above them, so a folded run is
+ * one line and an open one one block. No turn is merged, moved or dropped: each keeps its own
+ * element and its key.
  */
 export interface ThreadRuns {
   readonly members: ReadonlyMap<RunMember, RunPlace>;
-  readonly continued: ReadonlySet<string>;
+  readonly continued: ReadonlyMap<string, RunMember>;
 }
 
-export const NO_RUNS: ThreadRuns = { continued: new Set(), members: new Map() };
+export const NO_RUNS: ThreadRuns = { continued: new Map(), members: new Map() };
 
 interface OpenRun {
   readonly kind: RunKind;
@@ -74,11 +89,27 @@ interface OpenRun {
 
 type Part = Exclude<KeyedMessage["content"], string>[number];
 
-/** How many subagents a call started, or asked for while none is known. */
+type SubagentView = Extract<AgentStreamToolCallView, { kind: "subagent" }>;
+
+/** The tasks a subagent call asked for, while it names no child and can still start them: a call
+ *  that failed or ended incomplete starts none of them. */
+export function askedTasks(artifact: AgentToolArtifact): SubagentView | undefined {
+  return artifact.children === undefined &&
+    artifact.childrenOmitted === undefined &&
+    artifact.view?.kind === "subagent" &&
+    artifact.status !== "failed" &&
+    artifact.status !== "incomplete"
+    ? artifact.view
+    : undefined;
+}
+
+/** How many subagents a call started, or asks for while it names no child. A call that waits on,
+ *  messages or resumes a subagent names none it started and asks for none. */
 function startedBy(artifact: AgentToolArtifact): number {
   const known = (artifact.children?.length ?? 0) + (artifact.childrenOmitted ?? 0);
   if (known > 0) return known;
-  return artifact.view?.kind === "subagent" ? artifact.view.tasks.length : 0;
+  const asked = askedTasks(artifact);
+  return asked === undefined ? 0 : asked.tasks.length + (asked.omitted ?? 0);
 }
 
 /** The run a call can join. A call about subagents that starts none, such as a wait for them,
@@ -115,7 +146,7 @@ export function threadRuns(
   boxPrefix = "run"
 ): ThreadRuns {
   const members = new Map<RunMember, RunPlace>();
-  const continued = new Set<string>();
+  const continued = new Map<string, RunMember>();
   // Written as a widened null: `close` resets it from inside a closure, which narrowing never sees.
   let current = null as OpenRun | null;
   let boxes = 0;
@@ -137,7 +168,8 @@ export function threadRuns(
     run.members.forEach((member, index) => {
       members.set(member, { index, run: done });
     });
-    for (const key of run.continued) continued.add(key);
+    const [first] = run.members;
+    if (first !== undefined) for (const key of run.continued) continued.set(key, first);
   };
   for (const message of messages) {
     const key = messageKey(message);
@@ -152,7 +184,7 @@ export function threadRuns(
         run.kind === "subagent" &&
         notice.subagentIds?.some((id) => run.childIds.has(id)) === true
       ) {
-        run.members.push(`turn:${key}`);
+        run.members.push(turnMember(key));
         run.notices.push(notice.source);
         run.continued.push(key);
       } else {
@@ -197,7 +229,7 @@ export function threadRuns(
         };
       }
       const run: OpenRun = current;
-      run.members.push(`call:${part.toolCallId ?? ""}`);
+      run.members.push(callMember(part.toolCallId ?? ""));
       run.calls += 1;
       run.statuses.push(artifact.status);
       if (kind === "subagent") {
@@ -289,22 +321,69 @@ export interface MemberView {
   readonly toggle: () => void;
 }
 
+/** What every member of a run reads alike: its line's words and counts, and the boxes the line
+ *  controls. One object for each run however many members read it, kept across frames while the
+ *  run reads the same, so a member compares it by identity. */
+interface RunShape {
+  readonly label: string;
+  readonly counts: string;
+  readonly controls: string;
+}
+
+interface HeldView {
+  readonly index: number;
+  readonly open: boolean;
+  readonly shape: RunShape;
+  readonly view: MemberView;
+}
+
 /**
  * The runs a thread draws and which of them a person opened, read by each member through
  * `useSyncExternalStore` so a new snapshot draws again only the members whose run changed. The
  * open state is a set of opened members, not of runs: a run is open while any member is in it, so
  * a call that joins an open run, or an earlier page that adds members before it, finds it open,
- * and the view never folds a run by itself.
+ * and the view never folds a run by itself. Each way that reaches a member opens its run
+ * (`open`). A run's shape and open state are worked out once for all its members, so a frame
+ * costs time linear in the members drawn.
  */
 export class RunsStore {
   #runs: ThreadRuns = NO_RUNS;
   readonly #opened = new Set<RunMember>();
   readonly #listeners = new Set<() => void>();
-  readonly #views = new Map<RunMember, { readonly sign: string; readonly view: MemberView }>();
+  /** The turn the reader's place was on as the thread mounted, until the thread holds it. */
+  #placeTurn: string | undefined;
+  readonly #shapes = new WeakMap<Run, RunShape>();
+  #openRuns = new WeakMap<Run, boolean>();
+  /** The shape each run had last, by its first member, so a frame that draws it alike keeps it. */
+  readonly #lastShapes = new Map<RunMember, RunShape>();
+  readonly #views = new Map<RunMember, HeldView>();
 
-  /** Takes the runs a render computed, which its members read in that render. */
-  take(runs: ThreadRuns): void {
-    this.#runs = runs;
+  /** `placeTurn` is the turn the reader's place is on as the thread mounts, which the view
+   *  scrolls back to: the run that turn carries on opens once the thread holds it. */
+  constructor(placeTurn?: string) {
+    this.#placeTurn = placeTurn;
+  }
+
+  /** Takes the runs a render computed from `messages`, which its members read in that render. */
+  take(runs: ThreadRuns, messages: readonly KeyedMessage[]): void {
+    if (runs !== this.#runs) {
+      this.#runs = runs;
+      for (const member of this.#lastShapes.keys()) {
+        if (runs.members.get(member)?.index !== 0) this.#lastShapes.delete(member);
+      }
+      for (const member of this.#views.keys()) {
+        if (!runs.members.has(member)) this.#views.delete(member);
+      }
+    }
+    const turn = this.#placeTurn;
+    if (turn === undefined) return;
+    const member = runs.continued.get(turn);
+    if (member !== undefined) {
+      this.#placeTurn = undefined;
+      this.#add(member);
+    } else if (messages.some((message) => messageKey(message) === turn)) {
+      this.#placeTurn = undefined;
+    }
   }
 
   /** Tells every member the runs changed, after the commit that took them. */
@@ -319,17 +398,54 @@ export class RunsStore {
     };
   };
 
-  #open(run: Run): boolean {
-    return run.members.some((member) => this.#opened.has(member));
+  #add(member: RunMember): boolean {
+    if (this.#opened.has(member)) return false;
+    this.#opened.add(member);
+    this.#openRuns = new WeakMap();
+    return true;
   }
 
-  #toggle(run: Run): void {
-    if (this.#open(run)) {
-      for (const member of run.members) this.#opened.delete(member);
-    } else {
-      for (const member of run.members) this.#opened.add(member);
+  /** Opens the run `member` stands in, or, where it stands in none yet, the run it joins. */
+  open(member: RunMember): void {
+    if (this.#add(member)) this.publish();
+  }
+
+  #isOpen(run: Run): boolean {
+    let open = this.#openRuns.get(run);
+    if (open === undefined) {
+      open = run.members.some((member) => this.#opened.has(member));
+      this.#openRuns.set(run, open);
     }
+    return open;
+  }
+
+  #toggle(member: RunMember): void {
+    const run = this.#runs.members.get(member)?.run;
+    if (run === undefined) return;
+    const open = this.#isOpen(run);
+    for (const each of run.members) {
+      if (open) this.#opened.delete(each);
+      else this.#opened.add(each);
+    }
+    this.#openRuns = new WeakMap();
     this.publish();
+  }
+
+  #shapeOf(run: Run): RunShape {
+    const held = this.#shapes.get(run);
+    if (held !== undefined) return held;
+    const label = runLabel(run);
+    const counts = runSummary(run);
+    const controls = run.boxIds.join(" ");
+    const [first] = run.members;
+    const last = first === undefined ? undefined : this.#lastShapes.get(first);
+    const shape =
+      last?.label === label && last.counts === counts && last.controls === controls
+        ? last
+        : { controls, counts, label };
+    if (first !== undefined) this.#lastShapes.set(first, shape);
+    this.#shapes.set(run, shape);
+    return shape;
   }
 
   /** The member's view, the same object while nothing it draws changed. */
@@ -337,25 +453,21 @@ export class RunsStore {
     const place = this.#runs.members.get(member);
     if (place === undefined) return undefined;
     const { index, run } = place;
-    const first = index === 0;
-    const open = this.#open(run);
-    const boxId = run.boxIds[index] ?? "";
-    const label = first ? runLabel(run) : "";
-    const counts = first ? runSummary(run) : "";
-    const controls = first ? run.boxIds.join(" ") : "";
-    const sign = [first, open, boxId, label, counts, controls, run.members.join(" ")].join("\n");
+    const shape = this.#shapeOf(run);
+    const open = this.#isOpen(run);
     const held = this.#views.get(member);
-    if (held?.sign === sign) return held.view;
+    if (held?.shape === shape && held.open === open && held.index === index) return held.view;
+    const first = index === 0;
     const view: MemberView = {
-      boxId,
-      controls,
-      counts,
+      boxId: run.boxIds[index] ?? "",
+      controls: first ? shape.controls : "",
+      counts: first ? shape.counts : "",
       first,
-      label,
+      label: first ? shape.label : "",
       open,
-      toggle: () => this.#toggle(run),
+      toggle: () => this.#toggle(member),
     };
-    this.#views.set(member, { sign, view });
+    this.#views.set(member, { index, open, shape, view });
     return view;
   }
 

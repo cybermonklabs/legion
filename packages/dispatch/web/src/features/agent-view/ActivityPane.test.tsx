@@ -3,7 +3,9 @@ import type { AgentStreamSubagent } from "@legion/contracts";
 import { cleanup, render, screen } from "@testing-library/react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { PinnedSubagents } from "./ActivityPane";
+import { activityCounts, PinnedSubagents } from "./ActivityPane";
+import type { AgentStreamSubagentsFrame } from "./conversation";
+import { subagentCounts, subagentsWords } from "./plan-subagents";
 
 afterEach(cleanup);
 
@@ -47,4 +49,45 @@ test("a running subagent's pinned time moves each second on the list's one clock
   } finally {
     realClock();
   }
+});
+
+// "N running" counts the subagents that run: those the frame lists as running, not those still
+// pending or ended, and those it left out with no recorded end, which it says to count as running.
+test("the pane's header and the subagents pill count as running those listed running and those left out that the frame counts so, never a pending one", () => {
+  const frame: AgentStreamSubagentsFrame = {
+    kind: "subagents",
+    omitted: 3,
+    runningOmitted: 1,
+    seq: 1,
+    subagents: [child("A"), child("B", { state: "pending" }), child("C", { state: "completed" })],
+    v: 1,
+  };
+  expect(activityCounts(undefined, frame)).toBe("2 running");
+  expect(subagentsWords(subagentCounts(frame))).toBe("6 subagents · 2 running");
+});
+
+// A subagent's state is one mark and one word, the same pair wherever the view shows it, and each
+// state has a mark of its own.
+test("each subagent state draws a mark of its own beside its word", () => {
+  const states = ["pending", "running", "completed", "failed", "incomplete"] as const;
+  render(
+    <PinnedSubagents
+      foldFinished={false}
+      frame={{ subagents: states.map((state) => child(state, { state })) }}
+      onOpen={() => {}}
+    />
+  );
+  const drawn = screen.getAllByTestId("agent-subagent-state").map((state) => ({
+    mark: state.querySelector("svg")?.innerHTML,
+    state: state.dataset.state,
+    word: state.textContent,
+  }));
+  expect(drawn.map(({ state, word }) => [state, word])).toEqual([
+    ["pending", "pending"],
+    ["running", "running"],
+    ["completed", "done"],
+    ["failed", "failed"],
+    ["incomplete", "incomplete"],
+  ]);
+  expect(new Set(drawn.map(({ mark }) => mark)).size).toBe(states.length);
 });

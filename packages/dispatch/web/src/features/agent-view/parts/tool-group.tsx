@@ -8,8 +8,9 @@
  * drawn before the run's first member, labelled with what the run did, counted, beside its
  * statuses in words, as `tool-group.tsx` sums them, and naming every member's box as what it
  * controls; each member draws in a content box of its own, which keeps it in the page while
- * folded, hidden. A call that is no member of a run draws alone. The variants, the scroll lock
- * and the animations, which Dispatch does not draw, are dropped.
+ * folded, hidden until found. A call that is no member of a run draws in a box of the same
+ * shape. The variants, the scroll lock and the animations, which Dispatch does not draw, are
+ * dropped.
  *
  * Under assistant-ui's MIT License (its `LICENSE` file):
  *
@@ -40,9 +41,11 @@ import {
   createContext,
   type ReactNode,
   useContext,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -58,28 +61,35 @@ const RunsContext = createContext(new RunsStore());
 
 const NO_BREAKS: ReadonlySet<string> = new Set();
 
+/** The store of a thread's runs and the runs a person opened, made once for as long as the
+ *  thread is mounted, so a run a person opened stays open across a subagent's page opened over
+ *  the thread and closed again, and across a turn windowed out of the drawing and back.
+ *  `placeTurn` is the turn the reader's place is on as the thread mounts (`RunsStore`). */
+export function useRunsStore(placeTurn?: string): RunsStore {
+  const [store] = useState(() => new RunsStore(placeTurn));
+  return store;
+}
+
 /**
- * Holds the runs of `messages` (`threadRuns`) and the runs a person opened, for every member
- * drawn below it. A thread holds one for as long as it is mounted, so a run a person opened stays
- * open across a subagent's page opened over the thread and closed again, and across a turn
- * windowed out of the drawing and back. `breaks` names the turns a missing-turns line stands
- * before.
+ * Hands `store` the runs of `messages` (`threadRuns`), for every member drawn below it.
+ * `breaks` names the turns a missing-turns line stands before.
  */
 export function RunsProvider({
   breaks = NO_BREAKS,
   children,
   messages,
+  store,
 }: {
   breaks?: ReadonlySet<string>;
   children: ReactNode;
   messages: readonly KeyedMessage[];
+  store: RunsStore;
 }): ReactNode {
   const prefix = useId();
-  const [store] = useState(() => new RunsStore());
   const runs = useMemo(() => threadRuns(messages, breaks, prefix), [breaks, messages, prefix]);
   // The members drawn in this render read the runs it computed; those it does not draw again
   // hear of them once it commits.
-  store.take(runs);
+  store.take(runs, messages);
   useLayoutEffect(() => {
     store.publish();
   }, [runs, store]);
@@ -101,10 +111,13 @@ export function useContinuedTurn(key: string): boolean {
 }
 
 /**
- * One member of a run where `member` is one, else `children` as they are: on the run's first
- * member, the run's line, the fold control that names every member's box; then the member in its
- * box, hidden while the run is folded, which takes it out of the tab order and the accessibility
- * tree and keeps its element, and its turn's, in the page.
+ * One call or notice in its box, the same element whether or not it is a member of a run, so a
+ * call that the next call of its kind makes a member keeps its element and what the person opened
+ * in it. A member's box is hidden while its run is folded, until found: out of the tab order and
+ * the accessibility tree, in the page, where the browser's find and a link reach it and open its
+ * run (`beforematch`). The run's first member draws the run's line, the fold control that names
+ * every member's box, before its box. Opening one of a call's own disclosures opens its run, and,
+ * for a call in none yet, the run it joins.
  */
 export function RunMemberBox({
   children,
@@ -113,11 +126,25 @@ export function RunMemberBox({
   children: ReactNode;
   member: RunMember;
 }): ReactNode {
+  const store = useContext(RunsContext);
   const view = useMemberView(member);
-  if (view === undefined) return children;
+  const box = useRef<HTMLDivElement>(null);
+  const folded = view?.open === false;
+  // React writes `hidden` only as a flag, so the `until-found` state is set on the element.
+  useLayoutEffect(() => {
+    if (folded) box.current?.setAttribute("hidden", "until-found");
+    else box.current?.removeAttribute("hidden");
+  }, [folded]);
+  useEffect(() => {
+    const node = box.current;
+    if (node === null) return;
+    const found = () => store.open(member);
+    node.addEventListener("beforematch", found);
+    return () => node.removeEventListener("beforematch", found);
+  }, [member, store]);
   return (
     <>
-      {view.first ? (
+      {view?.first === true ? (
         <div
           className="flex flex-wrap items-center gap-x-2"
           data-slot="tool-group"
@@ -136,10 +163,17 @@ export function RunMemberBox({
         </div>
       ) : null}
       <div
-        className={`border-l pl-3 ${borderDefault}`}
-        data-slot="tool-group-content"
-        hidden={!view.open}
-        id={view.boxId}
+        className={view === undefined ? undefined : `border-l pl-3 ${borderDefault}`}
+        data-slot={view === undefined ? undefined : "tool-group-content"}
+        id={view?.boxId}
+        onClickCapture={(press) => {
+          const shut =
+            press.target instanceof Element
+              ? press.target.closest('[aria-expanded="false"]')
+              : null;
+          if (shut !== null && press.currentTarget.contains(shut)) store.open(member);
+        }}
+        ref={box}
       >
         {children}
       </div>

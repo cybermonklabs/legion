@@ -36,6 +36,7 @@ import {
   PLAN_CALL_ID,
   partsConversation,
   RUN_CALL_IDS,
+  RUN_CHILDREN,
   RUN_MESSAGE_ID,
   RUN_NOTICE_ID,
   SHELL_LINE,
@@ -351,7 +352,11 @@ test("a to-do update and a subagent's start are each a row in the transcript, ne
     const claude = callOf(page, CLAUDE_TASK_CALL_ID);
     await expect(claude.getByTestId("agent-subagent-row")).toHaveCount(1);
     await expect(claude.getByTestId("agent-subagent-call")).toHaveCount(0);
-    await expect(thread.getByTestId("agent-task-card")).toHaveCount(0);
+    // Neither is a card: neither draws the generic call's box or its header.
+    for (const call of [task, claude]) {
+      await expect(call).not.toHaveAttribute("data-slot", "tool-fallback-root");
+      await expect(call.getByTestId("agent-tool-header")).toHaveCount(0);
+    }
 
     // Two calls that each started one subagent fold into one run, and the notice that follows
     // them at once, tied by its publisher to the second child, folds with them.
@@ -525,7 +530,7 @@ test("a subagent's row opens its own read-only page over the transcript, and Esc
     );
     await expect(partsView(page).getByTestId("agent-composer")).toBeHidden();
     await expect(partsView(page).getByTestId("agent-subagent-read-only")).toHaveText(
-      `Read-only: ${child.title}'s own session · Esc goes back`
+      `Read-only: ${child.title}'s own session`
     );
     await page.keyboard.press("Escape");
     await expect(opened).toHaveCount(0);
@@ -541,6 +546,107 @@ test("a subagent's row opens its own read-only page over the transcript, and Esc
     await opened.getByTestId("agent-subagent-back").click();
     await expect(opened).toHaveCount(0);
     await expect(pinned).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// A folded run's members stay in the page, hidden until found, where Chromium's find in page
+// reaches their words and, before it shows a match, fires `beforematch` at the hidden box and
+// reveals it. Playwright drives no find bar, and `window.find` fires no `beforematch`
+// (`Editor::FindString` in Blink's `editor.cc`), so the row reads the box as find reaches it, laid
+// out hidden with its words in the page, and fires the event find fires there: the whole run
+// opens.
+// SLOW(>=2s): a replay of about fifty calls drawn, then the event find fires.
+test("a folded run's member is hidden until found, and the beforematch the browser's find fires at it opens the whole run", async ({
+  browser,
+}) => {
+  const conversation = await seedWithShell("several");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openParts(page, conversation);
+    const runLine = partsView(page)
+      .locator(`[data-message-id="${RUN_MESSAGE_ID}"]`)
+      .getByTestId("agent-tool-group-toggle");
+    await expect(runLine).toHaveAttribute("aria-expanded", "false");
+    const [, second] = RUN_CALL_IDS;
+    await expect(callOf(page, second)).toBeHidden();
+    const box = partsView(page).locator(
+      `[hidden="until-found"]:has([data-tool-call-id="${second}"])`
+    );
+    await expect(box).toHaveCount(1);
+    await expect(box).toHaveCSS("content-visibility", "hidden");
+    await expect(box).toContainText(RUN_CHILDREN[1].title);
+    await box.dispatchEvent("beforematch");
+    await expect(runLine).toHaveAttribute("aria-expanded", "true");
+    for (const id of RUN_CALL_IDS) await expect(callOf(page, id)).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+/** Sizes the viewport so the parts session's view is drawn `width` px wide: the columns beside
+ *  the view keep their widths, so the view gains or loses each pixel the viewport does. */
+async function viewAt(page: Page, width: number): Promise<void> {
+  const viewport = page.viewportSize();
+  if (viewport === null) throw new Error("the page has no viewport to size");
+  let outer = viewport.width;
+  for (let step = 0; step < 3; step += 1) {
+    const drawn = await settledValue(`the view's width in a ${outer} px viewport`, () =>
+      viewWidth(page)
+    );
+    if (drawn === width) return;
+    outer = Math.round(outer + width - drawn);
+    await page.setViewportSize({ height: viewport.height, width: outer });
+  }
+  await expect.poll(() => viewWidth(page), { message: `the view is ${width} px wide` }).toBe(width);
+}
+
+// The pane's header holds both counts and does not scroll: a to-do list longer than the pane
+// scrolls under it to its end, and the header stays whole in view. The pane stands from 768 px of
+// the view's own width, and a view a pixel narrower draws the pills in its place.
+// SLOW(>=2s): a replay of about fifty calls drawn in a wide view, a long to-do list published
+// live, then the viewport sized twice to set the view's width.
+test("the activity pane's header stays in view while a list longer than the pane scrolls to its end, and the pane stands from a view 768 px wide, the pills one pixel under it", async ({
+  browser,
+}) => {
+  const conversation = await seedWithShell("several");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await widen(page);
+    await openParts(page, conversation);
+    const pane = partsView(page).getByTestId("agent-activity-pane");
+    const entries = Array.from({ length: 40 }, (_, index) => ({
+      content: `Check part ${index + 1} of the report`,
+      status: index === 0 ? ("in_progress" as const) : ("pending" as const),
+    }));
+    await publishAgentStreamFrame(PARTS_SESSION_ID, {
+      kind: "plan",
+      plan: { entries },
+      seq: 10_000,
+      v: 1,
+    });
+    const todo = pane.getByTestId("agent-activity-todo");
+    const last = todo.getByText(`Check part ${entries.length} of the report`, { exact: true });
+    await expect(last).toBeAttached();
+    const body = pane.getByTestId("agent-activity-body");
+    expect(
+      await body.evaluate((box) => box.scrollHeight > box.clientHeight),
+      "the to-do list runs past the pane's height"
+    ).toBe(true);
+    await body.evaluate((box) => box.scrollTo(0, box.scrollHeight));
+    await expect.poll(() => body.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
+    await expect(last).toBeInViewport();
+    await expect(pane.getByTestId("agent-activity-header")).toBeInViewport({ ratio: 1 });
+
+    await viewAt(page, 768);
+    await expect(pane).toBeVisible();
+    await expect(partsView(page).getByTestId("agent-activity-pills")).toHaveCount(0);
+    await viewAt(page, 767);
+    await expect(pane).toHaveCount(0);
+    await expect(partsView(page).getByTestId("agent-todo-pill")).toBeVisible();
   } finally {
     await context.close();
   }

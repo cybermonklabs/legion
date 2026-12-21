@@ -511,11 +511,11 @@ export function AgentRuntimeThread({
   viewer,
 }: {
   /** How the page shows the session's to-do list and subagents: whether it draws the pills, at
-   *  which width, the subagent whose own page stands over the transcript, and the session's
-   *  name that page goes back to (`AgentThread`). */
+   *  which width, the subagents whose own pages stand over the transcript, and the session's
+   *  name the first of them goes back to (`AgentThread`). */
   activity: {
-    readonly onOpenSubagent: (child: CallChild | undefined) => void;
-    readonly openedSubagent: CallChild | undefined;
+    readonly onOpenSubagents: (pages: readonly CallChild[]) => void;
+    readonly openedSubagents: readonly CallChild[];
     readonly pills: boolean;
     readonly sessionName: string;
     readonly wide: boolean;

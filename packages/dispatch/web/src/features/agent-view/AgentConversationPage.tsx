@@ -9,6 +9,7 @@ import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
+import { useFocusPlace } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -44,7 +45,7 @@ import {
   ACTIVITY_PANE_FITS_PX,
   ActivityPane,
   ActivityPaneToggle,
-  useDrawnWidth,
+  useDrawnAtLeast,
 } from "./ActivityPane";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { type CallChild, sessionCommands, sessionSettingsView } from "./conversation";
@@ -541,11 +542,19 @@ export function AgentConversationPage({
     (stored) => stored !== "closed",
     (open) => (open ? "open" : "closed")
   );
-  const wide = useDrawnWidth(viewRef) >= ACTIVITY_PANE_FITS_PX;
+  const wide = useDrawnAtLeast(viewRef, ACTIVITY_PANE_FITS_PX);
   const paneShown = wide && paneOpen;
-  // The subagent whose own page stands over the transcript, opened from its row in the
-  // transcript or in the pins.
-  const [openedSubagent, setOpenedSubagent] = useState<CallChild>();
+  // A press of the pane's toggle takes that toggle away and draws the other one, in the pane's
+  // header or the view's: the focus goes to it. Each toggle is its own place, which goes with it.
+  const handOffToggle = useFocusPlace(
+    (element) => element,
+    () =>
+      viewRef.current?.querySelector<HTMLElement>('[data-testid="agent-activity-toggle"]') ?? null
+  );
+  // The subagents whose own pages stand over the transcript, opened from a row in the transcript
+  // or in the pins, each over the one whose page opened it.
+  const [openedSubagents, setOpenedSubagents] = useState<readonly CallChild[]>([]);
+  const openSubagent = useCallback((child: CallChild) => setOpenedSubagents([child]), []);
 
   // The shell hands this route the viewport below its header as a flex column; the page takes
   // all of it and the thread is its only scroller, so the header and composer never leave the
@@ -606,7 +615,11 @@ export function AgentConversationPage({
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
         {wide && !paneOpen ? (
-          <ActivityPaneToggle onPress={() => setPaneOpen(true)} open={false} />
+          <ActivityPaneToggle
+            handOff={handOffToggle}
+            onPress={() => setPaneOpen(true)}
+            open={false}
+          />
         ) : null}
         {paneControls}
       </header>
@@ -650,8 +663,8 @@ export function AgentConversationPage({
           <ErrorBoundary region="this conversation" resetKey={sessionId}>
             <AgentRuntimeThread
               activity={{
-                onOpenSubagent: setOpenedSubagent,
-                openedSubagent,
+                onOpenSubagents: setOpenedSubagents,
+                openedSubagents,
                 pills: !paneShown,
                 sessionName: label,
                 wide,
@@ -699,7 +712,13 @@ export function AgentConversationPage({
               viewer={viewer?.kind === "user" ? viewer.login : undefined}
             />
           </ErrorBoundary>
-          <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
+          {/* The rows under the message box set how this session takes a message and what it runs
+            on: a subagent's own page, read-only, draws neither the box nor them. */}
+          <div
+            className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`}
+            hidden={openedSubagents.length > 0}
+            ref={footerRef}
+          >
             {/* The place a dialog gives the focus back to when the ring it was opened from has gone:
             a ring with no reading is drawn only while its panel is open, and a dialog opening
             over that panel closes it (`closeUnderDialogs`). The row takes it, not the ring's own
@@ -784,8 +803,9 @@ export function AgentConversationPage({
         {paneShown ? (
           <ErrorBoundary region="the activity pane" resetKey={sessionId}>
             <ActivityPane
+              handOff={handOffToggle}
               onClose={() => setPaneOpen(false)}
-              onOpenSubagent={setOpenedSubagent}
+              onOpenSubagent={openSubagent}
               plan={conversation.plan?.plan}
               subagents={conversation.subagents}
             />

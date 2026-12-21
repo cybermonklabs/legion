@@ -349,7 +349,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/agent-view/AgentThread.tsx"],
+    files: ["packages/dispatch/web/src/features/agent-view/parts/event-rows.tsx"],
     reach: "/agents/<SESSION>/live, a runtime event or Envoy card's source heading and body",
     reason:
       "The live transcript supplies the heading and body, which Dispatch does not store or index. The literal host renders Markdown and references as written, without resolving them.",

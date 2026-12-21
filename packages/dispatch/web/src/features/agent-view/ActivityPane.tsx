@@ -1,7 +1,16 @@
 import type { AgentStreamPlan, AgentStreamSubagent } from "@legion/contracts";
-import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type FocusEvent,
+  type ReactNode,
+  type RefObject,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -12,8 +21,9 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import type { AgentStreamSubagentsFrame, CallChild } from "./conversation";
+import { SubagentNaming, SubagentOpener } from "./parts/activity-rows";
 import { LeftOut } from "./parts/left-out";
-import { ranFor, SubagentState, useNow } from "./parts/subagent-state";
+import { ranFor, useNow } from "./parts/subagent-state";
 import { TodoList } from "./parts/todo-list";
 import { pinnedPlan, pinnedSubagents, progressWords, subagentCounts } from "./plan-subagents";
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
@@ -23,26 +33,27 @@ import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
  *  and the two lists show as pills above the message box. */
 export const ACTIVITY_PANE_FITS_PX = 768;
 
-/** The width `ref`'s element is drawn at, as it changes. */
-export function useDrawnWidth(ref: RefObject<HTMLElement | null>): number {
-  const [width, setWidth] = useState(0);
+/** Whether `ref`'s element is drawn `px` wide or wider, read again as its width changes; its
+ *  user draws again only when the width crosses `px`. */
+export function useDrawnAtLeast(ref: RefObject<HTMLElement | null>, px: number): boolean {
+  const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
     const node = ref.current;
     if (node === null) return;
-    const read = () => setWidth(node.getBoundingClientRect().width);
+    const read = () => setWide(node.getBoundingClientRect().width >= px);
     read();
     const sizes = new ResizeObserver(read);
     sizes.observe(node);
     return () => sizes.disconnect();
-  }, [ref]);
-  return width;
+  }, [px, ref]);
+  return wide;
 }
 
 /**
- * A subagent as the pins show it, as Happy Desktop's `DelegatedAgentActivity` does: its title, its
- * kind of agent, its state, how long it ran and how many tools it called, and what it does now as
- * a second line. A press opens its own page in the view's main column; one whose runtime records
- * no transcript of it says so.
+ * A subagent as the pins show it, as Happy Desktop's `DelegatedAgentActivity` does: its naming as
+ * its row in the transcript names it, how long it ran and how many tools it called, and what it
+ * does now as a second line. A press opens its own page in the view's main column; one whose
+ * runtime records no transcript of it says so.
  */
 function PinnedSubagentRow({
   now,
@@ -55,60 +66,44 @@ function PinnedSubagentRow({
 }): ReactNode {
   const ran = ranFor(subagent, now);
   const tools = subagent.toolCount;
-  const words = (
-    <>
-      <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2">
-        <TruncatedText
-          className={`min-w-0 shrink font-medium ${textPrimaryOnCanvas}`}
-          title={subagent.title}
-        >
-          {subagent.title}
-        </TruncatedText>{" "}
-        {subagent.agent === undefined ? null : (
-          <>
-            <span className={`max-w-1/3 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>
-              {subagent.agent}
-            </span>{" "}
-          </>
-        )}
-        <SubagentState state={subagent.state} />{" "}
-        {ran === undefined ? null : (
-          <>
-            <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>{ran}</span>{" "}
-          </>
-        )}
-        {tools === undefined ? null : (
-          <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
-            {tools} {tools === 1 ? "tool call" : "tool calls"}
-          </span>
-        )}
-      </span>{" "}
-      {subagent.activity === undefined ? null : (
-        <TruncatedText
-          className={`block w-full min-w-0 text-xs ${textMutedOnCanvas}`}
-          title={subagent.activity}
-        >
-          {subagent.activity}
-        </TruncatedText>
-      )}
-    </>
-  );
-  const row = `flex min-h-11 w-full min-w-0 flex-col items-start justify-center gap-1 py-1 text-left text-sm ${textSecondaryOnCanvas}`;
   return (
     <li
       data-state={subagent.state}
       data-subagent-id={subagent.id}
       data-testid="agent-pinned-subagent"
     >
-      {subagent.transcript === undefined ? (
-        <div className={row}>
-          {words} <span className={`text-xs ${textMutedOnCanvas}`}>no transcript recorded</span>
-        </div>
-      ) : (
-        <button className={row} onClick={() => onOpen(subagent)} type="button">
-          {words}
-        </button>
-      )}
+      <SubagentOpener
+        child={subagent}
+        className={`flex min-h-11 w-full min-w-0 flex-col items-start justify-center gap-1 py-1 text-left text-sm ${textSecondaryOnCanvas}`}
+        onOpen={onOpen}
+      >
+        <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2">
+          <SubagentNaming
+            child={subagent}
+            titleClass={`min-w-0 shrink font-medium ${textPrimaryOnCanvas}`}
+          />{" "}
+          {ran === undefined ? null : (
+            <>
+              <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>
+                {ran}
+              </span>{" "}
+            </>
+          )}
+          {tools === undefined ? null : (
+            <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
+              {tools} {tools === 1 ? "tool call" : "tool calls"}
+            </span>
+          )}
+        </span>{" "}
+        {subagent.activity === undefined ? null : (
+          <TruncatedText
+            className={`block w-full min-w-0 text-xs ${textMutedOnCanvas}`}
+            title={subagent.activity}
+          >
+            {subagent.activity}
+          </TruncatedText>
+        )}
+      </SubagentOpener>
     </li>
   );
 }
@@ -170,9 +165,8 @@ export function activityCounts(
 ): string {
   const counts: string[] = [];
   if (plan !== undefined && plan.entries.length > 0) counts.push(progressWords(plan));
-  if (subagents !== undefined && subagentCounts(subagents).total > 0) {
-    counts.push(`${subagentCounts(subagents).running} running`);
-  }
+  const pinned = subagents === undefined ? undefined : subagentCounts(subagents);
+  if (pinned !== undefined && pinned.total > 0) counts.push(`${pinned.running} running`);
   return counts.join(" · ");
 }
 
@@ -195,22 +189,27 @@ function PaneIcon(): ReactNode {
 }
 
 /** The control that opens and closes the activity pane, in the pane's header and in the view's
- *  header while the pane is closed. */
+ *  header while the pane is closed. Its press takes it away and draws the other, so the page's
+ *  hand-off (`handOff`, `useFocusPlace`) gives the focus to that one. */
 export function ActivityPaneToggle({
+  handOff,
   onPress,
   open,
 }: {
+  handOff: (event: FocusEvent) => void;
   onPress: () => void;
   open: boolean;
 }): ReactNode {
   const label = open ? "Close the activity pane" : "Open the activity pane";
   return (
     <button
+      {...ARM_ON_PRESS}
       aria-expanded={open}
       aria-label={label}
       className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg ${dismissButtonText}`}
       data-testid="agent-activity-toggle"
       onClick={onPress}
+      onFocus={handOff}
       title={label}
       type="button"
     >
@@ -227,11 +226,14 @@ export function ActivityPaneToggle({
  * next turn starts; with both empty it says there is neither.
  */
 export function ActivityPane({
+  handOff,
   onClose,
   onOpenSubagent,
   plan,
   subagents,
 }: {
+  /** The page's hand-off of the focus the pane's close control takes away with the pane. */
+  handOff: (event: FocusEvent) => void;
   onClose: () => void;
   onOpenSubagent: (child: CallChild) => void;
   plan: AgentStreamPlan | undefined;
@@ -256,9 +258,13 @@ export function ActivityPane({
         <span className={`min-w-0 flex-1 truncate text-xs ${textMutedOnCanvas}`}>
           {activityCounts(plan, subagents)}
         </span>
-        <ActivityPaneToggle onPress={onClose} open />
+        <ActivityPaneToggle handOff={handOff} onPress={onClose} open />
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto py-3" ref={body}>
+      <div
+        className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto py-3"
+        data-testid="agent-activity-body"
+        ref={body}
+      >
         {planShown === undefined ? null : (
           <section aria-label="To-do" data-testid="agent-activity-todo">
             <TodoList plan={pinnedPlan(planShown)} progress={false} title="To-do" />

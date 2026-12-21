@@ -452,7 +452,7 @@ export const CHILD_ROWS: readonly AgentStreamFrame[] = [
  *  since ended and left the `subagents` frame: a run of subagent starts, which the notice of the
  *  second one's end, tied to it by id, folds into. */
 export const RUN_CALL_IDS = ["run-task-1", "run-task-2"] as const;
-const RUN_CHILDREN = [
+export const RUN_CHILDREN = [
   { id: "QuietLark", state: "completed", title: "Count the words of a.txt" },
   { id: "BoldHeron", state: "completed", title: "Count the lines of a.txt" },
 ] as const;

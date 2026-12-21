@@ -73,10 +73,10 @@ function ThreadHarness({
         modes={["steer"]}
         messages={[]}
         notice={notice}
-        onOpenSubagent={() => {}}
+        onOpenSubagents={() => {}}
         onPickMode={() => {}}
         onPlace={() => {}}
-        openedSubagent={undefined}
+        openedSubagents={[]}
         ownSendCount={0}
         pills={false}
         sessionName="session-1"

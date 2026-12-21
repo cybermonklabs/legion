@@ -6,6 +6,7 @@ import { textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { MODE_LABELS } from "../../conversation/delivery";
 import type { AgentToolArtifact } from "../conversation";
 import { callQuestions, type QuestionForm } from "../native-question";
+import { callMember } from "../thread-runs";
 import { PlanRow, SubagentCall } from "./activity-rows";
 import { CodeDiff } from "./code-diff";
 import { LeftOut } from "./left-out";
@@ -41,6 +42,7 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
       {question.choices.length === 0 ? null : (
         <ul className="list-disc pl-6">
           {question.choices.map((choice, index) => (
+            // A choice has no id and may repeat another's words; the list never changes order.
             <li key={index}>{choice}</li>
           ))}
         </ul>
@@ -55,6 +57,7 @@ function FormWords({ form }: { form: QuestionForm }): ReactNode {
   return (
     <>
       {form.questions.map((question, index) => (
+        // A question has no id and may repeat another's words; the form never changes order.
         <QuestionWords key={index} question={question} />
       ))}
       <LeftOut count={form.omitted} item={["question", "questions"]} />
@@ -164,7 +167,7 @@ export function ToolPart(
   props: Pick<ToolCallMessagePartProps, "argsText" | "artifact" | "toolCallId" | "toolName">
 ): ReactNode {
   return (
-    <RunMemberBox member={`call:${props.toolCallId}`}>
+    <RunMemberBox member={callMember(props.toolCallId)}>
       <ToolCall {...props} />
     </RunMemberBox>
   );

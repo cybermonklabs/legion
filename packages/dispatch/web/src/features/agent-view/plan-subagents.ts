@@ -82,14 +82,15 @@ export function pinnedSubagents(subagents: readonly AgentStreamSubagent[]): {
   };
 }
 
-/** How many subagents the frame counts, those it left out included, and how many of them have
- *  not stopped. */
+/** How many subagents the frame counts, those it left out included, and how many of them run:
+ *  those it lists as running, not those still pending, and those it left out with no recorded
+ *  end, which the frame says to count as running (`runningOmitted`). */
 export function subagentCounts(
   frame: Pick<AgentStreamSubagentsFrame, "omitted" | "runningOmitted" | "subagents">
 ): { readonly total: number; readonly running: number } {
   return {
     running:
-      frame.subagents.filter((subagent) => !agentStreamSubagentEnded(subagent.state)).length +
+      frame.subagents.filter((subagent) => subagent.state === "running").length +
       (frame.runningOmitted ?? 0),
     total: frame.subagents.length + (frame.omitted ?? 0),
   };

@@ -7,6 +7,7 @@ import { textMutedOnCanvas } from "../../../theme/classes";
 import { dangerText, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import type { AgentToolArtifact, CallChild } from "../conversation";
 import { progressWords } from "../plan-subagents";
+import { askedTasks } from "../thread-runs";
 import { AgentReadsContext } from "./agent-reads";
 import { KindIcon } from "./kind-icon";
 import { LeftOut } from "./left-out";
@@ -139,14 +140,19 @@ interface AskedTask {
   readonly agent?: string;
 }
 
-/** What a subagent's row says: its kind, its title, its kind of agent and its state. Its live
- *  time, tool count and latest activity show in its pinned row alone. */
-function SubagentWords({ child }: { child: CallChild | AskedTask }): ReactNode {
+/** A subagent's title, its kind of agent and its state as one mark and one word: what its row
+ *  says wherever the view shows it, in the transcript and in the pins. `titleClass` is the
+ *  title's look in its place. */
+export function SubagentNaming({
+  child,
+  titleClass,
+}: {
+  child: CallChild | AskedTask;
+  titleClass: string;
+}): ReactNode {
   return (
     <>
-      <KindIcon kind="subagent" />
-      <span className="shrink-0 font-semibold">Subagent</span>{" "}
-      <TruncatedText className="min-w-0 flex-1" title={child.title}>
+      <TruncatedText className={titleClass} title={child.title}>
         {child.title}
       </TruncatedText>{" "}
       {child.agent === undefined ? null : (
@@ -157,6 +163,54 @@ function SubagentWords({ child }: { child: CallChild | AskedTask }): ReactNode {
         </>
       )}
       {"state" in child ? <SubagentState state={child.state} /> : null}
+    </>
+  );
+}
+
+/** A subagent's row as a press that opens its own page, or, where its runtime records no
+ *  transcript of it or the view opens none (`onOpen`), its words and a line that says so.
+ *  `marked` draws the mark of a row that opens a page after the press's words. */
+export function SubagentOpener({
+  children,
+  child,
+  className,
+  marked = false,
+  onOpen,
+}: {
+  children: ReactNode;
+  child: CallChild;
+  className: string;
+  marked?: boolean;
+  onOpen: ((child: CallChild) => void) | undefined;
+}): ReactNode {
+  return child.transcript === undefined || onOpen === undefined ? (
+    <div className={className}>
+      {children}{" "}
+      <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>no transcript recorded</span>
+    </div>
+  ) : (
+    <button className={className} onClick={() => onOpen(child)} type="button">
+      {children}
+      {marked ? (
+        <>
+          {" "}
+          <span aria-hidden="true" className={`shrink-0 ${textMutedOnCanvas}`}>
+            ›
+          </span>
+        </>
+      ) : null}
+    </button>
+  );
+}
+
+/** What a subagent's row in the transcript says: its kind, then its naming. Its live time, tool
+ *  count and latest activity show in its pinned row alone. */
+function SubagentWords({ child }: { child: CallChild | AskedTask }): ReactNode {
+  return (
+    <>
+      <KindIcon kind="subagent" />
+      <span className="shrink-0 font-semibold">Subagent</span>{" "}
+      <SubagentNaming child={child} titleClass="min-w-0 flex-1" />
     </>
   );
 }
@@ -174,19 +228,9 @@ function SubagentRow({ after, child }: { after?: ReactNode; child: CallChild }):
       data-subagent-id={child.id}
       data-testid="agent-subagent-row"
     >
-      {child.transcript === undefined || reads === null ? (
-        <div className={ROW}>
-          <SubagentWords child={child} />{" "}
-          <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>no transcript recorded</span>
-        </div>
-      ) : (
-        <button className={ROW} onClick={() => reads.openSubagent(child)} type="button">
-          <SubagentWords child={child} />{" "}
-          <span aria-hidden="true" className={`shrink-0 ${textMutedOnCanvas}`}>
-            ›
-          </span>
-        </button>
-      )}
+      <SubagentOpener child={child} className={ROW} marked onOpen={reads?.openSubagent}>
+        <SubagentWords child={child} />
+      </SubagentOpener>
       {after === undefined ? null : <> {after}</>}
     </div>
   );
@@ -212,13 +256,7 @@ export function SubagentCall({
 }): ReactNode {
   const { artifact, toolCallId } = call;
   const fold = useResultFold(call);
-  const asked =
-    artifact.children === undefined &&
-    artifact.view?.kind === "subagent" &&
-    artifact.status !== "failed" &&
-    artifact.status !== "incomplete"
-      ? artifact.view
-      : undefined;
+  const asked = askedTasks(artifact);
   const children = artifact.children ?? [];
   const tasks = asked?.tasks ?? [];
   const omitted = artifact.childrenOmitted ?? asked?.omitted ?? 0;

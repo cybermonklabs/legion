@@ -4868,8 +4868,9 @@ test("from 768 px of the view's width the activity pane stands beside the transc
 });
 
 // The pane stays open until the person closes it with its own control; the choice is theirs,
-// kept for every session they open, and the view's header opens a closed pane again.
-test("the activity pane closes with its own control, the view remembers it, and the view's header opens it again", async () => {
+// kept for every session they open, and the view's header opens a closed pane again. Each press
+// takes its control away and draws the other one, which takes the focus.
+test("the activity pane closes with its own control, the view remembers it, and the view's header opens it again, the focus going to the other control each time", async () => {
   const user = userEvent.setup();
   const restore = drawViewAt(1200);
   try {
@@ -4885,10 +4886,9 @@ test("the activity pane closes with its own control, the view remembers it, and 
     expect(window.localStorage.getItem(PANE_KEY)).toBe("closed");
     expect(screen.getByTestId("agent-todo-pill").textContent).toBe("1/3 done · Count the files");
     const header = screen.getByTestId("agent-view-header");
-    expect(within(header).getByRole("button", { name: "Open the activity pane" })).toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
+    const opener = within(header).getByRole("button", { name: "Open the activity pane" });
+    expect(opener).toHaveAttribute("aria-expanded", "false");
+    expect(document.activeElement).toBe(opener);
 
     view.clear();
     cleanup();
@@ -4905,7 +4905,10 @@ test("the activity pane closes with its own control, the view remembers it, and 
         name: "Open the activity pane",
       })
     );
-    expect(screen.getByTestId("agent-activity-pane")).toBeTruthy();
+    const reopened = screen.getByTestId("agent-activity-pane");
+    expect(document.activeElement).toBe(
+      within(reopened).getByRole("button", { name: "Close the activity pane" })
+    );
     expect(window.localStorage.getItem(PANE_KEY)).toBe("open");
     expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
   } finally {
@@ -5023,6 +5026,38 @@ test("below 768 px of the view's width the activity pane gives way to the pills,
   }
 });
 
+// The pane stands from a view of 768 px exactly, and one a pixel narrower draws the pills.
+test("a view 768 px wide draws the activity pane, and one 767 px wide draws the pills in its place", async () => {
+  const restore = drawViewAt(768);
+  try {
+    const view = renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: ACTIVITY,
+    });
+    expect(await screen.findByTestId("agent-activity-pane")).toBeTruthy();
+    expect(screen.queryByTestId("agent-activity-pills")).toBeNull();
+    view.clear();
+    cleanup();
+  } finally {
+    restore();
+  }
+  const narrow = drawViewAt(767);
+  try {
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: ACTIVITY,
+    });
+    expect((await screen.findByTestId("agent-todo-pill")).textContent).toBe("1/3 done");
+    expect(screen.queryByTestId("agent-activity-pane")).toBeNull();
+  } finally {
+    narrow();
+  }
+});
+
 // A pinned row opens that subagent's own page in the main column, over the transcript, and the
 // way back puts the reader on the row they pressed.
 test("a pinned subagent's row opens its own page in the main column, and the way back returns to the row", async () => {
@@ -5048,11 +5083,113 @@ test("a pinned subagent's row opens its own page in the main column, and the way
     expect(page).toHaveAccessibleName("Subagent Sleep forty minutes");
     expect(await within(page).findByText("Its transcript holds no rows yet.")).toBeTruthy();
     expect(read.mock.calls.map(([, before]) => before)).toEqual(["c:gopher"]);
-    // The read-only page shows no message box, and its breadcrumb's way back names the session.
+    // The read-only page shows no message box and none of the rows under it, which act on the
+    // session, and its breadcrumb's way back names the session.
     expect(screen.getByTestId("agent-composer")).not.toBeVisible();
+    expect(screen.getByTestId("agent-composer-footer")).not.toBeVisible();
     await user.click(within(page).getByTestId("agent-subagent-back"));
     expect(screen.queryByTestId("agent-subagent-page")).toBeNull();
     expect(document.activeElement).toBe(row);
+    expect(screen.getByTestId("agent-composer-footer")).toBeVisible();
+  } finally {
+    read.mockRestore();
+    restore();
+  }
+});
+
+/** Two turns that each started one subagent, as their results name them, which fold into one
+ *  run, and the subagents frame that pins both. */
+function startedTwo(at: number): AgentStreamFrame[] {
+  const started = (seq: number, id: string, call: string, title: string): AgentStreamFrame[] => [
+    {
+      kind: "message",
+      message: {
+        at: at + seq,
+        id: `a-${call}`,
+        parts: [
+          {
+            argsText: "{}",
+            kind: "subagent",
+            toolCallId: call,
+            toolName: "task",
+            type: "tool-call",
+          },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq,
+      v: 1,
+    },
+    {
+      kind: "tool-result",
+      result: {
+        at: at + seq,
+        isError: false,
+        output: "Spawned",
+        toolCallId: call,
+        toolName: "task",
+        view: { children: [id], kind: "subagent", started: [{ id, state: "running", title }] },
+      },
+      seq: seq + 1,
+      v: 1,
+    },
+  ];
+  return [
+    ...started(1, "HappyGopher", "t1", "Sleep forty minutes"),
+    ...started(3, "MinimumPuffin", "t2", "echo quick"),
+    {
+      kind: "subagents",
+      seq: 5,
+      subagents: [
+        {
+          id: "HappyGopher",
+          state: "running",
+          title: "Sleep forty minutes",
+          toolCallId: "t1",
+          transcript: "c:gopher",
+        },
+        {
+          id: "MinimumPuffin",
+          state: "running",
+          title: "echo quick",
+          toolCallId: "t2",
+          transcript: "c:puffin",
+        },
+      ],
+      v: 1,
+    },
+  ];
+}
+
+// A row in the pane reaches the call that started its subagent: the run that call stands in
+// opens, so the way back from the subagent's page finds the call drawn.
+test("a press on a subagent's row in the activity pane opens the run of the call that started it", async () => {
+  const user = userEvent.setup();
+  const restore = drawViewAt(1200);
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [],
+    kind: "history",
+    session_id: SESSION,
+    v: 1,
+  } as never);
+  try {
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: startedTwo(Date.parse("2026-09-27T21:16:16Z")),
+    });
+    const thread = await screen.findByTestId("agent-thread");
+    const run = await within(thread).findByRole("button", { name: "Started 2 subagents" });
+    expect(run).toHaveAttribute("aria-expanded", "false");
+    const pane = screen.getByTestId("agent-activity-pane");
+    await user.click(within(pane).getByRole("button", { name: /^echo quick/ }));
+    await user.click(
+      within(screen.getByTestId("agent-subagent-page")).getByTestId("agent-subagent-back")
+    );
+    expect(run).toHaveAttribute("aria-expanded", "true");
+    expect(thread.querySelector('[data-tool-call-id="t2"]')?.closest("[hidden]")).toBeNull();
   } finally {
     read.mockRestore();
     restore();

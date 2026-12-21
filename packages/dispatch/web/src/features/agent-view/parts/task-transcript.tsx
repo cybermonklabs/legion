@@ -44,7 +44,7 @@ import {
 } from "@assistant-ui/react";
 import type { AgentStreamSubagent } from "@legion/contracts";
 import type { AgentStreamHistoryPageRead } from "@legion/contracts/agent-stream";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { type InfiniteData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { useNamedScrollers } from "../../../components/scroll-box-names";
@@ -53,7 +53,6 @@ import {
   borderDefault,
   canvasText,
   dangerText,
-  kbdHint,
   linkHoverText,
   linkText,
   secondaryButtonCompact,
@@ -62,13 +61,21 @@ import {
   textPrimaryOnCanvas,
 } from "../../../theme/shell-classes";
 import { useKeymap } from "../../shell/keymap";
-import { applyFrames, type CallChild, EMPTY_CONVERSATION, toThreadMessages } from "../conversation";
+import {
+  applyFrames,
+  type CallChild,
+  EMPTY_CONVERSATION,
+  toThreadMessages,
+  transcriptKey,
+} from "../conversation";
 import { turnKey } from "../dispatch-marks";
+import { readRenderableFrame } from "../renderable-frame";
 import { readAgentHistoryPage } from "../stream-reads";
+import { type AgentReads, AgentReadsContext } from "./agent-reads";
 import { KindIcon } from "./kind-icon";
-import { ranFor, SubagentState, useNow } from "./subagent-state";
+import { SubagentState } from "./subagent-state";
 import { TodoList } from "./todo-list";
-import { RunsProvider, useContinuedTurn } from "./tool-group";
+import { RunsProvider, useContinuedTurn, useRunsStore } from "./tool-group";
 import { SessionTurnParts } from "./turn-parts";
 
 const ROLE_LABELS = {
@@ -101,13 +108,49 @@ function NestedMessage(): ReactNode {
 
 const renderNested = () => <NestedMessage />;
 
+type TranscriptPages = InfiniteData<AgentStreamHistoryPageRead, string>;
+
+/** The key of a frame of a transcript's page where it is a row or a call's result
+ *  (`transcriptKey`), else undefined. */
+function rowKey(frame: unknown): string | undefined {
+  const read = readRenderableFrame(frame);
+  return read?.kind === "message" || read?.kind === "tool-result" ? transcriptKey(read) : undefined;
+}
+
+/**
+ * `held` with its newest page read again (`newest`): the rows of the newest page held from the
+ * first that `newest` holds too give way to `newest`, and the rows before them and every older
+ * page stay, so a change of a running subagent reads one page, not every page loaded. A `newest`
+ * that holds the whole transcript, or that meets no row of the newest page held, as when more
+ * rows came between two reads than a page holds, takes the place of every page held, and the
+ * rows before it are the next "Load earlier rows" away.
+ */
+function withNewest(held: TranscriptPages, newest: AgentStreamHistoryPageRead): TranscriptPages {
+  const [first, ...older] = held.pages;
+  const fresh = new Set(newest.frames.map(rowKey));
+  const meets =
+    first?.frames.findIndex((frame) => {
+      const key = rowKey(frame);
+      return key !== undefined && fresh.has(key);
+    }) ?? -1;
+  if (first === undefined || newest.earlier === undefined || meets === -1) {
+    return { pageParams: held.pageParams.slice(0, 1), pages: [newest] };
+  }
+  const merged = { ...first, frames: [...first.frames.slice(0, meets), ...newest.frames] };
+  return { pageParams: held.pageParams, pages: [merged, ...older] };
+}
+
+function subagentPagesKey(sessionId: string, cursor: string) {
+  return ["agent-stream-transcript", sessionId, cursor] as const;
+}
+
 /**
  * A subagent's own rows from `cursor`, the cursor its entry carries, with a control for the page
  * before the oldest drawn. While the subagent runs, its newest page is read again each time its
- * entry in the `subagents` frame changes (`revision`). Each of its calls draws the subagents the
- * session's list (`subagents`) names for it, since a subagent's own subagents are listed there
- * under its call that started them. `label` names the box the rows scroll in, a Tab stop of its
- * own while they run past it (`useNamedScrollers`).
+ * entry in the `subagents` frame changes (`revision`, `withNewest`). Each of its calls draws the
+ * subagents the session's list (`subagents`) names for it, since a subagent's own subagents are
+ * listed there under its call that started them. `label` names the box the rows scroll in, a Tab
+ * stop of its own while they run past it (`useNamedScrollers`).
  */
 function SubagentTranscript({
   cursor,
@@ -126,16 +169,25 @@ function SubagentTranscript({
     getNextPageParam: (page: AgentStreamHistoryPageRead) => page.earlier,
     initialPageParam: cursor,
     queryFn: ({ pageParam, signal }) => readAgentHistoryPage(sessionId, pageParam, signal),
-    queryKey: ["agent-stream-transcript", sessionId, cursor],
+    queryKey: subagentPagesKey(sessionId, cursor),
     retry: false,
   });
-  const { refetch } = pages;
+  const queryClient = useQueryClient();
   const read = useRef(revision);
   useEffect(() => {
     if (read.current === revision) return;
     read.current = revision;
-    void refetch();
-  }, [refetch, revision]);
+    const reading = new AbortController();
+    // A read that fails leaves the rows as they are drawn: the child's next change reads again.
+    void readAgentHistoryPage(sessionId, cursor, reading.signal).then(
+      (newest) =>
+        queryClient.setQueryData<TranscriptPages>(subagentPagesKey(sessionId, cursor), (held) =>
+          held === undefined ? held : withNewest(held, newest)
+        ),
+      () => {}
+    );
+    return () => reading.abort();
+  }, [cursor, queryClient, revision, sessionId]);
   const box = useRef<HTMLDivElement>(null);
   useNamedScrollers(box, { name: label, selfOnly: true });
   const messages = useMemo(() => {
@@ -149,6 +201,7 @@ function SubagentTranscript({
     () => messages.map((message) => fromThreadMessageLike(message, message.id, WRITTEN)),
     [messages]
   );
+  const runs = useRunsStore();
   let rows: ReactNode;
   if (pages.isPending) {
     rows = <p className={textMutedOnCanvas}>Loading its transcript…</p>;
@@ -158,7 +211,7 @@ function SubagentTranscript({
     rows = <p className={textMutedOnCanvas}>Its transcript holds no rows yet.</p>;
   } else {
     rows = (
-      <RunsProvider messages={messages}>
+      <RunsProvider messages={messages} store={runs}>
         <ReadonlyThreadProvider messages={drawn}>
           <ThreadPrimitive.Messages>{renderNested}</ThreadPrimitive.Messages>
         </ReadonlyThreadProvider>
@@ -189,27 +242,34 @@ function SubagentTranscript({
 
 /**
  * A subagent's own page, which stands over the session's transcript in the view's main column
- * while it is open, as mockup a4 draws it: a row naming where the reader is, the session it was
- * opened from as the way back to it, which leaves the session's transcript where the reader had
- * it, then the subagent's title, kind of agent, state and time; its own to-do list where its
- * runtime keeps one apart from the session's (Oh My Pi, Codex); and its rows, read-only. Escape
- * goes back too, while this view is the one in front. Its state is its entry's in the
- * `subagents` frame (`live`) while the frame holds it, else the one its row was opened with.
- * Where its runtime records no transcript of it, the page says so.
+ * while it is open, as mockup a4 draws it: a row naming where the reader is, the page under it
+ * (the session's transcript, or the page of the subagent that started this one) as the way back
+ * to it, which leaves that page where the reader had it, then the subagent's title, kind of agent
+ * and state as one mark and one word, whose live time, tool count and activity show in its pinned
+ * row alone; its own to-do list where its runtime keeps one apart from the session's (Oh My Pi,
+ * Codex); and its rows, read-only, where a subagent's row opens that subagent's page over this
+ * one (`onOpen`). Escape goes back too, while this page is the one in front. A page under the
+ * one in front is `hidden`. Its state is its entry's in the `subagents` frame (`live`) while the
+ * frame holds it, else the one its row was opened with. Where its runtime records no transcript
+ * of it, the page says so.
  */
 export function SubagentPage({
   child,
   front,
+  hidden,
   live,
   onBack,
+  onOpen,
   parentName,
   sessionId,
   subagents,
 }: {
   child: CallChild;
   front: boolean;
+  hidden: boolean;
   live: AgentStreamSubagent | undefined;
   onBack: () => void;
+  onOpen: (child: CallChild) => void;
   parentName: string;
   sessionId: string;
   subagents: readonly AgentStreamSubagent[] | undefined;
@@ -235,12 +295,14 @@ export function SubagentPage({
       when: () => front,
     },
   ]);
+  const reads = useMemo<AgentReads>(
+    () => ({ openSubagent: onOpen, sessionId }),
+    [onOpen, sessionId]
+  );
   const title = live?.title ?? child.title;
   const agent = live?.agent ?? child.agent;
   const state = live?.state ?? child.state;
   const transcript = live?.transcript ?? child.transcript;
-  const now = useNow(live?.startedAt !== undefined && live.endedAt === undefined);
-  const ran = live === undefined ? undefined : ranFor(live, now);
   const plan = live?.plan;
   return (
     <section
@@ -248,6 +310,7 @@ export function SubagentPage({
       className={`absolute inset-0 flex min-h-0 flex-col gap-2 ${canvasText}`}
       data-subagent-id={child.id}
       data-testid="agent-subagent-page"
+      hidden={hidden}
     >
       <nav
         aria-label="Where you are"
@@ -275,12 +338,6 @@ export function SubagentPage({
           </>
         )}
         <SubagentState state={state} />
-        {ran === undefined ? null : (
-          <>
-            {" "}
-            <span className={`text-xs tabular-nums ${textMutedOnCanvas}`}>{ran}</span>
-          </>
-        )}
       </nav>
       {plan === undefined || plan.entries.length === 0 ? null : (
         <div className="shrink-0">
@@ -290,13 +347,15 @@ export function SubagentPage({
       {transcript === undefined ? (
         <p className={`text-sm ${textMutedOnCanvas}`}>Its runtime records no transcript of it.</p>
       ) : (
-        <SubagentTranscript
-          cursor={transcript}
-          label={`Transcript of ${title}`}
-          revision={live === undefined ? "" : JSON.stringify(live)}
-          sessionId={sessionId}
-          subagents={subagents}
-        />
+        <AgentReadsContext.Provider value={reads}>
+          <SubagentTranscript
+            cursor={transcript}
+            label={`Transcript of ${title}`}
+            revision={live === undefined ? "" : JSON.stringify(live)}
+            sessionId={sessionId}
+            subagents={subagents}
+          />
+        </AgentReadsContext.Provider>
       )}
     </section>
   );
@@ -323,15 +382,14 @@ function LockIcon(): ReactNode {
 
 /** What stands in the message box's place while a subagent's own page is open: no box, since
  *  words typed there would go to a session the reader is not looking at, and a muted line that
- *  says the page is read-only and how to go back. */
+ *  says the page is read-only. */
 export function SubagentReadOnlyBar({ title }: { title: string }): ReactNode {
   return (
     <p
       className={`mt-3 flex min-h-11 flex-wrap items-center justify-center gap-x-1 rounded-lg border px-3 text-sm ${borderDefault} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`}
       data-testid="agent-subagent-read-only"
     >
-      <LockIcon /> Read-only: {title}'s own session ·{" "}
-      <kbd className={`rounded-md px-1 text-xs ${kbdHint}`}>Esc</kbd> goes back
+      <LockIcon /> Read-only: {title}'s own session
     </p>
   );
 }

@@ -145,10 +145,10 @@ function Harness({
         modes={[]}
         messages={[]}
         notice={undefined}
-        onOpenSubagent={() => {}}
+        onOpenSubagents={() => {}}
         onPickMode={() => {}}
         onPlace={() => {}}
-        openedSubagent={undefined}
+        openedSubagents={[]}
         ownSendCount={0}
         pills={false}
         sessionName="session-1"

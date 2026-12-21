@@ -36,7 +36,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
+import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -67,7 +67,6 @@ import {
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
@@ -85,11 +84,8 @@ import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
-import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
-import { ReferenceHostIs } from "../refs/reference-host";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
@@ -97,7 +93,6 @@ import {
   AGENT_EVENT_PART,
   AGENT_IMAGES_PART,
   type AgentEventData,
-  type AgentEventKind,
   type AgentStreamSubagentsFrame,
   type AgentToolArtifact,
   type CallChild,
@@ -113,13 +108,15 @@ import { FittedTextarea } from "./FittedTextarea";
 import { useLiveAnnouncement } from "./live-announcements";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { type AgentReads, AgentReadsContext } from "./parts/agent-reads";
+import { DELIVERED_CARD, EventMessage, SENDER_LINE } from "./parts/event-rows";
 import { ImagesPart } from "./parts/image";
 import { SHELL_OUTPUT_PART, ShellOutputPart } from "./parts/shell-output";
 import { SubagentPage, SubagentReadOnlyBar } from "./parts/task-transcript";
-import { RunMemberBox, RunsProvider, useContinuedTurn } from "./parts/tool-group";
+import { RunsProvider, useContinuedTurn, useRunsStore } from "./parts/tool-group";
 import { MarkdownText, SessionTurnParts } from "./parts/turn-parts";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { settleDraftAttachment } from "./settle-draft-attachment";
+import { callMember } from "./thread-runs";
 import { ThreadWindow, windowsThread } from "./thread-window";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
@@ -153,212 +150,6 @@ function useCorrection(): { deleted: PostDeletion | null; edited: string | undef
   const by = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).deleted?.by);
   const edited = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).edited);
   return { deleted: at === undefined ? null : { at, by: by ?? null }, edited };
-}
-
-const EVENT_PREVIEW_CHARS = 480;
-const EVENT_PREVIEW_LINES = 6;
-
-function eventPreviewEnd(body: string): number {
-  const end = Math.min(body.length, EVENT_PREVIEW_CHARS);
-  let lines = 1;
-  for (let offset = 0; offset < end; offset += 1) {
-    if (body[offset] !== "\n") continue;
-    lines += 1;
-    if (lines > EVENT_PREVIEW_LINES) return offset;
-  }
-  return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
-}
-
-/** An event's words as the stream wrote them: the literal host draws their characters, never
- *  Markdown read from them. */
-function EventWords({ markdown, cut }: { markdown: string; cut: boolean }): ReactNode {
-  return (
-    <MarkdownBody
-      markdown={markdown}
-      surface="agent-event-words"
-      taskComments={cut ? EMPTY_CUT : WHOLE_TEXT}
-      variant="inline"
-    />
-  );
-}
-
-/** The sender line of a message delivered to the agent: a delivered event's card's, and that of
- *  a message Dispatch holds (`StoredMessagePart`). */
-const SENDER_LINE = `mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`;
-
-/** A message delivered to the agent (`AgentEventData`): its sender, and its body, which folds to
- *  a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS` characters, in a card. */
-function FoldedEvent({ data: { body, code, source } }: { data: AgentEventData }): ReactNode {
-  const [expanded, setExpanded] = useState(false);
-  const bodyId = useId();
-  const previewEnd = eventPreviewEnd(body);
-  const foldable = previewEnd < body.length;
-  const EventBodyTag = code ? "pre" : "div";
-  return (
-    <>
-      <ReferenceHostIs host="diff">
-        <p className={SENDER_LINE} data-testid="agent-event-source">
-          <EventWords cut={false} markdown={source} />
-        </p>
-        {body === "" ? null : (
-          <EventBodyTag
-            className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${code ? "font-mono text-xs" : ""}`}
-            data-testid="agent-event-body"
-            id={bodyId}
-          >
-            <EventWords
-              cut={foldable && !expanded}
-              markdown={foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
-            />
-          </EventBodyTag>
-        )}
-      </ReferenceHostIs>
-      {foldable ? (
-        <DisclosureToggle
-          controls={bodyId}
-          expanded={expanded}
-          label={expanded ? "Hide full event" : "Show full event"}
-          onToggle={() => setExpanded((open) => !open)}
-          testId="agent-event-toggle"
-          textClassName={textSecondaryOnSurface}
-        />
-      ) : null}
-    </>
-  );
-}
-
-/** A runtime notice (`AgentEventData`): one muted line that names what sent it, with the first
- *  line of its words cut to the line, and its exact words one press away. */
-function NoticeLine({ data: { body, source } }: { data: AgentEventData }): ReactNode {
-  const [expanded, setExpanded] = useState(false);
-  const bodyId = useId();
-  const first = body.split("\n").find((line) => line.trim() !== "") ?? "";
-  return (
-    <ReferenceHostIs host="diff">
-      <div className="flex min-w-0 items-center gap-2">
-        <span
-          className="shrink-0 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]"
-          data-testid="agent-event-source"
-        >
-          <EventWords cut={false} markdown={source} />
-        </span>
-        {expanded ? null : (
-          <TruncatedText className="min-w-0 flex-1" title={first}>
-            {first}
-          </TruncatedText>
-        )}
-        {body === "" ? null : (
-          <DisclosureToggle
-            controls={bodyId}
-            expanded={expanded}
-            label={expanded ? "Hide notice" : "Show notice"}
-            onToggle={() => setExpanded((open) => !open)}
-            testId="agent-event-toggle"
-            textClassName={textMutedOnCanvas}
-          />
-        )}
-      </div>
-      {body === "" ? null : (
-        <div
-          className="whitespace-pre-wrap [overflow-wrap:anywhere]"
-          data-testid={expanded ? "agent-event-body" : undefined}
-          id={bodyId}
-        >
-          {expanded ? <EventWords cut={false} markdown={body} /> : null}
-        </div>
-      )}
-    </ReferenceHostIs>
-  );
-}
-
-/** A compaction: a divider that names what sent it and opens to the summary the runtime kept;
- *  one that kept none, as Codex's encrypted one, is the divider alone. */
-function CompactionEvent({ data: { body, source } }: { data: AgentEventData }): ReactNode {
-  const [expanded, setExpanded] = useState(false);
-  const sourceId = useId();
-  const bodyId = useId();
-  return (
-    <ReferenceHostIs host="diff">
-      <div className={`flex items-center gap-2 text-xs ${textMutedOnCanvas}`}>
-        <hr aria-labelledby={sourceId} className={`flex-1 ${borderDefault}`} />
-        <span
-          className="max-w-full shrink-0 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]"
-          data-testid="agent-event-source"
-          id={sourceId}
-        >
-          <EventWords cut={false} markdown={source} />
-        </span>
-        <span aria-hidden="true" className={`flex-1 border-t ${borderDefault}`} />
-      </div>
-      {body === "" ? null : (
-        <div className="flex flex-col items-center">
-          <DisclosureToggle
-            controls={bodyId}
-            expanded={expanded}
-            label={expanded ? "Hide summary" : "Show summary"}
-            onToggle={() => setExpanded((open) => !open)}
-            testId="agent-event-toggle"
-            textClassName={textMutedOnCanvas}
-          />
-          <div
-            className={`w-full text-xs whitespace-pre-wrap [overflow-wrap:anywhere] ${textMutedOnCanvas}`}
-            data-testid={expanded ? "agent-event-body" : undefined}
-            id={bodyId}
-          >
-            {expanded ? <EventWords cut={false} markdown={body} /> : null}
-          </div>
-        </div>
-      )}
-    </ReferenceHostIs>
-  );
-}
-
-/** A runtime event's or an Envoy card's words (`AgentEventData`), drawn by its kind. */
-const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) => {
-  switch (data.kind) {
-    case "compaction":
-      return <CompactionEvent data={data} />;
-    case "notice":
-      return <NoticeLine data={data} />;
-    default:
-      return <FoldedEvent data={data} />;
-  }
-};
-
-/** A module constant: `MessagePrimitive.Parts` draws a part again whenever the `data` it is
- *  given is a new object. */
-const EVENT_PARTS = {
-  data: { by_name: { [AGENT_EVENT_PART]: EventPart, [AGENT_IMAGES_PART]: ImagesPart } },
-};
-
-/** The card a message delivered to the agent is drawn in: an Envoy card's event row, and a row
- *  Dispatch's stored message draws under its sender, which keeps its own gap above. */
-const DELIVERED_CARD = `min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`;
-
-/** Each kind of event row's frame: a delivered message is a card, a notice a muted line, and a
- *  compaction's divider draws its own rule. */
-const EVENT_ROW: Readonly<Record<AgentEventKind, string>> = {
-  compaction: "mt-4 min-w-0",
-  delivered: `mt-4 ${DELIVERED_CARD}`,
-  notice: `mt-2 min-w-0 text-xs ${textMutedOnCanvas}`,
-};
-
-/** An event row. A notice that a run of subagent calls holds (`thread-runs.ts`) draws in the
- *  run's box, with no gap of its own above it. */
-function EventMessage({ kind, turn }: { kind: AgentEventKind; turn: string }): ReactNode {
-  const inRun = useContinuedTurn(turn);
-  return (
-    <div
-      className={inRun ? `min-w-0 text-xs ${textMutedOnCanvas}` : EVENT_ROW[kind]}
-      data-event-kind={kind}
-      data-message-id={turn}
-      data-testid="agent-message-event"
-    >
-      <RunMemberBox member={`turn:${turn}`}>
-        <MessagePrimitive.Parts components={EVENT_PARTS} />
-      </RunMemberBox>
-    </div>
-  );
 }
 
 /** The status a stored body draws with: Dispatch's copy of a message is whole. */
@@ -1148,8 +939,9 @@ export interface StopPresentation {
  * live region, which says a change of the to-do list's current entry, a subagent that has
  * stopped, a turn that has ended and, once, a question that waits for the person
  * (`useLiveAnnouncement`). A subagent's row opens that subagent's own page over the transcript
- * (`openedSubagent`), which leaves the transcript, its place and the runs a person opened as they
- * were, for the page's control back to them.
+ * (`openedSubagents`), which leaves the transcript, its place and the runs a person opened as they
+ * were, for the page's control back to them. A row on a subagent's page opens its own subagent's
+ * page over that one, and each page's way back goes to the page under it.
  *
  * The composer's groups are the message field, then Attach, the phone keyboard control, Send
  * and optional Stop, in that order. With the keyboard up the field owns a full-width row and
@@ -1179,10 +971,10 @@ export function AgentThread({
   messages,
   modes,
   notice,
-  onOpenSubagent,
+  onOpenSubagents,
   onPickMode,
   onPlace,
-  openedSubagent,
+  openedSubagents,
   ownSendCount,
   pills,
   placeholder,
@@ -1269,10 +1061,11 @@ export function AgentThread({
   /** The thread as the runtime holds it, which the runs of calls are read from
    *  (`RunsProvider`). */
   messages: readonly KeyedMessage[];
-  /** The subagent whose own page stands over the transcript, if any. */
-  openedSubagent: CallChild | undefined;
-  /** Opens a subagent's own page, or, given none, closes it. */
-  onOpenSubagent: (child: CallChild | undefined) => void;
+  /** The subagents whose own pages stand over the transcript, each over the one before it, the
+   *  last in front. */
+  openedSubagents: readonly CallChild[];
+  /** Opens these subagents' pages, in place of the ones open; none closes them. */
+  onOpenSubagents: (pages: readonly CallChild[]) => void;
   /** Whether the page draws the activity pills: while its activity pane is closed, or the view
    *  is too narrow for it. */
   pills: boolean;
@@ -1328,9 +1121,33 @@ export function AgentThread({
     announceAs
   );
   const reads = useMemo<AgentReads>(
-    () => ({ openSubagent: onOpenSubagent, sessionId }),
-    [onOpenSubagent, sessionId]
+    () => ({ openSubagent: (child) => onOpenSubagents([child]), sessionId }),
+    [onOpenSubagents, sessionId]
   );
+  // The reader's place as the view mounts is one the view scrolls to (`RunsStore`).
+  const runs = useRunsStore(initialPlace?.id);
+  const subagentsById = useMemo(
+    () => new Map(subagents?.subagents.map((each) => [each.id, each])),
+    [subagents]
+  );
+  // A page opened from the pins reaches the call that started its subagent, the one whose result
+  // lists it (`callChildren`), whose run opens, so the way back finds that call drawn.
+  const opened = openedSubagents[0]?.id;
+  useEffect(() => {
+    if (opened === undefined) return;
+    for (const message of messages) {
+      if (typeof message.content === "string") continue;
+      for (const part of message.content) {
+        if (part.type !== "tool-call") continue;
+        const artifact = part.artifact as AgentToolArtifact | undefined;
+        if (artifact?.children?.some((child) => child.id === opened) === true) {
+          runs.open(callMember(part.toolCallId ?? ""));
+        }
+      }
+    }
+  }, [messages, opened, runs]);
+  const reading = openedSubagents.length > 0;
+  const topPage = openedSubagents.at(-1);
   // A missing-turns line between two turns ends a run of calls, as any other row does.
   const runBreaks = useMemo(() => new Set(gapControls?.keys()), [gapControls]);
   const windowed = useAuiState((state) =>
@@ -1411,7 +1228,7 @@ export function AgentThread({
             can never cover the composer's controls; and for a subagent's own page, which stands
             over the transcript and leaves it as it was. The runs are held here, above that
             page, so a run a person opened is still open when they come back. */}
-          <RunsProvider breaks={runBreaks} messages={messages}>
+          <RunsProvider breaks={runBreaks} messages={messages} store={runs}>
             <div className="relative flex min-h-0 flex-1 flex-col">
               {/* Above the scroller and outside it, so it stays in view however far the reader
               scrolls, and the viewport's first element child is still the transcript the follow
@@ -1450,7 +1267,7 @@ export function AgentThread({
               that stop is how a keyboard reader scrolls turns of prose with no control among
               them. */}
               <ThreadPrimitive.Viewport
-                inert={openedSubagent === undefined ? undefined : true}
+                inert={reading ? true : undefined}
                 aria-label="Transcript"
                 autoScroll={false}
                 className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
@@ -1517,7 +1334,7 @@ export function AgentThread({
                   </SendControls.Provider>
                 </div>
               </ThreadPrimitive.Viewport>
-              {follow.atEnd || openedSubagent !== undefined ? null : (
+              {follow.atEnd || reading ? null : (
                 <button
                   className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
                   data-testid="jump-to-latest"
@@ -1528,18 +1345,32 @@ export function AgentThread({
                   Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
                 </button>
               )}
-              {openedSubagent === undefined ? null : (
-                <SubagentPage
-                  child={openedSubagent}
-                  front={front}
-                  key={openedSubagent.id}
-                  live={subagents?.subagents.find((each) => each.id === openedSubagent.id)}
-                  onBack={() => onOpenSubagent(undefined)}
-                  parentName={sessionName}
-                  sessionId={sessionId}
-                  subagents={subagents?.subagents}
-                />
-              )}
+              {/* Each page under the one in front stays drawn, hidden, so the way back finds it,
+                its place and the row that opened the page over it as the reader left them. */}
+              {openedSubagents.map((child, depth) => {
+                const under = openedSubagents[depth - 1];
+                const inFront = depth === openedSubagents.length - 1;
+                return (
+                  <SubagentPage
+                    child={child}
+                    front={front && inFront}
+                    hidden={!inFront}
+                    key={`${depth}:${child.id}`}
+                    live={subagentsById.get(child.id)}
+                    onBack={() => onOpenSubagents(openedSubagents.slice(0, depth))}
+                    onOpen={(next) =>
+                      onOpenSubagents([...openedSubagents.slice(0, depth + 1), next])
+                    }
+                    parentName={
+                      under === undefined
+                        ? sessionName
+                        : (subagentsById.get(under.id)?.title ?? under.title)
+                    }
+                    sessionId={sessionId}
+                    subagents={subagents?.subagents}
+                  />
+                );
+              })}
             </div>
           </RunsProvider>
         </ErrorBoundary>
@@ -1548,7 +1379,7 @@ export function AgentThread({
         {pills ? (
           <ErrorBoundary region="the to-do list and subagents" resetKey={resetKey}>
             <ActivityPills
-              onOpenSubagent={onOpenSubagent}
+              onOpenSubagent={(child) => onOpenSubagents([child])}
               plan={plan}
               subagents={subagents}
               wide={wide}
@@ -1558,13 +1389,8 @@ export function AgentThread({
         <p aria-live="polite" className="sr-only" data-testid="agent-live-announcer" role="status">
           {announcement}
         </p>
-        {openedSubagent === undefined ? null : (
-          <SubagentReadOnlyBar
-            title={
-              subagents?.subagents.find((each) => each.id === openedSubagent.id)?.title ??
-              openedSubagent.title
-            }
-          />
+        {topPage === undefined ? null : (
+          <SubagentReadOnlyBar title={subagentsById.get(topPage.id)?.title ?? topPage.title} />
         )}
         {/* The trigger root always wraps the composer, so commands arriving or going never
           remounts the input under the person's caret. The form stays the composer's one box,
@@ -1574,7 +1400,7 @@ export function AgentThread({
         <ComposerPrimitive.Unstable_TriggerPopoverRoot>
           <ComposerPrimitive.Root
             className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
-            hidden={openedSubagent !== undefined}
+            hidden={reading}
             data-testid="agent-composer"
             onClickCapture={sendPress.onClickCapture}
             // The input is assistant-ui's own, so the paste and the drop are taken here, where
