@@ -197,12 +197,11 @@ func meaningCatalogBound(t *testing.T, s *server) time.Duration {
 	return bound
 }
 
-// meaningCatalogUtility reports whether statement is one the catalog gives no query id: a `set
-// local` setting or a statement of the progress read's savepoint, which EXPLAIN cannot plan, or a
-// setting of the transaction's bound that a select makes (meaningCatalogBoundSetting), which every
-// search transaction sends, keyword ones too, so a sample of it ties no transaction to a search.
+// meaningCatalogUtility reports whether statement is one EXPLAIN cannot plan, so that it has no
+// query id the catalog can give it on the catalog's own database: a `set local` setting, or a
+// statement of the progress read's savepoint.
 func meaningCatalogUtility(statement string) bool {
-	return strings.HasPrefix(statement, "set local ") || meaningCatalogBoundSetting(statement) || meaningCatalogSavepoint[statement]
+	return strings.HasPrefix(statement, "set local ") || meaningCatalogSavepoint[statement]
 }
 
 // meaningCatalogStatements is text, one Exec a transaction sent, as the statements Postgres runs
@@ -220,13 +219,14 @@ func meaningCatalogStatements(text string) []string {
 // statement: neither a setting, a savepoint, a statement of the bm25 read nor the read of the
 // embeddings project_key fill's progress (embeddingProjectKeysFilled).
 func meaningCatalogMeaning(statement string) bool {
-	return !meaningCatalogUtility(statement) && !meaningCatalogBM25Read(statement) &&
+	return !meaningCatalogUtility(statement) && !meaningCatalogBoundSetting(statement) && !meaningCatalogBM25Read(statement) &&
 		statement != embeddingProjectKeysFilledQuery
 }
 
 // meaningCatalogBoundSetting reports whether statement is a setting of the transaction's bound
-// that a select makes: the record of the end of the bound (searchDeadlineSetting) or what is left
-// of it (searchStatementLeft, searchReadLeft).
+// that a select makes, which EXPLAIN plans as it plans any select: the record of the end of the
+// bound (searchDeadlineSetting) or what is left of it (searchStatementLeft, searchReadLeft). Every
+// search transaction sends them, keyword ones too.
 func meaningCatalogBoundSetting(statement string) bool {
 	return statement == searchStatementLeft || statement == searchReadLeft ||
 		strings.HasPrefix(statement, "select set_config('"+searchDeadlineParameter+"', ")
@@ -1103,7 +1103,7 @@ type meaningCatalogDatabase struct {
 // transaction sends it: a caller of beginMeaningRead or beginMeaningScan, or for the keyword
 // fallback the search's runMeaningSearchWithFallback or runHedgedMeaningSearch, whose transaction
 // runKeywordSearch opens. Statement is one of meaningCatalogKinds. QueryID is its query id on the catalog's
-// database as decimal text, and null for a setting or a savepoint (meaningCatalogUtility).
+// database as decimal text, and null for a `set local` setting or a savepoint, which EXPLAIN cannot plan.
 // KeywordOnlyShared says the keyword-only negative control sends the same query id.
 // OutsideExclusionShared says a transaction outside the exclusion of a search by meaning may send
 // it, so a sample of it ties no transaction alone: true for every statement but a meaning
@@ -1707,7 +1707,7 @@ func TestTheMeaningCatalogTiesEveryMeaningStatementToItsLiveQueryID(t *testing.T
 				continue
 			}
 			for _, statement := range recorded.statements {
-				if meaningCatalogUtility(statement) || meaningCatalogBM25Read(statement) {
+				if meaningCatalogUtility(statement) || meaningCatalogBoundSetting(statement) || meaningCatalogBM25Read(statement) {
 					continue
 				}
 				id := strconv.FormatInt(plan.ids[statement], 10)
