@@ -87,6 +87,20 @@ test("a room observer's close holds the settle a whole quiet window past it", as
   expect(row.reads()).toBeGreaterThanOrEqual(5);
 });
 
+test("a writer's admission that changes between reads keeps the settle from ending", async () => {
+  const row = rig();
+  row.driving.pages.set("A", { wire: quietWire() } as surfaces.DocumentPage);
+  let reads = 0;
+  // The first four reads each find another admission; from the fifth on it holds.
+  const admission = spyOn(surfaces, "admissionOf").mockImplementation(() => {
+    reads++;
+    return { connection: reads <= 4 ? `writer#${reads}` : "writer#5", synced: true };
+  });
+  restores.push(() => admission.mockRestore());
+  await settle(row.driving, "the row");
+  expect(row.reads()).toBeGreaterThanOrEqual(6);
+});
+
 /** Serves each process's re-check counts: its n-th read answers the n-th `[passes, closed]` of
  *  `served`, and every later read the last. Each process names a live window of `window` ms, so
  *  the wait for a pass gets three times that. `onRead` runs before each read answers. */

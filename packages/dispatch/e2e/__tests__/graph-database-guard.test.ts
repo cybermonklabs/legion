@@ -43,6 +43,10 @@ async function drive(driver: string, databaseUrl: string) {
   return { ...result, started: existsSync(marker) };
 }
 
+const hostOverride = {
+  shape: "a host override",
+  databaseUrl: "postgres://user@127.0.0.1:5433/db?host=remote.invalid",
+};
 const refusals = [
   {
     shape: "a loopback string in a remote URL's path",
@@ -52,10 +56,7 @@ const refusals = [
     shape: "a loopback string in a remote URL's query",
     databaseUrl: "postgres://user@remote.invalid/db?application_name=@127.0.0.1:5433",
   },
-  {
-    shape: "a host override",
-    databaseUrl: "postgres://user@127.0.0.1:5433/db?host=remote.invalid",
-  },
+  hostOverride,
   {
     shape: "an encoded host override",
     databaseUrl: "postgres://user@127.0.0.1:5433/db?ho%73t=remote.invalid",
@@ -88,21 +89,26 @@ const refusals = [
 ];
 
 for (const driver of drivers) {
-  test(
-    `${driver} accepts the loopback authority 127.0.0.1`,
-    async () => {
-      const run = await drive(driver, "postgres://user@127.0.0.1:5433/mine?sslmode=disable");
-      expect(run.started, run.stderr).toBe(true);
-    },
-    rowLimit("short")
-  );
+  for (const databaseUrl of [
+    "postgres://user@127.0.0.1:5433/mine?sslmode=disable",
+    // The hostaddr and service rows below name the host localhost: this row shows that the host
+    // passes, so those two are refused for their override.
+    ...(driver === "node-projects.sh" ? ["postgresql://localhost/mine"] : []),
+  ]) {
+    test(
+      `${driver} accepts the loopback authority ${new URL(databaseUrl).hostname}`,
+      async () => {
+        const run = await drive(driver, databaseUrl);
+        expect(run.started, run.stderr).toBe(true);
+      },
+      rowLimit("short")
+    );
+  }
 
   // Every driver hands DATABASE_URL unchanged to lib.sh's one loopback_database_url, so
   // node-projects.sh's rows hold each shape the guard refuses, and each other driver's one row
   // shows that it calls the guard before its first HTTP request.
-  for (const { shape, databaseUrl } of driver === "node-projects.sh"
-    ? refusals
-    : refusals.filter((refusal) => refusal.shape === "a host override")) {
+  for (const { shape, databaseUrl } of driver === "node-projects.sh" ? refusals : [hostOverride]) {
     test(
       `${driver} refuses ${shape} before any HTTP request`,
       async () => {
