@@ -540,54 +540,6 @@ func r4NativeCreateIssueForced(t *testing.T, stack *identifierRoleStack, title s
 	return out.Key
 }
 
-// r4OutputsSetupSend sends req, a step a case takes before what it compares, inside an R4 window
-// of its own (r4NativeSendObserved), and fails t, naming the step, where the answer's status is
-// not want: the case goes on only from the state it set up. The case compares the answer whole
-// beside its others, as setup:<name>, and its window binds the ids the step drew.
-func r4OutputsSetupSend(t *testing.T, s *identifierRoleStack, name string, want int, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer) {
-	t.Helper()
-	ans, observed, _ := r4NativeSendObserved(t, s, req)
-	if err := r4OutputsSetupStatus(s.Role, name, ans.status, want); err != nil {
-		t.Fatal(err)
-	}
-	return ans, observed
-}
-
-// r4OutputsSetupStatus is the failure of role's setup step name, whose answer's status got is not
-// want, nil where it is.
-func r4OutputsSetupStatus(role, name string, got, want int) error {
-	if got != want {
-		return fmt.Errorf("%s setup %s answered status %d, want %d", role, name, got, want)
-	}
-	return nil
-}
-
-// r4OutputsSetupID is the id member of a setup step's JSON answer, failing t, naming the step,
-// where the answer holds none.
-func r4OutputsSetupID(t *testing.T, role, name string, ans httpAnswer) string {
-	t.Helper()
-	var out struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
-		t.Fatalf("%s setup %s answered no id: %v", role, name, err)
-	}
-	return out.ID
-}
-
-// TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName holds a case's setup step to the status
-// the case expects of it: a step that answers another status fails, naming the step and status.
-func TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName(t *testing.T) {
-	t.Parallel()
-	if err := r4OutputsSetupStatus("H", "create ask", http.StatusCreated, http.StatusCreated); err != nil {
-		t.Fatalf("a setup step of the expected status failed: %v", err)
-	}
-	err := r4OutputsSetupStatus("H", "create ask", http.StatusServiceUnavailable, http.StatusCreated)
-	if err == nil || !strings.Contains(err.Error(), "create ask") || !strings.Contains(err.Error(), "503") {
-		t.Errorf("a setup step of another status did not fail by its name and status: %v", err)
-	}
-}
-
 // r4NativeStartProbeStack starts an ephemeral stack of input's build for one probe, with the
 // fixture sessions a role stack's start registers (startIdentifierRoleStackWith), so each request
 // the probe sends meets them as it would on a role stack. The caller stops it as the probe ends.
@@ -2416,7 +2368,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		t.Helper()
 		issue := r4NativeCreateIssue(t, s, "D08 successor link")
 		askBody, _ := json.Marshal(map[string]any{"question": "D08 ask?"})
-		askAns, observed := r4OutputsSetupSend(t, s, "create D08 ask", http.StatusCreated, identifierBuiltRequest{
+		askAns, observed := r4OutputsSetupSend(t, s, "create D08 ask", http.StatusCreated, "/api/v1/issues/{key}/asks", identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/asks", Body: string(askBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d08-ask-" + s.Role),
 		})
@@ -2459,6 +2411,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		cfg := r4ComparisonConfig{IDBinder: binder, Permitted: perms}
 		r4OutputsRequestLogConfig(&cfg, l.log, r.log, toHead)
 		r4BindWindows(&cfg, l.obs, r.obs)
+		r4OutputsBindSetupValues(&cfg, l.obs, r.obs)
 		return cfg
 	}
 
@@ -2670,6 +2623,7 @@ func r4OutputsAccessConfig(left, right r4OutputsAccessObservation, protect, toHe
 		}
 	}
 	r4BindWindows(&cfg, left.obs, right.obs)
+	r4OutputsBindSetupValues(&cfg, left.obs, right.obs)
 	keys := []string{"host", "address", "peer", "bytes", "elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms"}
 	if !toHead {
 		keys = append(keys, "db_calls")
@@ -2728,7 +2682,7 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					"name": "d13-seed-clean.md", "content": "# Legacy doc\n",
 					"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 				})
-				upload, uploadObs := r4OutputsSetupSend(t, s, "accesslog seed upload", http.StatusCreated, identifierBuiltRequest{
+				upload, uploadObs := r4OutputsSetupSend(t, s, "accesslog seed upload", http.StatusCreated, "/api/v1/issues/{key}/artifacts", identifierBuiltRequest{
 					Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/artifacts", Body: string(body),
 					Credential: credPersonalPerson, UserAgent: "r4-d13-upload-" + form.name,
 				})
@@ -2972,7 +2926,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		issueKey = r4NativeCreateIssue(t, wEph.Stack, "D11 key paths")
 		setups := map[string]identifierObservedAnswer{}
 		askBody, _ := json.Marshal(map[string]any{"question": "D11 key paths ask?"})
-		askAns, askObs := r4OutputsSetupSend(t, wEph.Stack, "D11 create ask", http.StatusCreated, identifierBuiltRequest{
+		askAns, askObs := r4OutputsSetupSend(t, wEph.Stack, "D11 create ask", http.StatusCreated, "/api/v1/issues/{key}/asks", identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/asks", Body: string(askBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d11-ask-" + seeder + "-" + role),
 		})
@@ -2984,7 +2938,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			Credential: credPersonCookie, IdempotencyKey: reusedK,
 			UserAgent: h.nextUserAgent("d11-foll-" + seeder + "-" + role),
 		}
-		_, setups["setup:follower"] = r4OutputsSetupSend(t, wEph.Stack, "D11 seed keyed v2 follower", http.StatusOK, follReq)
+		_, setups["setup:follower"] = r4OutputsSetupSend(t, wEph.Stack, "D11 seed keyed v2 follower", http.StatusOK, "/api/v2/asks/{id}/followers/{session_id}", follReq)
 		if err := wEph.Stack.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, reusedK).Scan(&reusedBadPath); err != nil {
 			t.Fatalf("%s D11 read stored reused request_key: %v", seederRole, err)
 		}
@@ -2997,7 +2951,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			"content": "# Original D11\n",
 			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		})
-		_, setups["setup:upload"] = r4OutputsSetupSend(t, wEph.Stack, "D11 upload lone-CR filename doc", http.StatusCreated, identifierBuiltRequest{
+		_, setups["setup:upload"] = r4OutputsSetupSend(t, wEph.Stack, "D11 upload lone-CR filename doc", http.StatusCreated, "/api/v1/issues/{key}/artifacts", identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/artifacts", Body: string(upBody),
 			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d11-doc-" + seeder + "-" + role),
 		})
@@ -3018,7 +2972,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		defer eph.stop(t)
 		// Verification places the committed legacy-filename edit on the target build, so its
 		// stored path is the decoded name this build's keyed layer wrote, not W's.
-		_, setups["setup:commit"] = r4OutputsSetupSend(t, eph.Stack, "D11 commit legacy filename version", http.StatusCreated, identifierBuiltRequest{
+		_, setups["setup:commit"] = r4OutputsSetupSend(t, eph.Stack, "D11 commit legacy filename version", http.StatusCreated, "/api/v1/issues/{key}/artifacts/{slug}/versions", identifierBuiltRequest{
 			Method: http.MethodPost, Path: editPath, Body: string(editBody),
 			Credential: credPersonalPerson, IdempotencyKey: commitK,
 			UserAgent: h.nextUserAgent("d11-commit1-" + role),
@@ -3123,6 +3077,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 	_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
 	r4OutputsRequestLogConfig(&bh, left.logs, hOut.logs, true)
 	r4BindWindows(&bh, left.obs, hOut.obs)
+	r4OutputsBindSetupValues(&bh, left.obs, hOut.obs)
 	if complete {
 		r4NativeAssertHead(t, raw, "r4/outputs/key-paths", nil, &left.obs, hOut.obs, r4ComparisonConfig{}, bh)
 	} else {
@@ -3156,13 +3111,13 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		s := eph.Stack
 		out := keyControl{issue: r4NativeCreateIssue(t, s, "D11 key path control")}
 		setups := map[string]identifierObservedAnswer{}
-		askAns, askObs := r4OutputsSetupSend(t, s, "D11 "+name+" create ask", http.StatusCreated, identifierBuiltRequest{
+		askAns, askObs := r4OutputsSetupSend(t, s, "D11 "+name+" create ask", http.StatusCreated, "/api/v1/issues/{key}/asks", identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + out.issue + "/asks", Body: `{"question":"D11 key path control?"}`,
 			Credential: credPersonCookie, UserAgent: "r4-d11-control-ask-" + name,
 		})
 		setups["setup:ask"] = askObs
 		out.ask = r4OutputsSetupID(t, role, "D11 "+name+" create ask", askAns)
-		_, setups["setup:follower"] = r4OutputsSetupSend(t, s, "D11 "+name+" keyed follower", http.StatusOK, identifierBuiltRequest{
+		_, setups["setup:follower"] = r4OutputsSetupSend(t, s, "D11 "+name+" keyed follower", http.StatusOK, "/api/v2/asks/{id}/followers/{session_id}", identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v2/asks/" + out.ask + "/followers/" + url.PathEscape(value),
 			Credential: credPersonCookie, IdempotencyKey: reusedK, UserAgent: "r4-d11-control-follow-" + name,
 		})
@@ -3171,7 +3126,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			"name": docName, "content": "# D11 control\n",
 			"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		})
-		_, setups["setup:upload"] = r4OutputsSetupSend(t, s, "D11 "+name+" upload control filename", http.StatusCreated, identifierBuiltRequest{
+		_, setups["setup:upload"] = r4OutputsSetupSend(t, s, "D11 "+name+" upload control filename", http.StatusCreated, "/api/v1/issues/{key}/artifacts", identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + out.issue + "/artifacts", Body: string(upBody),
 			Credential: credPersonalPerson, UserAgent: "r4-d11-control-doc-" + name,
 		})
@@ -3180,7 +3135,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			Body:       `{"summary":"Edited D11 control","actor":{"kind":"session","id":"` + idRefSharedAgentSess + `"}}`,
 			Credential: credPersonalPerson, IdempotencyKey: commitK, UserAgent: "r4-d11-control-commit-" + name,
 		}
-		_, setups["setup:commit"] = r4OutputsSetupSend(t, s, "D11 "+name+" commit control filename version", http.StatusCreated, edit)
+		_, setups["setup:commit"] = r4OutputsSetupSend(t, s, "D11 "+name+" commit control filename version", http.StatusCreated, "/api/v1/issues/{key}/artifacts/{slug}/versions", edit)
 		for _, key := range []string{reusedK, commitK} {
 			var path string
 			if err := s.Pool.QueryRow(context.Background(), `SELECT path FROM request_keys WHERE idempotency_key = $1`, key).Scan(&path); err != nil {
@@ -3260,6 +3215,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 					_ = wb.IDBinder.BindPair(wOut.issue, bOut.issue, "issues.key")
 					r4OutputsRequestLogConfig(&wb, wOut.logs, bOut.logs, false)
 					r4BindWindows(&wb, wOut.obs, bOut.obs)
+					r4OutputsBindSetupValues(&wb, wOut.obs, bOut.obs)
 				}
 				bObs = &bOut.obs
 			} else {
@@ -3272,6 +3228,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
 			r4OutputsRequestLogConfig(&bh, left.logs, hOut.logs, true)
 			r4BindWindows(&bh, left.obs, hOut.obs)
+			r4OutputsBindSetupValues(&bh, left.obs, hOut.obs)
 			r4NativeAssertHead(t, raw, "r4/outputs/key-paths/control/"+ctrl.name, wObs, bObs, hOut.obs, wb, bh)
 			r4OutputsLogControls(t, "r4/outputs/key-paths/control/"+ctrl.name, left.logs, hOut.logs, bh.IDBinder)
 		})
@@ -3514,6 +3471,211 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 		r4NativeShown{body: retryAns.body, header: retryAns.header, lines: retryLogs}, labelTokens, nil)
 }
 
+// r4OutputsSetupSend sends req, a step a case takes before what it compares, to the route of
+// pattern, inside an R4 window of its own (r4NativeSendRouted, so the list reads the request the
+// answer came from), and fails t, naming the step, where the answer's status is not want: the case
+// goes on only from the state it set up. The case compares the answer whole beside its others, as
+// setup:<name>, its ids and times bound to each side's own window (r4OutputsBindSetupValues).
+func r4OutputsSetupSend(t *testing.T, s *identifierRoleStack, name string, want int, pattern string, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer) {
+	t.Helper()
+	ans, observed, _ := r4NativeSendRouted(t, s, req, pattern)
+	if err := r4OutputsSetupStatus(s.Role, name, ans.status, want); err != nil {
+		t.Fatal(err)
+	}
+	return ans, observed
+}
+
+// r4OutputsSetupStatus is the failure of role's setup step name, whose answer's status got is not
+// want, nil where it is.
+func r4OutputsSetupStatus(role, name string, got, want int) error {
+	if got != want {
+		return fmt.Errorf("%s setup %s answered status %d, want %d", role, name, got, want)
+	}
+	return nil
+}
+
+// r4OutputsSetupID is the id member of a setup step's JSON answer, failing t, naming the step,
+// where the answer holds none.
+func r4OutputsSetupID(t *testing.T, role, name string, ans httpAnswer) string {
+	t.Helper()
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
+		t.Fatalf("%s setup %s answered no id: %v", role, name, err)
+	}
+	return out.ID
+}
+
+// TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName holds a case's setup step to the status
+// the case expects of it: a step that answers another status fails, naming the step and status.
+func TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName(t *testing.T) {
+	t.Parallel()
+	if err := r4OutputsSetupStatus("H", "create ask", http.StatusCreated, http.StatusCreated); err != nil {
+		t.Fatalf("a setup step of the expected status failed: %v", err)
+	}
+	err := r4OutputsSetupStatus("H", "create ask", http.StatusServiceUnavailable, http.StatusCreated)
+	if err == nil || !strings.Contains(err.Error(), "create ask") || !strings.Contains(err.Error(), "503") {
+		t.Errorf("a setup step of another status did not fail by its name and status: %v", err)
+	}
+}
+
+// r4OutputsBindSetupValues adds to cfg, which compares left with right, a binding at each path of
+// each setup answer (setup:<name>) both sides hold where the two values differ: the pair's own
+// source where cfg's binder already pairs the two values, or where each is an id of one column of
+// a row its own answer's window wrote (r4OutputsWindowValueSources); and the window binding where
+// both are times inside their own answers' windows, so written by the requests that answered them.
+// Any other pair stays a difference.
+func r4OutputsBindSetupValues(cfg *r4ComparisonConfig, left, right r4Observation) {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for _, name := range sortedMapKeys(left.Answers, nil) {
+		l, r := left.Answers[name], right.Answers[name]
+		lBody, lErr := decodeStrictJSON(l.Body)
+		rBody, rErr := decodeStrictJSON(r.Body)
+		if !strings.HasPrefix(name, "setup:") || len(l.Body) == 0 || len(r.Body) == 0 || lErr != nil || rErr != nil {
+			continue
+		}
+		answer := cfg.AnswerConfigs[name]
+		answer.IDPaths = maps.Clone(answer.IDPaths)
+		if answer.IDPaths == nil {
+			answer.IDPaths = map[string]string{}
+		}
+		answer.TimestampPaths = maps.Clone(answer.TimestampPaths)
+		if answer.TimestampPaths == nil {
+			answer.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		var walk func(path string, lNode, rNode any)
+		walk = func(path string, lNode, rNode any) {
+			switch lv := lNode.(type) {
+			case map[string]any:
+				rv, _ := rNode.(map[string]any)
+				for key, member := range lv {
+					if other, ok := rv[key]; ok {
+						walk(path+"."+key, member, other)
+					}
+				}
+			case []any:
+				rv, _ := rNode.([]any)
+				for index := range min(len(lv), len(rv)) {
+					walk(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index])
+				}
+			case string:
+				rv, ok := rNode.(string)
+				_, id := answer.IDPaths[path]
+				_, at := answer.TimestampPaths[path]
+				if !ok || lv == rv || id || at {
+					return
+				}
+				if source, paired := cfg.IDBinder.match(lv, rv); paired {
+					answer.IDPaths[path] = source
+					return
+				}
+				for _, source := range r4OutputsWindowValueSources(l.RequestEffects, lv) {
+					if slices.Contains(r4OutputsWindowValueSources(r.RequestEffects, rv), source) && cfg.IDBinder.BindPair(lv, rv, source) == nil {
+						answer.IDPaths[path] = source
+						return
+					}
+				}
+				lAt, lErr := time.Parse(time.RFC3339Nano, lv)
+				rAt, rErr := time.Parse(time.RFC3339Nano, rv)
+				if lErr == nil && rErr == nil && l.Window.contains(lAt) && r.Window.contains(rAt) {
+					answer.TimestampPaths[path] = identifierTimestampBinding{}
+				}
+			}
+		}
+		walk("$", lBody, rBody)
+		cfg.AnswerConfigs[name] = answer
+	}
+}
+
+// r4OutputsWindowValueSources is each id column, table.column, of a row delta's window wrote whose
+// image after the window holds value there, a table's own id or key column first: an id the
+// window's request drew, as an issue's key is.
+func r4OutputsWindowValueSources(delta *identifierRequestEffectDelta, value string) []string {
+	if delta == nil {
+		return nil
+	}
+	var sources []string
+	for table, rows := range delta.Tables {
+		for _, row := range rows {
+			after, _ := row.Columns["after"].(map[string]any)
+			for column, held := range after {
+				if (column == "id" || column == "key" || strings.HasSuffix(column, "_id") || strings.HasSuffix(column, "_key")) && fmt.Sprint(held) == value {
+					sources = append(sources, table+"."+column)
+				}
+			}
+		}
+	}
+	own := func(source string) bool { return strings.HasSuffix(source, ".id") || strings.HasSuffix(source, ".key") }
+	slices.SortFunc(sources, func(a, b string) int {
+		if aOwn, bOwn := own(a), own(b); aOwn != bOwn {
+			if aOwn {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	return slices.Compact(sources)
+}
+
+// TestIdentifierR4OutputsSetupValuesBindEachSidesOwn holds two setup answers to their bindings
+// (r4OutputsBindSetupValues): an id each side's window wrote and a time inside each side's own
+// window compare equal; a member that differs otherwise, and a time outside its window, each fail
+// by path.
+func TestIdentifierR4OutputsSetupValuesBindEachSidesOwn(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	side := func(role, id string, from time.Duration, at time.Duration, question string) r4Observation {
+		win := identifierTimeWindow{Start: start.Add(from), End: start.Add(from + 10*time.Second)}
+		body := fmt.Sprintf(`{"id":%q,"created_at":%q,"question":%q}`, id, win.Start.Add(at).Format(time.RFC3339Nano), question)
+		delta := &identifierRequestEffectDelta{Window: win, Tables: map[string][]r4TableRow{
+			"asks": {{Key: "id=" + id, Columns: map[string]any{"operation": "added", "after": map[string]any{"id": id}}}},
+		}}
+		return r4Observation{Role: role, Window: win, Answers: map[string]identifierObservedAnswer{"setup:ask": {
+			Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: []byte(body), Window: win, RequestEffects: delta,
+		}}}
+	}
+	compare := func(right r4Observation) identifierComparisonResult {
+		left := side("B", "a-1", 0, time.Second, "Q?")
+		var cfg r4ComparisonConfig
+		r4OutputsBindSetupValues(&cfg, left, right)
+		answers := func(o r4Observation) r4Observation {
+			out := o
+			out.Answers = map[string]identifierObservedAnswer{}
+			for name, a := range o.Answers {
+				a.RequestEffects = nil
+				out.Answers[name] = a
+			}
+			return out
+		}
+		return compareR4BToH(answers(left), answers(right), cfg)
+	}
+	if res := compare(side("H", "a-2", time.Minute, 2*time.Second, "Q?")); !res.Equal {
+		t.Fatalf("each side's own id and time must compare equal: %v", res.Differences)
+	}
+	for _, tc := range []struct{ name, at string }{
+		{"another-question", "$.question"},
+		{"a-time-outside-its-window", "$.created_at"},
+	} {
+		right := side("H", "a-2", time.Minute, 2*time.Second, "Other?")
+		if tc.name == "a-time-outside-its-window" {
+			right = side("H", "a-2", time.Minute, 20*time.Second, "Q?")
+		}
+		res := compare(right)
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, tc.at) }) {
+			t.Errorf("%s must fail at %s: %v", tc.name, tc.at, res.Differences)
+		}
+	}
+}
+
 // r4OutputsBackground is one side of a case whose outputs a background pass writes: its
 // observation, whose lines keep every attribute their producer wrote (r4OutputsLine) and whose
 // rows keep every column (r4OutputsRows), and the generated IDs those lines and rows name, by
@@ -3692,6 +3854,7 @@ func r4OutputsBackgroundConfig(t *testing.T, cfg *r4ComparisonConfig, left, righ
 	maps.Copy(cfg.TableIDPaths, tableIDs)
 	r4OutputsRowsBind(cfg, left.obs, right.obs)
 	r4BindWindows(cfg, left.obs, right.obs)
+	r4OutputsBindSetupValues(cfg, left.obs, right.obs)
 	r4OutputsMetricsConfig(cfg, left.obs, right.obs)
 }
 
@@ -3737,23 +3900,6 @@ func r4OutputsBackedOff(cfg *r4ComparisonConfig, left, right r4Observation, tabl
 		func(_ time.Time, row map[string]any, win identifierTimeWindow) error {
 			return identifierBackoffOwn(row, win)
 		})
-}
-
-// r4OutputsCommentCreated binds, in cfg, the created_at of answer, a comment's creation compared
-// without a window, to each side's own request: the request wrote it, so on each side it lies
-// inside that request's window.
-func r4OutputsCommentCreated(cfg *r4ComparisonConfig, answer string) {
-	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
-	if cfg.AnswerConfigs == nil {
-		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
-	}
-	config := cfg.AnswerConfigs[answer]
-	config.TimestampPaths = maps.Clone(config.TimestampPaths)
-	if config.TimestampPaths == nil {
-		config.TimestampPaths = map[string]identifierTimestampBinding{}
-	}
-	config.TimestampPaths["$.created_at"] = identifierTimestampBinding{SourceColumn: "comments.created_at"}
-	cfg.AnswerConfigs[answer] = config
 }
 
 // r4OutputsHeldFor checks the held_for of a line on each side: how long the producer held what the
@@ -4209,7 +4355,7 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 
 		issueKey := r4NativeCreateIssue(t, eph.Stack, "D10 destination refusal")
 		askBody, _ := json.Marshal(map[string]any{"question": "D10 destination ask?"})
-		askAns, askObs := r4OutputsSetupSend(t, eph.Stack, "D10 create ask", http.StatusCreated, identifierBuiltRequest{
+		askAns, askObs := r4OutputsSetupSend(t, eph.Stack, "D10 create ask", http.StatusCreated, "/api/v1/issues/{key}/asks", identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/asks", Body: string(askBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d10-ask-" + role),
 		})
@@ -4459,7 +4605,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 
 		setups := map[string]identifierObservedAnswer{}
 		comment := func(name, text string) string {
-			ans, observed := r4OutputsSetupSend(t, s, "D30 "+name+" comment", http.StatusCreated, identifierBuiltRequest{
+			ans, observed := r4OutputsSetupSend(t, s, "D30 "+name+" comment", http.StatusCreated, "/api/v1/issues/{key}/comments", identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: `{"body":` + strconv.Quote(text) + `}`,
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d30-" + name + "-" + s.Role),
 			})
@@ -4480,7 +4626,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			`SELECT id FROM events WHERE issue_key = $1 AND type = 'comment.created' ORDER BY id DESC LIMIT 1`, issueKey).Scan(&delEventID); err != nil {
 			t.Fatalf("%s find D30 withdrawn event_id: %v", s.Role, err)
 		}
-		_, setups["setup:withdraw"] = r4OutputsSetupSend(t, s, "D30 withdraw comment", http.StatusOK, identifierBuiltRequest{
+		_, setups["setup:withdraw"] = r4OutputsSetupSend(t, s, "D30 withdraw comment", http.StatusOK, "/api/v1/comments/{id}", identifierBuiltRequest{
 			Method: http.MethodDelete, Path: "/api/v1/comments/" + dcOut.ID,
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d30-del-" + s.Role),
 		})
@@ -4819,7 +4965,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 				"mentions": []map[string]any{{"target": "session:" + sid}},
 			})
 			name := "D36 create comment " + tc.name
-			cAns, observed := r4OutputsSetupSend(t, eph.Stack, name, http.StatusCreated, identifierBuiltRequest{
+			cAns, observed := r4OutputsSetupSend(t, eph.Stack, name, http.StatusCreated, "/api/v1/issues/{key}/comments", identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + ikey + "/comments", Body: string(cmtBody),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d36-cmt-" + role + "-" + tc.name),
 			})
@@ -5071,7 +5217,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		s := eph.Stack
 		issueKey := r4NativeCreateIssueForced(t, s, "D32 outbox holder")
 		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
-		_, routeObs := r4OutputsSetupSend(t, s, "D32 set issue route", http.StatusOK, identifierBuiltRequest{
+		_, routeObs := r4OutputsSetupSend(t, s, "D32 set issue route", http.StatusOK, "/api/v1/issues/{key}", identifierBuiltRequest{
 			Method: http.MethodPatch, Path: "/api/v1/issues/" + issueKey, Body: string(routeBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d32-route-" + s.Role),
 		})
@@ -5090,18 +5236,19 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		beforeLen := len(s.Process.Output.String())
 		// The outbox retries the comment's event from its commit on, at times of its own, so a
 		// window around the comment would end holding one of those retries or another: the answer
-		// is compared alone, its creation time bound to its own request (r4OutputsCommentCreated).
+		// is compared alone, its creation time bound to its own request (r4OutputsBindSetupValues).
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D32 outbox event on role-routed issue"})
-		cAns, cWin, _ := s.sendBuilt(t, identifierBuiltRequest{
+		cReq := identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d32-cmt-" + s.Role),
-		})
+		}
+		cAns, cWin, _ := s.sendBuilt(t, cReq)
 		if err := r4OutputsSetupStatus(s.Role, "D32 create comment", cAns.status, http.StatusCreated); err != nil {
 			t.Fatal(err)
 		}
 		commentID := r4OutputsSetupID(t, s.Role, "D32 create comment", cAns)
 		commentObs := r4NativeObservedFromAnswer(http.MethodPost, cAns, nil, cWin, s.Health.Commit)
-		commentObs.BuiltCommit = s.Input.DispatchCommit
+		commentObs.BuiltCommit, commentObs.Sent = s.Input.DispatchCommit, s.sentRequest(cReq, "/api/v1/issues/{key}/comments")
 
 		waitsFor := func(line string, eventID int64) bool {
 			f := parseSlogTextLine(line)
@@ -5225,7 +5372,6 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 	wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hOut.r4OutputsBackground, map[string]string{"event_id": "events.id"}, nil)
 	r4OutputsConfigsBind(&wb, &bh, wSide, bSide, hOut.r4OutputsBackground, func(cfg *r4ComparisonConfig, left, right r4Observation) {
 		r4OutputsBackedOff(cfg, left, right, "events")
-		r4OutputsCommentCreated(cfg, "setup:comment")
 	})
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/outbox-holder/"+form.name, wObs, bObs, hOut.obs, wb, bh)
@@ -5549,9 +5695,9 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			Credential: credPersonCookie, IdempotencyKey: idem, UserAgent: "r4-d38-status-change-" + role,
 		}
 		eventsBefore := r4NativeEventsHighWater(t, s)
-		_, firstObs := r4OutputsSetupSend(t, s, "keyed status change", http.StatusOK, change)
+		_, firstObs := r4OutputsSetupSend(t, s, "keyed status change", http.StatusOK, "/api/v1/issues/{key}/status-change", change)
 		eventsWritten := r4NativeEventsHighWater(t, s)
-		readAns, readObs := r4OutputsSetupSend(t, s, "caller read of the claimed issue", http.StatusOK, identifierBuiltRequest{
+		readAns, readObs := r4OutputsSetupSend(t, s, "caller read of the claimed issue", http.StatusOK, "/api/v1/issues/{key}", identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/issues/" + issue, Credential: credPersonalPerson, UserAgent: "r4-d38-read-" + role,
 		})
 		var read struct {
@@ -5561,8 +5707,8 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			t.Fatalf("%s caller read of the claimed issue holds no claim", role)
 		}
 		change.UserAgent = "r4-d38-status-change-replay-" + role
-		replay, replayObs, replayLogs := r4NativeSendObserved(t, s, change)
-		replaySent := s.sentRequest(change, "/api/v1/issues/{key}/status-change")
+		replay, replayObs, replayLogs := r4NativeSendRouted(t, s, change, "/api/v1/issues/{key}/status-change")
+		replaySent := replayObs.Sent
 		statusEvents, subjects := r4NativeEventSubjects(t, s, eventsBefore, eventsWritten)
 		replayLog := r4OutputsRequestLogOf(t, role, change, replay, replayObs.Window, replayLogs)
 		if _, err := s.Pool.Exec(context.Background(), `
@@ -5571,7 +5717,7 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			t.Fatalf("%s hold the status change key in flight: %v", role, err)
 		}
 		change.UserAgent = "r4-d38-status-change-in-flight-" + role
-		inFlight, inFlightObs, inFlightLogs := r4NativeSendObserved(t, s, change)
+		inFlight, inFlightObs, inFlightLogs := r4NativeSendRouted(t, s, change, "/api/v1/issues/{key}/status-change")
 		out := changedOut{
 			answers: map[string]httpAnswer{"replay": replay, "in_flight": inFlight},
 			logs:    append(replayLogs, inFlightLogs...),
@@ -5674,6 +5820,7 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			_ = wb.IDBinder.BindPair(wOut.issue, bOut.issue, "issues.key")
 			r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bOut.reqLogs, false)
 			r4BindWindows(&wb, wOut.obs, bOut.obs)
+			r4OutputsBindSetupValues(&wb, wOut.obs, bOut.obs)
 		}
 		bObs = &bOut.obs
 	} else {
@@ -5685,6 +5832,7 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 	_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
 	r4OutputsRequestLogConfig(&bh, left.reqLogs, hOut.reqLogs, true)
 	r4BindWindows(&bh, left.obs, hOut.obs)
+	r4OutputsBindSetupValues(&bh, left.obs, hOut.obs)
 	r4NativeAssertHead(t, raw, "r4/refusal/structured-exceptions/status-change", wObs, bObs, hOut.obs, wb, bh)
 	r4OutputsLogControls(t, "r4/refusal/structured-exceptions/status-change", left.reqLogs, hOut.reqLogs, bh.IDBinder)
 	for _, label := range []string{"replay", "in_flight"} {
@@ -6184,10 +6332,10 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		if ans.status != http.StatusConflict || json.Unmarshal(ans.body, &refusal) != nil || refusal.Code != "ID_AMBIGUOUS" {
 			t.Fatalf("%s D38 prefix read status=%d, want 409 ID_AMBIGUOUS", s.Role, ans.status)
 		}
-		readAns, readObs, _ := r4NativeSendObserved(t, s, identifierBuiltRequest{
+		readAns, readObs, _ := r4NativeSendRouted(t, s, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/comments/" + target,
 			Credential: credPersonalPerson, UserAgent: "r4-d38-ambiguous-read-" + s.Role,
-		})
+		}, "/api/v1/comments/{id}")
 		var caller struct {
 			Comment struct {
 				DeletedBy json.RawMessage `json:"deleted_by"`
