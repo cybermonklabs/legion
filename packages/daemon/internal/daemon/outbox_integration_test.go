@@ -812,6 +812,50 @@ func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing
 	}
 }
 
+// The daemon makes no plain status write of backlog: only a person or the project's controller
+// moves an issue to backlog (R36 of dispatch://INFRA-3570/spec), and the one backlog write the
+// daemon sends is the marked conversion of an earlier release's owner stop, which takes no row.
+// A set-back to backlog — a child first recorded at the backlog Dispatch showed, whose record
+// keeps that status — and a workflow move to backlog each finish with no Dispatch write. The
+// control, a set-back to in_progress over the same Dispatch issue, writes in_progress.
+func TestTheDaemonWritesNoBacklogStatusOfItsOwn(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
+	for _, tc := range []struct {
+		name  string
+		key   string
+		write record.StatusWrite
+		want  []string
+	}{
+		{name: "a set-back to backlog", key: "LEGION-771", write: record.ReassertStatusWrite("backlog", "todo", 4)},
+		{name: "a workflow move to backlog", key: "LEGION-772", write: record.OrdinaryStatusWrite("backlog", "todo", "")},
+		{name: "the control: a set-back to in_progress", key: "LEGION-773", write: record.ReassertStatusWrite("in_progress", "todo", 4),
+			want: []string{"in_progress"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			putOutboxIssue(t, pool, records, record.Issue{
+				Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: tc.key, Title: tc.key, Phase: phase.Implementing,
+				Generation: 1, Status: "in_progress",
+			})
+			client := &outboxDispatch{issue: dispatch.Issue{Key: tc.key, Status: "todo", Title: tc.key, Rank: "A",
+				Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 4}}
+			runner := &outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission},
+				log: quietLogger()}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, tc.write, time.Now()))
+			if err := runner.execute(context.Background(), row); err != nil {
+				t.Fatalf("execute the status row: %v", err)
+			}
+			if !slices.Equal(client.statuses, tc.want) {
+				t.Fatalf("the status row %+v wrote %v to Dispatch, want %v: the daemon writes no backlog of its own", tc.write, client.statuses, tc.want)
+			}
+		})
+	}
+}
+
 // Every kind of status row has a rule, and ruleFor is the one place a kind is read to find it.
 // The kinds are read from record.StatusRowKinds rather than written out here, so a kind added to
 // that list and left out of the switch reaches its default and fails here rather than borrowing
