@@ -19,6 +19,7 @@ go_test(
     srcs = [
         "delivery_rank_cutover_test.go",
         "parallel_rule_test.go",
+        "reads_no_message_table_test.go",
         "started_test.go",
     ],
     data = [
