@@ -2,6 +2,9 @@ package gcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -55,7 +58,8 @@ const (
 	// pods rather than reloads, and why the routes' ping pin (clusteredHubCluster) arrives with that
 	// roll; clusteredhub_callout_live_test.go measures the refused reload.
 	clusteredHubAuthCalloutAnnotation = "envoy-infra.sjawhar.dev/auth-callout"
-	// WebSocket changes and their static-user connection-type changes require a pod roll.
+	// nats-server refuses to reload a changed websocket block, so the SHA-256 of the rendered
+	// block rolls the pods; the static users' connection types arrive with the same roll.
 	clusteredHubWebsocketAnnotation = "envoy-infra.sjawhar.dev/websocket"
 	// clusteredHubAuthConf is the file of the chart's ConfigMap holding the users' authorization,
 	// which nats.conf includes and the reloader watches.
@@ -326,8 +330,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	if s.calloutDigest != "" {
 		annotations[clusteredHubAuthCalloutAnnotation] = pulumi.String(s.calloutDigest)
 	}
-	if s.websocket != nil {
-		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(s.websocket.Hostname + ":" + s.websocket.TLSSecretName)
+	websocket := clusteredHubWebsocketValues(s)
+	if websocket != nil {
+		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(chartValuesDigest(websocket))
 	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
@@ -349,19 +354,8 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
 		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
 	}
-	if s.websocket != nil {
-		merge := pulumi.Map{
-			"advertise":         pulumi.String(s.websocket.Hostname + ":443"),
-			"handshake_timeout": pulumi.String("2s"),
-		}
-		if s.sessionNKey != "" {
-			merge["no_auth_user"] = pulumi.String(s.sessionNKey)
-		}
-		config["websocket"] = pulumi.Map{
-			"enabled": pulumi.Bool(true), "port": pulumi.Int(clusteredHubWebsocketPort),
-			"tls":   pulumi.Map{"enabled": pulumi.Bool(true), "secretName": pulumi.String(s.websocket.TLSSecretName)},
-			"merge": merge,
-		}
+	if websocket != nil {
+		config["websocket"] = websocket
 	}
 	return pulumi.Map{
 		"fullnameOverride": pulumi.String(s.name),
@@ -399,6 +393,55 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"statefulSet": pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": pulumi.Map{
 			clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name)),
 		}}}},
+	}
+}
+
+// clusteredHubWebsocketValues is the chart's config.websocket for s, nil without websocket.
+func clusteredHubWebsocketValues(s clusteredHubSettings) pulumi.Map {
+	if s.websocket == nil {
+		return nil
+	}
+	merge := pulumi.Map{
+		"advertise":         pulumi.String(s.websocket.Hostname + ":443"),
+		"handshake_timeout": pulumi.String("2s"),
+	}
+	if s.sessionNKey != "" {
+		merge["no_auth_user"] = pulumi.String(s.sessionNKey)
+	}
+	return pulumi.Map{
+		"enabled": pulumi.Bool(true), "port": pulumi.Int(clusteredHubWebsocketPort),
+		"tls":   pulumi.Map{"enabled": pulumi.Bool(true), "secretName": pulumi.String(s.websocket.TLSSecretName)},
+		"merge": merge,
+	}
+}
+
+// chartValuesDigest is the hex SHA-256 of values as JSON with sorted keys. Taken over the whole
+// rendered block, a change to any of its values, constants included, rolls the pods.
+func chartValuesDigest(values pulumi.Map) string {
+	encoded, err := json.Marshal(plainChartValue(values))
+	if err != nil {
+		panic(fmt.Sprintf("chart values do not encode: %v", err))
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+func plainChartValue(value pulumi.Input) any {
+	switch v := value.(type) {
+	case pulumi.Map:
+		plain := make(map[string]any, len(v))
+		for key, item := range v {
+			plain[key] = plainChartValue(item)
+		}
+		return plain
+	case pulumi.String:
+		return string(v)
+	case pulumi.Int:
+		return int(v)
+	case pulumi.Bool:
+		return bool(v)
+	default:
+		panic(fmt.Sprintf("chart value %T has no plain form", value))
 	}
 }
 

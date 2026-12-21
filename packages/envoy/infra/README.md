@@ -321,7 +321,7 @@ the `auth_callout` block, the ping lines and, beside `privateProjects`, the serv
 change of `authCallout`, of `privateProjects`, of the keys in `users`, a user added or removed
 among them, or of the session listener's key, its move between a seed and `natsAudience` included,
 makes (`auth_users` lists every user's key, and a listener with `natsAudience` has none); and a
-change to the WebSocket listener or its hostname or Secret name.
+change to any value of the rendered WebSocket block (its annotation is the SHA-256 of that block).
 [A reload, not a replacement](docs/nats-hub.md#a-reload-not-a-replacement) says why a change of
 the ping lines or the server tag, either of which nats-server can reload, rolls the pods too.
 The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's ConfigMap

@@ -2,8 +2,11 @@ package gcp_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -275,17 +278,37 @@ func TestClusteredNatsHubWebsocketWithoutSessionFallback(t *testing.T) {
 
 func TestClusteredNatsHubWebsocketRollsOnEndpointChanges(t *testing.T) {
 	t.Parallel()
-	annotation := func(host, secret string) any {
+	render := func(host, secret string) map[string]any {
 		args := calloutClusteredHub()
 		input, err := json.Marshal(map[string]any{"websocket": map[string]string{"hostname": host, "tlsSecretName": secret}})
 		require.NoError(t, err)
 		require.NoError(t, json.Unmarshal(input, args))
-		return podAnnotations(chartValues(t, runClusteredHub(t, args)))["envoy-infra.sjawhar.dev/websocket"]
+		return chartValues(t, runClusteredHub(t, args))
 	}
-	first := annotation("nats.internal.example", "nats-websocket-tls")
+	annotation := func(values map[string]any) any {
+		return podAnnotations(values)["envoy-infra.sjawhar.dev/websocket"]
+	}
+	digest := func(block any) string {
+		encoded, err := json.Marshal(block)
+		require.NoError(t, err)
+		sum := sha256.Sum256(encoded)
+		return hex.EncodeToString(sum[:])
+	}
+	values := render("nats.internal.example", "nats-websocket-tls")
+	first := annotation(values)
 	require.NotNil(t, first)
-	require.NotEqual(t, first, annotation("other.internal.example", "nats-websocket-tls"))
-	require.NotEqual(t, first, annotation("nats.internal.example", "other-websocket-tls"))
+	require.NotEqual(t, first, annotation(render("other.internal.example", "nats-websocket-tls")))
+	require.NotEqual(t, first, annotation(render("nats.internal.example", "other-websocket-tls")))
+
+	// The annotation is the digest of the whole rendered block, so a change to one of its
+	// constants, such as the handshake timeout, rolls the pods too.
+	ws := values["config"].(map[string]any)["websocket"].(map[string]any)
+	require.Equal(t, digest(ws), first)
+	changed := maps.Clone(ws)
+	merge := maps.Clone(ws["merge"].(map[string]any))
+	merge["handshake_timeout"] = "3s"
+	changed["merge"] = merge
+	require.NotEqual(t, digest(ws), digest(changed), "a changed websocket constant must change the annotation")
 }
 
 func TestClusteredNatsHubWebsocketRefusesInvalidInputs(t *testing.T) {
