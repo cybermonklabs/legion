@@ -46,6 +46,26 @@ func reviewedHead(s State, row Row, entry Run, r Report) Row {
 	return row
 }
 
+// reportReviewed is row keeping the commit a reviewer's report read where the report alone decides
+// its review step (githubDecides false: the task's own work, or every input it attests, is on main),
+// as the engine's recordReview keeps the builtin reviewer's (workflow/review_round.go,
+// record.RecordReview): the report's commit becomes row's ReviewedHead and is filed in row's Reviews
+// under the claim and entry of the run the report is of. Where GitHub decides, the reviewer's own
+// review on GitHub records it in the engine, and the report records nothing. Only the entry that
+// stands moves it, from a given run of the report's role, and a report that names no commit moves
+// nothing; a run with no claim keeps the commit alone, as the engine keeps it for an issue whose key
+// names no claim.
+func reportReviewed(row Row, entry Run, r Report) Row {
+	if r.Commit == "" || entry.Role != r.Role || !entry.Given || r.Entry != entry.Entry {
+		return row
+	}
+	if entry.Claim != "" {
+		row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: entry.Claim, Head: r.Commit, Entry: entry.Entry})
+	}
+	row.ReviewedHead = r.Commit
+	return row
+}
+
 // isHead is reviewround.IsHead, the one spelling of a head GitHub reports, which
 // TestIsHeadIsReviewroundsSpelling holds the two to.
 func isHead(commit string) bool {

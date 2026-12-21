@@ -262,6 +262,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			}
 		}
 	case Reviewing:
+		if !githubDecides(st.s, t, attestedInputs(st.s, t, t.At)) {
+			// The report alone decides a step of work on main, so it is the review the history
+			// holds as read (reportReviewed), whichever way it moves the step below.
+			row = reportReviewed(row, entry, r)
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
 		switch {
 		case st.recordMergedDefects(t, row, r):
 			st.goesOnFailed(ti, carried, ended, worked)
