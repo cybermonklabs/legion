@@ -31,17 +31,9 @@ const (
 	controllerRoleTopic = "notifications.role." + legionController
 )
 
-// R2 (d) of dispatch://INFRA-1585: a controller notice row waits while no session holds the
-// controller role, and while the registered controller session holds it but the listener reads it
-// unresponsive, and logs each attempt as a wait, never as a failed row; once the registered
-// session is the role's live holder, the row is published once, on the controller's role topic,
-// without keep, under the row's own key, and finishes.
-//
-// The control is the code before this change (the pull request records the run): there the first
-// attempt publishes the notice to the controller topic (notifications.legion.legion.controller)
-// while no session holds the role, which finishes the row, so the test stops at its first
-// assertion. What that code does with an unresponsive holder's answer is the control of
-// TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits.
+// The controller's registration alone does not authorize a publish. Neither an absent nor an
+// unresponsive holder gets the notice. The live registered session gets one kept publish, and
+// only its take receipt finishes the row.
 func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRoleTopicOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -59,6 +51,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+	outputs := captureNoticeOutputs(t, runner)
 	attempt := func(what string) {
 		t.Helper()
 		if err := runner.RunOnce(context.Background()); err != nil {
@@ -92,16 +85,18 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 		t.Fatalf("published %+v once the registered session holds the role live, want the notice once", published)
 	}
 	if p := published[0]; p.Topic != controllerRoleTopic || p.Message != "held on LEGION-2" || p.DedupeKey != record.OutboxKey(row.ID) ||
-		p.Keep == nil || *p.Keep {
-		keep := "absent"
-		if p.Keep != nil {
-			keep = fmt.Sprint(*p.Keep)
-		}
-		t.Fatalf("published %+v (keep %s), want held on LEGION-2 on %s under %s with keep false", p, keep, controllerRoleTopic, record.OutboxKey(row.ID))
+		p.Keep == nil || !*p.Keep {
+		t.Fatalf("published %+v, want held on LEGION-2 on %s under %s with keep enabled", p, controllerRoleTopic, record.OutboxKey(row.ID))
 	}
-	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("%d outbox rows once the notice was published, want none", rows)
+	if rows := outboxRows(t, pool); rows != 1 {
+		t.Fatalf("%d outbox rows after storage, want the notice still waiting for a take", rows)
 	}
+	takePublishedNotice(t, runner, outboxPublish{topic: published[0].Topic, key: published[0].DedupeKey}, clock)
+	attempt("after the controller takes the notice")
+	if rows := outboxRows(t, pool); rows != 0 || len(listener.publishes()) != 1 {
+		t.Fatalf("after the controller's take: %d rows and %d publishes, want zero rows and the original publish alone", rows, len(listener.publishes()))
+	}
+	outputs.requireCount(t, row.Issue, 0)
 
 	text := logged.String()
 	if strings.Contains(text, "level=ERROR") || strings.Contains(text, `msg="outbox row failed"`) {
@@ -109,13 +104,13 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	}
 	var waits []string
 	for _, line := range strings.Split(text, "\n") {
-		if strings.Contains(line, `msg="outbox row waits"`) && strings.Contains(line, "kind=controller_notice") {
+		if strings.Contains(line, `msg="outbox controller report has no live registered holder"`) {
 			waits = append(waits, line)
 		}
 	}
 	if len(waits) != 2 || !strings.Contains(waits[0], "no holder") ||
 		!strings.Contains(waits[1], "ses_controller") || !strings.Contains(waits[1], notify.StateUnresponsive) {
-		t.Fatalf("logged the waits %q, want two: one naming no holder, then one naming ses_controller unresponsive:\n%s", waits, text)
+		t.Fatalf("logged the holder refusals %q, want one naming no holder and one naming ses_controller unresponsive:\n%s", waits, text)
 	}
 }
 
@@ -215,8 +210,15 @@ func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
 	if slices.Sort(keys); !slices.Equal(published, keys) {
 		t.Fatalf("published under the keys %v, want each notice under its own row's key, %v", published, keys)
 	}
-	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("%d outbox rows once both were published, want none", rows)
+	if rows := outboxRows(t, pool); rows != 2 {
+		t.Fatalf("%d outbox rows once both were published, want both waiting for a take", rows)
+	}
+	for _, p := range listener.publishes() {
+		takePublishedNotice(t, runner, outboxPublish{topic: p.Topic, key: p.DedupeKey}, clock)
+	}
+	runNoticeRuntime(t, runner)
+	if rows := outboxRows(t, pool); rows != 0 || len(listener.publishes()) != 2 {
+		t.Fatalf("after both takes: %d rows and %d publishes, want no rows and only the two original publications", rows, len(listener.publishes()))
 	}
 }
 

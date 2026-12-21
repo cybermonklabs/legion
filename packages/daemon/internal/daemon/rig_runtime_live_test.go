@@ -67,7 +67,6 @@ import (
 )
 
 // rigHeadListener builds the checkout's listener and verifies its embedded revision and dirty bit.
-// Only the retry proof uses it, until the production listener pin carries the conditional route.
 func rigHeadListener(t *testing.T) (string, string) {
 	t.Helper()
 	root := proofCheckoutRoot(t)
@@ -87,6 +86,12 @@ func rigHeadListener(t *testing.T) (string, string) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build listener from %s: %v\n%s", build.Dir, err, out)
 	}
+	checkRigListenerBuild(t, binary, revision)
+	return binary, revision
+}
+
+func checkRigListenerBuild(t *testing.T, binary, revision string) {
+	t.Helper()
 	info, err := buildinfo.ReadFile(binary)
 	if err != nil || info.Path != "github.com/sjawhar/envoy/cmd/listener" {
 		t.Fatalf("read listener build information from %s: %v", binary, err)
@@ -98,7 +103,7 @@ func rigHeadListener(t *testing.T) (string, string) {
 	if settings["vcs.revision"] != revision || settings["vcs.modified"] != "false" {
 		t.Fatalf("listener build names revision %q and modified %q, want %s and false", settings["vcs.revision"], settings["vcs.modified"], revision)
 	}
-	return binary, revision
+	t.Logf("listener %s was built from clean revision %s", binary, revision)
 }
 
 // rigRoleStateHome is the state home a claim's panes keep, every generation the same one, as the
@@ -476,15 +481,17 @@ func (f *rigFront) conditionalClaims(r *rigRoleReset) []rigFrontRefusal {
 
 // newRigFront serves the front at a loopback address of its own (testport.ListenLoopback,
 // docs/testing.md) until the test ends.
-func newRigFront(t *testing.T, listenerURL string) *rigFront {
+func newRigFront(t *testing.T, listenerURL string, listener net.Listener) *rigFront {
 	t.Helper()
 	target, err := url.Parse(listenerURL)
 	if err != nil {
 		t.Fatalf("parse the listener's address %s: %v", listenerURL, err)
 	}
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the rig's front to the listener: %v", err)
+	if listener == nil {
+		listener, err = testport.ListenLoopback()
+		if err != nil {
+			t.Fatalf("listen for the rig's front to the listener: %v", err)
+		}
 	}
 	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}, blockedRoles: map[string]chan struct{}{}, roleSeen: map[string]bool{}}
 	server := httptest.NewUnstartedServer(f)
@@ -497,6 +504,20 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	t.Cleanup(f.unblockAllRoles)
 	f.url = server.URL
 	return f
+}
+
+// recordPublishes lets the proof lose a reply after the real listener accepted a publish. The
+// publisher gets a broken connection, not a synthetic HTTP response.
+func (f *rigFront) recordPublishes() *rigPublishes {
+	saved := &rigPublishes{next: http.DefaultTransport}
+	f.proxy.Transport = saved
+	f.proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+		if err == errRigPublishAnswerLost {
+			panic(http.ErrAbortHandler)
+		}
+		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
+	}
+	return saved
 }
 
 func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {

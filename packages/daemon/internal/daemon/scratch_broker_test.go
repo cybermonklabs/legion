@@ -157,6 +157,31 @@ func (b *scratchBroker) dispatchEnv() []string {
 	return []string{"DISPATCH_AGENT_SECRETS_URL=" + b.url, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + b.accountFile}
 }
 
+// listenerEnv configures the real listener to verify the scratch broker's tokens at origin,
+// including a front the daemon signs its requests for.
+func (b *scratchBroker) listenerEnv(origin string) []string {
+	return []string{"ENVOY_AGENT_SECRETS_URL=" + b.url, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + b.accountFile, "ENVOY_PUBLIC_URL=" + origin}
+}
+
+// useScratchBrokerListener makes the daemon trade its scoped listener credential on boot.
+// A fixture's other clients may still use the listener's shared bearer.
+func useScratchBrokerListener(cfg *config.Config) {
+	cfg.EnvoyTokenFile = ""
+	var k config.Kubernetes
+	if cfg.Runtime.Kubernetes != nil {
+		k = *cfg.Runtime.Kubernetes
+	}
+	var secrets config.AgentSecretsConfig
+	if k.AgentSecrets != nil {
+		secrets = *k.AgentSecrets
+	}
+	if secrets.ExchangeAudience == "" {
+		secrets.ExchangeAudience = "scratch-broker"
+	}
+	k.AgentSecrets = &secrets
+	cfg.Runtime.Kubernetes = &k
+}
+
 // withDaemonIdentity is environ with the machine identity a daemon on dispatch_token_broker trades
 // at the broker (daemonBrokerClient), each name replacing one environ already sets: a dev box's own
 // AGENT_SECRETS_URL names the production broker.

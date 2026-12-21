@@ -231,22 +231,31 @@ func (r *coreRig) report(kind, topic string, row int64) {
 // acknowledged the frame. A rig that did not deliver a publish leaves its notice held.
 func sessionsTakeDelivered(t *testing.T, runner *outbox, delivered []outboxPublish, at time.Time) {
 	t.Helper()
-	ctx := context.Background()
 	for _, p := range delivered {
 		if _, ok := record.NoticeRowOfKey(p.key); !ok {
 			continue
 		}
-		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: strings.TrimPrefix(p.topic, notify.RoleTopicPrefix), Key: p.key,
-			At: at, Report: fmt.Sprintf("taken-%s-%s", p.topic, p.key)}
-		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := noticeReports{r: runner}.Apply(ctx, tx, report)
-			return err
-		}); err != nil {
-			t.Fatalf("apply Envoy's receipt of %s on %s: %v", p.key, p.topic, err)
-		}
+		takePublishedNotice(t, runner, p, at)
 	}
-	if err := runner.RunOnce(ctx); err != nil {
+	if err := runner.RunOnce(t.Context()); err != nil {
 		t.Fatalf("run the outbox after the receipts: %v", err)
+	}
+}
+
+// takePublishedNotice applies the report for one captured publish without running other rows.
+func takePublishedNotice(t *testing.T, runner *outbox, p outboxPublish, at time.Time) {
+	t.Helper()
+	role, ok := strings.CutPrefix(p.topic, notify.RoleTopicPrefix)
+	if !ok || role == "" {
+		t.Fatalf("the take receipt needs a role publish, got %q", p.topic)
+	}
+	report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: role, Key: p.key,
+		At: at, Report: fmt.Sprintf("taken-%s-%s", p.topic, p.key)}
+	if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := noticeReports{r: runner}.Apply(ctx, tx, report)
+		return err
+	}); err != nil {
+		t.Fatalf("apply Envoy's receipt of %s on %s: %v", p.key, p.topic, err)
 	}
 }
 

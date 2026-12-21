@@ -38,7 +38,7 @@ func (r *outbox) noticeCarrierFailed(ctx context.Context, row record.OutboxRow, 
 }
 
 func (r *outbox) noticeCarrierDone(ctx context.Context, row record.OutboxRow, f notice.Effect, carrier notice.Carrier) (noticeRun, error) {
-	return r.settleOwedWith(ctx, f.ID, f, nil, 0, func(ctx context.Context, tx pgx.Tx) error {
+	return r.settleOwedWith(ctx, f.ID, f, nil, noticeProgress{}, func(ctx context.Context, tx pgx.Tx) error {
 		if carrier == notice.IssueCarrier {
 			pg.OnCommit(ctx, func() {
 				r.log.Info("outbox notice written on its issue: its recipient cannot take it, and no agent carries it", "row", row.ID, "issue", row.Issue)

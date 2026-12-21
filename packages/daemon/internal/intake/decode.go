@@ -337,8 +337,28 @@ func decodeNoticeReport(data []byte, subject, project string, now func() time.Ti
 	if limit := now().UTC(); at.After(limit) {
 		at = limit
 	}
-	decoded.Fact = NoticeReport{Kind: kind, Role: role, Key: envelope.SourceDedupeKey, At: at, Report: envelope.EventID}
+	var session string
+	if kind == NoticeReportTaken {
+		session = noticeTakingSession(suffix)
+	}
+	decoded.Fact = NoticeReport{Kind: kind, Role: role, Session: session, Key: envelope.SourceDedupeKey, At: at, Report: envelope.EventID}
 	return decoded, nil
+}
+
+// The listener owes one receipt per forward. It ends the forward ID with a colon and the
+// holder's agent subject. Keep session identity separate from the prose and sender's key.
+func noticeTakingSession(forward string) string {
+	const agentSubject = ":notifications.agent."
+	i := strings.LastIndex(forward, agentSubject)
+	if i <= 0 {
+		return ""
+	}
+	session := forward[i+len(agentSubject):]
+	if session == "" || strings.ContainsAny(session, ".:*>") ||
+		strings.IndexFunc(session, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
+		return ""
+	}
+	return session
 }
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestANoticeWithoutAnAlertTopicSettlesAfterOneLogLine(t *testing.T) {
@@ -42,5 +43,14 @@ func TestANoticeWithoutAnAlertTopicSettlesAfterOneLogLine(t *testing.T) {
 	}
 	if rows := outboxRows(t, r.pool); rows != 0 || open {
 		t.Errorf("without an alert topic, %d outbox rows and open outage=%t; want settled log carrier with no outage", rows, open)
+	}
+}
+
+func TestANoticeAlertWithoutARouteOrLoggerUsesTheDefaultLog(t *testing.T) {
+	t.Parallel()
+	runner := &outbox{dispatchProject: "LEGION"}
+	row := record.OutboxRow{ID: 1, Issue: "LEGION-1"}
+	if err := runner.noticeAlert(t.Context(), row, noticeJob{escalation: phaseFinished}); err != nil {
+		t.Fatalf("log the fallback notice without a configured topic: %v", err)
 	}
 }

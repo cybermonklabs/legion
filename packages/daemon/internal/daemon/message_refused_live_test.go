@@ -563,26 +563,36 @@ const rigPublishAnswerBound = 4 << 10
 // rigPublishes is the front's record of every publish (POST /v1/messages/publish) a pane or the
 // daemon sent the listener, with the listener's answer to it: a pass-through transport the proof
 // sets as the front's own (rigFront's proxy), which carries each request to next and each answer
-// back unchanged, its body read whole and handed on whole (notify/publishcapture's recorder does
-// the same), and records the request's topic, dedupe key and size, and the answer's status and
-// body. Every other request goes through as it came.
+// back unchanged unless the proof asks to lose one accepted reply. It records the request's
+// topic, dedupe key and size, and the listener's status and body. Other requests go through as-is.
 type rigPublishes struct {
 	next http.RoundTripper
 
-	mu   sync.Mutex
-	seen []rigPublish
+	mu      sync.Mutex
+	seen    []rigPublish
+	dropKey string
+}
+
+var errRigPublishAnswerLost = errors.New("rig dropped the listener's accepted publish answer")
+
+func (f *rigPublishes) dropNextAccepted(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dropKey = key
 }
 
 // rigPublish is one publish the front carried: when its answer came, its dedupe key and topic, the
 // bytes of its request's body, and the listener's status and answer (rigPublishAnswerBound),
 // status 0 and the transport's error where no answer came.
 type rigPublish struct {
-	at     time.Time
-	key    string
-	topic  string
-	size   int
-	status int
-	answer string
+	at      time.Time
+	key     string
+	topic   string
+	size    int
+	status  int
+	keepFor string
+	answer  string
+	dropped bool
 }
 
 func (f *rigPublishes) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -601,10 +611,11 @@ func (f *rigPublishes) RoundTrip(request *http.Request) (*http.Response, error) 
 	var named struct {
 		Topic     string `json:"topic"`
 		DedupeKey string `json:"dedupe_key"`
+		KeepFor   string `json:"keep_for"`
 	}
 	_ = json.Unmarshal(body, &named)
 	response, err := f.next.RoundTrip(passed)
-	seen := rigPublish{key: named.DedupeKey, topic: named.Topic, size: len(body)}
+	seen := rigPublish{key: named.DedupeKey, topic: named.Topic, size: len(body), keepFor: named.KeepFor}
 	if err == nil {
 		var answer []byte
 		answer, err = io.ReadAll(response.Body)
@@ -617,8 +628,16 @@ func (f *rigPublishes) RoundTrip(request *http.Request) (*http.Response, error) 
 	}
 	seen.at = time.Now()
 	f.mu.Lock()
+	if err == nil && seen.key != "" && seen.key == f.dropKey && seen.status >= 200 && seen.status < 300 {
+		seen.dropped = true
+		f.dropKey = ""
+	}
 	f.seen = append(f.seen, seen)
 	f.mu.Unlock()
+	if seen.dropped {
+		_ = response.Body.Close()
+		return nil, errRigPublishAnswerLost
+	}
 	if err != nil {
 		return nil, err
 	}

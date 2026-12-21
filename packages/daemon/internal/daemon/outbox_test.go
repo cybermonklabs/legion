@@ -1425,38 +1425,73 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 // own key, as the Notice it is.
 func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
-	row.ID = 57
+	records := record.NewStore()
 	pool := isolatedOutboxPool(t)
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses_controller")
 
-	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: record.NewStore(), notices: publisher, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}).execute(context.Background(), row); err != nil {
-		t.Fatalf("execute controller notice: %v", err)
+	runner := &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, log: quietLogger(),
+		now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	outputs := captureNoticeOutputs(t, runner)
+	if err := runner.execute(t.Context(), row); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("execute controller notice = %v, want the row held until Envoy's take", err)
 	}
 	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
 		t.Fatalf("controller notice topics = %v, want the controller's role topic alone", got)
 	}
-	if got := publisher.keys(); fmt.Sprint(got) != "[legion-outbox:57]" {
+	if got := publisher.keys(); !slices.Equal(got, []string{record.OutboxKey(row.ID)}) {
 		t.Fatalf("controller notice keys = %v, want the row's own key", got)
 	}
 	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("controller notice payload = %+v, want the notice %+v", got, want)
 	}
+	sessionsTakeDelivered(t, runner, publisher.delivered(), runner.now())
+	if err := runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("settle controller notice after its take: %v", err)
+	}
+	if err := runner.finish(t.Context(), row); err != nil {
+		t.Fatalf("finish the controller notice's row: %v", err)
+	}
+	if got := outboxRows(t, pool); got != 0 || len(publisher.publishes()) != 1 {
+		t.Fatalf("%d rows and %d Envoy publications after the take; want no row and exactly one publication", got, len(publisher.publishes()))
+	}
+	outputs.requireCount(t, row.Issue, 0)
 }
 
-func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
+func TestOutboxNoticeKeepsPublisherFailureOwedUntilReceipt(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-2", Title: "Root", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
-	publisher := &outboxPublisher{err: errors.New("listener unavailable")}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-
-	if err := (&outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "listener unavailable") {
-		t.Fatalf("notice failure = %v, want listener failure", err)
+	r := newCoreRig(t, false, false)
+	const issue = "LEGION-1"
+	architectClaimOn(t, r.sup, issue, supervise.StateWorking, "ses_arch")
+	topic := architectTopic(t, issue)
+	r.listener.failFirst(topic, 1)
+	id := r.queue(issue, phaseFinished)
+	r.run()
+	if sent := r.listener.to(topic); len(sent) != 1 {
+		t.Fatalf("first publish attempts = %+v; want the single failed attempt to the live architect", sent)
+	}
+	if _, held := r.nextAt(id); !held {
+		t.Fatalf("the failed publish removed row %d; want the original row still owed", id)
+	}
+	r.notOnItsIssue(issue)
+	r.after(time.Minute)
+	published := r.listener.to(topic)
+	if len(published) != 2 || published[0].key != published[1].key {
+		t.Fatalf("attempts = %+v; want the retry under the original wire key", published)
+	}
+	if _, held := r.nextAt(id); !held {
+		t.Fatalf("the accepted retry removed row %d before a take", id)
+	}
+	r.report(intake.NoticeReportTaken, topic, id)
+	if _, held := r.nextAt(id); held {
+		t.Fatalf("row %d still queued after the take", id)
+	}
+	r.notOnItsIssue(issue)
+	_, alerts := r.alerts.state()
+	if len(alerts) != 0 {
+		t.Fatalf("the architect took the notice, yet the alert topic accepted %+v", alerts)
 	}
 }
 

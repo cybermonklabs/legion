@@ -47,8 +47,10 @@ func TestEnvoysReportOfADaemonsNoticeDecodesToANoticeReport(t *testing.T) {
 	}{
 		{"dead letter of a project-scoped role", reportJSON(t, "LEGION", "letter-1", "envoy", "envoy.dead-letter.LEGION."+architect+".7", "legion-outbox:13", at),
 			NoticeReport{Kind: NoticeReportExpired, Role: architect, Key: "legion-outbox:13", At: at, Report: "letter-1"}},
-		{"receipt of a project-scoped controller", reportJSON(t, "LEGION", "receipt-1", "envoy", "envoy.receipt.LEGION."+controller+".publish.legion-outbox:14.notifications.agent.ses_c", "legion-outbox:14", at),
-			NoticeReport{Kind: NoticeReportTaken, Role: controller, Key: "legion-outbox:14", At: at, Report: "receipt-1"}},
+		{"receipt of a project-scoped controller", reportJSON(t, "LEGION", "receipt-1", "envoy", "envoy.receipt.LEGION."+controller+".publish.legion-outbox:14:notifications.agent.ses_c", "legion-outbox:14", at),
+			NoticeReport{Kind: NoticeReportTaken, Role: controller, Session: "ses_c", Key: "legion-outbox:14", At: at, Report: "receipt-1"}},
+		{"a receipt without a holder-shaped suffix credits no session", reportJSON(t, "LEGION", "receipt-2", "envoy", "envoy.receipt."+architect+".event:notifications.agent.*", "legion-outbox:14", at),
+			NoticeReport{Kind: NoticeReportTaken, Role: architect, Key: "legion-outbox:14", At: at, Report: "receipt-2"}},
 		{"legacy role name with a report key", reportJSON(t, "LEGION", "letter-2", "envoy", "envoy.dead-letter."+architect+".7", "legion-outbox:13", at),
 			NoticeReport{Kind: NoticeReportExpired, Role: architect, Key: "legion-outbox:13", At: at, Report: "letter-2"}},
 		{"foreign role token", reportJSON(t, "LEGION", "letter-3", "envoy", "envoy.dead-letter.OTHER.legion-other-OTHER-1-architect.7", "legion-outbox:13", at), nil},

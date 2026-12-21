@@ -31,7 +31,8 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 	return noticeJob{
 		target: target, kind: noticeKindOf(payload.Kind), escalation: payload, wakeMark: row.HeldByPause,
 		origin: cmp.Or(payload.ResendOf, row.ID), key: key,
-		what: fmt.Sprintf("the %s notice of %s", payload.Kind, row.Issue),
+		checksRed: payload.ChecksRed,
+		what:      fmt.Sprintf("the %s notice of %s", payload.Kind, row.Issue),
 		deliver: func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error) {
 			if withheld {
 				if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {

@@ -3238,14 +3238,16 @@ const (
 )
 
 // NoticeReport identifies a kept notice's receipt or dead letter from the Envoy listener. Role is
-// the recipient's claim token; Key is the sender's original key and Report is the envelope ID.
-// At is the listener's time, bounded by the intake clock.
+// the recipient's claim token, Key is the sender's original key, and Report is the envelope ID.
+// Session is the holder that acknowledged a take, if the report's forward ID names it. It is
+// not the original sender. At is the listener's time, bounded by the intake clock.
 type NoticeReport struct {
-	Kind   string
-	Role   string
-	Key    string
-	At     time.Time
-	Report string
+	Kind    string
+	Role    string
+	Session string
+	Key     string
+	At      time.Time
+	Report  string
 }
 
 func (NoticeReport) namedIssue() (string, bool) { return "", false }

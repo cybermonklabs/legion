@@ -91,12 +91,45 @@ func noticeKeepUnder(job noticeJob, f notice.Effect) error {
 // the ids raised whose rows the outbox still holds, so a row that runs again is not raised twice;
 // and how each notice the core no longer holds left it, for its row's ending.
 type noticeRun struct {
-	State    notice.State      `json:"state"`
-	Owed     []notice.Effect   `json:"owed,omitempty"`
-	Raised   []string          `json:"raised,omitempty"`
-	Ends     map[string]string `json:"ends,omitempty"`
-	Keys     map[string]string `json:"keys,omitempty"`
-	Launches map[string]uint64 `json:"launches,omitempty"`
+	State    notice.State             `json:"state"`
+	Owed     []notice.Effect          `json:"owed,omitempty"`
+	Raised   []string                 `json:"raised,omitempty"`
+	Ends     map[string]string        `json:"ends,omitempty"`
+	Keys     map[string]string        `json:"keys,omitempty"`
+	Launches map[string]uint64        `json:"launches,omitempty"`
+	Attempts map[string]noticeAttempt `json:"attempts,omitempty"`
+}
+
+// noticeAttempt records the known state of the runner's publish, not the notice's route.
+type noticeAttempt struct {
+	StoredTo      string `json:"stored_to,omitempty"`
+	TakingSession string `json:"taking_session,omitempty"`
+	RetryUnsent   bool   `json:"retry_unsent,omitempty"`
+	TrackLaunch   bool   `json:"track_launch,omitempty"`
+}
+
+func (r *noticeRun) keepAttempt(id string, attempt noticeAttempt) {
+	if r.Attempts == nil {
+		r.Attempts = make(map[string]noticeAttempt)
+	}
+	r.Attempts[id] = attempt
+}
+
+func (r *noticeRun) creditLaunch(id string, launch uint64) {
+	if launch == 0 {
+		delete(r.Launches, id)
+		return
+	}
+	if r.Launches == nil {
+		r.Launches = make(map[string]uint64)
+	}
+	r.Launches[id] = launch
+}
+
+type noticeProgress struct {
+	launch uint64
+	holder string
+	unsent bool
 }
 
 // How a notice left the core, as noticeRun.Ends records it.
@@ -156,6 +189,7 @@ type noticeJob struct {
 	// for its old text, but keep the core's original take-or-expiry deadline.
 	supersededCatchUp bool
 	liveDecline       bool
+	checksRed         *record.ChecksRedBasis
 	// wakeMark is the pause the row was held by, which a start of its role wakes it under
 	// (wakeForDelivery).
 	wakeMark int64
@@ -194,6 +228,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		return fmt.Errorf("%s: the notice core has no Envoy publisher", job.what)
 	}
 	id := noticeID(row.ID)
+	var obsoleteChecks, retired bool
 	run, err := r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
 		paused, err := r.projectPaused(ctx, tx)
 		if err != nil {
@@ -218,6 +253,13 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			}
 			if !queued {
 				return nil, errNoticeRowGone
+			}
+		}
+		if job.checksRed != nil && (raise || coreHolds(run.State, id)) {
+			var err error
+			obsoleteChecks, retired, err = r.checksRedFence(ctx, tx, run, row, id, *job.checksRed, raise)
+			if err != nil || retired {
+				return nil, err
 			}
 		}
 		target := job.target
@@ -247,6 +289,9 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		}
 		if raise {
 			run.Raised = append(run.Raised, id)
+			if job.checksRed != nil || job.acceptedLaunch != nil {
+				run.keepAttempt(id, noticeAttempt{RetryUnsent: job.checksRed != nil, TrackLaunch: job.acceptedLaunch != nil})
+			}
 			if job.key != "" {
 				if run.Keys == nil {
 					run.Keys = make(map[string]string)
@@ -264,11 +309,20 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 	if err != nil {
 		return err
 	}
-	if job.supersededCatchUp {
+	if retired {
+		r.log.Info("outbox checks-red notice finished without publishing: its head no longer owes the merge",
+			"row", row.ID, "issue", row.Issue, "head", job.checksRed.Head)
+		return nil
+	}
+	if job.supersededCatchUp || obsoleteChecks {
 		if x, held := heldNotice(run.State, id); held {
 			end := r.noticeDeadline(x)
 			if r.now().Before(end) {
-				return routineWaiting{err: wait.Until(end, "a newer catch-up supersedes this notice; wait for its original bound or Envoy's report")}
+				reason := "a newer catch-up supersedes this notice"
+				if obsoleteChecks {
+					reason = "this head no longer owes the merge"
+				}
+				return routineWaiting{err: wait.Until(end, reason+"; wait for the original bound or Envoy's report")}
 			}
 		}
 	}
@@ -291,10 +345,10 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			break
 		}
 		var outcome *notice.Outcome
-		var launch uint64
+		var progress noticeProgress
 		switch f.Kind {
 		case notice.Deliver:
-			if job.supersededCatchUp {
+			if job.supersededCatchUp || obsoleteChecks {
 				// The old publish was not made. Its failure at the bound lets the core end it
 				// and carry its fallback without manufacturing a receipt or a dead letter.
 				outcome = &notice.Outcome{Kind: notice.Failed}
@@ -306,7 +360,22 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			keep, ok := r.noticeKeepAt(run, f)
 			var answer deliveryAnswer
 			if ok {
+				var knownUnsent bool
+				if job.checksRed != nil && run.Attempts[id].RetryUnsent {
+					var current bool
+					knownUnsent, current, err = r.beginChecksRedPublish(ctx, row, f)
+					if err != nil {
+						return err
+					}
+					if !current {
+						return routineWaiting{err: wait.Until(r.now(), "the checks-red publish moved while it was being prepared")}
+					}
+				}
 				answer, err = job.deliver(ctx, f.Role, keep)
+				if knownUnsent {
+					var notDelivered notify.ErrNotDelivered
+					progress.unsent = err != nil || errors.As(answer.published, &notDelivered) && notDelivered.Reason == notify.ReasonDeliveryFailed
+				}
 			} else {
 				err = noticeKeepUnder(job, f)
 			}
@@ -317,7 +386,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 				hold(f, err)
 				o := notice.Outcome{Kind: notice.Failed}
 				failed = true
-				if run, err = r.settleOwed(ctx, id, f, &o); err != nil {
+				if run, err = r.settleOwedWith(ctx, id, f, &o, progress, nil); err != nil {
 					return err
 				}
 				continue
@@ -329,7 +398,8 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 				}
 			}
 			if o.Kind == notice.Stored && job.acceptedLaunch != nil {
-				launch = job.acceptedLaunch(answer.delivery)
+				progress.launch = job.acceptedLaunch(answer.delivery)
+				progress.holder = answer.delivery.Holder
 			}
 			outcome = &o
 		case notice.Escalate:
@@ -342,7 +412,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			}
 			outcome = &o
 		case notice.Start:
-			if job.supersededCatchUp || job.liveDecline {
+			if job.supersededCatchUp || job.liveDecline || obsoleteChecks {
 				break
 			}
 			if job.startHold != nil {
@@ -385,7 +455,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		if outcome != nil && outcome.Kind == notice.Failed {
 			failed = true
 		}
-		if run, err = r.settleOwedWith(ctx, id, f, outcome, launch, nil); err != nil {
+		if run, err = r.settleOwedWith(ctx, id, f, outcome, progress, nil); err != nil {
 			return err
 		}
 	}
@@ -591,22 +661,21 @@ func recordNoticeTransition(run *noticeRun, step notice.CarrierResult, raised st
 	}
 }
 
-// settleOwed records that f was carried out: it leaves the owed effects, and outcome, a publish's
-// answer, goes to the core as its result.
-func (r *outbox) settleOwed(ctx context.Context, id string, f notice.Effect, outcome *notice.Outcome) (noticeRun, error) {
-	return r.settleOwedWith(ctx, id, f, outcome, 0, nil)
-}
-
-// settleOwedWith is settleOwed with also, where it is not nil, run in the same transaction: the
-// write that carries f out, which commits with f's settle or not at all.
-func (r *outbox) settleOwedWith(ctx context.Context, id string, f notice.Effect, outcome *notice.Outcome, launch uint64, also func(context.Context, pgx.Tx) error) (noticeRun, error) {
+// settleOwedWith records a completed effect and any transport observation in the same transaction.
+// The optional also carries out a related store write before the effect is removed.
+func (r *outbox) settleOwedWith(ctx context.Context, id string, f notice.Effect, outcome *notice.Outcome, progress noticeProgress, also func(context.Context, pgx.Tx) error) (noticeRun, error) {
 	return r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
 		i := slices.Index(run.Owed, f)
-		if launch != 0 && (i >= 0 || run.Ends[id] == noticeReached) {
-			if run.Launches == nil {
-				run.Launches = make(map[string]uint64)
-			}
-			run.Launches[id] = launch
+		attempt := run.Attempts[id]
+		if progress.launch != 0 && attempt.TakingSession == "" && (i >= 0 || run.Ends[id] == noticeReached) {
+			run.creditLaunch(id, progress.launch)
+			attempt.StoredTo = progress.holder
+		}
+		if i >= 0 && progress.unsent {
+			attempt.RetryUnsent = true
+		}
+		if attempt != run.Attempts[id] {
+			run.keepAttempt(id, attempt)
 		}
 		if i < 0 {
 			// Another attempt carried f out and settled it already: nothing more is written.
@@ -724,6 +793,11 @@ func (r *outbox) saveNoticeRun(ctx context.Context, tx pgx.Tx, run *noticeRun, f
 	for id := range run.Launches {
 		if gone(id) {
 			delete(run.Launches, id)
+		}
+	}
+	for id := range run.Attempts {
+		if gone(id) {
+			delete(run.Attempts, id)
 		}
 	}
 	run.Owed = slices.DeleteFunc(run.Owed, func(f notice.Effect) bool {
@@ -921,12 +995,13 @@ func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.No
 		r.log.Warn("outbox notice to the controller not published: its record for the controller's read failed", "row", row.ID, "issue", row.Issue, "error", err)
 		return notice.Outcome{Kind: notice.Failed}
 	}
-	outcome := noticeOutcome(r.publishKeptNotice(ctx, notify.RoleTopicPrefix+string(role), noticeSummary(n.Kind, row.Issue), marked, key, keep))
+	delivery, err := r.publishKeptNotice(ctx, notify.RoleTopicPrefix+string(role), noticeSummary(n.Kind, row.Issue), marked, key, keep)
+	outcome := noticeOutcome(delivery, err)
 	switch outcome.Kind {
 	case notice.Stored, notice.Held:
 		r.log.Info("outbox notice published to the controller", "row", row.ID, "kind", n.Kind, "issue", row.Issue, "kept", outcome.Kind == notice.Held)
 	default:
-		r.log.Info("outbox notice to the controller not taken", "row", row.ID, "kind", n.Kind, "issue", row.Issue, "outcome", outcome.Kind, "why", outcome.Why)
+		r.log.Info("outbox notice to the controller not taken", "row", row.ID, "kind", n.Kind, "issue", row.Issue, "outcome", outcome.Kind, "why", outcome.Why, "error", err)
 	}
 	return outcome
 }
@@ -983,13 +1058,11 @@ func noticeOnIssueText(issue string, to notice.Target, n record.Notice) string {
 }
 
 // noticeAlert gives the deployment's alert route one alert of row's message, keyed by its row; a
-// route with no topic writes the alert line, which is the daemon's word where no topic is set. The
-// daemon's boot always builds the route (alertRouteFromEnvironment), so only an outbox a test builds
-// by hand has none, and its alert is the line a route with no topic writes, on the outbox's own log,
-// as alertline treats a nil route.
+// route with no topic writes the alert line. If no route was built, use the outbox's own
+// logger when it has one; otherwise the nil alertline route uses the process's default.
 func (r *outbox) noticeAlert(ctx context.Context, row record.OutboxRow, job noticeJob) error {
 	route := r.alerts
-	if route == nil {
+	if route == nil && r.log != nil {
 		var err error
 		if route, err = alertline.NewRoute(ctx, r.log, r.dispatchProject, ""); err != nil {
 			return fmt.Errorf("%s: make the alert route with no topic: %w", job.what, err)

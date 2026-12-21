@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/notice"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // noticeReports is the intake handler of Envoy's reports of the notices the outbox's notice core
@@ -50,7 +52,7 @@ func (r *outbox) applyNoticeReport(ctx context.Context, tx pgx.Tx, report intake
 		target = notice.ControllerTarget
 	}
 	var affected []string
-	run, err := r.stepNoticeIn(ctx, tx, func(_ context.Context, _ pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
+	run, err := r.stepNoticeIn(ctx, tx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
 		if !report.At.IsZero() {
 			at = min(at, core.Time(report.At.UnixMilli()))
 		}
@@ -66,6 +68,11 @@ func (r *outbox) applyNoticeReport(ctx context.Context, tx pgx.Tx, report intake
 			case intake.NoticeReportExpired:
 				events = append(events, notice.ExpiredEvent(x.ID, target, at))
 			case intake.NoticeReportTaken:
+				if report.Session != "" && (run.Attempts[x.ID].TrackLaunch || run.Launches[x.ID] != 0) {
+					if err := r.creditNoticeTake(ctx, tx, run, x, report); err != nil {
+						return nil, err
+					}
+				}
 				events = append(events, notice.TakenEvent(x.ID, target, at))
 			}
 		}
@@ -96,6 +103,32 @@ func (r *outbox) applyNoticeReport(ctx context.Context, tx pgx.Tx, report intake
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+func (r *outbox) creditNoticeTake(ctx context.Context, tx pgx.Tx, run *noticeRun, x notice.Notice, report intake.NoticeReport) error {
+	attempt := run.Attempts[x.ID]
+	attempt.TakingSession = report.Session
+	run.keepAttempt(x.ID, attempt)
+	held := r.supervisedClaim(claim.Token(report.Role))
+	if runsNoticeSession(held) && held.Generation != 0 && held.HoldsSession(report.Session) && !report.At.IsZero() {
+		// The ready fact marks the precise launch and is dated on the database's clock, not
+		// the supervisor's scheduling clock. A delayed receipt from a launch that reused the
+		// same session must not earn credit for a newer ready. A missing mark proves nothing.
+		var ready time.Time
+		err := tx.QueryRow(ctx, `select processed_at from processed_events where source = $1 and event_id = $2`,
+			terminalSource, terminalEventID(held.Claim, supervise.StateReady)).Scan(&ready)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read ready of %s launch %d for a notice take: %w", held.Token, held.Generation, err)
+		}
+		if err == nil && report.At.UnixMilli() > ready.UnixMilli() {
+			run.creditLaunch(x.ID, held.Generation)
+			return nil
+		}
+	}
+	if attempt.StoredTo != report.Session || core.Time(report.At.UnixMilli()) < x.Sent {
+		run.creditLaunch(x.ID, 0)
 	}
 	return nil
 }

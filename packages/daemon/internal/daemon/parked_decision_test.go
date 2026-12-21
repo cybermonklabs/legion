@@ -338,13 +338,10 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	}
 }
 
-// The parked-decision notice the workflow's own relay writes (record.RelayParkedDecision: an
-// answer on an ask of a tree nobody runs, a handover a later status refused) goes where every
-// controller notice goes: the outbox's next run publishes it on the controller's role topic, once
-// the registered controller session holds the role live, as "parked-decision on <issue>".
-// Restated for the notice core: before it, an architect notice nobody in its tree could hear wrote
-// this row too; under the core that notice goes on its issue, so the row here is the relay's own.
-func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
+// A parked-decision row left by the old writer names a decision for the tree's architect.
+// If that architect cannot take it, write its exact decision on the issue and alert once, even
+// when the controller is registered and holds its role live.
+func TestAParkedDecisionItsArchitectCannotTakeIsWrittenOnItsIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -356,7 +353,8 @@ func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
 	publisher := &holderPublisher{}
 	publisher.holds(legionController, "ses_controller")
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		dispatch: &noticeDispatch{}, project: "legion", now: time.Now, alerts: noTopicAlerts(t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	outputs := captureNoticeOutputs(t, runner)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.ParkedDecisionNotice,
 		Decision: record.DecisionDesignApproved, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Actor: "user:alice", Version: 3}, time.Now()))
 	for run := range 2 {
@@ -364,11 +362,14 @@ func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
 			t.Fatalf("run %d: %v", run, err)
 		}
 	}
-	_, delivered := publisher.snapshot()
-	want := record.Notice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Actor: "user:alice", Version: 3}
-	if len(delivered) != 1 || delivered[0].topic != controllerRoleTopic || delivered[0].message != "parked-decision on LEGION-1" ||
-		!reflect.DeepEqual(delivered[0].payload, want) {
-		t.Fatalf("delivered %+v, want one %#v on %s as parked-decision on LEGION-1", delivered, want, controllerRoleTopic)
+	if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
+		t.Fatalf("%d Envoy attempts, %+v delivered, want no agent to carry the parked decision", attempts, delivered)
+	}
+	posted := outputs.requireCount(t, "LEGION-1", 1)
+	requireSays(t, posted[0], "architect", "parked-decision", `"decision":"design-approved"`, `"root":"LEGION-1"`,
+		`"ref":"dispatch://LEGION-1/spec"`, `"actor":"user:alice"`, `"version":3`)
+	if rows := outboxRows(t, pool); rows != 0 {
+		t.Fatalf("%d rows left after the issue and alert accepted the decision, want none", rows)
 	}
 }
 
