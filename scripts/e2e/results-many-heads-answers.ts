@@ -150,6 +150,51 @@ export function textDiff(got: string, want: string, limit = 10): string[] {
   return out;
 }
 
+// --- what the baseline predates --------------------------------------------------------------
+
+/** A head answer with each member the baseline server predates taken out where the baseline's
+ *  answer `want` holds none, so the two compare on what both serve. The one such member is a
+ *  check's `repo` (displaymodel.CheckBlock.Repo, INFRA-7388): the repository of the check's own
+ *  issue, which for each issue of the case is its project's default, the own repository `own`.
+ *  It is taken out of the check at index i of `checks` (/api/v1) or `items` (/api/v2) only where
+ *  the baseline's check at index i holds no `repo` and the head's names `own`. A `repo` that names
+ *  another repository, a `repo` anywhere but on a check, and every other member stay, so jsonDiff
+ *  names each of them. */
+export function withoutPredatedMembers(got: JsonValue, want: JsonValue, own: string): JsonValue {
+  if (!isObject(got) || !isObject(want)) return got;
+  const out = structuredClone(got);
+  for (const list of ["checks", "items"]) {
+    const checks = out[list];
+    const baseline = want[list];
+    if (!Array.isArray(checks) || !Array.isArray(baseline)) continue;
+    checks.forEach((check, index) => {
+      const was = baseline[index];
+      if (isObject(check) && isObject(was) && was.repo === undefined && check.repo === own) {
+        delete check.repo;
+      }
+    });
+  }
+  return out;
+}
+
+/** A client's printed text with what withoutPredatedMembers takes out of its answer taken out too,
+ *  where the text is a JSON document exactly as `JSON.stringify(document, null, 2)` prints it (a
+ *  `--json` read) and the baseline's text `want` is a JSON document as well. Any other text is
+ *  answered as it is, so textDiff names every line of it that differs. */
+export function textWithoutPredatedMembers(got: string, want: string, own: string): string {
+  const body = got.trimEnd();
+  let document: JsonValue;
+  let baseline: JsonValue;
+  try {
+    document = parsedJson(body);
+    baseline = parsedJson(want);
+  } catch {
+    return got;
+  }
+  if (JSON.stringify(document, null, 2) !== body) return got;
+  return `${JSON.stringify(withoutPredatedMembers(document, baseline, own), null, 2)}${got.slice(body.length)}`;
+}
+
 // --- reading an answer -----------------------------------------------------------------------
 
 /** The checks of an answer, in its order. */

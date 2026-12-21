@@ -81,7 +81,9 @@ import {
   standsOf,
   textDiff,
   textOf,
+  textWithoutPredatedMembers,
   unreadAttributionProblems,
+  withoutPredatedMembers,
 } from "./results-many-heads-answers";
 import {
   ciDeliveriesOf,
@@ -1198,19 +1200,35 @@ function contentProblems(read: ReadSpec, answer: JsonValue, manifest: Manifest):
 }
 
 /** The differences of two answers once both are normalized (normalizeAnswer), `limit` of them at
- *  most. */
-function answerDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
-  return jsonDiff(normalizeAnswer(got).value, normalizeAnswer(want).value, limit);
+ *  most, with each member the baseline server predates taken out of `got` where `want` holds none
+ *  (withoutPredatedMembers): a check's `repo` naming the own repository `own`. */
+function answerDiff(got: JsonValue, want: JsonValue, own: string, limit = 20): string[] {
+  return jsonDiff(
+    normalizeAnswer(withoutPredatedMembers(got, want, own)).value,
+    normalizeAnswer(want).value,
+    limit
+  );
+}
+
+/** The lines where two printed texts differ once both are normalized (normalizeText), with what
+ *  answerDiff takes out of a `--json` read's document taken out of `got` too
+ *  (textWithoutPredatedMembers). */
+function printedDiff(got: string, want: string, own: string): string[] {
+  return textDiff(
+    normalizeText(textWithoutPredatedMembers(got, want, own)).value,
+    normalizeText(want).value
+  );
 }
 
 /** The problems of a read held to `want`: its answer, normalized, equal to want's as JSON, and for
- *  a command its printed text equal to want's after the same normalization. Every path and line
- *  that differs goes to `file`. */
+ *  a command its printed text equal to want's after the same normalization, each but for what the
+ *  baseline predates (answerDiff, printedDiff). Every path and line that differs goes to `file`. */
 function equalityProblems(
   read: LoadedRead,
   want: LoadedRead,
   wantId: string,
-  file: string
+  file: string,
+  own: string
 ): string[] {
   const problems: string[] = [];
   const lines: string[] = [];
@@ -1218,13 +1236,13 @@ function equalityProblems(
   const oracle = answerOf(want);
   if (oracle === undefined) problems.push(`${wantId} holds no complete answer to compare with`);
   else if (got !== undefined) {
-    const diff = answerDiff(got, oracle);
+    const diff = answerDiff(got, oracle, own);
     if (diff.length > 0)
       problems.push(`the answer differs from ${wantId}'s: ${diff.slice(0, 3).join("; ")}`);
     lines.push(...diff.map((line) => `answer ${line}`));
   }
   if (read.record.form !== "v2") {
-    const diff = textDiff(normalizeText(read.stdout).value, normalizeText(want.stdout).value);
+    const diff = printedDiff(read.stdout, want.stdout, own);
     if (diff.length > 0)
       problems.push(`the printed text differs from ${wantId}'s: ${diff.slice(0, 2).join("; ")}`);
     lines.push(...diff.map((line) => `text ${line}`));
@@ -1375,7 +1393,7 @@ function faultProblems(
     const problems = unreadAttributionProblems(answer);
     const first = answerOf(firstRead);
     if (read !== firstRead && first !== undefined) {
-      const diff = answerDiff(answer, first);
+      const diff = answerDiff(answer, first, manifest.own);
       if (diff.length > 0)
         problems.push(`the second read differs from the first: ${diff.slice(0, 3).join("; ")}`);
     }
@@ -1389,7 +1407,7 @@ function faultProblems(
     const problems: string[] = [];
     if (oracle === undefined) problems.push("the oracle holds no complete answer to compare with");
     else {
-      const diff = answerDiff(answer, oracle);
+      const diff = answerDiff(answer, oracle, manifest.own);
       if (diff.length > 0)
         problems.push(
           `the head's answer differs from the oracle's: ${diff.slice(0, 3).join("; ")}`
@@ -1408,7 +1426,7 @@ function faultProblems(
     const problems: string[] = [];
     if (base === undefined) problems.push("the base cell holds no complete answer to compare with");
     else {
-      const diff = answerDiff(answer, base);
+      const diff = answerDiff(answer, base, manifest.own);
       if (diff.length > 0)
         problems.push(`the head's answer differs from the base's: ${diff.slice(0, 3).join("; ")}`);
     }
@@ -1523,7 +1541,7 @@ function judge(
       problems.push(...boundProblems(first, routesOf(dir, first.record), true));
       const answer = answerOf(first);
       if (answer !== undefined) problems.push(...contentProblems(spec, answer, manifest));
-      problems.push(...equalityProblems(first, want, j.to, join(dir, "diff.txt")));
+      problems.push(...equalityProblems(first, want, j.to, join(dir, "diff.txt"), manifest.own));
     }
   } else if (j.kind === "timeout") {
     const printed = `${first?.stdout ?? ""}${first?.stderr ?? ""}`;
@@ -1557,7 +1575,7 @@ function judge(
       problems.push(...faultProblems(j.fault, read, first ?? read, routes, oracle, base, manifest));
       const answer = answerOf(read);
       if (answer !== undefined && base !== undefined) {
-        const diff = answerDiff(answer, base, 60);
+        const diff = answerDiff(answer, base, manifest.own, 60);
         writeFileSync(join(dir, `base-difference-${index + 1}.txt`), `${diff.join("\n")}\n`);
         notes.push(
           `beside ${baseId}: ${diff.length === 0 ? "the same answer" : `${diff.length}${diff.length === 60 ? "+" : ""} differences, the first ${diff.slice(0, 2).join("; ")}`}`
@@ -1598,7 +1616,7 @@ function judge(
         ...boundProblems(read, {}, false).map((problem) => `read ${index + 1}: ${problem}`)
       );
       if (want !== undefined) {
-        const diff = textDiff(normalizeText(read.stdout).value, normalizeText(want.stdout).value);
+        const diff = printedDiff(read.stdout, want.stdout, manifest.own);
         if (diff.length > 0) {
           problems.push(
             `read ${index + 1}: the printed text differs from ${j.to}'s: ${diff.slice(0, 2).join("; ")}`
@@ -1609,7 +1627,7 @@ function judge(
     for (const [index, answer] of (first?.answers ?? []).entries()) {
       if (answer === undefined) problems.push(`answer ${index + 1} is no complete 200`);
       else if (wantAnswer !== undefined) {
-        const diff = answerDiff(answer, wantAnswer);
+        const diff = answerDiff(answer, wantAnswer, manifest.own);
         if (diff.length > 0)
           problems.push(
             `answer ${index + 1} differs from ${j.to}'s: ${diff.slice(0, 3).join("; ")}`
@@ -1914,6 +1932,68 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
         wordsRule
       ),
     (problem) => problem.startsWith(`${wordsRule.check}: the head's client prints`)
+  );
+  // The head answers each check's `repo`, which the baseline predates, and the comparisons take it
+  // out only where it names the own repository (withoutPredatedMembers). Three plants hold that
+  // nothing else goes with it: c2-full's answer with one check's `repo` naming a linked
+  // repository, c2-full's answer with the own repository named on a basis that names none, and
+  // c2-json's printed text with one check's `repo` line naming a linked repository.
+  const linkedRepo = manifest.linked[0] ?? "";
+  const headFull = answerOfCell("c2-full");
+  const oracleFull = answerOfCell("c1-full");
+  let otherRepo: JsonValue | undefined;
+  let otherRepoAt = -1;
+  if (headFull !== undefined && linkedRepo !== "") {
+    otherRepo = structuredClone(headFull);
+    const checks = checksOfAnswer(otherRepo);
+    otherRepoAt = checks.findIndex((check) => check.repo === manifest.own);
+    const check = checks[otherRepoAt];
+    if (check === undefined) otherRepo = undefined;
+    else check.repo = linkedRepo;
+  }
+  plant(
+    "c2-full's answer with one check's repo naming a linked repository",
+    otherRepo,
+    (value) => (oracleFull === undefined ? [] : answerDiff(value, oracleFull, manifest.own)),
+    (problem) =>
+      problem === `$.checks[${otherRepoAt}].repo: ${JSON.stringify(linkedRepo)}, want absent`
+  );
+  let basisRepo: JsonValue | undefined;
+  let basisPath = "";
+  if (headFull !== undefined) {
+    basisRepo = structuredClone(headFull);
+    for (const [index, check] of checksOfAnswer(basisRepo).entries()) {
+      const bases = objectsOf(check.compared_with);
+      const at = bases.findIndex((basis) => basis.repo === undefined);
+      const basis = bases[at];
+      if (basis !== undefined) {
+        basis.repo = manifest.own;
+        basisPath = `$.checks[${index}].compared_with[${at}].repo`;
+        break;
+      }
+    }
+    if (basisPath === "") basisRepo = undefined;
+  }
+  plant(
+    "c2-full's answer with the own repository named on a basis that names none",
+    basisRepo,
+    (value) => (oracleFull === undefined ? [] : answerDiff(value, oracleFull, manifest.own)),
+    (problem) => problem === `${basisPath}: ${JSON.stringify(manifest.own)}, want absent`
+  );
+  const headJson = firstReadOf("c2-json");
+  const oracleJson = firstReadOf("c1-json");
+  const ownLine = `"repo": ${JSON.stringify(manifest.own)},`;
+  const linkedLine = `"repo": ${JSON.stringify(linkedRepo)},`;
+  const otherRepoText =
+    headJson !== undefined && linkedRepo !== "" && headJson.stdout.includes(ownLine)
+      ? headJson.stdout.replace(ownLine, () => linkedLine)
+      : undefined;
+  plant(
+    "c2-json's printed text with one check's repo line naming a linked repository",
+    otherRepoText,
+    (value) =>
+      oracleJson === undefined ? [] : printedDiff(textOf(value), oracleJson.stdout, manifest.own),
+    (problem) => problem.includes(JSON.stringify(linkedLine).slice(1, -1))
   );
   return out;
 }
