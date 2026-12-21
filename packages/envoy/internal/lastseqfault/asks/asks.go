@@ -15,7 +15,9 @@ import "github.com/sjawhar/envoy/natsversion"
 // a row a patch declares nothing while the hub's rule does not check that service
 // (natsversion.CurrentHubRule, HubRule.SetFor), and a minimum record nothing unless the rule's
 // Minimum is set and passes Build, since until then that service's check keeps no hub without the
-// fix from serving. A row only the listener writes holds no service, and needs no rule.
+// fix from serving. A row only the listener writes holds no service, and needs no rule while no
+// minimum is set; once one is, its declaration against a minimum record fails too unless the
+// Minimum passes Build.
 type Ask struct {
 	Answer string
 	Kinds  []string
@@ -51,7 +53,8 @@ func ReleasePage(version string) string {
 
 // A Declaration is harm of Envoy's code that a fault case declares: the case's row, owner and the
 // writer of the row (WriterListener, WriterCatchUp, WriterFanOut or WriterRoleService), its shape,
-// the trial's fault and placement, the harms, and the link of the record of Asks it rests on.
+// the trial's fault and placement (empty for the transient fault), the harms, and the link of the
+// record of Asks it rests on.
 //
 // A trial whose outcome varies inside nats-server from run to run declares Varies in place of
 // Harms: the kinds of harm it may show, any of which, or none, passes once its fault landed. Its
@@ -85,11 +88,11 @@ var Declared = []Declaration{
 	{Row: "A2", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"skipped"}, Ask: patchAsk},
 	{Row: "A2", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "every-copy", Placement: "before-reads", Harms: []string{"skipped"}, Ask: patchAsk},
 	{Row: "A2", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"skipped"}, Ask: patchAsk},
-	{Row: "A2", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "transient", Placement: "after-reads", Harms: []string{"skipped"}, Ask: patchAsk},
+	{Row: "A2", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "transient", Placement: "", Harms: []string{"skipped"}, Ask: patchAsk},
 	// Row A4, a role's claim (INFRA-7052): the second claim's write lands over the first.
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"lost"}, Ask: patchAsk},
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "after-landing", Fault: "every-copy", Placement: "before-reads", Harms: []string{"lost"}, Ask: patchAsk},
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "leader-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
 	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "every-copy", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
-	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "transient", Placement: "after-reads", Harms: []string{"lost"}, Ask: patchAsk},
+	{Row: "A4", Owner: "INFRA-7052", Writer: WriterListener, Shape: "before-landing", Fault: "transient", Placement: "", Harms: []string{"lost"}, Ask: patchAsk},
 }

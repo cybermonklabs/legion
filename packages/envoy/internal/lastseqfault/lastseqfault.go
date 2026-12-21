@@ -102,7 +102,8 @@ const (
 	Transient Fault = "transient"
 )
 
-// Placement is where a fault lands against the second writer, named as its subtest is.
+// Placement is where a lasting fault lands against the second writer, named as its subtest is,
+// and empty for the transient fault, which always meets the second write's check.
 type Placement string
 
 const (
@@ -124,7 +125,8 @@ const (
 	// answer, without the check Envoy's code makes before it acts.
 	PlantedNoGate Variant = "planted-no-gate"
 	// FaultedRead is the second control of the transient fault: the read of a message get by
-	// subject is failed in place of the expected-last-subject-sequence check.
+	// subject is failed once in place of the expected-last-subject-sequence check, from before the
+	// second writer's reads until it reaches its write, so the read it fails is that writer's own.
 	FaultedRead Variant = "faulted-read"
 )
 
@@ -135,7 +137,20 @@ type Trial struct {
 	Variant   Variant
 }
 
-func (r Trial) String() string { return fmt.Sprintf("%s %s, %s", r.Fault, r.Placement, r.Variant) }
+func (r Trial) String() string {
+	if r.Placement == "" {
+		return fmt.Sprintf("%s, %s", r.Fault, r.Variant)
+	}
+	return fmt.Sprintf("%s %s, %s", r.Fault, r.Placement, r.Variant)
+}
+
+// name is the trial's subtest name: fault, placement where it has one, and variant.
+func (r Trial) name() string {
+	if r.Placement == "" {
+		return string(r.Fault) + "/" + string(r.Variant)
+	}
+	return string(r.Fault) + "/" + string(r.Placement) + "/" + string(r.Variant)
+}
 
 // trialSets are the trials of a case, fixed by its shape, so that no case shrinks its own set:
 //
@@ -160,8 +175,13 @@ func trialSets(shape Shape) []Trial {
 		}
 	}
 	return append(trials,
-		Trial{Transient, AfterReads, Envoy}, Trial{Transient, AfterReads, PlantedNoGate}, Trial{Transient, AfterReads, FaultedRead})
+		Trial{Transient, "", Envoy}, Trial{Transient, "", PlantedNoGate}, Trial{Transient, "", FaultedRead})
 }
+
+// NoReadBeforeLanding is the NoRead of a BeforeLanding case whose second writer reads: its reads
+// come before the first record lands, when no block holds the subject, so the faulted read has no
+// load of one to fail.
+const NoReadBeforeLanding = "its reads come before the first record lands, when no block holds the subject, so the faulted read has no load of one to fail"
 
 // Trials are the trials of c (trialSets).
 func (c Case) Trials() []Trial { return trialSets(c.Shape) }
@@ -178,6 +198,10 @@ type Case struct {
 	// A row is keyed by its label and its writer together, since two programs write rows of one
 	// label: the listener's A4 and the role service's A4 are two rows.
 	Row, Writer, Record, Owner string
+	// NamedOutcome is the outcome the row's owner names for it, one of the three harms or the
+	// row's own effect, and NamedOutcomeSource where the owner names it. Each trial's record
+	// carries both, so a reader of the report knows what the case's planted controls must show.
+	NamedOutcome, NamedOutcomeSource string
 	// Account, Stream and Subject are where the write stores the record: the account's name ("$G"
 	// on the rig's servers, which admit every client to it), the stream's name (KV_<bucket> for a
 	// bucket) and the record's subject ($KV.<bucket>.<key> for a key).
@@ -215,6 +239,10 @@ type Case struct {
 	// one, and it fixes the case's trials (trialSets) and the report's guard prediction
 	// (guardPrediction).
 	Shape Shape
+	// NoRead says why the case's second writer makes no read of a message get by subject before
+	// its write, the read the faulted-read control fails; "" where it makes one, which that
+	// control must then meet.
+	NoRead string
 	// Expect is what each planted control must show where it is not the default, harm. Harm of
 	// Envoy's code is declared in asks.Declared alone, by row, owner and shape, which Run adds
 	// here; by default Envoy's code and the faulted read show no harm. The judge fails a trial whose
@@ -242,6 +270,8 @@ type Expectation struct {
 	// None is, for a planted control that shows no harm, why no planted change can act in that
 	// trial.
 	None string
+	// NoRead is, for the faulted read, the case's NoRead.
+	NoRead string
 }
 
 // expectations are c's expectations: its own, of its planted controls, and each harm of Envoy's
@@ -282,6 +312,9 @@ func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, 
 		}
 		expect[trial] = Expectation{Harms: d.Harms, Varies: d.Varies, Ask: d.Ask, Writer: c.Writer}
 	}
+	if c.NoRead != "" {
+		expect[Trial{Transient, "", FaultedRead}] = Expectation{NoRead: c.NoRead}
+	}
 	return expect, nil
 }
 
@@ -315,15 +348,18 @@ type Contender struct {
 
 // Outcome is what one run of a case recorded.
 type Outcome struct {
-	Row        string `json:"row"`
-	Writer     string `json:"writer"`
-	Record     string `json:"record"`
-	Owner      string `json:"owner"`
-	Fault      Fault  `json:"fault"`
-	Placement  string `json:"placement"`
-	Variant    string `json:"variant"`
-	Head       string `json:"head"`
-	NATSServer string `json:"nats_server"`
+	Row    string `json:"row"`
+	Writer string `json:"writer"`
+	Record string `json:"record"`
+	Owner  string `json:"owner"`
+	// NamedOutcome and NamedOutcomeSource are the case's (Case.NamedOutcome).
+	NamedOutcome       string `json:"named_outcome"`
+	NamedOutcomeSource string `json:"named_outcome_source"`
+	Fault              Fault  `json:"fault"`
+	Placement          string `json:"placement"`
+	Variant            string `json:"variant"`
+	Head               string `json:"head"`
+	NATSServer         string `json:"nats_server"`
 	// NATSCommit is the commit of the nats-server the run linked, as runCommit reads it, "" where
 	// none is readable.
 	NATSCommit string `json:"nats_commit,omitempty"`
@@ -391,6 +427,9 @@ func Run(t *testing.T, c Case) {
 	if c.Shape != AfterLanding && c.Shape != BeforeLanding {
 		t.Fatalf("row %s's case names no shape: give AfterLanding or BeforeLanding", c.Row)
 	}
+	if c.NamedOutcome == "" || c.NamedOutcomeSource == "" {
+		t.Fatalf("row %s's case names no outcome of its owner's or no source for it: give NamedOutcome and NamedOutcomeSource", c.Row)
+	}
 	expect, err := c.expectations(asks.Declared)
 	if err != nil {
 		t.Fatal(err)
@@ -410,7 +449,7 @@ func Run(t *testing.T, c Case) {
 		skip(t, "%s names no report, and no Bazel test outputs directory is set: the trials run only where their outcomes are recorded", reportEnv)
 	}
 	for _, run := range trials {
-		t.Run(string(run.Fault)+"/"+string(run.Placement)+"/"+string(run.Variant), func(t *testing.T) {
+		t.Run(run.name(), func(t *testing.T) {
 			want := expect[run]
 			out := runOnce(t, c, run)
 			out.Expected, out.Ask, out.Answer = expected(run, want), want.Ask, asks.Asks[want.Ask].Answer
@@ -506,7 +545,9 @@ func judge(t *testing.T, run Trial, want Expectation, out Outcome) {
 // that service on a listed patched build (natsversion.HubRule.Hold), and one against a minimum
 // record only while rule's Minimum is set and passes the record's release, a patched build alone
 // counting for nothing: until then that service's check keeps no hub without the fix from serving.
-// A row only the listener writes holds no service, so it needs no rule. A rule no release may
+// A row only the listener writes holds no service, so it needs no rule while no minimum is set;
+// once one is, its declaration against a minimum record fails too where the minimum does not pass
+// the record's release, below it or refused. A rule no release may
 // carry (natsversion.HubRule.Invalid) fails every trial of Envoy's code. And at a build with the
 // fix, by the nats-server the run itself linked (Outcome.NATSServer and Outcome.NATSCommit) and
 // never by a record's release, every declared harm fails: a patched build rule lists, a release
@@ -553,7 +594,7 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 				add("the case expects %s from Envoy's code under %s against the minimum record %q, which is not its release's page %q", harmText(wanted), run, want.Ask, asks.ReleasePage(ask.Build.Version))
 			case service && ask.Answer == asks.AnswerPatch && (len(rule.Patched) == 0 || !slices.Contains(rule.Hold, natsversion.Service(want.Writer))):
 				add("the case expects %s from Envoy's code under %s in a row %s writes against the ask %q, answered %q, while the hub's rule does not hold %s on a listed patched build", harmText(wanted), run, want.Writer, want.Ask, ask.Answer, want.Writer)
-			case service && ask.Answer == asks.AnswerMinimum && !(natsversion.HubRule{Minimum: rule.Minimum, Refused: rule.Refused}).Passes(ask.Build):
+			case (service || rule.Minimum != "") && ask.Answer == asks.AnswerMinimum && !(natsversion.HubRule{Minimum: rule.Minimum, Refused: rule.Refused}).Passes(ask.Build):
 				add("the case expects %s from Envoy's code under %s in a row %s writes against the minimum record %q, whose release %q the hub's rule's minimum %q does not pass", harmText(wanted), run, want.Writer, want.Ask, ask.Build.Version, rule.Minimum)
 			case ask.Answer != asks.AnswerDecline && ask.Answer != asks.AnswerPatch && ask.Answer != asks.AnswerMinimum:
 				add("the case expects %s from Envoy's code under %s against the ask %q, whose record holds no answer of the person's (%q)", harmText(wanted), run, want.Ask, ask.Answer)
@@ -568,6 +609,15 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 			add("the transient fault was not taken by the expected-last-subject-sequence check: %v", out.FaultedCalls)
 		}
 	case FaultedRead:
+		read := slices.ContainsFunc(out.FaultedCalls, func(call string) bool {
+			return strings.HasPrefix(call, string(testnats.LastSeqRead)+" ")
+		})
+		switch {
+		case want.NoRead == "" && !read:
+			add("the faulted read met no read of the second writer's, so the control tested nothing: %v", out.FaultedCalls)
+		case want.NoRead != "" && read:
+			add("the case says its second writer makes no read the faulted read can meet (%s), and one met it: %v", want.NoRead, out.FaultedCalls)
+		}
 		if out.FaultedTheCheck {
 			add("the control put the fault on the read of a message get, and the check took it all the same: %v", out.FaultedCalls)
 		}
@@ -719,12 +769,10 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 				rig.breakBlock(t, c, i)
 			}
 		case Transient:
-			point := testnats.LastSeqCheck
-			if run.Variant == FaultedRead {
-				point = testnats.LastSeqRead
+			if run.Variant != FaultedRead {
+				failure = rig.Hooks.Fail(testnats.LastSeqCheck, errTransient, testnats.Subject(c.Subject), testnats.Stream(c.Stream),
+					testnats.OnServer(rig.Cluster.Servers[leaderMember]))
 			}
-			failure = rig.Hooks.Fail(point, errTransient, testnats.Subject(c.Subject), testnats.Stream(c.Stream),
-				testnats.OnServer(rig.Cluster.Servers[leaderMember]))
 		}
 	}
 
@@ -739,8 +787,15 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	// publish is the first publish of its connection after it (Rig.order), and acked their count
 	// once the first record's write was acknowledged.
 	var started, acked int
+	// The faulted read is armed on every member, since a message get may be answered by any
+	// replica, and taken back once the second writer reaches its write or answers, so the read it
+	// fails is that writer's own and never a later reader's.
 	startSecond := func() {
 		started = rig.Hooks.Mark()
+		if run.Variant == FaultedRead {
+			failure = rig.Hooks.Fail(testnats.LastSeqRead, errTransient, testnats.Subject(c.Subject), testnats.Stream(c.Stream))
+			defer failure.Disarm()
+		}
 		hold = rig.Hooks.Hold(testnats.ClientPublish, testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
 		reached := make(chan struct{})
 		testnats.SetOnReached(hold, func() { close(reached) })
@@ -793,14 +848,12 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	out.ObservedShape, out.Order = rig.order(started, acked, second)
 
 	out.Row, out.Writer, out.Record, out.Owner, out.Fault, out.Placement = c.Row, c.Writer, c.Record, c.Owner, run.Fault, string(run.Placement)
+	out.NamedOutcome, out.NamedOutcomeSource = c.NamedOutcome, c.NamedOutcomeSource
 	out.Variant, out.Head, out.NATSServer = string(run.Variant), reportHead(t), natsserver.VERSION
 	out.NATSCommit = runCommit()
 	out.Answers = map[string]string{first.Name: answerText(first), second.Name: answerText(second)}
 	out.WroteNothing = wroteNothing
 	out.FaultedCalls, out.FaultedTheCheck = rig.faultedCalls(c, mark, failure)
-	if failure != nil && run.Variant == FaultedRead {
-		failure.Disarm()
-	}
 	out.Outage = rig.outage(first, second)
 	rig.clear(t, c)
 	out.Stored = rig.stored(t, c, first, second)

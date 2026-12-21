@@ -14,13 +14,14 @@ import (
 // The judge passes a declared harm, a varying trial's kinds included, only where the record of its
 // answered ask names its kind; in a row a service writes, a patch's only while the hub's rule holds
 // that service on a listed patched build and a minimum record's only while the rule's own Minimum
-// passes its release, which a row only the listener writes does not need; and a minimum record's
-// only under its release's page. It fails every trial under a rule no release may carry, a trial
-// whose outcome differs from its declaration, either way, and every declared harm once the run's
-// own nats-server is a patched build the rule lists, by version and commit, or is at or above the
-// rule's minimum or, with none set, a shipped fix's release. Each planted row below breaks one of
-// those, beside a control that keeps it; a judge that held a listener row to the rule fails the
-// listener rows, one that took a hold for every service fails the role service's row, one that
+// passes its release, which a row only the listener writes needs only once a minimum is set; and a
+// minimum record's only under its release's page. It fails every trial under a rule no release may
+// carry, a trial whose outcome differs from its declaration, either way, every declared harm once
+// the run's own nats-server is a patched build the rule lists, by version and commit, or is at or
+// above the rule's minimum or, with none set, a shipped fix's release, and a faulted read that met
+// no read of a case whose second writer reads. Each planted row below breaks one of those, beside a
+// control that keeps it; a judge that held a listener row to the rule while no minimum is set fails
+// the listener rows, one that took a hold for every service fails the role service's row, one that
 // took a hold with no patched build fails that row, one that read the record's release in place of
 // the run's nats-server passes the row of a record below the minimum, one that let a varying trial
 // vary there passes the varying row, and one that read the run's version alone fails the row at
@@ -28,6 +29,8 @@ import (
 func TestLastSeqFaultTheJudge(t *testing.T) {
 	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
 	control := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
+	faultedRead := Trial{Fault: Transient, Variant: FaultedRead}
+	readMet := Outcome{FaultedCalls: []string{"lastseq.read on n1 (block 1): lastseqfault: the block could not be loaded this once"}}
 	lost := Outcome{Lost: true, Harm: true}
 	landedNoHarm := Outcome{FaultedCalls: []string{"lastseq.check on n1"}}
 	all := []string{"two_holders", "skipped", "lost"}
@@ -113,6 +116,14 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 			fails: "does not pass"},
 		{name: "in a row only the listener writes, a harm against a minimum record passes while the hub's rule is unset", run: envoy,
 			want: Expectation{Harms: []string{"lost"}, Ask: minimum, Writer: listener}, out: lost, rule: &unset},
+		{name: "with a minimum set, in a row only the listener writes, a harm against a minimum record below it fails", run: envoy,
+			want: Expectation{Harms: []string{"lost"}, Ask: below, Writer: listener}, out: lost,
+			fails: `whose release "2.15.4" the hub's rule's minimum "2.15.5" does not pass`},
+		{name: "with a minimum set, in a row only the listener writes, a harm against a refused minimum record fails", run: envoy,
+			want: Expectation{Harms: []string{"lost"}, Ask: minimum, Writer: listener}, out: lost, rule: &refused,
+			fails: `whose release "2.15.5" the hub's rule's minimum "2.15.5" does not pass`},
+		{name: "with a minimum set, in a row only the listener writes, a harm against a minimum record it passes passes", run: envoy,
+			want: Expectation{Harms: []string{"lost"}, Ask: minimum, Writer: listener}, out: lost},
 		{name: "a harm against a minimum record fails while the rule lists a patched build alone", run: envoy,
 			want: Expectation{Harms: []string{"lost"}, Ask: minimum, Writer: fanOut}, out: lost, rule: &patchedOnly,
 			fails: "does not pass"},
@@ -191,6 +202,14 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 			fails: `the case's shape is "before-landing", and the trial ran "after-landing"`},
 		{name: "a trial whose hook events show its case's shape passes", run: envoy,
 			out: Outcome{Shape: BeforeLanding, ObservedShape: BeforeLanding}},
+		{name: "a faulted read that met the second writer's read passes", run: faultedRead, out: readMet},
+		{name: "a faulted read that met no read fails", run: faultedRead, out: Outcome{},
+			fails: "the faulted read met no read of the second writer's"},
+		{name: "a faulted read in a case whose second writer makes no read passes where none met it", run: faultedRead,
+			want: Expectation{NoRead: "its write is its first request"}, out: Outcome{}},
+		{name: "a faulted read in a case whose second writer makes no read fails where one met it", run: faultedRead,
+			want: Expectation{NoRead: "its write is its first request"}, out: readMet,
+			fails: "says its second writer makes no read"},
 		{name: "a control that shows harm passes", run: control, out: lost},
 		{name: "a control that shows no harm fails", run: control, out: Outcome{},
 			fails: "so the case cannot fail"},
@@ -226,13 +245,13 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 	declare := func(row, shape string, fault Fault, placement Placement) asks.Declaration {
 		return asks.Declaration{Row: row, Owner: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: shape, Fault: string(fault), Placement: string(placement), Harms: []string{"lost"}, Ask: ask}
 	}
-	control := Trial{Fault: Transient, Placement: AfterReads, Variant: PlantedNoGate}
+	control := Trial{Fault: Transient, Variant: PlantedNoGate}
 	c := Case{Row: "A9", Writer: asks.WriterCatchUp, Owner: "EXAMPLE-1", Shape: AfterLanding, Expect: map[Trial]Expectation{control: {None: "nothing to act on"}}}
 	lasting := declare("A9", "after-landing", LeaderCopy, BeforeReads)
 
 	got, err := c.expectations([]asks.Declaration{
 		lasting,
-		declare("A9", "before-landing", Transient, AfterReads),
+		declare("A9", "before-landing", Transient, ""),
 		declare("A8", "after-landing", EveryCopy, BeforeReads),
 	})
 	want := map[Trial]Expectation{

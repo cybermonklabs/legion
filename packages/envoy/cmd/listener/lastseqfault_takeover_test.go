@@ -22,6 +22,16 @@ import (
 	"github.com/sjawhar/envoy/roleholder"
 )
 
+// The named outcomes of rows A1 and A2, and where their owner names them.
+const (
+	lsfTakeoverOutcome = "duplicates and a delay (inferred), as the inventory gives them"
+	lsfHandoverOutcome = "a skipped role message with no gap told, through the pass's drop of a message stored before the record's base less its keep window (cmd/listener/role_takeover.go 788-795) (inferred)"
+	lsfOutcomeSource   = "dispatch://INFRA-7052/spec#b-storage-expect-empty"
+)
+
+// lsfNoRead is why rows A1's and A2's second writer makes no read the faulted read can meet.
+const lsfNoRead = "the claim route writes the record with no read of its subject before it (publishTakeover, role_takeover.go:402-421; publishHandover, role_handover.go:87-103)"
+
 // The role a takeover or handover record of the lastseqfault rows names, the session it was taken
 // from, the session that took it (row A1) and the successor that claimed it naming the previous
 // session (row A2), and the principal both sessions of the handover last registered as.
@@ -106,15 +116,18 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 	subject := bus.TakeoverSubject(lsfTakenRole, lsfPrevious, id.New())
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
-		Row:       "A1",
-		Writer:    asks.WriterListener,
-		Record:    "a role's takeover record (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
-		Owner:     "INFRA-7052",
-		Account:   "$G",
-		Stream:    bus.Stream,
-		Subject:   subject,
-		Shape:     lastseqfault.AfterLanding,
-		Provision: provisionLastSeqStream,
+		Row:                "A1",
+		Writer:             asks.WriterListener,
+		Record:             "a role's takeover record (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
+		Owner:              "INFRA-7052",
+		NamedOutcome:       lsfTakeoverOutcome,
+		NamedOutcomeSource: lsfOutcomeSource,
+		NoRead:             lsfNoRead,
+		Account:            "$G",
+		Stream:             bus.Stream,
+		Subject:            subject,
+		Shape:              lastseqfault.AfterLanding,
+		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newTakeoverRace(t, rig, subject, lsfTaker)
 			claim := bus.TakeoverRecord{Role: lsfTakenRole, Previous: lsfPrevious, ClaimedAt: race.first.now().UnixMilli()}
@@ -181,15 +194,18 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 	subject := bus.HandoverSubject(lsfTakenRole, lsfPrevious, lsfSuccessor)
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
-		Row:       "A2",
-		Writer:    asks.WriterListener,
-		Record:    "a claim's handover record (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
-		Owner:     "INFRA-7052",
-		Account:   "$G",
-		Stream:    bus.Stream,
-		Subject:   subject,
-		Shape:     lastseqfault.AfterLanding,
-		Provision: provisionLastSeqStream,
+		Row:                "A2",
+		Writer:             asks.WriterListener,
+		Record:             "a claim's handover record (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
+		Owner:              "INFRA-7052",
+		NamedOutcome:       lsfHandoverOutcome,
+		NamedOutcomeSource: lsfOutcomeSource,
+		NoRead:             lsfNoRead,
+		Account:            "$G",
+		Stream:             bus.Stream,
+		Subject:            subject,
+		Shape:              lastseqfault.AfterLanding,
+		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, _ lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newTakeoverRace(t, rig, subject, lsfSuccessor)
 			reclaimed := time.Now().Add(lsfReclaimAfter)
@@ -254,15 +270,18 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 	subject := bus.TakeoverSubject(lsfTakenRole, lsfPrevious, id.New())
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
-		Row:       "A1",
-		Writer:    asks.WriterListener,
-		Record:    "a role's takeover record, the in-flight shape: a resend sent while the first send is unanswered (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
-		Owner:     "INFRA-7052",
-		Account:   "$G",
-		Stream:    bus.Stream,
-		Subject:   subject,
-		Shape:     lastseqfault.BeforeLanding,
-		Provision: provisionLastSeqStream,
+		Row:                "A1",
+		Writer:             asks.WriterListener,
+		Record:             "a role's takeover record, the in-flight shape: a resend sent while the first send is unanswered (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
+		Owner:              "INFRA-7052",
+		NamedOutcome:       lsfTakeoverOutcome,
+		NamedOutcomeSource: lsfOutcomeSource,
+		NoRead:             lsfNoRead,
+		Account:            "$G",
+		Stream:             bus.Stream,
+		Subject:            subject,
+		Shape:              lastseqfault.BeforeLanding,
+		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newTakeoverRace(t, rig, subject, lsfTaker)
 			race.inFlight, race.planted = true, lastSeqPlanted(trial)
@@ -319,15 +338,18 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 	subject := bus.HandoverSubject(lsfTakenRole, lsfPrevious, lsfSuccessor)
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
-		Row:       "A2",
-		Writer:    asks.WriterListener,
-		Record:    "a claim's handover record, the in-flight shape: two claims' writes at once from two listeners (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
-		Owner:     "INFRA-7052",
-		Account:   "$G",
-		Stream:    bus.Stream,
-		Subject:   subject,
-		Shape:     lastseqfault.BeforeLanding,
-		Provision: provisionLastSeqStream,
+		Row:                "A2",
+		Writer:             asks.WriterListener,
+		Record:             "a claim's handover record, the in-flight shape: two claims' writes at once from two listeners (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
+		Owner:              "INFRA-7052",
+		NamedOutcome:       lsfHandoverOutcome,
+		NamedOutcomeSource: lsfOutcomeSource,
+		NoRead:             lsfNoRead,
+		Account:            "$G",
+		Stream:             bus.Stream,
+		Subject:            subject,
+		Shape:              lastseqfault.BeforeLanding,
+		Provision:          provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newTakeoverRace(t, rig, subject, lsfSuccessor)
 			race.inFlight, race.planted = true, lastSeqPlanted(trial)

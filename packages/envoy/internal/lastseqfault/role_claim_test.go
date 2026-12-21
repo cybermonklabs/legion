@@ -51,16 +51,23 @@ func TestLastSeqFaultTheRoleClaimBeforeLanding(t *testing.T) {
 
 // roleClaimCase is row A4's case in shape.
 func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
+	noRead := ""
+	if shape == lastseqfault.BeforeLanding {
+		noRead = lastseqfault.NoReadBeforeLanding
+	}
 	var registries map[string]*store.Registry
 	return lastseqfault.Case{
-		Row:     "A4",
-		Writer:  asks.WriterListener,
-		Record:  fmt.Sprintf("a role's claim (store.Registry.SetRoleWithPrevious, internal/store/role_claim.go), %s", shape),
-		Owner:   "INFRA-7052",
-		Account: "$G",
-		Stream:  "KV_" + bus.RoleClaimBucket,
-		Subject: "$KV." + bus.RoleClaimBucket + "." + faultRole,
-		Shape:   shape,
+		Row:                "A4",
+		Writer:             asks.WriterListener,
+		Record:             fmt.Sprintf("a role's claim (store.Registry.SetRoleWithPrevious, internal/store/role_claim.go), %s", shape),
+		Owner:              "INFRA-7052",
+		NamedOutcome:       "two sessions acting as one role's holder",
+		NamedOutcomeSource: "dispatch://INFRA-7052/spec#b-storage-expect-empty",
+		NoRead:             noRead,
+		Account:            "$G",
+		Stream:             "KV_" + bus.RoleClaimBucket,
+		Subject:            "$KV." + bus.RoleClaimBucket + "." + faultRole,
+		Shape:              shape,
 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
 			conn := bustest.Fixture(testnats.Connect(t, rig.Cluster.URL()))
 			defer conn.Close()
@@ -94,7 +101,7 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 // harm of Envoy's code, the first claim lost under the second's write, is in asks.Declared.
 var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
-		{Fault: lastseqfault.Transient, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedNoGate}: {
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {
 			None: "the second claim reads the first one and writes nothing, so no write's answer meets the fault for the planted claim to act on",
 		},
 	},
