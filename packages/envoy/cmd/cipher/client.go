@@ -430,7 +430,8 @@ type RequestResult struct {
 }
 
 // createRequestBody is POST /v1/requests's exact shape in the broker's HTTP API: a signed
-// request object plus one optional, unsigned field, session_id (wake-only). The v8 top-level
+// request object plus one optional, unsigned field, session_id, used for wake and diagnostics.
+// The v8 top-level
 // "secrets"/"reason"/"issue" fields are gone — they live inside the signed request object instead,
 // as does a run's target (its one detail's locations).
 type createRequestBody struct {
@@ -507,6 +508,9 @@ type requestDecision struct {
 
 // RequestStatus is GET /v1/requests/{id}'s exact response shape. ApproveURL is as RequestResult's,
 // and so is Detail: the broker's own sentence about the refusal, nil when it recorded none.
+// SessionID is the session that made the request, nil where neither the enrollment nor the body
+// named one. Reason, Secrets and CreatedAt say what it asked for, why and when.
+// Older brokers omit those fields.
 type RequestStatus struct {
 	State         string           `json:"state"`
 	GrantID       *string          `json:"grant_id"`
@@ -517,6 +521,10 @@ type RequestStatus struct {
 	Detail        *string          `json:"detail"`
 	ApproveURL    string           `json:"approve_url"`
 	JudgeDeciding bool             `json:"judge_deciding"`
+	SessionID     *string          `json:"session_id"`
+	Reason        string           `json:"reason"`
+	Secrets       []SecretDecision `json:"secrets"`
+	CreatedAt     time.Time        `json:"created_at"`
 }
 
 // refusedBeforeCall is a refusal this client made before it sent anything, so refusalText adds
