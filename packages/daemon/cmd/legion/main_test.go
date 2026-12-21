@@ -1371,7 +1371,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
 			productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, " + joined + "]" + runs +
-			modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
+			modelsNoneLine + tmuxCapabilityGaps
 		if code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("joined default_steps %s: exit code = %d, stdout %q, stderr %q; want 0 and %q",
 				joined, code, out.String(), errb.String(), want)

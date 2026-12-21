@@ -249,7 +249,8 @@ func TestADeployConvertsANonRootAgentWaitToAHeldStart(t *testing.T) {
 	child := stepChildRecord("LEGION-210", phase.Testing, nil)
 	child.Parent = &owner.Key
 	seedIssue(t, pool, child)
-	seedKeyed(t, pool, child.Key, child.Generation,
+	// Seed the older plan rows without reading them through the current joined-step projection.
+	seedKeyedRows(t, pool, child.Key, child.Generation,
 		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
