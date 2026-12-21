@@ -52,6 +52,8 @@ func SearchNameOfIssue(key, title string) string {
 // SearchNameOfDocument("infra-controller.md") and SearchNameOfDocument("Infra_Controller") are both
 // `infra controller`. Its slug is no part of it: a rename leaves the slug as it was, and a name
 // match is to read the name the document has now, not the words of a name it had.
+// search_items_name_of_the_release_before, whose body migration 20261221043755 replaces, stores a
+// name an older build wrote with its slug's words as this function's.
 func SearchNameOfDocument(name string) string {
 	stem, _ := documentNameExtension(name)
 	return SearchNameWords(stem)

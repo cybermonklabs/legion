@@ -552,15 +552,14 @@ func TestSearchTableRowTheReleaseBeforeWritesHoldsTheWords(t *testing.T) {
 // The release before keeps `/` in a document's name, so it never reads the slug's words as the
 // name's and writes them a second time: `Dispatch/Legion` with the slug `dispatch-legion` is
 // `dispatch/legion dispatch legion` there and `dispatch legion` here. The trigger stores the
-// release before's name as this build's: once `/` is a space, a name that is two equal halves,
-// the second of them the slug's words, keeps one, and so does one whose slug's words are its
-// second half and then the name's extension. A name of two equal halves whose second is not the
-// slug's words, or is the slug's words without a last word that is no extension of the name, is
-// this build's name too, and keeps both.
+// release before's name as this build's: once `/` is a space, a name that is the name's words, a
+// space and the slug's words keeps the name's alone (20261221043755), whether the slug's words
+// repeat the name's, follow its extension or say something else. A name of another shape is this
+// build's name too, and keeps every word.
 //
-// Negative control: the trigger without the halving stores `dispatch legion dispatch legion` for
-// the first two documents; a halving that does not read the slug stores `a b` for `A/B A`; one
-// that takes any last word of the slug for the extension stores `a a` for `A/`.
+// Negative control: the trigger without the rule stores `dispatch legion dispatch legion` for the
+// first two documents; a rule that does not read the slug stores `dispatch` for the third; one
+// that takes any last word of the slug for the extension stores `a a a` for `A/`.
 func TestSearchTableDocumentNameTheReleaseBeforeWritesIsThisBuildsName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -573,12 +572,12 @@ func TestSearchTableDocumentNameTheReleaseBeforeWritesIsThisBuildsName(t *testin
 	for _, d := range []struct{ name, slug, want string }{
 		{"Dispatch/Legion", "dispatch-legion", "dispatch legion"},
 		{"Dispatch/Legion.md", "dispatch-legion-md", "dispatch legion"},
-		{"Dispatch/Legion", "release-notes", "dispatch legion release notes"},
-		{"A/B A", "b", "a b a b"},
-		{"A/", "a-a-a", "a a a a"},
+		{"Dispatch/Legion", "release-notes", "dispatch legion"},
+		{"A/B A", "b", "a b a"},
+		{"A/", "a-a-a", "a"},
 	} {
-		if got := SearchNameOfDocument(d.name, d.slug); got != d.want {
-			t.Fatalf("SearchNameOfDocument(%q, %q) = %q, want %q", d.name, d.slug, got, d.want)
+		if got := SearchNameOfDocument(d.name); got != d.want {
+			t.Fatalf("SearchNameOfDocument(%q) = %q, want %q", d.name, got, d.want)
 		}
 		id := seedSearchItemsRow(t, store, "document "+d.name, `
 			insert into artifacts (project_key, slug, name, kind, created_by)
