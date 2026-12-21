@@ -3,6 +3,7 @@ import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { designFindings, expectFieldRow } from "./design-audits";
 import { filterPicker, pickFilterOption } from "./filters";
 import { expect, type Locator, test } from "./test";
+import { scrollFullyIntoView } from "./unclipped";
 import { asUser } from "./users";
 
 async function expectTouchTarget(locator: Locator): Promise<void> {
@@ -107,23 +108,27 @@ test("the label controls keep touch-sized targets and the filtered list fits the
   try {
     const page = await context.newPage();
     await page.goto(`/issues/${edited.key}`);
-    const editLabels = page.getByRole("button", { name: "Edit labels" });
-    await editLabels.scrollIntoViewIfNeeded();
-    const labelTarget = "[data-label-touch-target]";
-    await editLabels.evaluate((button) => button.setAttribute("data-label-touch-target", ""));
+    const labelTarget = '[data-testid="issue-labels"] button[aria-label="Edit labels"]';
+    const editLabels = page.locator(labelTarget);
+    const readPressTarget = async () => {
+      // The phone sidebar follows the body. Bring it back into view after each style change,
+      // since content arriving above it can move the button after the first scroll.
+      await scrollFullyIntoView(editLabels);
+      return designFindings(page, labelTarget, "presses");
+    };
     // Remove the press square from the real button first: the audit must catch the lost hits
     // outside its 36 px face before we trust it to pass the unmodified button.
     const noPressSquare = await page.addStyleTag({
-      content: `button${labelTarget}.ds-control::after { content: none; }`,
+      content: `${labelTarget}.ds-control::after { content: none; }`,
     });
     try {
-      expect(await designFindings(page, labelTarget, "presses")).toEqual([
+      expect(await readPressTarget()).toEqual([
         expect.stringContaining("presses on its 44 px square miss it"),
       ]);
     } finally {
       await noPressSquare.evaluate((style) => style.remove());
     }
-    expect(await designFindings(page, labelTarget, "presses")).toEqual([]);
+    expect(await readPressTarget()).toEqual([]);
     await editLabels.click();
     const labelSearch = page.getByRole("combobox", { name: "Search or create label" });
     await expect(labelSearch).toBeVisible();

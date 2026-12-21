@@ -1,5 +1,17 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+/** Reacquire the target if a resize remounts it into a different scroll container. */
+export async function scrollFullyIntoView(locator: Locator): Promise<void> {
+  await expect(async () => {
+    await locator.evaluate(
+      (element) => element.scrollIntoView({ behavior: "instant", block: "center" }),
+      undefined,
+      { timeout: 1_000 }
+    );
+    await expect(locator).toBeInViewport({ ratio: 1, timeout: 1_000 });
+  }).toPass({ timeout: 5_000 });
+}
+
 /**
  * Nothing between `locator`'s own deepest content and the document clips it: no line-clamp or
  * ellipsis anywhere from its first text node up through every ancestor, and no ancestor actually
@@ -18,10 +30,7 @@ export async function assertWhole(
   locator: Locator,
   { scrollIntoView = false }: { scrollIntoView?: boolean } = {}
 ): Promise<void> {
-  if (scrollIntoView) {
-    await locator.scrollIntoViewIfNeeded();
-    await expect(locator).toBeInViewport({ ratio: 1 });
-  }
+  if (scrollIntoView) await scrollFullyIntoView(locator);
   const clips = await locator.evaluate((element, scrollIntoView) => {
     const found: string[] = [];
     let deepest: Node = element;
