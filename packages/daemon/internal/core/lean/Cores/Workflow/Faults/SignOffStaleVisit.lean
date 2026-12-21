@@ -51,10 +51,9 @@ completion. So an entry into the owner's acceptance keeps the sign-off of an ear
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
   let st := forgetRunningAgent st t.id
-  let (holds, st) := holdsStart st t movedBack carried ended
-  if holds then return rememberHeldRetroAgent st t.id
+  let (holds, st) := holdsStart st t movedBack carried reason ended
+  if holds then return st
   let mut st := st
-  let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
   let step := (stepAt t t.«at»).1
   let claim := claimOf st.s t t.«at»
   if step.phase == Accepting then
@@ -101,7 +100,7 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
   st := enter st input true carried "" default
-  st := { st with effects := oweFailedFrom st.effects owed id why }
+  st := { st with effects := oweFailedFrom st.effects owed id place why }
   for e in (st.effects.drop owed).reverse do
     if (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
       if e.kind == EffectAwaitAgent then st := setAgentWaitFailure st e.id why
@@ -384,7 +383,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       let owed : Owe := { (default : Owe) with
         claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
         entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
+      if runsFreeAt s entry.task entry.place then
         if owes s.owed r.claim entry then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
@@ -501,26 +500,6 @@ where
     let st := settleAttestations st
     (st.s, st.effects)
 
-def releaseHeldRetro (st : Stepping) : Stepping := Id.run do
-  if st.s.outOfWorkflow || st.s.lingers || st.s.treeWaits then
-    return st
-  let mut st := st
-  for ti in [0:st.s.tasks.length] do
-    let t := st.s.tasks.getD ti default
-    if !(stepAt t t.«at»).2 || t.state != TaskHeldForChildren then
-      continue
-    if !(heldBefore t).2 then
-      continue
-    let (hold, holds) := retroHoldOf st.s t
-    if holds then
-      st := holdRetro st ti t hold default
-      continue
-    let t := { t with state := TaskRunning }
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := { st with s.movedAt := st.«at» }
-    st := enter st t false (lastReport st.s t) "" default
-  return st
-
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -536,7 +515,7 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
 
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := returnLacking (joinCarried (endOverRuns (settleAttestations (releaseVerifying st)) none))
   (st.s, st.effects)
 
 def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect :=

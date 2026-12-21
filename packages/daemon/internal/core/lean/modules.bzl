@@ -2259,6 +2259,7 @@ MODELS = {
         "Cores.Workflow.ChildWaitMove",
         "Cores.Workflow.Faults.HoldCutover",
         "Cores.Workflow.Faults.HoldLinger",
+        "Cores.Workflow.Faults.SignOffStaleVisit",
         "Cores.Workflow.GroupedIntakeWitnessAudit",
         "Cores.Workflow.HoldCutoverAxiomAudit",
         "Cores.Workflow.MigratedTerminal",

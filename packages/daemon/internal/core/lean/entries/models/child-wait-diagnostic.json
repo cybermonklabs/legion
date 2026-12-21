@@ -8,7 +8,8 @@
       "Cores.Workflow.Faults.HoldCutover",
       "Cores.Workflow.Faults.HoldLinger",
       "Cores.Workflow.HoldCutoverAxiomAudit",
-      "Cores.Workflow.GroupedIntakeWitnessAudit"
+      "Cores.Workflow.GroupedIntakeWitnessAudit",
+      "Cores.Workflow.Faults.SignOffStaleVisit"
     ]
   }
 }
