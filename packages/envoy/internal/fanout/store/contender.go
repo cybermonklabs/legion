@@ -234,15 +234,16 @@ func (c *Contender) Term() uint64 { return c.record.Term }
 // TakeOwnerKey is step 1: it writes the owner key at one term above the highest of the term the
 // key holds and the terms the current versions of both fences name, each read at its stream's
 // leader, phase acquiring and no fence installed, by compare-and-set on the revision it read, or
-// creates the key where the partition never had an owner (createKey). A restore of envoy_fanout
-// can take the owner key back below a later takeover's term, which the fences, in the other
-// streams, keep: a term above the key's alone would be refused at both installs, and the partition
-// would stay unowned. A bucket read may be answered by a copy behind the key's last write, whose
-// revision the write then names wrongly, and another contender may write the key between the read
-// and the write: either refuses the write, and TakeOwnerKey reads and writes again, maxAttempts
-// times in all, each time at a term it reads again. A create over a record of the key that
-// envoy_fanout's leader lists and cannot read writes nothing and answers ErrKeyUnavailable, which
-// leaves the partition to a later attempt and loses nothing.
+// creates the key where it holds no value (createKey): the partition never had an owner, or the
+// key's last message is a delete or purge marker. The key is read at envoy_fanout's leader
+// (bus.ReadSubjectMessage), so the revision the write names is the key's last there. A restore of
+// envoy_fanout can take the owner key back below a later takeover's term, which the fences, in the
+// other streams, keep: a term above the key's alone would be refused at both installs, and the
+// partition would stay unowned. Another contender may write the key between the read and the
+// write, which refuses the write, and TakeOwnerKey reads and writes again, maxAttempts times in
+// all, each time at a term it reads again. A record of the key that envoy_fanout's leader lists and
+// cannot read, at that read or at the create's, writes nothing and answers ErrKeyUnavailable,
+// which leaves the partition to a later attempt and loses nothing.
 func (c *Contender) TakeOwnerKey(ctx context.Context) error { return c.takeOwnerKey(ctx, false) }
 
 // TakeOwnerKeyIfFree is TakeOwnerKey for a replica that read the partition's liveness key with no
@@ -265,14 +266,16 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 	for range maxAttempts {
 		var current listenerwire.FanoutOwner
 		var revision uint64
-		var entry jetstream.KeyValueEntry
+		var ownerRead bus.SubjectMessageRead
 		var ownerErr error
 		fences := fencesOf(c.cfg.Partition)
 		versions := make([]*fenceVersion, len(fences))
 		errs := make([]error, len(fences)+4)
 		var stateStatus bus.StreamStatus
 		var reads sync.WaitGroup
-		reads.Go(func() { entry, ownerErr = c.h.state.Get(ctx, key) })
+		reads.Go(func() {
+			ownerRead, ownerErr = bus.ReadSubjectMessage(ctx, c.h.api, stateStream, stateSubject(key), guardWriter)
+		})
 		for i, f := range fences {
 			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h.client, f) })
 		}
@@ -290,14 +293,15 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 		c.stateIdentity = stateStatus.ID
 		err := ownerErr
 		switch {
-		case errors.Is(err, jetstream.ErrKeyNotFound):
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return keyUnavailable(logger(c.cfg), stateStream, key, err)
 		case err != nil:
 			return fmt.Errorf("store: read partition %d's owner key: %w", c.cfg.Partition, err)
-		default:
-			if current, err = listenerwire.DecodeFanout[listenerwire.FanoutOwner](entry.Value()); err != nil {
-				return fmt.Errorf("store: partition %d's owner key at %d: %w", c.cfg.Partition, entry.Revision(), err)
+		case ownerRead.Read.Listed && !ownerRead.Read.Marker:
+			if current, err = listenerwire.DecodeFanout[listenerwire.FanoutOwner](ownerRead.Message.Data); err != nil {
+				return fmt.Errorf("store: partition %d's owner key at %d: %w", c.cfg.Partition, ownerRead.Read.Seq, err)
 			}
-			revision = entry.Revision()
+			revision = ownerRead.Read.Seq
 		}
 		term := current.Term
 		for _, version := range versions {

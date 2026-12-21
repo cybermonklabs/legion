@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -192,19 +193,22 @@ func TestEachFirstCreateReadsItsSubjectAtTheLeaderFirst(t *testing.T) {
 	t.Run("an owner key its leader cannot read", func(t *testing.T) {
 		const p = 2
 		w.acquire(t, 0, config(p, holderA))
+		w.removeOwnerKey(t, p, "DEL")
 		cfg, registry := guarded(p, holderB)
 		b, _, proxy := w.contender(t, 1, cfg)
 		defer b.Close()
 		owner := stateSubject(store.OwnerKey(p))
-		reads := []*testnats.ReplacedAnswers{
-			proxy.NoMessageAnswers(t, "$JS.API.DIRECT.GET."+stateStream+"."+owner, "", testnats.UntilReleased),
-			proxy.NoMessageAnswers(t, fanouttest.MessageGet(stateStream), lastBySubject(owner), testnats.UntilReleased),
-		}
+		// The takeover reads the key at the leader before it creates the key, and that read finds
+		// the delete marker: the proxy answers "no message" only to the create's own reads after it.
+		takeover := proxy.Withhold(fanouttest.MessageGet(stateStream), lastBySubject(owner))
 		proxy.TakeSubjects(t)
-		requireUnavailable(t, "the owner key's create", b.TakeOwnerKey(ctx), registry, stateStream, 1, proxy, owner, stateSubject(store.CheckpointKey(p)))
-		for _, read := range reads {
-			read.Release()
-		}
+		done := make(chan error, 1)
+		go func() { done <- b.TakeOwnerKey(ctx) }()
+		testwait.Receive(t, "the takeover's leader get of the owner key", takeover.Held())
+		read := proxy.NoMessageAnswers(t, fanouttest.MessageGet(stateStream), lastBySubject(owner), testnats.UntilReleased)
+		takeover.Release()
+		requireUnavailable(t, "the owner key's create", testwait.Receive(t, "B's step 1", done), registry, stateStream, 1, proxy, owner, stateSubject(store.CheckpointKey(p)))
+		read.Release()
 		takeKey(t, b)
 	})
 

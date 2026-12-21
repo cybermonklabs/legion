@@ -787,7 +787,8 @@ func RequireCopyFenceKept(t testing.TB, leader *bus.Client, subject string, cras
 // storage connection: the slot's last liveness renewal before the kill; the liveness read of the
 // slot's key at which the survivor found it gone, by its count among the survivor's reads of that
 // key, and when it wrote that read; when its takeover started, at its first read of the slot's
-// owner key after it; and when it wrote the owner key, each from the renewal.
+// owner key after it, in envoy_fanout's leader's index; and when it wrote the owner key, each from
+// the renewal.
 func LogTakeovers(t testing.TB, exchanges []Exchange, renewed map[uint32]time.Time) {
 	t.Helper()
 	for _, slot := range slices.Sorted(maps.Keys(renewed)) {
@@ -801,7 +802,7 @@ func LogTakeovers(t testing.TB, exchanges []Exchange, renewed map[uint32]time.Ti
 				if last, ok := e.Last(); ok && strings.HasPrefix(last.Status, "NATS/1.0 404") {
 					gone = e
 				}
-			case gone != nil && start == nil && e.Subject != key && strings.HasSuffix(e.Subject, key):
+			case gone != nil && start == nil && e.Subject == StreamInfo(StateStream) && string(e.Data) == IndexRead(key):
 				start = e
 			case gone != nil && owner == nil && e.Subject == key:
 				owner = e

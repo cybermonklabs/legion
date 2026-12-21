@@ -497,7 +497,8 @@ const openingReadsWait = 10 * time.Second
 // (dl21) A contender sends its opening reads as soon as the router's liveness key reads absent.
 // The replica's clock stays stopped, so a wait before those reads cannot finish. Holding the
 // subject-index request also checks that the owner-key and fence reads go out before its answer,
-// and that no owner-key or checkpoint write precedes the absence check.
+// the owner key's read in envoy_fanout's leader's index held too, and that no owner-key or
+// checkpoint write precedes the absence check.
 func TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	conn, proxy := w.rig.ConnectFanout(t, 1)
@@ -505,6 +506,7 @@ func TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck(t *testing.T) 
 	read := fanouttest.DirectLastGet(fanouttest.LivenessStream, liveness)
 	first := proxy.Withhold(read, "")
 	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream), fanouttest.IndexRead(liveness))
+	ownerIndex := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream), fanouttest.IndexRead(fanouttest.StateSubject(store.OwnerKey(store.RouterSlot))))
 	cfg := w.config("replica-b")
 	cfg.Clock = clocktest.TimeoutsAtGiveUp(t, clocktest.New(time.Now()))
 	b, _ := w.startArmOn(t, conn, proxy, cfg)
@@ -514,10 +516,14 @@ func TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck(t *testing.T) 
 	if _, ok := testwait.Within(index.Held(), openingReadsWait); !ok {
 		t.Fatalf("B sent no read of the router's liveness key's index within %v of its first read of the key: it waits before its opening reads", openingReadsWait)
 	}
+	if _, ok := testwait.Within(ownerIndex.Held(), openingReadsWait); !ok {
+		t.Fatalf("B sent no read of the router's owner key in envoy_fanout's leader's index within %v while its read of the liveness key's index waits: the owner-key read goes out with the opening reads", openingReadsWait)
+	}
 	fanouttest.RequireTogether(t, proxy,
-		[]string{read, fanouttest.DirectLastGet(fanouttest.StateStream, fanouttest.StateSubject(store.OwnerKey(store.RouterSlot))), fanouttest.MessageGet(bus.Stream)},
+		[]string{read, fanouttest.MessageGet(bus.Stream)},
 		fanouttest.StateSubject(store.OwnerKey(store.RouterSlot)), fanouttest.StateSubject(store.CheckpointKey(store.RouterSlot)))
 	index.Release()
+	ownerIndex.Release()
 	w.awaitAll(t, b, "replica B to take the router and the partition")
 }
 
