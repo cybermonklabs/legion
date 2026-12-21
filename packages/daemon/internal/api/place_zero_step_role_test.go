@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -169,6 +170,7 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 			before := map[string]string{"t": taskOf("t"), "m": taskOf("m")}
 			from := map[string]liveClaim{"linter-2": reporter, "checker": checker, "linter": mWorker}[tc.from]
 			written := lrWritten(t, h)
+			beforeRow, beforeRowHeld := lrRow(t, h, key, "linter", "t", 0)
 			resp := h.complete(HandoffCompleteRequest{GrantID: from.grant(t), Summary: "clean", Verdict: "pass", Commit: headSHA})
 			after := map[string]string{"t": taskOf("t"), "m": taskOf("m")}
 			if resp.Code != tc.wantCode {
@@ -202,8 +204,9 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 			if keys := completionKeys(t, h, key); len(keys) != 0 {
 				t.Errorf("completion keys = %q, want none: the core's refusal leaves the key unspent", keys)
 			}
-			if row, held := lrRow(t, h, key, "linter", "t", 0); held && row.Completed() {
-				t.Errorf("t's own (t, 0, linter) row = %+v, want it untouched: the core's refusal records nothing", row)
+			if row, held := lrRow(t, h, key, "linter", "t", 0); held != beforeRowHeld || !reflect.DeepEqual(row, beforeRow) {
+				t.Errorf("t's own (t, 0, linter) row changed from %+v (held %t) to %+v (held %t); want it untouched",
+					beforeRow, beforeRowHeld, row, held)
 			}
 		})
 	}
