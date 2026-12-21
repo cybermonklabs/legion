@@ -3,29 +3,19 @@ package intake
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ciRepoPattern is the `owner/name` shape Dispatch reads a `ci_repo` in (its
-// refs.ParseExternalRepo): halves free of `/` and of RE2's `\s`, the name free of `#`.
-var ciRepoPattern = regexp.MustCompile(`^([^/\s]+)/([^/\s#]+)$`)
-
-// ciRepoScope is the repository a check's `ci_repo` scopes it to, read as Dispatch reads it
-// (its api.ciRepoScopeOf): trimmed, lower-cased, one trailing `.git` trimmed off the name, so
-// `Acme/Widgets.GIT` scopes to `acme/widgets`. A value of another shape keeps its trimmed,
-// lower-cased form, which names no repository, and "" is no scope.
+// ciRepoScope is the repository a check's `ci_repo` scopes it to, read as Dispatch and the
+// daemon's close read (record.CloseFacts.CheckMerge) read it, so `Acme/Widgets.GIT` scopes to
+// `acme/widgets`; "" is no scope.
 func ciRepoScope(raw string) string {
-	repo := strings.TrimSpace(raw)
-	if match := ciRepoPattern.FindStringSubmatch(repo); match != nil {
-		return strings.ToLower(strings.TrimSpace(match[1])) + "/" +
-			strings.TrimSuffix(strings.ToLower(strings.TrimSpace(match[2])), ".git")
-	}
-	return strings.ToLower(repo)
+	return ghconfig.RepositoryName(strings.TrimSpace(raw))
 }
 
 // ReadVerificationBranches reads a numbered version so a concurrent draft cannot supply its checks.
