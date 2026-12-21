@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -579,11 +581,12 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 }
 
 // signInRouter is the router main serves for boot over people, with the sign-in pool's code flow
-// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlow), and a store of its own, whose
+// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlow), which the test arms with its
+// give-up (docs/testing/a-product-bound-a-test-does-not-measure.md), and a store of its own, whose
 // event log's head GET /auth/whoami answers.
 func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
 	t.Helper()
-	flow := signInFlow(boot)
+	flow := signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t)))
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
@@ -955,6 +958,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		SettleDelay:       11 * time.Second,
 		MarkWait:          12 * time.Second,
 		UnrecordedMarkTTL: 13 * time.Second,
+		RoomQueryDeadline: clock.DeadlineAt(time.Date(2026, time.December, 21, 12, 0, 0, 0, time.UTC), true),
 		EditNoticeQuiet:   14 * time.Second,
 		MaxLiveRooms:      15,
 		MaxDocConnections: 16,
@@ -968,6 +972,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"Settle", got.Settle, boot.SettleDelay},
 		{"MarkWait", got.MarkWait, boot.MarkWait},
 		{"UnrecordedMarkTTL", got.UnrecordedMarkTTL, boot.UnrecordedMarkTTL},
+		{"RoomQueryDeadline", got.RoomQueryDeadline, boot.RoomQueryDeadline},
 		{"EditNoticeQuiet", got.EditNoticeQuiet, boot.EditNoticeQuiet},
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},

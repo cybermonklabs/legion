@@ -225,6 +225,12 @@ var envoySupportList = []supportListEntry{
 		reason: "The merge bot runner's check inventory and its comparison of a group run with ci-ok, whose program comes in its own change.",
 	},
 	{
+		kind:   entryNoProgramYet,
+		entry:  "internal/dispatch/rerank",
+		until:  "INFRA-5540's integrate-selected change (the reranker step in runSearch) links it",
+		reason: "The Cohere Rerank client on Azure AI Foundry, which no setting selects yet.",
+	},
+	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
