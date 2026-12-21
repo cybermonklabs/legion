@@ -13,14 +13,22 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerThreadReads } from "../../__tests__/send-answers";
-import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
+import {
+  heldDraftWords,
+  sentRequest,
+  stopReplySend,
+  stopSend,
+} from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
+import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -455,6 +463,144 @@ const stoppedText = STOPPED_NOTES.comment;
 
 /** The thread's reply, as a stopped send answers it (`stopReplySend`). */
 const rootReply = { actor: root.author, excerpt: "", id: root.id, parentKind: "comment" } as const;
+
+// The editor's own close - Escape, then Discard of the question it asks over the edit, or Discard
+// draft over a save the reader stopped - draws the comment again with its Edit: the focus goes to
+// that Edit, the control that opened the editor, rather than to the page's body. The card is one
+// component in each of its hosts, so this holds in the Conversation's list and phone view and in
+// the margin's list and phone view alike.
+test.each(["Escape, then the prompt's Discard", "Discard draft after a stopped save"] as const)(
+  "a comment editor closed by %s from the keyboard hands the focus to the comment's Edit drawn again",
+  async (close) => {
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+      answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+      etag: '"0"',
+    });
+    const saveCommentBody = spyOn(api, "saveCommentBody");
+    const stopped = close === "Discard draft after a stopped save";
+    if (stopped) {
+      const edit = {
+        base: root.body,
+        blocks: undefined,
+        id: root.id,
+        ifMatch: '"0"',
+        save: saveCommentEdit,
+      };
+      await stopSend(
+        queryClient,
+        ["comment-edit", root.id],
+        sentRequest("An edit the reader stopped", null, { edit }),
+        [saveCommentBody]
+      );
+    }
+    const view = renderCard(undefined, {}, queryClient);
+    const card = () => screen.getByTestId(`margin-comment-${root.id}`);
+    try {
+      let field: HTMLElement;
+      let discard: HTMLElement;
+      if (stopped) {
+        field = await within(card()).findByRole("textbox", { name: "Edit comment" });
+        discard = await within(card()).findByRole("button", { name: "Discard draft" });
+      } else {
+        const [rootEdit] = within(card()).getAllByRole("button", { name: "Edit" });
+        if (rootEdit === undefined) throw new Error("The root comment has no Edit button.");
+        await user.click(rootEdit);
+        field = within(card()).getByRole("textbox", { name: "Edit comment" });
+        await user.click(field);
+        await user.keyboard("{Control>}a{/Control}");
+        await user.paste("An edit the reader closes");
+        act(() => field.focus());
+        await user.keyboard("{Escape}");
+        const question = within(card()).getByText("Discard draft?").parentElement as HTMLElement;
+        discard = within(question).getByRole("button", { name: "Discard" });
+      }
+      act(() => discard.focus());
+
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(field.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      const [edit] = within(card()).getAllByRole("button", { name: "Edit" });
+      expect({
+        editor: field.isConnected,
+        onBody: document.activeElement === document.body,
+        onEdit: document.activeElement === edit,
+      }).toEqual({ editor: false, onBody: false, onEdit: true });
+    } finally {
+      view.unmount();
+      getCommentBody.mockRestore();
+      saveCommentBody.mockRestore();
+    }
+  }
+);
+
+// The reply's own close - Cancel reply, Escape in its field, or Discard draft over a send the
+// reader stopped - closes the card it was written in: the focus goes to the card's expand button,
+// the control that opens the thread again, rather than to the page's body.
+test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped Send"] as const)(
+  "a margin reply closed by %s from the keyboard hands the focus to the card's expand button",
+  async (close) => {
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const createComment = spyOn(api, "createComment");
+    const body = "A reply the reader closes";
+    const stopped = close === "Discard draft after a stopped Send";
+    if (stopped) await stopReplySend(queryClient, createComment, replyKey, body, rootReply);
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <ToggledCard
+            actionFailure={undefined}
+            artifactSlug="spec"
+            hovered={false}
+            isClosed={false}
+            onAction={() => {}}
+            onEdit={async () => undefined}
+            onRetryAction={() => {}}
+            owner={{ key: "CORE-1", kind: "issue" }}
+            pendingAction={false}
+            replyMutationKey={replyKey}
+            thread={thread()}
+            viewerLogin="alice"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const card = () => screen.getByTestId(`margin-comment-${root.id}`);
+    try {
+      const field = within(card()).getByRole("textbox", { name: "Reply" });
+      if (stopped) {
+        await within(card()).findByText(stoppedText);
+      } else {
+        await user.click(field);
+        await user.paste(body);
+      }
+      const control =
+        close === "Escape in the field"
+          ? field
+          : within(card()).getByRole("button", { name: stopped ? "Discard draft" : close });
+      act(() => control.focus());
+
+      await user.keyboard(close === "Escape in the field" ? "{Escape}" : "{Enter}");
+      await waitFor(() => expect(card()).toHaveAttribute("aria-expanded", "false"));
+      await afterFrameAndTasks();
+      expect({
+        composer: field.isConnected,
+        onBody: document.activeElement === document.body,
+        onExpand:
+          document.activeElement === within(card()).getByRole("button", { expanded: false }),
+      }).toEqual({ composer: false, onBody: false, onExpand: true });
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+    }
+  }
+);
 
 // Cancel reply is the reader's own move, and a margin thread has no other composer to take the
 // reply to: the reply is kept under its own send name, the card says so until the reader goes on
@@ -1028,6 +1174,68 @@ function statusLines(card: HTMLElement): string[] {
     .queryAllByRole("status")
     .map((status) => status.textContent ?? "");
 }
+
+// A comment its author deletes in another session closes the reader's editor over it with the
+// focus in its field: no press of the reader's took the editor away, so the focus stays on the
+// page's body and nothing scrolls, as for every loss the reader did not cause.
+test("a comment editor its comment's deletion in another session closes, with the focus in its field, leaves the focus on the body and scrolls nothing", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+    etag: '"0"',
+  });
+  const tree = (current: Thread) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <EditableCard
+          actionFailure={undefined}
+          artifactSlug="spec"
+          expanded
+          hovered={false}
+          isClosed={false}
+          onAction={() => {}}
+          onEdit={async () => undefined}
+          onRetryAction={() => {}}
+          onToggle={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          pendingAction={false}
+          thread={current}
+          viewerLogin="alice"
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree(thread()));
+  const card = () => screen.getByTestId(`margin-comment-${root.id}`);
+  const scrolls: WatchedScroll[] = [];
+  let stopWatching = () => {};
+  try {
+    const [rootEdit] = within(card()).getAllByRole("button", { name: "Edit" });
+    if (rootEdit === undefined) throw new Error("The root comment has no Edit button.");
+    await user.click(rootEdit);
+    const field = within(card()).getByRole("textbox", { name: "Edit comment" });
+    await user.click(field);
+    await user.paste(" and more");
+    expect(field).toHaveFocus();
+
+    stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+    view.rerender(tree(thread({ root: { comment: deletedRoot, kind: "comment" } })));
+    await within(card()).findByRole("button", { name: "Discard my edit" });
+    await afterFrameAndTasks();
+    expect({
+      editor: field.isConnected,
+      onBody: document.activeElement === document.body,
+      scrolls,
+    }).toEqual({ editor: false, onBody: true, scrolls: [] });
+  } finally {
+    stopWatching();
+    view.unmount();
+    getCommentBody.mockRestore();
+  }
+});
 
 // A root its author deleted takes no reply (the server refuses one, 409), so the card draws no
 // reply composer under it, and the Reply its kept line names would open nothing. A reply the

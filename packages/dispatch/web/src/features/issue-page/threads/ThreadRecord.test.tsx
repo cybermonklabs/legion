@@ -28,6 +28,7 @@ import {
   answerIssueComments,
   answerThreadReads,
 } from "../../../__tests__/send-answers";
+import { sentRequest, stopSend } from "../../../__tests__/stop-late-write";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { Comment, CommentWithTrees, Message } from "../../../api/types";
@@ -41,6 +42,7 @@ import {
   pageMutedText,
 } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
+import { saveCommentEdit } from "../../conversation/send-request";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -381,6 +383,129 @@ describe("the boxes and the send (R9, R11)", () => {
       window.restore();
     }
   });
+
+  // A reply box's own close - Cancel reply, or Escape in its field - takes the box away from under
+  // the entry it answers, whose Reply opened it and stays: the focus goes back to that Reply, an
+  // entry's or the settled ask's, rather than to the page's body.
+  test.each([
+    ["an entry's", "Cancel reply"],
+    ["an entry's", "Escape in the field"],
+    ["the settled ask's", "Cancel reply"],
+    ["the settled ask's", "Escape in the field"],
+  ] as const)(
+    "%s reply box closed by %s from the keyboard hands the focus to the Reply that opened it",
+    async (whose, close) => {
+      const window = stubWindow(1440);
+      answerThreads();
+      const user = userEvent.setup();
+      const id = whose === "an entry's" ? REMARK.comment.id : (SETTLED?.id ?? "");
+      const drawn = drawThreads(threadsAt(id));
+      try {
+        await waitFor(() => expect(entry(id)).toBeDefined());
+        const reply = within(entry(id) as HTMLElement).getByRole("button", {
+          name: CONTROL_LABELS.reply,
+        });
+        await user.click(reply);
+        const field = replyField(id);
+        await user.click(field);
+        await user.paste(BODY);
+        const control =
+          close === "Escape in the field"
+            ? field
+            : within(box(id) as HTMLElement).getByRole("button", { name: close });
+        act(() => control.focus());
+
+        await user.keyboard(close === "Escape in the field" ? "{Escape}" : "{Enter}");
+        await waitFor(() => expect(box(id)).toBeUndefined());
+        await afterFrameAndTasks();
+        expect({
+          box: box(id) !== undefined,
+          onBody: document.activeElement === document.body,
+          onReply: document.activeElement === reply,
+        }).toEqual({ box: false, onBody: false, onReply: true });
+      } finally {
+        drawn.done();
+        window.restore();
+      }
+    }
+  );
+
+  // The edit box's own close - Escape, then Discard of the question it asks over the edit, or
+  // Discard draft over a save the reader stopped - draws the entry again with its Edit: the focus
+  // goes to that Edit, the control that opened the box, rather than to the page's body.
+  test.each(["Escape, then the prompt's Discard", "Discard draft after a stopped save"] as const)(
+    "the edit box closed by %s from the keyboard hands the focus to the entry's Edit drawn again",
+    async (close) => {
+      const window = stubWindow(1440);
+      answerThreads();
+      const user = userEvent.setup();
+      const id = REMARK.comment.id;
+      const client = signedInAsReader(newQueryClient());
+      const saveCommentBody = spyOn(api, "saveCommentBody");
+      const stopped = close === "Discard draft after a stopped save";
+      if (stopped) {
+        const edit = {
+          base: REMARK.comment.body,
+          blocks: undefined,
+          id,
+          ifMatch: '"0"',
+          save: saveCommentEdit,
+        };
+        await stopSend(
+          client,
+          ["threads-comment-edit", id],
+          sentRequest(BODY, null, { edit, owner: { issueKey: KEY, kind: "issue" } }),
+          [saveCommentBody]
+        );
+        saveCommentBody.mockRejectedValue(REFUSAL);
+      }
+      const drawn = drawThreads(threadsAt(id), { client });
+      const editField = () =>
+        within(entry(id) as HTMLElement).queryByRole<HTMLTextAreaElement>("textbox", {
+          name: "Edit comment",
+        });
+      try {
+        await waitFor(() => expect(entry(id)).toBeDefined());
+        await user.click(
+          within(entry(id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.edit })
+        );
+        const field = await waitFor(() => {
+          const found = editField();
+          if (found === null) throw new Error("the entry drew no edit box");
+          return found;
+        });
+        let discard: HTMLElement;
+        if (stopped) {
+          discard = await within(entry(id) as HTMLElement).findByRole("button", {
+            name: "Discard draft",
+          });
+        } else {
+          await user.click(field);
+          await user.paste(BODY);
+          act(() => field.focus());
+          await user.keyboard("{Escape}");
+          const question = screen.getByText("Discard draft?").parentElement as HTMLElement;
+          discard = within(question).getByRole("button", { name: "Discard" });
+        }
+        act(() => discard.focus());
+
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(editField()).toBeNull());
+        await afterFrameAndTasks();
+        expect({
+          editor: field.isConnected,
+          onBody: document.activeElement === document.body,
+          onEdit:
+            document.activeElement ===
+            within(entry(id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.edit }),
+        }).toEqual({ editor: false, onBody: false, onEdit: true });
+      } finally {
+        drawn.done();
+        window.restore();
+        saveCommentBody.mockRestore();
+      }
+    }
+  );
 
   // The Escape that ends an input method's composition is the input method's: in a message's
   // reply box it leaves nothing, so the box stays with its words and the caret. Safari sends it

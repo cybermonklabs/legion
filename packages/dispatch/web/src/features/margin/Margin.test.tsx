@@ -20,7 +20,7 @@ import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
@@ -1173,6 +1173,107 @@ test("composeForMark rejects when the composer is dismissed unsaved", async () =
     view.unmount();
   }
 });
+
+/** The words of CORE-1's spec a compose opened on the selection is anchored to. */
+const SELECTION_ANCHOR = {
+  artifact: specArtifact.id,
+  mark_id: "m-9",
+  placement: { blockId: "b-1", prefix: "The quick brown fox ", readings: 1, suffix: "." },
+  quote: "jumps over the lazy dog",
+};
+
+/** The selection bar's Comment on `SELECTION_ANCHOR`, on a press. */
+function CommentOnSelection(): ReactNode {
+  const { composeForMark } = useMargin();
+  return (
+    <button
+      onClick={() => {
+        void composeForMark({ anchor: SELECTION_ANCHOR, kind: "comment" }).catch(() => {});
+      }}
+      type="button"
+    >
+      Comment on the selection
+    </button>
+  );
+}
+
+// The compose's own close - Close or Escape over an empty field, Close and then Discard of the
+// question it asks over a draft, or Discard draft over a send the reader stopped - takes it out of
+// the margin: the focus goes back to the control that opened it while that control is on the
+// page, and else to the Comments tab, as for a compose the margin showed on arrival.
+test.each([
+  "Close",
+  "Escape in the field",
+  "Close, then the prompt's Discard",
+  "Discard draft after a stopped Send",
+] as const)(
+  "the margin's compose closed by %s from the keyboard hands the focus to its opener, else to the Comments tab",
+  async (close) => {
+    const user = userEvent.setup();
+    const queryClient = marginClient([]);
+    const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+    const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+    const createComment = spyOn(api, "createComment");
+    const stopped = close === "Discard draft after a stopped Send";
+    if (stopped) {
+      await stopSend(
+        queryClient,
+        marginComposeSendKey(specArtifact.id),
+        sentRequest("A compose the reader stopped", null, { anchor: SELECTION_ANCHOR }),
+        [createComment]
+      );
+    }
+    createComment.mockRejectedValue(REFUSAL);
+    const restoreViewport = stubViewport(DESKTOP_WIDTH);
+    const view = render(
+      marginPage(
+        queryClient,
+        <>
+          <RegisterDocument />
+          <CommentOnSelection />
+        </>
+      )
+    );
+    try {
+      await screen.findByRole("tab", { name: "Comments" });
+      const opener = screen.getByRole("button", { name: "Comment on the selection" });
+      if (!stopped) await user.click(opener);
+      const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      const form = field.closest("form") as HTMLElement;
+      if (close === "Close, then the prompt's Discard") {
+        await user.click(field);
+        await user.paste("Words the reader drops");
+      }
+      const control =
+        close === "Escape in the field"
+          ? field
+          : within(form).getByRole("button", { name: stopped ? "Discard draft" : "Close" });
+      act(() => control.focus());
+
+      await user.keyboard(close === "Escape in the field" ? "{Escape}" : "{Enter}");
+      if (close === "Close, then the prompt's Discard") {
+        const question = screen.getByText("Discard draft?").parentElement as HTMLElement;
+        const discard = within(question).getByRole("button", { name: "Discard" });
+        act(() => discard.focus());
+        await user.keyboard("{Enter}");
+      }
+      await waitFor(() => expect(field.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      const target = stopped ? screen.getByRole("tab", { name: "Comments" }) : opener;
+      expect({
+        composer: field.isConnected,
+        onBody: document.activeElement === document.body,
+        onTarget: document.activeElement === target,
+      }).toEqual({ composer: false, onBody: false, onTarget: true });
+    } finally {
+      view.unmount();
+      restoreViewport();
+      createComment.mockRestore();
+      getIssue.mockRestore();
+      listComments.mockRestore();
+    }
+  }
+);
 
 function fakeBridge(
   retype: (markId: string, kind: string) => RetypeOutcome,
