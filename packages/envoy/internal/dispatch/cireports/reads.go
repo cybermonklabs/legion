@@ -141,21 +141,22 @@ func StateAt(ctx context.Context, q Querier, repository, commit string, sel cita
 }
 
 type TargetReport struct {
-	RunID         int64              `json:"run_id"`
-	RunAttempt    int64              `json:"run_attempt"`
-	CheckRunID    int64              `json:"check_run_id"`
-	Job           string             `json:"job"`
-	Unit          string             `json:"unit"`
-	Configuration string             `json:"bazel_configuration"`
-	RecordedAt    time.Time          `json:"recorded_at"`
-	Records       []citarget.Record  `json:"records" nullable:"false"`
-	Summaries     []citarget.Summary `json:"summaries" nullable:"false"`
+	RunID         int64                  `json:"run_id"`
+	RunAttempt    int64                  `json:"run_attempt"`
+	CheckRunID    int64                  `json:"check_run_id"`
+	Job           string                 `json:"job"`
+	Unit          string                 `json:"unit"`
+	Configuration string                 `json:"bazel_configuration"`
+	RecordedAt    time.Time              `json:"recorded_at"`
+	Members       []citarget.GroupMember `json:"members,omitempty"`
+	Records       []citarget.Record      `json:"records" nullable:"false"`
+	Summaries     []citarget.Summary     `json:"summaries" nullable:"false"`
 }
 
 // TargetReportsAt reads only target observations; a selection or an overflow mark is not a report.
 func TargetReportsAt(ctx context.Context, q Querier, repository, commit, label string) ([]TargetReport, error) {
 	rows, err := q.Query(ctx, `
-		select h.run_id,h.run_attempt,h.check_run_id,h.job,h.unit,h.bazel_configuration,h.recorded_at,r.records,r.summaries
+		select h.run_id,h.run_attempt,h.check_run_id,h.job,h.unit,h.bazel_configuration,h.recorded_at,h.header->'members',r.records,r.summaries
 		from ci_target_reports h join ci_target_rows r on r.report_id=h.id and r.target=$3
 		where lower(h.repository)=$1 and h.commit_sha=$2
 		order by h.recorded_at desc,h.id desc limit $4`,
@@ -168,7 +169,7 @@ func TargetReportsAt(ctx context.Context, q Querier, repository, commit, label s
 	for rows.Next() {
 		var r TargetReport
 		if err := rows.Scan(&r.RunID, &r.RunAttempt, &r.CheckRunID, &r.Job, &r.Unit, &r.Configuration,
-			&r.RecordedAt, &r.Records, &r.Summaries); err != nil {
+			&r.RecordedAt, &r.Members, &r.Records, &r.Summaries); err != nil {
 			return nil, err
 		}
 		reports = append(reports, r)

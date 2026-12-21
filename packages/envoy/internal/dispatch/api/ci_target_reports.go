@@ -96,6 +96,10 @@ func (s *server) recordCITargets(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := setCIReportMembers(&header, input.Members); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	header.Unit, header.Configuration, header.Invocation = input.Unit, *input.Configuration, input.Invocation
 	id, err := cireports.AppendTarget(r.Context(), s.deps.Store.Pool, r.PathValue("key"), citarget.Report{
 		Header: header, Records: input.Records, Summaries: input.Summaries,
@@ -141,6 +145,10 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.CommitNotTheRuns, "tested_tree is not the verified run's tested tree")
 		return
 	}
+	if err := setCIReportMembers(&header, input.Members); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	switch header.EventName {
 	case "pull_request":
 		if input.ComparisonHead != "" {
@@ -177,6 +185,20 @@ func (s *server) recordCISelection(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := cireports.AppendSelection(r.Context(), s.deps.Store.Pool, r.PathValue("key"), header, input.Base, targets)
 	s.writeCIReport(w, r, id, err)
+}
+
+func setCIReportMembers(header *citarget.Header, members []citarget.GroupMember) error {
+	if len(members) == 0 {
+		return nil
+	}
+	if header.EventName != "push" || !strings.HasPrefix(header.Ref, "refs/heads/"+mergeBotStagingBranches) {
+		return errorf(apicode.ResultInput, "only the merge bot's staging push reports group members")
+	}
+	if err := citarget.ValidateGroupMembers(members); err != nil {
+		return errorf(apicode.ResultInput, "%v", err)
+	}
+	header.Members = members
+	return nil
 }
 
 func (s *server) writeCIReport(w http.ResponseWriter, r *http.Request, id string, err error) {
