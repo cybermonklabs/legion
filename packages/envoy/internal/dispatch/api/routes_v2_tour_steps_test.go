@@ -27,7 +27,9 @@ func init() { addTourSteps("steps", stepsTourSteps) }
 // to an id no record has. It holds the plans too: the plan of a run, whose write makes the plan
 // whatever id it names, so its {id} names no missing object, and the read of a project's finished
 // issues, one closed with its plan. And it holds the read of an issue's tasks with their needs: a
-// plan of two tasks, b needing a, a run of a, and b unrun.
+// plan of two tasks, b needing a, a run of a, and b unrun. Last, an issue's attestations: the
+// daemon's write of one, which makes it whatever key it names, so only its {key} names a missing
+// object, and the read of an issue's attestations, one written.
 func stepsTourSteps() []tourStep {
 	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
 	return []tourStep{
@@ -106,6 +108,38 @@ func stepsTourSteps() []tourStep {
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return attestationWriteOf(tour.issue(t))
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"})
+				if written := tour.send(t, route, attestationWriteOf(issue), ""); written.Code != http.StatusOK {
+					t.Fatalf("write an attestation of %s: %d %s", issue.Key, written.Code, written.Body.String())
+				}
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: tourPerson("alice")}
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+	}
+}
+
+// attestationWriteOf is the issue's daemon's write of the attestation step 3 of task default gives
+// on that task's work in the issue's first run, on the shared token naming the daemon's session.
+func attestationWriteOf(issue tourIssue) tourRequest {
+	return tourRequest{
+		Path: map[string]string{"key": issue.Key, "generation": "1", "task": "default", "attester": "default", "place": "3"},
+		Body: map[string]any{
+			"actor": map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
+			"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": headX, "read_head": headX, "verdict": "pass",
+		},
+		As: tourBearer("agent-token"),
 	}
 }
 

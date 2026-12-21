@@ -30,7 +30,7 @@ body: |-
   16 to 18 stored with `size="90m"`, and answers `size="90"`, which a write built on the read
   gives again.
 
-  Migration `20261216095308_graph_supertags_version_19` requires
+  Migration `20261220103500_graph_supertags_version_19` requires
   `20261211221433_graph_supertags_check_branches` and
   `20261212000635_graph_supertags_plan_task_size_creatable_19` to be applied first.
   It moves all eight block types from version 18 to 19, writing on each type node the whole

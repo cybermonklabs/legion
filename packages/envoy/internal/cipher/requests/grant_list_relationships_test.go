@@ -22,7 +22,7 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 		policytest.Secret("GROUP_KEY", approversForm, policy.TierHuman, "group-v1"),
 		policytest.Secret("BOTH_GROUP_KEY", record.GroupPrefix+"both@example.com", policy.TierHuman, "both-v1"))
 	withSharedToken(t, m)
-	directory := withGroupApprovers(t, m, fixtureOperator)
+	directory := withGroupApprovers(t, m, "", fixtureOperator)
 	directory.Set("both@example.com", fixtureOperator, otherPerson)
 	stand := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"INFRA": publicTeam,

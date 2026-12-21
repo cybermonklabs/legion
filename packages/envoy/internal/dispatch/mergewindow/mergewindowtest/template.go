@@ -105,7 +105,7 @@ func buildTemplate(dir string) (map[string]string, error) {
 	}
 	o := &Origin{root: dir, home: home, shas: shas}
 	for _, args := range [][]string{{"repack", "-a", "-d", "-n", "-q", "--no-write-bitmap-index"}, {"pack-refs", "--all"}} {
-		if _, err := o.run(context.Background(), o.repository(), nil, args...); err != nil {
+		if _, err := o.run(context.Background(), o.Repository(), nil, args...); err != nil {
 			return nil, fmt.Errorf("pack the template origin's repository: %w", err)
 		}
 	}

@@ -27,12 +27,14 @@ import (
 var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 
 // testContracts are what every rig's runtime runs under unless a test sets its own (testOptions):
-// the shipped floor, under a daemon contract of the tests' own, so a pod a rig makes records a
-// number no bump of DaemonAPIVersion moves, and the manifest goldens stay what they pin. That
-// number stands far above every floor a build computes: a test build numbers its entries by id
-// (internal/api's contractOrder), so an entry made before the floor's own entry and merged after
-// it raises the floor of a test build by one, and a number near the floor falls below it.
-var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
+// the shipped floor and narrowed-github-credentials window, under a daemon contract of the tests'
+// own, so a pod a rig makes records a number no bump of DaemonAPIVersion moves, and the manifest
+// goldens stay what they pin. That number stands far above every floor a build computes: a test
+// build numbers its entries by id (internal/api's contractOrder), so an entry made before the
+// floor's own entry and merged after it raises the floor of a test build by one, and a number near
+// the floor falls below it.
+var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
+	GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 
 // facetCase is one facet of the four drift sources, the recorded shape that cannot be read, or
 // the floor, moved alone: the configuration the pod is built under (before), the one the restarted

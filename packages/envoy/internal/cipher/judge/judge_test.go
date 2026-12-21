@@ -38,10 +38,13 @@ func noRetry(t *testing.T, sentence string) {
 	}
 }
 
-// TestTheChecksBeforeTheModel is each check in turn: the model is never asked, and the request
-// ends one of two ways. A key the policy now denies, and a key withheld from the session, refuse it
-// for good, since no decision of anyone's could grant it: one refusal, naming the check, ending in
-// the final words. Every other failure hands it to its person: one row, naming the check, and no
+// TestTheChecksBeforeTheModel is each check in turn: the model is never asked, and the run ends
+// one of two ways. A key the policy now denies, and a key withheld from the session, end it with a
+// refusal through DenyJudged: one refusal, naming the check, ending in the final words. Whether
+// that refusal commits is the request machine's to say under the policy it fences the decision
+// under, and for a withheld key it never does, so that request goes to its person (requests'
+// TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson); the fake machine here takes
+// every refusal. Every other failure hands it to its person: one row, naming the check, and no
 // refusal. The checks before the Dispatch reads stop the run before Dispatch is called at all.
 func TestTheChecksBeforeTheModel(t *testing.T) {
 	for _, c := range []struct {

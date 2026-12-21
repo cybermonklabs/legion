@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+    The `worker-background-stalled` notices now count background work from the first report of
+    its stretch, not from the newest report. A session reports at the end of every turn, so a job
+    that ran for hours left a report only minutes old, and `worker_background_hours` was never
+    reached: neither the hold of another role's phase task nor the controller's tick nor the
+    silence sweep told the architect. The daemon now stores when the session first reported the
+    work running, keeps it while each report says work runs, and clears it at a report that
+    nothing runs or a new launch, so a daemon restart keeps the count. The notice names when that
+    stretch began. The migration 20261220044941_claim_background_since adds the column, and its
+    header carries the way back.
+time: 2026-12-20T05:37:03Z
+custom:
+    Issue: INFRA-3570

@@ -17,7 +17,7 @@ import (
 func TestAPrivateProjectSecretTagOfAPublicProjectAnswersAsTheMergeBase(t *testing.T) {
 	store, names := gridSecrets(func(s *memory.Secret) { s.Tags[policy.TagProject] = pubProject })
 	loader := policytest.Loader(arnSourced{store}, gridService)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	set, err := loader.Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)

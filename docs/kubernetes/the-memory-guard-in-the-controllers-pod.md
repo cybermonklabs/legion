@@ -135,7 +135,8 @@ Under `enabled: false` the daemon's answer carries no settings, the same answer 
 The launcher's own check of the ranges, the `settings` line, and the readings and hourly lines of a guard that is off are as "The settings" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod) says.
 
 **The lines.**
-The guard writes the same lines as the issue pod's guard ("The lines" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod)), including `processes`, with the controller's role throughout.
+The guard writes the same lines as the issue pod's guard ("The lines" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod)), including `processes` and the `scan` line after each `processes` line a finished scan wrote, with the controller's role throughout.
+Its launcher runs no process census, so no `census` line comes from the controller's pod.
 The fields are `role=controller`, `largest_role=controller`, and `controller` alone in a `processes` line's `roles`.
 Its `stopped for this rise` line names unread processes in `unread_processes`, as there.
 Every `ended` line has `warm_up=none` and the decision's `first=yes|no`.

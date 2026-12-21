@@ -2,6 +2,8 @@ package supervise
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -97,6 +99,16 @@ func (h *harness) wantAgentCopy(want, when string) {
 	h.settle(h.m)
 	if got := h.m.View().AgentCopy; got != want {
 		h.t.Fatalf("the agent works in %q %s, want %q", got, when, want)
+	}
+}
+
+// wantWorkedCopies is the copies h's machine publishes its agent's jobs may run in
+// (ClaimView.WorkedCopies).
+func (h *harness) wantWorkedCopies(want []string, when string) {
+	h.t.Helper()
+	h.settle(h.m)
+	if got := h.m.View().WorkedCopies; !slices.Equal(got, want) {
+		h.t.Fatalf("the copies the claim's jobs may run in are %v %s, want %v", got, when, want)
 	}
 }
 
@@ -218,13 +230,17 @@ func TestAPhaseTaskWaitsOnlyForBackgroundWorkThatMayRunInItsWorkingCopy(t *testi
 // started goes on there. A send of a phase task in another copy leaves the copy unknown until its
 // prompt is taken, since a send that fails leaves the agent where it was, and so does a prompt the
 // agent acknowledged and then answered busy. A daemon start reads the copy off an acknowledged
-// task the claim holds, and the let-go of the claim's process forgets it.
+// task the claim holds, and the let-go of the claim's process forgets it. The copies its jobs may
+// run in are each copy it took (ClaimView.WorkedCopies), which neither a lost prompt nor a busy
+// answer forgets.
 func TestTheWorkingCopyAClaimsAgentWorksInIsThatOfThePhaseTaskItLastTook(t *testing.T) {
 	h := adoptingHarness(t)
 	h.wantAgentCopy("", "before any phase task")
+	h.wantWorkedCopies(nil, "before any phase task")
 
 	h.must(RequestDeliver{Claim: testToken, Task: "implement task b", Phase: phase.Implementing, Generation: 5, Branch: taskBCopy})
 	h.wantAgentCopy(taskBCopy, "once the agent took task b's prompt")
+	h.wantWorkedCopies([]string{taskBCopy}, "once the agent took task b's prompt")
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(StreamTurnEnd{Claim: testToken})
 	if p := h.claim().Pending; p != nil {
@@ -235,23 +251,73 @@ func TestTheWorkingCopyAClaimsAgentWorksInIsThatOfThePhaseTaskItLastTook(t *test
 	h.conn.FailPrompt(errBoom)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement task a", Phase: phase.Implementing, Generation: 5})
 	h.wantAgentCopy("", "while the transport lost task a's prompt")
+	h.wantWorkedCopies([]string{taskBCopy}, "while the transport lost task a's prompt")
 	h.conn.FailPrompt(nil)
 	h.observe(runtime.Alive)
 	h.wantAgentCopy(issueCopy, "once the agent took task a's prompt")
+	h.wantWorkedCopies([]string{taskBCopy, issueCopy}, "once the agent took task a's prompt")
 
 	prompts := h.prompts()
 	sent := prompts[len(prompts)-1].DeliveryID
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: sent, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 	h.wantState(StateWorking)
 	h.wantAgentCopy("", "while the agent's busy answer kept it in a turn of its own")
+	h.wantWorkedCopies([]string{taskBCopy, issueCopy}, "while the agent's busy answer kept it in a turn of its own")
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 	h.wantAgentCopy(issueCopy, "once the agent took task a's prompt after its own turn")
+	h.wantWorkedCopies([]string{taskBCopy, issueCopy}, "once the agent took task a's prompt again")
 
 	h.restart()
 	h.wantAgentCopy(issueCopy, "after a daemon start, read off the acknowledged task")
+	h.wantWorkedCopies([]string{issueCopy}, "after a daemon start, read off the acknowledged task alone")
 
 	h.dies()
 	h.wantAgentCopy("", "once the claim's process was let go")
+	h.wantWorkedCopies(nil, "once the claim's process was let go")
+}
+
+// The copies a claim's jobs may run in (ClaimView.WorkedCopies) are every copy whose phase task's
+// prompt the agent took in the process it runs: a job stays in the copy its turn started it in
+// after the agent moves on. A refused claim write rebuilds the machine over the row while the same
+// process and its jobs run on, so it keeps them, and adds the copy of an acknowledged task the row
+// holds. A daemon start knows only that copy, and the let-go of the claim's process forgets them
+// all, since its jobs end with it. The fault: the rebuild after a refused write started the list
+// again from the row's task alone, so a copy the agent had left no longer held another claim's
+// adoption while the agent's job still wrote there.
+func TestTheCopiesAClaimsJobsMayRunInOutliveARefusedWriteAndEndWithItsProcess(t *testing.T) {
+	h := newHarness(t)
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
+	}
+	s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
+	h.deps.Store, h.deps.PauseStopped = s, s.PauseStopped
+	h.restart()
+	h.reach(StateReady)
+	h.wantWorkedCopies(nil, "before any phase task")
+
+	h.must(RequestDeliver{Claim: testToken, Task: "implement task b", Phase: phase.Implementing, Generation: 5, Branch: taskBCopy})
+	h.must(StreamTurnStart{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
+	if p := h.claim().Pending; p != nil {
+		t.Fatalf("pending %+v after task b's turn and result, want it retired", p)
+	}
+	h.must(RequestDeliver{Claim: testToken, Task: "implement task a", Phase: phase.Implementing, Generation: 5})
+	h.wantAgentCopy(issueCopy, "once the agent took task a's prompt")
+	h.wantWorkedCopies([]string{taskBCopy, issueCopy}, "once the agent took task a's prompt after task b's")
+
+	s.refuseWhere(refuseMethod("PutClaimAndDelivery"))
+	if err := h.handle(StreamTurnStart{Claim: testToken}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start of task a returned %v, want the store's refusal", err)
+	}
+	s.refuseWhere(nil)
+	h.wantAgentCopy(issueCopy, "after the refused write, read off the acknowledged task")
+	h.wantWorkedCopies([]string{taskBCopy, issueCopy}, "after a refused write rebuilt the machine over the same process")
+
+	h.restart()
+	h.wantWorkedCopies([]string{issueCopy}, "after a daemon start, read off the acknowledged task alone")
+
+	h.dies()
+	h.wantWorkedCopies(nil, "once the claim's process was let go")
 }
 
 // A successful adoption followed by a lost prompt leaves the agent's location ambiguous.

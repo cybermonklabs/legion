@@ -769,6 +769,8 @@ func TestAnEmbeddedVarTakesTheEmbedImport(t *testing.T) {
 func TestSplitRefuses(t *testing.T) {
 	const small = "package model\n\nimport (\n\t\"fmt\"\n)\n\n// A is a.\nfunc A() { fmt.Println() }\n\n// B is b.\nfunc B() {}\n"
 	group := "package model\n\n// The letters.\ntype (\n\tX int\n\tY int\n)\n\n// Z is z.\nvar Z = 3\n"
+	const namedEmbed = "package model\n\nimport (\n\t\"embed\"\n)\n\n// Files are the embedded notes.\n//\n//go:embed notes\nvar Files embed.FS\n\n" +
+		"// Version is the version file's text.\n//\n//go:embed version.txt\nvar Version string\n"
 	cut := func(values string) string { return "package model\n\n// The kinds.\nconst (\n" + values + ")\n" }
 	for _, tc := range []struct {
 		name, shared, src, table string
@@ -793,14 +795,9 @@ func TestSplitRefuses(t *testing.T) {
 			says: []string{"pkg/model/model.go:4: cgo"}},
 		{name: "a dot import", src: "package model\n\nimport (\n\t. \"fmt\"\n)\n\n// A is a.\nfunc A() { Println() }\n", table: "a.go A",
 			says: []string{"pkg/model/model.go:4: a dot import"}},
-		{name: "a //go:embed var that a part takes where the file imports embed by name",
-			src: "package model\n\nimport (\n\t\"embed\"\n)\n\n// Files are the embedded notes.\n//\n//go:embed notes\nvar Files embed.FS\n\n" +
-				"// Version is the version file's text.\n//\n//go:embed version.txt\nvar Version string\n",
-			table: "v.go Version",
-			says:  []string{`pkg/model/model.go:14: a //go:embed directive that part v.go takes, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ "embed"`}},
-		{name: "a //go:embed var that the skeleton keeps where the file imports embed by name and a part takes its only use",
-			src: "package model\n\nimport (\n\t\"embed\"\n)\n\n// Files are the embedded notes.\n//\n//go:embed notes\nvar Files embed.FS\n\n" +
-				"// Version is the version file's text.\n//\n//go:embed version.txt\nvar Version string\n",
+		{name: "a //go:embed var that a part takes where the file imports embed by name", src: namedEmbed, table: "v.go Version",
+			says: []string{`pkg/model/model.go:14: a //go:embed directive that part v.go takes, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ "embed"`}},
+		{name: "a //go:embed var that the skeleton keeps where the file imports embed by name and a part takes its only use", src: namedEmbed,
 			table: "v.go Files\n- Version",
 			says:  []string{`pkg/model/model.go:14: a //go:embed directive that the skeleton keeps, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ "embed"`}},
 		{name: "imports out of order", src: "package model\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n\nvar _ = fmt.Sprint(os.Args)\n", table: "a.go A",
