@@ -61,7 +61,8 @@ const NOT_MARKDOWN =
 function descriptionPaint(titles: ReferenceTitles | undefined) {
   return editorMarkdownPaint((tree, { renderSpec, serializer }, beforeAttach) => {
     if (titles === undefined) {
-      const fragment = serializer.serializeFragment(tree.content);
+      const fragment = document.createDocumentFragment();
+      serializer.serializeFragment(tree.content, undefined, fragment);
       beforeAttach?.(fragment);
       return fragment;
     }
