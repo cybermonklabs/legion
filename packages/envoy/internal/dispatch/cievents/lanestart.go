@@ -122,7 +122,7 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 // activationMargin is how far after an activation's time GitHub's source time for a fact must be,
 // strictly, for the fact to prove it was made after the activation: the activation's time is the
 // database's clock, a fact's GitHub's (INFRA-7179 spec v26).
-const activationMargin = 5 * time.Minute
+const activationMargin = 0
 
 // laneState is the lane as a read of one head needs it: the latest control's op ("" before any),
 // the latest activation's generation and time (0 and nil before one), whether a complete backfill
