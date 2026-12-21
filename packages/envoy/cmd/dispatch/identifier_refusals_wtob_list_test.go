@@ -282,6 +282,10 @@ type identifierWToBFixture struct {
 	// answer's request, with the role's claim when the request was sent, which WB-1's kept-role and
 	// pending-role patterns are built from.
 	RoleRoutes map[string]identifierWToBRoleRoute
+	// DirectRoot is the direct message a reply case sent a session, from the values the case sends
+	// it with, which WB-1's person-inbox read (2) of a session's reply in its thread is built from
+	// (wtobDirectRootPerson).
+	DirectRoot *identifierWToBDirectRoot
 }
 
 // identifierWToBRoleRoute is an issue whose route the case's setup set to role:<Role>, and the
@@ -289,6 +293,14 @@ type identifierWToBFixture struct {
 // none, wtobRoleClaimed where it seeded one, held by the session Holder.
 type identifierWToBRoleRoute struct {
 	Issue, Role, Claim, Holder string
+}
+
+// identifierWToBDirectRoot is a person's message on no issue, replying to nothing, that a case sent:
+// the login of the person it was sent as (Author), its target and its body, and whether the case
+// accepted a delivery of it as the session's user turn (TakenAsTurn).
+type identifierWToBDirectRoot struct {
+	Author, Target, Body string
+	TakenAsTurn          bool
 }
 
 // identifierWToBObservationCase is an R4 observation as the registry chooses entries by.

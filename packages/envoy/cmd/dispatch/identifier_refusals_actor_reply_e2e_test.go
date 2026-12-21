@@ -110,25 +110,29 @@ var actorReplyRoutes = []actorReplyRoute{
 // actorReplySeed is a branch's seeded item and the session that may reply to it; envelope is the
 // envelope the item's attempt 1 went in, as that attempt's row holds it once settled, "" where it
 // holds none or the item has no delivery; writerAsk is, on the definition branch, the access line
-// of the ask whose writer that session is.
+// of the ask whose writer that session is; directRoot is the item where it is a direct message to
+// a session, as the branch sent it, nil otherwise.
 type actorReplySeed struct {
-	itemID    string
-	replier   string
-	envelope  string
-	writerAsk identifierSeedLine
+	itemID     string
+	replier    string
+	envelope   string
+	writerAsk  identifierSeedLine
+	directRoot *identifierWToBDirectRoot
 }
 
 // actorReplyObs is one compared step's request on one stack, what the stack answered and when, and
 // the observation a comparison of two builds takes of it (actorObserve). repeats is the same
 // stack's observation of the earlier step whose idempotency key the step sends again
 // (actorRepeatedStep), nil where the step's key is its own: the stack answers such a step from the
-// row it stored for that earlier step.
+// row it stored for that earlier step. root is the direct message the step replies to, as the
+// stack's seed sent it (actorReplySeed.directRoot), which WB-1's read (2) is built from.
 type actorReplyObs struct {
 	req      identifierBuiltRequest
 	ans      httpAnswer
 	win      identifierTimeWindow
 	observed identifierObservedAnswer
 	repeats  *actorReplyObs
+	root     *identifierWToBDirectRoot
 }
 
 // actorSendObserved sends req, a step whose answers two builds are compared at, on stack in a
@@ -218,7 +222,7 @@ func actorCompareStep(mode identifierComparisonMode, caseID string, lo, ro actor
 	if ro.repeats != nil {
 		return actorCompareRepeat(mode, caseID, lo, ro, built, loneCR, binder, effects)
 	}
-	return identifierWarningComparison(mode, caseID, lo.observed, ro.observed, ro.req, built, loneCR, identifierWToBFixture{}, binder, nil, effects)
+	return identifierWarningComparison(mode, caseID, lo.observed, ro.observed, ro.req, built, loneCR, identifierWToBFixture{DirectRoot: ro.root}, binder, nil, effects)
 }
 
 // actorCompareRepeat is the W-to-B comparison of ro, a step that sends again the key of the earlier
@@ -245,11 +249,12 @@ func actorCompareRepeat(mode identifierComparisonMode, caseID string, lo, ro act
 }
 
 // actorStoredAudience is the audience B's write of first stored: the write_recipients value of the
-// positive contract, which that write's own comparison reads from the rows its window appended and
-// B's after snapshot of that window (wtobContractWant), never from an answer.
+// positive contract, which that write's own comparison reads from the rows its window appended, B's
+// after snapshot of that window and the direct root first replies to (wtobContractWant), never from
+// an answer.
 func actorStoredAudience(first actorReplyObs) (expectedWriteRecipients, error) {
 	c := identifierWToBCase{Mode: compareWToB, B: first.observed, RightAfter: identifierWToBAfterRows(first.observed),
-		Request: identifierRefusalBuildWToBRequest(first.req, first.observed.Sent, nil)}
+		Request: identifierRefusalBuildWToBRequest(first.req, first.observed.Sent, nil), Fixture: identifierWToBFixture{DirectRoot: first.root}}
 	want, _, err := wtobContractWant(&c, wtobCensus10Patterns)
 	return want, err
 }
@@ -462,6 +467,7 @@ func runActorReplyBranch(
 			} else if len(logs.Warnings) != 0 {
 				t.Errorf("%s %s/%s (%s) emitted %d warnings, want 0", stack.Role, rt.name, branch, form, len(logs.Warnings))
 			}
+			obs.root = seeded.directRoot
 			stepObs[form] = obs
 		}
 
@@ -511,6 +517,7 @@ func runActorReplyBranch(
 			} else if len(logs.Warnings) != 0 {
 				t.Errorf("%s %s/%s (%s) emitted %d warnings, want 0", stack.Role, rt.name, branch, st.name, len(logs.Warnings))
 			}
+			obs.root = answered.directRoot
 			stepObs[st.name] = obs
 		}
 		if branch == "kept" {
@@ -566,14 +573,17 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		}
 		roleN = 10*routeIdx + probe
 	}
-	sendDirect := func(session string) string {
+	// sendDirect sends session a direct message as the cookie's person and answers its id and the
+	// root WB-1's read (2) is built from. The case accepts no delivery of it as a turn.
+	sendDirect := func(session string) (string, *identifierWToBDirectRoot) {
+		const body = "Reply branch direct message."
 		ans := c.seedCall(http.MethodPost, "/api/v1/agents/"+url.PathEscape(session)+"/messages", map[string]any{
-			"body":     "Reply branch direct message.",
+			"body":     body,
 			"delivery": "btw",
 		}, credPersonCookie, http.StatusCreated)
 		id := actorRowExtractID(c.t, ans.body)
 		c.recordSeed("messages.id", id)
-		return id
+		return id, &identifierWToBDirectRoot{Author: idRefPersonEmail, Target: "session:" + session, Body: body}
 	}
 	sendIssueTarget := func(issueKey, target string) string {
 		if rt.comment {
@@ -601,15 +611,16 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		owner := sid("owner")
 		register(owner)
 		var itemID string
+		var root *identifierWToBDirectRoot
 		// A direct message's path names its session, which every build logs, so a probe's owner
 		// is sent its message on an issue, where only the body names it.
 		if rt.comment || probe > 0 {
 			issue := c.seedIssue()
 			itemID = sendIssueTarget(issue.Key, "session:"+owner)
 		} else {
-			itemID = sendDirect(owner)
+			itemID, root = sendDirect(owner)
 		}
-		return actorReplySeed{itemID: itemID, replier: owner, envelope: awaitSettled(itemID)}
+		return actorReplySeed{itemID: itemID, replier: owner, envelope: awaitSettled(itemID), directRoot: root}
 
 	case "role":
 		oldHolder, newHolder := sid("old"), sid("new")
@@ -629,15 +640,16 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		register(oldSess)
 		register(newSess)
 		var itemID string
+		var root *identifierWToBDirectRoot
 		if rt.comment {
 			issue := c.seedIssue()
 			itemID = sendIssueTarget(issue.Key, "session:"+oldSess)
 		} else {
-			itemID = sendDirect(oldSess)
+			itemID, root = sendDirect(oldSess)
 		}
 		envelope := awaitSettled(itemID)
 		setRole(newSess, role, oldSess)
-		return actorReplySeed{itemID: itemID, replier: newSess, envelope: envelope}
+		return actorReplySeed{itemID: itemID, replier: newSess, envelope: envelope, directRoot: root}
 
 	case "kept":
 		newHolder := sid("new")

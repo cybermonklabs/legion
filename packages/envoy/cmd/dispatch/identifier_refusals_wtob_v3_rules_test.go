@@ -24,6 +24,7 @@ import (
 func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Parallel()
 	t.Run("WB-1-amendment", wtobV3TestWB1)
+	t.Run("WB-1-direct-reply", wtobV3TestWB1DirectReply)
 	t.Run("WB-4b-in-flight", wtobV3TestWB4bInFlight)
 	t.Run("WB-6a-amendment", wtobV3TestWB6a)
 	t.Run("WB-9d", wtobV3TestWB9d)
@@ -48,6 +49,66 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-45", wtobV3TestWB45)
 	t.Run("WB-48", wtobV3TestWB48)
 	t.Run("WB-49", wtobV3TestWB49)
+}
+
+// wtobV3TestWB1DirectReply holds WB-1's person-inbox read (2) as 03c2c5a9f2 (#11330) changed it to
+// the successor branch of reply-controls/reply-message-v1: the case sent its old session a direct
+// message as ada and had its new session reply. At 58d974a3, B names ada for that reply, which it
+// named at e510ed74 only for a reply by the session the message targets. The root comes from the
+// values the case sends.
+func wtobV3TestWB1DirectReply(t *testing.T) {
+	const ada, replier = "ada@example.test", "ar1-rp1-successor-new"
+	reply := wtobTestUnkeyed(http.MethodPost, "/api/v1/messages/{id}/reply", "/api/v1/messages/m-1/reply")
+	w := wtobTestAnswer(0, 201, `{"id":"m-2"}`+"\n", nil)
+	w.RequestEffects = wtobTestDelta(0, nil, nil)
+	answered := func(issue string) r4TableRow {
+		row := wtobTestEvent(7, "message.answered", map[string]any{"id": "m-2"})
+		after := row.Columns["after"].(map[string]any)
+		after["actor"] = map[string]any{"kind": "session", "id": replier}
+		if issue != "" {
+			after["issue_key"] = issue
+		}
+		return row
+	}
+	persons := func(logins ...string) string {
+		items := make([]string, len(logins))
+		for i, login := range logins {
+			items[i] = `{"kind":"person","id":"` + login + `","state":"inbox"}`
+		}
+		return `{"known":true,"items":[` + strings.Join(items, ",") + `],"event_ids":[7]}`
+	}
+	recordedRoot := identifierWToBDirectRoot{Author: ada, Target: "session:ar1-rp1-successor-old", Body: "Reply branch direct message."}
+	root := func(edit func(*identifierWToBDirectRoot)) *identifierWToBDirectRoot {
+		r := recordedRoot
+		if edit != nil {
+			edit(&r)
+		}
+		return &r
+	}
+	build := func(recipients string, ev r4TableRow, root *identifierWToBDirectRoot) identifierWToBCase {
+		b := wtobTestAnswer(1, 201, `{"id":"m-2","write_recipients":`+recipients+`}`+"\n", nil)
+		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {ev}}, nil)
+		return wtobTestAfter(t, wtobTestCase(reply, w, b, identifierWToBFixture{DirectRoot: root}), map[string][]map[string]any{
+			"user_threads": {},
+			"messages":     {{"id": "m-1", "in_reply_to": nil}, {"id": "m-2", "in_reply_to": "m-1"}},
+		})
+	}
+	recorded := build(persons(ada), answered(""), root(nil))
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"the-recorded-reply", recorded, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"the-author's-login-folded", build(persons(ada), answered(""), root(func(r *identifierWToBDirectRoot) { r.Author = "Ada@Example.test" })), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"a-command-not-taken-as-a-turn", build(persons(ada), answered(""), root(func(r *identifierWToBDirectRoot) { r.Body = "/compact" })), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"the-person-absent-where-predicted", build(persons(), answered(""), root(nil)), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"the-person-named-for-a-slash-command-taken-as-a-turn", build(persons(ada), answered(""), root(func(r *identifierWToBDirectRoot) { r.Body, r.TakenAsTurn = "/compact", true })), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"the-person-named-for-a-bang-command-taken-as-a-turn", build(persons(ada), answered(""), root(func(r *identifierWToBDirectRoot) { r.Body, r.TakenAsTurn = "!stop", true })), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"another-recipient", build(persons("bob@example.test"), answered(""), root(nil)), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"another-author-in-the-case", build(persons(ada), answered(""), root(func(r *identifierWToBDirectRoot) { r.Author = "bob@example.test" })), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"a-root-to-a-role", build(persons(ada), answered(""), root(func(r *identifierWToBDirectRoot) { r.Target = "role:ar1rpsucc-1" })), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"a-reply-on-an-issue", build(persons(ada), answered("K-1"), root(nil)), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"no-root-in-the-case", build(persons(ada), answered(""), nil), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+	})
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB1Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
 }
 
 func wtobV3TestWB1(t *testing.T) {
