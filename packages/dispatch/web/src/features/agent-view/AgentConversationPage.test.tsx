@@ -3477,6 +3477,37 @@ test("a Send whose accept window closes with no read after it, to a session that
   );
 });
 
+// The page's stored read can be older than an accept the session made inside the window. The page
+// then moves the Send to its stored place once the window ends, and the session's turn that took
+// the Send moves it once more, to that turn's place, live as after a reload.
+test("a Send moved to its stored place on a read older than the session's accept, to a session that does not say it streams cards, goes to the take's place when the take comes", async () => {
+  const id = "stale-read";
+  const body = "Start an agent on the cache costs";
+  const { at, held, history, row, view } = await steerOut(body, { dispatchCards: false });
+  const stored = at + 100;
+  const read = staleAcceptRead(id, body, new Date(stored).toISOString());
+  await act(async () => held[0]?.resolve(read.message));
+  await view.storeThread([read], stored + 1_000);
+  await waitFor(() => expect(row).toHaveAttribute("data-dispatch-turn", `dispatch:${id}`));
+  const later = assistantFrame(2, stored + 10_000, "Written before the take reached the page");
+  view.frame(later);
+  await screen.findByText("Written before the take reached the page");
+  const send = `dispatch:${id}`;
+
+  await view.storeThread([read], stored + 66_500);
+  await waitFor(() => expect(drawnTurns()).toEqual([history.message.id, send, later.message.id]));
+
+  const take = userFrame(3, stored + 20_000, body, id);
+  view.frame(take);
+  const live = [history.message.id, later.message.id, send];
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByText(body)).toEqual([within(row).getByText(body)]);
+
+  reloadWith(view, [history, later, take], false);
+  await waitFor(() => expect(drawnTurns()).toEqual(live));
+  expect(screen.getAllByText(body)).toHaveLength(1);
+});
+
 const ARCHITECT = {
   id: "architect-session",
   kind: "session",
