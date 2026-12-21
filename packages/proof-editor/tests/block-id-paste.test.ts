@@ -860,8 +860,9 @@ describe("a copy pasted into a paragraph's text", () => {
     });
   });
 
-  // The server's anchor_block is the path of the block that holds the comment's mark
-  // (api/anchors.go anchorBlock), so a mark left on the paragraph that keeps its id keeps the anchor.
+  // The server's refresh stores the id of the block that holds the comment's mark, and anchor_block
+  // is that block's path (api/anchors.go anchorBlock), so a mark left on the paragraph that keeps its
+  // id keeps the anchor.
   const marksIn = (doc: ProseMirrorNode, blockId: string, markId: string): string[][] => {
     const holders: string[][] = [];
     doc.descendants((node) => {
@@ -898,6 +899,7 @@ describe("a copy pasted into a paragraph's text", () => {
 
   test("a copy pasted at the start of another paragraph leaves a comment on that paragraph's words in it", async () => {
     await withEditor(HEADED, ({ view }) => {
+      const before = everyBlock(view.state.doc).map(({ id }) => id);
       const tail = idOf(view.state.doc, "Tail end.");
       const at = startOfWords(view.state.doc, "Tail end.");
       const { id } = comment(view, "Tail", BY, "", { from: at, to: at + 4 });
@@ -912,6 +914,10 @@ describe("a copy pasted into a paragraph's text", () => {
 
       expect(idOf(view.state.doc, "Tail end.")).toBe(tail);
       expect(marksIn(view.state.doc, tail, id)).toEqual([["Tail end.", "Tail"]]);
+      expect(before).not.toContain(idOf(view.state.doc, "Body one.", 1));
+      for (const { id: block } of everyBlock(view.state.doc)) {
+        expect(holdersOf(view.state.doc, block), block).toHaveLength(1);
+      }
     });
   });
 
@@ -1250,6 +1256,15 @@ describe("a paste of plain text", () => {
       expect(copySelection(view).text).toBe(CALLOUT);
       selectBlock(view, "Build it.");
       expect(copySelection(view).text).toBe(TASK);
+    });
+  });
+
+  test("a copy of a whole ask writes its directive with its written id", async () => {
+    await withEditor(ASK, ({ view }) => {
+      selectBlock(view, "Which one?Option AAfter");
+      expect(copySelection(view).text).toBe(
+        ':::ask{#a1 urgency="med" multiple="false"}\nWhich one?\n\n* Option A\n* After\n:::\n'
+      );
     });
   });
 
