@@ -49,6 +49,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":plan"],
     tags = ["x86_64"],
+    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/core/leancodec",
