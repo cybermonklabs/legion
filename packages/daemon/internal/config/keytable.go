@@ -679,7 +679,7 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: "projects.<KEY>.experiments.<NAME>", Members: []member{
 		{Name: "mode", Default: "`off`", RequiredBy: "no",
-			Description: "The arm each of the project's new units is given: `off` no arm, `on` the one `on_variant` names, `random` one drawn among the variants by weight; the draw is made once and the unit keeps it."},
+			Description: "The arm each new unit receives: `off` no arm, `on` the one `on_variant` names, `random` one drawn by weight, or `hash` one picked by issue key and weight. `hash` requires `unit: issue` and uses the experiment name as its GrowthBook v2 seed. The unit keeps its recorded draw."},
 		{Name: "unit", Default: "`tree`", RequiredBy: "no",
 			Description: "What the experiment draws one at a time: a whole `tree`, or each `issue` on its own."},
 		{Name: "roles", Default: "every issue role", RequiredBy: "no",
@@ -693,7 +693,7 @@ var nestedKeys = []memberGroup{
 		{Name: "name", Default: "none: an arm that names no name is refused", RequiredBy: "yes",
 			Description: "The arm's name, 1 to 32 characters of a-z, 0-9 and `-`, which every draw into it records and which the experiment names once."},
 		{Name: "weight", Default: "`1`", RequiredBy: "no",
-			Description: "How much of a random draw this arm takes against the other arms' weights, as a whole number above zero."},
+			Description: "This arm's relative weight for `random` and `hash` draws, as a whole number above zero. For `hash`, all weights must total at most 9007199254740991, the largest exactly representable safe integer in JavaScript."},
 		{Name: "config_files", Default: "a unit drawn into this arm names no overlay of the arm's own", RequiredBy: "no",
 			Description: "The Oh My Pi settings overlays each role the experiment reaches (`roles`) of a unit drawn into this arm names in `PI_CONFIG_FILES`, as absolute paths; the arm that names no file is the control the others are measured against."},
 		{Name: "instructions", Default: "a role of a unit drawn into this arm gains nothing", RequiredBy: "no",

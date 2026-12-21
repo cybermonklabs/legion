@@ -4,44 +4,13 @@
 // launch of the unit's roles. The draw is made here and nowhere else, so every path that opens a
 // unit draws the same way from the same declaration.
 //
-// # GrowthBook's hashing, and why this package does not implement it
+// Mode hash uses GrowthBook's version 2 bucket (https://docs.growthbook.io/lib/build-your-own)
+// so a client can derive the arm without asking the daemon. The experiment name is the seed;
+// the exact issue key is the value. Both passes of FNV-1a consume UTF-16 code units, and the
+// outer pass consumes the inner hash's unsigned decimal representation.
 //
-// GrowthBook's SDKs derive a unit's arm by hashing it, rather than by drawing once and storing
-// what was drawn. Their published specification (https://docs.growthbook.io/lib/build-your-own,
-// read on 2026-11-11) gives a helper hash(seed, value, version) that answers a float in [0, 1),
-// where seed is the experiment's own seed and value is the unit's hash attribute, its id unless
-// the experiment names another:
-//
-//	version 2: n = fnv32a(fnv32a(seed + value) + "");  bucket = (n % 10000) / 10000
-//	version 1: n = fnv32a(value + seed);               bucket = (n % 1000) / 1000
-//
-// `+` is string concatenation, and version 2's outer hash takes the inner hash's integer written
-// out in decimal and nothing else — the hash value is not concatenated a second time. fnv32a
-// hashes the string's UTF-16 code units, as JavaScript's charCodeAt gives them, so a character
-// outside the Basic Multilingual Plane is two units; an ASCII string hashes the same over its
-// bytes. Only a string or a number is a hash value, a number written as JavaScript writes it, so
-// 1.0 hashes as "1"; an empty string, a 0 and any other type count as missing. Version 1 is the
-// earlier algorithm and biases experiments that run in parallel, which is why version 2 exists; a
-// version number the SDK does not know gives no bucket at all.
-//
-// The bucket is then compared against the variants' cumulative weight ranges. getBucketRanges
-// turns the weights, which must sum to 1, and the experiment's coverage c into one range per
-// variant, [start, start + c*weight), where start is the sum of the weights declared before it;
-// chooseVariation answers the first variant whose range holds the bucket, its start inclusive and
-// its end exclusive. Draw's walk below has that shape — the variants in their declared order,
-// their cumulative weights, the first arm the drawn value falls below — over whole weights and
-// one drawn integer rather than over floats summing to 1.
-//
-// None of it is implemented here, and GrowthBook is no dependency of this daemon, because the
-// hashing buys what this daemon does not need. An off-the-shelf engine earns its keep by computing
-// an arm from a published seed and the unit's key wherever that computation runs, which spares a
-// system that keeps no durable record of what it drew. This daemon keeps one: the assignment is
-// written in the transaction that opens the unit and read from that record at every launch, and
-// nothing outside the daemon derives an arm for itself, since the measurement job reads each
-// unit's exposure from the state API. Against that, the dependency carries a hash version that has
-// changed once already, and a changed default would silently re-bucket every unit of an assignment
-// already stored. What would change the decision is a second system that must derive a unit's arm
-// without asking the daemon; that is the day the specification above is implemented here.
+// The daemon still records the arm when it opens the issue; changing the declaration cannot
+// change what the existing issue drew.
 package experiment
 
 import (
@@ -50,8 +19,11 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
 	"slices"
+	"strconv"
 	"time"
+	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
 
@@ -105,7 +77,7 @@ func DrawAndRecord(ctx context.Context, tx pgx.Tx, records Records, key string,
 		if !ofUnit(experiment) {
 			continue
 		}
-		variant, err := Draw(experiment, source)
+		variant, err := Draw(experiment, key, source)
 		if err != nil {
 			return fmt.Errorf("draw the %s experiment of %s: %w", experiment.Name, key, err)
 		}
@@ -138,37 +110,55 @@ func GroupOf(rows []record.Assignment) record.Assignment {
 	return record.Assignment{}
 }
 
-// Draw is the variant experiment gives one unit, by the experiment's mode. ExperimentOff gives the
-// empty string: a unit under an off experiment is recorded at no variant at all. ExperimentOn
-// gives the variant on_variant names. ExperimentRandom draws one value below the variants' total
-// weight and walks the variants' cumulative weights in their declared order, giving the first
-// variant whose cumulative weight the value falls below; the order is the file's, so one source
-// value always names the same arm for the same declaration.
-//
-// source takes the exclusive upper bound of the draw and answers a value uniformly below it. The
-// two settled modes read it not at all, since a unit under them is given its variant without a
-// draw. CryptoSource is the source the daemon hands in; a test hands in one of its own.
-//
-// A mode the switch does not know is refused naming it: the loader takes only the three words
-// (config.readExperiment), so reaching that arm is a programming error and never an operator's
-// file.
-func Draw(experiment config.Experiment, source func(uint64) (uint64, error)) (string, error) {
+// Draw resolves the arm for key. Only random mode reads source, whose bound is exclusive.
+func Draw(experiment config.Experiment, key string, source func(uint64) (uint64, error)) (string, error) {
 	switch experiment.Mode {
 	case config.ExperimentOff:
 		return "", nil
 	case config.ExperimentOn:
 		return experiment.OnVariant, nil
 	case config.ExperimentRandom:
-		return drawRandom(experiment, source)
+		return drawWeighted(experiment, source)
+	case config.ExperimentHash:
+		if key == "" {
+			return "", fmt.Errorf("draw a variant of the experiment %q: hash mode requires an issue key", experiment.Name)
+		}
+		const buckets = 10_000
+		bucket := uint64(hashV2(experiment.Name, key) % buckets)
+		return drawWeighted(experiment, func(total uint64) (uint64, error) {
+			// The integer quotient makes bucket/buckets < cumulative/total an exact comparison.
+			hi, lo := bits.Mul64(bucket, total)
+			drawn, _ := bits.Div64(hi, lo, buckets)
+			return drawn, nil
+		})
 	default:
 		return "", fmt.Errorf("draw a variant of the experiment %q: unknown experiment mode %q",
 			experiment.Name, experiment.Mode)
 	}
 }
 
-// drawRandom is ExperimentRandom's half of Draw: the total weight, the one value below it, and the
-// cumulative walk that turns that value into an arm.
-func drawRandom(experiment config.Experiment, source func(uint64) (uint64, error)) (string, error) {
+func hashV2(seed, key string) uint32 {
+	const offset = 2166136261
+	inner := fnv32a(fnv32a(offset, seed), key)
+	var decimal [10]byte
+	return fnv32a(offset, string(strconv.AppendUint(decimal[:0], uint64(inner), 10)))
+}
+
+func fnv32a(hash uint32, value string) uint32 {
+	const prime = 16777619
+	for _, r := range value {
+		if r > 0xFFFF {
+			high, low := utf16.EncodeRune(r)
+			hash = (hash ^ uint32(high)) * prime
+			hash = (hash ^ uint32(low)) * prime
+		} else {
+			hash = (hash ^ uint32(r)) * prime
+		}
+	}
+	return hash
+}
+
+func drawWeighted(experiment config.Experiment, source func(uint64) (uint64, error)) (string, error) {
 	if len(experiment.Variants) == 0 {
 		return "", fmt.Errorf("draw a variant of the experiment %q: it declares no variant to draw among",
 			experiment.Name)

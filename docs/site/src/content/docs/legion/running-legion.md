@@ -862,13 +862,20 @@ What each part is for:
 
   An experiment's name is 1 to 32 characters of `a-z`, `0-9` and `-`, and the project names it
   once.
-  `mode` is `off`, `on` or `random`, and `off` is the default.
+  `mode` is `off`, `on`, `random` or `hash`, and `off` is the default.
   `off` gives every new unit no arm, and the daemon records that unit at the empty arm, with the
   mode `off` and the instant.
   The record keeps that arm as `""`, and `legion state --json` shows `""` too.
   The plain `legion state` line prints it as `none`.
   `on` gives every new unit the arm `on_variant` names, and `random` draws among the arms by their
   weights.
+  `hash` requires `unit: issue` and assigns each issue to an arm by its exact issue key.
+  Use the [GrowthBook v2 hash](https://docs.growthbook.io/lib/build-your-own) with the experiment name as the seed.
+  For a bucket `b` from 0 to 9,999, choose the first arm with `b × total weight < 10,000 × cumulative weight`.
+  A range that contains no integer bucket gets no issues, even with a positive weight.
+  Compare only issues first recorded while the declaration is active.
+  Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
+  Deploy a daemon that accepts hash mode before applying the configuration. Remove `mode: hash` from configuration before rolling back to a daemon that does not accept it.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
   `roles` lists the issue roles whose launches load the experiment's arms (`architect`, `planner`,

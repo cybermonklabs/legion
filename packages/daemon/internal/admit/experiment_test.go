@@ -2,12 +2,16 @@ package admit
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -68,6 +72,69 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 	if after := answers(t, pool, root); !reflect.DeepEqual(after, before) {
 		t.Fatalf("after an observation the root holds %v, want %v: an experiment declared after an issue was recorded never reaches it", after, before)
 	}
+}
+
+func TestHashArmsReachThePromptsOfNewIssuesOnly(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission, source := quietDrawing(t, 3)
+	source.next = refusingSource(t)
+	cfg := workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}
+	engine := workflow.New(record.NewStore(), cfg, nil, workflowtest.Core)
+	deliver := func(key, parent string, seq int64) {
+		apply(t, pool, admission, key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets",
+			Seq: seq, Type: "issue.updated", Status: "todo", Title: key, Rank: key,
+			Parent: parent, HandedOver: parent == ""}, engine)
+	}
+	const old, root, child = "LEGION-1", "LEGION-2", "LEGION-4"
+	deliver(old, "", 1)
+
+	declared := config.Experiment{Name: "live-v1", Mode: config.ExperimentHash, Unit: config.ExperimentIssue,
+		Variants: []config.Variant{
+			{Name: "current", Weight: 1, InstructionsPath: "/example/current.md"},
+			{Name: "rewrite", Weight: 1, InstructionsPath: "/example/rewrite.md"},
+		}}
+	cfg.Experiments = []config.Experiment{declared}
+	cfg.ExperimentSource = refusingSource(t)
+	engine = workflow.New(record.NewStore(), cfg, nil, workflowtest.Core)
+	admission.UseExperiments(cfg.Experiments)
+	deliver(root, "", 1)
+	deliver(child, root, 1)
+
+	state := t.TempDir()
+	texts := map[string]string{"current": "Follow the original fixture.", "rewrite": "Follow the revised fixture."}
+	for _, arm := range declared.Variants {
+		if err := config.WriteVariantInstructions([]byte(texts[arm.Name]), state, testProject, declared.Name, arm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recorded := map[string][]record.Assignment{old: assignments(t, pool, old), root: assignments(t, pool, root), child: assignments(t, pool, child)}
+	switchLaunch := experiment.ForLaunch(cfg.Experiments, state)
+	for _, tc := range []struct{ key, tree, arm string }{
+		{old, old, ""}, {root, root, "current"}, {child, root, "rewrite"},
+	} {
+		arms := switchLaunch.Arms(recorded, tc.tree, tc.key, claim.RoleArchitect)
+		prompt, err := runtime.ComposePrompt(runtime.PromptParts{VariantInstructionsPaths: arms.Instructions})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.arm == "" {
+			if len(arms.Variants) != 0 || prompt != "" {
+				t.Fatalf("%s was observed before activation but now gets arms %+v and prompt %q", tc.key, arms.Variants, prompt)
+			}
+		} else if len(arms.Variants) != 1 || arms.Variants[0].Name != tc.arm ||
+			!strings.HasSuffix(prompt, texts[tc.arm]) || strings.Contains(prompt, texts[otherLiveArm(tc.arm)]) {
+			t.Fatalf("%s: arms %+v, prompt %q; want only %s and its prompt", tc.key, arms.Variants, prompt, tc.arm)
+		}
+	}
+}
+
+func otherLiveArm(arm string) string {
+	if arm == "current" {
+		return "rewrite"
+	}
+	return "current"
 }
 
 // Admission draws each tree and issue it records with its engine's random source, the one source

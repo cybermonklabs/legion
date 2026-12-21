@@ -13,25 +13,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// ExperimentMode is `projects.<KEY>.experiments.<name>.mode`: what the daemon draws for each unit
-// the experiment covers. ExperimentOff gives every new unit no arm, ExperimentOn gives every
-// new unit the variant `on_variant` names, and ExperimentRandom draws among the variants by
-// their weights. An experiment whose block names no mode is off, so an operator writes the
-// variants first and turns the experiment on in one key, as a `memory` block moves from off to
-// on in one key.
+// ExperimentMode is `projects.<KEY>.experiments.<name>.mode`: how a unit receives its arm.
 type ExperimentMode string
 
 const (
 	// ExperimentOff is the mode of an experiment whose block names none: the reader writes this
 	// word into the field rather than leaving it empty, so every reader of a declared experiment
-	// sees a mode an operator could have written and none needs a fourth name for the absent word.
+	// sees a mode an operator could have written.
 	ExperimentOff    ExperimentMode = "off"
 	ExperimentOn     ExperimentMode = "on"
 	ExperimentRandom ExperimentMode = "random"
+	ExperimentHash   ExperimentMode = "hash"
 )
 
-// experimentModes are the words `mode` takes, in the order its refusal names them.
-var experimentModes = []ExperimentMode{ExperimentOff, ExperimentOn, ExperimentRandom}
+// memoryModes preserves the legacy memory block's tree-only modes.
+var memoryModes = []ExperimentMode{ExperimentOff, ExperimentOn, ExperimentRandom}
 
 // ExperimentUnit is `projects.<KEY>.experiments.<name>.unit`: what one draw covers, and so what
 // the draw is recorded against. ExperimentTree draws once for a tree and gives every issue of that
@@ -85,8 +81,7 @@ type Experiment struct {
 	// Name is the mapping key the experiment is declared under, and the name every draw of it
 	// records; it is unique within the project, so a record names one experiment of it.
 	Name string
-	// Mode is `mode`: off gives every new unit no arm, on gives every new unit OnVariant, and random
-	// draws among Variants by their weights. A block that names no mode is ExperimentOff.
+	// Mode defaults to ExperimentOff.
 	Mode ExperimentMode
 	// Unit is `unit`: what one draw covers and is recorded against, a tree or an issue. A block
 	// that names no unit is ExperimentTree.
@@ -100,8 +95,7 @@ type Experiment struct {
 	// the block names none, which is every issue role, as before the key existed (Reaches).
 	Roles []claim.Role
 	// OnVariant is `on_variant`: the variant mode on gives every unit, which that mode requires,
-	// and which the other two modes may leave out. It is empty, or the name of a variant of this
-	// experiment's own Variants.
+	// and which other modes may leave out.
 	OnVariant string
 	// Variants are the arms the experiment draws among, in the order the file lists them, each
 	// named once. Order is kept because a draw's files are read in the file's order, and a weight
@@ -363,7 +357,7 @@ func readExperiments(value *yaml.Node, key string) ([]Experiment, error) {
 	return experiments, nil
 }
 
-// readExperiment is one experiment's block: `mode`, one of the three words (absent is off);
+// readExperiment is one experiment's block: `mode` (absent is off);
 // `unit`, a tree or an issue (absent is a tree); `roles`, the issue roles whose launches load its
 // arms (absent is every one); `variants`, the arms it draws among, which it must have; and
 // `on_variant`, the arm mode on gives every unit, which that mode requires and which must name an
@@ -384,7 +378,7 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 		return Experiment{}, err
 	}
 	experiment := Experiment{Name: name, Mode: ExperimentOff, Unit: ExperimentTree}
-	mode, err := readMode(fields["mode"], key+".mode")
+	mode, err := readMode(fields["mode"], key+".mode", true)
 	if err != nil {
 		return Experiment{}, err
 	}
@@ -403,6 +397,9 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 			return Experiment{}, fmt.Errorf("%s.unit must be tree or issue (got %q)", key, unit)
 		}
 	}
+	if experiment.Mode == ExperimentHash && experiment.Unit != ExperimentIssue {
+		return Experiment{}, fmt.Errorf("%s: mode hash requires unit: issue", key)
+	}
 	if roles := fields["roles"]; roles != nil {
 		if experiment.Roles, err = readExperimentRoles(roles, key+".roles"); err != nil {
 			return Experiment{}, err
@@ -420,6 +417,17 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 	}
 	if experiment.Mode != ExperimentOff && len(experiment.Variants) == 1 {
 		return Experiment{}, fmt.Errorf("%s is %s and lists one variant: a draw among one arm measures nothing, so list the arm it is compared against, or set mode: off", key, experiment.Mode)
+	}
+	if experiment.Mode == ExperimentHash {
+		// Hash declarations can also be read from JavaScript number inputs.
+		const maxHashWeight = 1<<53 - 1
+		var total uint64
+		for _, variant := range experiment.Variants {
+			if uint64(variant.Weight) > maxHashWeight-total {
+				return Experiment{}, fmt.Errorf("%s: hash weights must total at most %d", key, maxHashWeight)
+			}
+			total += uint64(variant.Weight)
+		}
 	}
 	names, listed := variantNames(experiment.Variants), variantsListed(experiment.Variants)
 	switch {
@@ -463,22 +471,22 @@ func readExperimentRoles(value *yaml.Node, key string) ([]claim.Role, error) {
 	return roles, nil
 }
 
-// readMode is the `mode` of an experiment's block or of a project's `memory` block: one of the
-// three words, or the empty mode for a block that names none, which each caller leaves at the
-// word its own absent key stands for. The two keys are one mode (Memory.Mode is an
-// ExperimentMode), so they are read once here and refuse a fourth word in the same words, naming
-// it as written only where it has a key's shape (keyShape) and by its line otherwise.
-func readMode(value *yaml.Node, key string) (ExperimentMode, error) {
+// The legacy memory block cannot choose an issue unit; it does not accept hash mode.
+func readMode(value *yaml.Node, key string, allowHash bool) (ExperimentMode, error) {
 	word, err := stringOf(value, key)
 	if err != nil || word == "" {
 		return "", err
 	}
 	mode := ExperimentMode(word)
-	if !slices.Contains(experimentModes, mode) {
-		if !keyShape(word) {
-			return "", shapelessWord(lineOf(key, value), "off, on, or random")
+	if !slices.Contains(memoryModes, mode) && !(allowHash && mode == ExperimentHash) {
+		choices := "off, on, or random"
+		if allowHash {
+			choices = "off, on, random, or hash"
 		}
-		return "", fmt.Errorf("%s must be off, on, or random (got %q)", key, word)
+		if !keyShape(word) {
+			return "", shapelessWord(lineOf(key, value), choices)
+		}
+		return "", fmt.Errorf("%s must be %s (got %q)", key, choices, word)
 	}
 	return mode, nil
 }

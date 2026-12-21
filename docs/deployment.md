@@ -1594,13 +1594,18 @@ A name in no row of this table is the pane's as the daemon holds it.
   (`experiments: {plan-length: {mode: random, unit: issue, variants: [{name: long, config_files: [/etc/legion-experiments/plan-length.yml]}, {name: control}]}}`).
   An experiment's name is 1 to 32 characters of `a-z`, `0-9` and `-`, and the project names it
   once.
-  `mode` is `off`, `on` or `random`, and `off` is the default.
+  `mode` is `off`, `on`, `random` or `hash`, and `off` is the default.
   `off` gives every new unit no arm, and the daemon records that unit at the empty arm, with the
   mode `off` and the instant.
   The record keeps that arm as `""`, and `legion state --json` shows `""` too.
   The plain `legion state` line prints it as `none`.
   `on` gives every new unit the arm `on_variant` names, and `random` draws among the arms by their
   weights.
+  `hash` requires `unit: issue` and assigns each issue to an arm by its exact issue key.
+  It uses the GrowthBook v2 hash with the experiment name as the seed and compares its bucket to exact cumulative weight ratios.
+  Only issues first recorded under the declaration enter the experiment.
+  Deploy a daemon that accepts hash mode before applying the configuration.
+  Remove `mode: hash` before rolling back to a daemon that does not accept it.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
   `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may
@@ -1631,7 +1636,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   while the project's file still names the arm, whatever the mode is now, and taking the files
   away is taking the arm out of the file.
   The controller runs in no tree and no issue, so it is in no experiment and gets no arm's files.
-  The loader refuses a `mode` that is no word of the three, a `unit` that is neither word, a block
+  The loader refuses an unknown `mode` or `unit`, hash mode without `unit: issue`, and a block
   that lists no variant, a mode other than `off` over one variant, a `mode: on` that names no
   `on_variant`, an `on_variant` that is no arm of its experiment, a name or an arm name outside
   those characters, a name or an arm name written twice, a `weight` that is not a whole number
