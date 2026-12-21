@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const continuationRunScript = "job/continuation-run.sh"
@@ -21,7 +23,7 @@ func writeFakeTools(t *testing.T, tools map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range tools {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
+		if err := testexec.WriteFile(filepath.Join(dir, name), []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
