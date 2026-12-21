@@ -85,6 +85,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/cipher"
@@ -148,6 +149,8 @@ type dispatchBrokerRig struct {
 	documentsOfP map[string]bool
 	// direct is the HTTP client of the rig's own setup, outside the proxy.
 	direct *http.Client
+	// bun runs the dispatch command and the clients' driver (hosttool.Path).
+	bun string
 }
 
 // rigToken is what the broker's introspection answers for one of its access tokens
@@ -173,8 +176,9 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 			t.Fatalf("%s is unset: the rig fails rather than skips without it (scripts/e2e/dispatch-broker.sh sets BROKER_TEST_DATABASE_URL to LEGION_TEST_PG_DSN)", name)
 		}
 	}
-	if _, err := exec.LookPath("bun"); err != nil {
-		t.Fatalf("bun is not on PATH, and the dispatch command and the clients' driver run under it: %v", err)
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatalf("the dispatch command and the clients' driver run under bun: %v", err)
 	}
 	// testbuild.RootEnv names another checkout to build Dispatch from and run the clients out of,
 	// as the handoff records proof reads it; unset, the checkout is four directories up.
@@ -182,7 +186,7 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
 	}
-	root, err := filepath.Abs(root)
+	root, err = filepath.Abs(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +195,7 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	}
 	r := &dispatchBrokerRig{
 		t: t, root: root, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{},
-		direct: &http.Client{Timeout: 30 * time.Second},
+		direct: &http.Client{Timeout: 30 * time.Second}, bun: bun,
 	}
 	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
@@ -743,7 +747,7 @@ func (r *dispatchBrokerRig) commandIntrospecting(mark int, role *rigRole, env []
 // dispatchCommand is the command that runs `bun packages/envoy-client/bin/dispatch.ts args...` in
 // env, from the role's home, and the buffers its standard output and standard error go to.
 func (r *dispatchBrokerRig) dispatchCommand(role *rigRole, env []string, args ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
-	command := exec.Command("bun", append([]string{filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts")}, args...)...)
+	command := exec.Command(r.bun, append([]string{filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts")}, args...)...)
 	command.Dir = role.home
 	command.Env = env
 	var stdout, stderr bytes.Buffer
@@ -883,7 +887,7 @@ func (a clientAnswer) outcome() string {
 func (r *dispatchBrokerRig) startClients(role *rigRole, env []string) *rigClients {
 	t := r.t
 	t.Helper()
-	command := exec.Command("bun", filepath.Join(r.root, "scripts", "e2e", "dispatch-broker-clients.ts"))
+	command := exec.Command(r.bun, filepath.Join(r.root, "scripts", "e2e", "dispatch-broker-clients.ts"))
 	command.Dir = role.home
 	command.Env = env
 	stdin, err := command.StdinPipe()
@@ -1311,9 +1315,9 @@ func (p *rigReport) writes(heading string, writes []rigWrite, start time.Time) {
 	p.text.WriteString("\n")
 }
 
-// write puts the report in a fresh directory under TMPDIR (os.MkdirTemp with no base, the
-// placement testtmp's check allows) under name, and logs its path. The directory outlives the
-// test, since the person reads the table after the run.
+// write puts the report in a fresh directory under TMPDIR (os.MkdirTemp with no base) under name,
+// and logs its path. The directory outlives the test, since the person reads the table after the
+// run.
 func (p *rigReport) write(name string) string {
 	p.r.t.Helper()
 	dir, err := os.MkdirTemp("", "dispatch-broker-"+name+"-")
@@ -1406,7 +1410,7 @@ func decodedFact(fact intake.Fact, err error) string {
 // check, whose rule held a token that names a project to the writes of that project; it is no
 // longer the rule (dispatch://INFRA-4799's R8), and the name stays because C3's run names it.
 // Under dispatch_token_broker the daemon's own client, with the identity of P's daemon account,
-// posts an issue message (PostMessage, its one conversation write) on an issue of P and on an issue
+// posts a comment (PostComment, its one conversation write) on an issue of P and on an issue
 // of Q; on that issue of Q it also sets a status and writes a step record, its rating, a plan and
 // the role holders, the writes of a daemon that runs a claim on another project's issue (legion
 // claims spawn); it sets a status on its own issue of P; and the daemon's intake decodes the status
@@ -1420,8 +1424,8 @@ func decodedFact(fact intake.Fact, err error) string {
 // DISPATCH_PROOF_ORIGINS is refused 401 BROKER_TOKEN_PROOF_INVALID, so an accepted write is the
 // token's and not a proof check left open; the status event on P's issue decodes as the daemon's
 // own write, and each event of Q's issue as no fact, since the intake reads no other project's
-// events; whoami names the project the role's token names; and with the setting off the same two
-// messages carry Bearer and are both accepted, and whoami says it runs under the shared token.
+// events; whoami names the project the role's token names; and with the setting off
+// whoami says it runs under the shared token.
 func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -1433,11 +1437,11 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	var transport http.RoundTripper
 	boot := rigWrite{write: "boot: the trade and the whoami check of the daemon's own token", client: "the daemon's client", ok: true, outcome: "ok"}
 	boot.records = r.during(func() { client, transport = r.daemonClient(subject) })
-	onP := r.daemonCall("PostMessage on "+r.pIssue, false, func() error {
-		return client.PostMessage(ctx, r.pIssue, "The daemon's notice on an issue of its own project.", "")
+	onP := r.daemonCall("PostComment on "+r.pIssue, false, func() error {
+		return client.PostComment(ctx, r.pIssue, "The daemon's notice on an issue of its own project.", "")
 	})
-	onQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
-		return client.PostMessage(ctx, r.qIssue, "The daemon's notice on an issue of another project.", "")
+	onQ := r.daemonCall("PostComment on "+r.qIssue, false, func() error {
+		return client.PostComment(ctx, r.qIssue, "The daemon's notice on an issue of another project.", "")
 	})
 	// The other writes of a daemon that runs a claim on the issue of Q: its status, at the sequence
 	// of its read of the issue, and its records with the values daemonScript writes.
@@ -1489,8 +1493,8 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 		eventsOfQ, err = client.EventsAfter(ctx, r.qIssue, 0)
 		return err
 	})
-	outside := r.daemonCall("PostMessage on "+r.pIssue+", sent to an origin DISPATCH_PROOF_ORIGINS does not name", false, func() error {
-		return dispatch.New(r.outside, transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostMessage(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
+	outside := r.daemonCall("PostComment on "+r.pIssue+", sent to an origin DISPATCH_PROOF_ORIGINS does not name", false, func() error {
+		return dispatch.New(r.outside, transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostComment(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
 	})
 	role := r.registeredRole("k2")
 	on := r.environment(role, "")
@@ -1498,11 +1502,11 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 
 	shared := r.file("dispatch-shared-token", r.dispatch.token)
 	bearer := r.sharedDaemonClient(shared)
-	offP := r.daemonCall("PostMessage on "+r.pIssue, false, func() error {
-		return bearer.PostMessage(ctx, r.pIssue, "The daemon's notice under the shared token, on an issue of its project.", "")
+	offP := r.daemonCall("PostComment on "+r.pIssue, false, func() error {
+		return bearer.PostComment(ctx, r.pIssue, "The daemon's notice under the shared token, on an issue of its project.", "")
 	})
-	offQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
-		return bearer.PostMessage(ctx, r.qIssue, "The daemon's notice under the shared token, on an issue of another project.", "")
+	offQ := r.daemonCall("PostComment on "+r.qIssue, false, func() error {
+		return bearer.PostComment(ctx, r.qIssue, "The daemon's notice under the shared token, on an issue of another project.", "")
 	})
 	off := r.environment(role, shared)
 	whoamiOff := r.command(role, off, "whoami")
@@ -1613,8 +1617,8 @@ var k3Writes = []time.Duration{0, 60 * time.Second, 200 * time.Second, 450 * tim
 
 // TestEveryClientRenewsAndStopsOnARefusal is K3: with the broker's access tokens living 420 s,
 // three long-lived clients - the dispatch command's client and the pi-envoy plugin's, held in
-// scripts/e2e/dispatch-broker-clients.ts, each writing a comment, and the daemon's, writing an
-// issue message - each write at their start, after 60 s, after 200 s and after 450 s; the result
+// scripts/e2e/dispatch-broker-clients.ts, each writing a comment, and the daemon's, writing a
+// comment - each write at their start, after 60 s, after 200 s and after 450 s; the result
 // holds each write's time, status and the expiry of the token it carried. Then each subject token
 // file is rewritten with a token for an account the rig does not list, so the exchange is refused
 // for good; each client tries one more write once the token it holds has expired, and the
@@ -1659,7 +1663,7 @@ func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 		{"the dispatch command's client", comment("cli")},
 		{"the pi-envoy plugin's client", comment("plugin")},
 		{"the daemon's client", func() (bool, string, error) {
-			err := daemonClient.PostMessage(ctx, r.pIssue, "An issue message of the daemon's, made as long after its start as the rig asked.", "")
+			err := daemonClient.PostComment(ctx, r.pIssue, "A comment of the daemon's, made as long after its start as the rig asked.", "")
 			if err != nil {
 				return false, "failed: " + err.Error(), err
 			}
@@ -2009,7 +2013,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
-	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.", "") })
+	call("PostComment", false, func() error { return client.PostComment(ctx, issueKey, "The daemon's notice on its own issue.", "") })
 	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {
 		var err error
@@ -2144,7 +2148,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		}
 		return nil
 	})
-	call("MessageBodiesSince", true, func() error { _, err := client.MessageBodiesSince(ctx, issueKey, since); return err })
+	call("NoticeBodiesSince", true, func() error { _, err := client.NoticeBodiesSince(ctx, issueKey, since); return err })
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
 	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
@@ -2659,6 +2663,10 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 		t.Skip("LEGION_E2E_PROXY is not 1: this check reads through the proxy for 480 s, past two renewals of a 420 s token, each at its half life, about nine minutes in all, so it runs only when that variable asks for it")
 	}
 	r := newDispatchBrokerRig(t, proxyLifetime)
+	python, err := hosttool.Path("python3")
+	if err != nil {
+		t.Fatalf("the proxy runs the client under python3: %v", err)
+	}
 	role := r.registeredRole("proxy")
 	env := r.environment(role, "")
 	// The pages the client reads: P's two issues and 30 more, so a listing of P takes four pages.
@@ -2715,7 +2723,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 
 	mark := r.proxy.count()
 	start := time.Now()
-	run := r.commandIntrospecting(mark, role, env, "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", "python3", client)
+	run := r.commandIntrospecting(mark, role, env, "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", python, client)
 	wall := time.Since(start)
 	after := r.proxy.since(mark)
 

@@ -366,7 +366,7 @@ for workflow in workflows:
     try:
         document = yaml.load(content, Loader=LineLoader)
     except yaml.YAMLError as error:
-        # One named line, never a traceback: this gate runs on every pull request, and a file
+        # One named line, never a traceback: this gate runs in every merge group, and a file
         # it cannot parse is that file's problem to report, not a crash for everyone.
         problems.append(f"::error file={workflow}::{workflow} is not valid YAML: {one_line(error)}")
         continue

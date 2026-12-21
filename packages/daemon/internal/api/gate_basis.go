@@ -48,7 +48,7 @@ func (req GateRegisterRequest) basisNamed() bool {
 // refuseBasisInput refuses a basis the call names malformed, before anything is read: the three
 // fields come together or not at all, the document is a UUID, the version positive, and the reason
 // 1 to reasonRunes characters with no decision block in it. A decision block is read as Dispatch
-// reads one (dispatchbody.Check), since the reason is posted on the root's issue as a message,
+// reads one (dispatchbody.Check), since the reason is posted on the root's issue as a comment,
 // where nobody can answer one. A reason inside reasonRunes passes Dispatch's bounds on a body's
 // blocks and their length, so the decision block is the one refusal Check can answer for it.
 func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req GateRegisterRequest) bool {
@@ -84,7 +84,7 @@ func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req Ga
 	}
 	if over := dispatchbody.Check(req.Reason); dispatchbody.IsDecisionBlock(over) {
 		s.writeFailure(w, r, http.StatusBadRequest, "REASON_HOLDS_DECISION_BLOCK", fmt.Sprintf(
-			"the reason holds a decision block, and the daemon posts the reason on the issue as a message, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
+			"the reason holds a decision block, and the daemon posts the reason on the issue as a comment, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
 			over))
 		return true
 	}
@@ -206,24 +206,24 @@ func approvalShown(approval dispatch.Approval) string {
 // (dispatch.Approval.ByPerson). Each refusal writes its own code, records nothing, and names what
 // Dispatch shows.
 //
-// Each of its own four reads logs an approval it shows that is no person's, once, right after the
+// Each of its own three reads logs an approval it shows that is no person's, once, right after the
 // read and before any branch decides on it (intake.NotAPersonsApprovalLine), with a `read` field
-// that names the read: the newest review of the root's own document (`reviews`), whatever the
-// approval read before it showed, since the two reads share no review id; a nearer ancestor's
-// approval (`nearer`); the ancestor's approval (`ancestor`); and each review the loop over the
-// ancestor's reviews under an open request visits (`ancestor_reviews`). The root's own approval
-// (own) is documentOfIssue's read, which logged it.
+// that names the read: a nearer ancestor's approval (`nearer`); the ancestor's approval
+// (`ancestor`); and each review the loop over the ancestor's reviews under an open request visits
+// (`ancestor_reviews`). The root's own approval (own) is documentOfIssue's read, and the newest
+// review of the root's own document is gateRegister's read of that list, each of which logged it.
 //
-// The reads come in a fixed order: the root's own document's reviews; the basis document; the
-// root's child_of chain up to the basis's issue, then the step's document of each ancestor below
-// it, nearest first; the ancestor's record; for a pending basis the basis document's reviews; the
-// ancestor's primary document at the version its requirements are read at; and the root's own
-// documents, which viewOf reads. None of them is in the fact's transaction, so an ancestor's
-// sign-off can commit between the read of its record and the registration's commit: the workflow
-// reads what the daemon's own store holds of the ancestor again in that transaction, and refuses
-// the registration there as here (workflow's acceptedBasis).
+// The reads come in a fixed order: the root's own document's reviews (reviews, the call's one read
+// of that list, which olderReview may have made already); the basis document; the root's child_of
+// chain up to the basis's issue, then the step's document of each ancestor below it, nearest first;
+// the ancestor's record; for a pending basis the basis document's reviews; the ancestor's primary
+// document at the version its requirements are read at; and the root's own documents, which viewOf
+// reads. None of them is in the fact's transaction, so an ancestor's sign-off can commit between
+// the read of its record and the registration's commit: the workflow reads what the daemon's own
+// store holds of the ancestor again in that transaction, and refuses the registration there as
+// here (workflow's acceptedBasis).
 func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant credential.Grant, req GateRegisterRequest, step record.DesignStep,
-	root dispatch.Issue, document string, own dispatch.Approval) (*record.GateBasis, bool) {
+	root dispatch.Issue, document string, own dispatch.Approval, reviews func() ([]dispatch.Review, error)) (*record.GateBasis, bool) {
 	ctx := r.Context()
 	refuse := func(code, format string, args ...any) (*record.GateBasis, bool) {
 		s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(format, args...))
@@ -243,16 +243,13 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	if own.Stands() && own.ByPerson() {
 		return nil, true
 	}
-	reviews, err := s.dispatch.Reviews(ctx, document)
+	list, err := reviews()
 	if err != nil {
-		return failed(&readFailure{what: "the reviews of " + document, err: err})
+		return failed(err)
 	}
-	if len(reviews) > 0 {
-		intake.LogRefusedReview(s.log, root.Key, document, reviews[0], "read", "reviews")
-	}
-	if len(reviews) > 0 && reviews[0].State == "changes_requested" {
+	if len(list) > 0 && list[0].State == "changes_requested" {
 		return refuse("ROOT_CHANGES_REQUESTED", "the newest review of %s's %s (%s) is a changes request on version %d by %s, whatever its approval shows now; a root follows that request, so request a person's approval of the issue's own document rather than registering on a basis",
-			root.Key, step.Document(), document, reviews[0].Version, actorNamed(reviews[0].Actor))
+			root.Key, step.Document(), document, list[0].Version, actorNamed(list[0].Actor))
 	}
 
 	// The basis document, and where it stands on the root's chain.

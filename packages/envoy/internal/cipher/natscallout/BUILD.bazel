@@ -2,6 +2,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
+# gazelle:build_tags natslive
+
 _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 
 # The tests that read config's and natsgrant's declared values with go list -deps -export, the
@@ -121,6 +123,9 @@ go_test(
     # Its hold and budget tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL);
     # storetest skips each when that variable is unset.
     services = ["postgres"],  # keep
+    # resources:memory: its processes held 1,608 MB at once (run 50592398535's test-arm64 (11),
+    # its leg's `ci-leg: machine` line at 06:57:41Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_jwt_v2//:jwt",

@@ -417,10 +417,7 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundOverThePodItsOnlyClaimsLaunch
 	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound {
 		t.Fatalf("lines %q = %v, want one naming %s and round %s", podUpdatePostedLine, lines, podUpdateIssue, podUpdateRound)
 	}
-	if roles, _ := lines[0]["roles"].([]any); len(roles) != 1 || roles[0] != string(claim.RoleImplementer) {
-		t.Errorf("the line %q names the roles %v, want the %s alone, the one claim the round is posted to",
-			podUpdatePostedLine, lines[0]["roles"], claim.RoleImplementer)
-	}
+	wantField(t, lines[0], "roles", claim.RoleImplementer)
 }
 
 // A round this daemon ended is no round for the controller's request to answer or to open over
