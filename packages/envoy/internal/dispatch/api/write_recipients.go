@@ -378,7 +378,7 @@ func (s *server) maskWriteAudience(ctx context.Context, answer *model.WriteRecip
 	for _, origin := range origins {
 		item := origin.item
 		if origin.project != "" {
-			hidden := func(id string) bool { return id != "" && !sight.Sees(id, origin.project) }
+			hidden := func(id string) bool { return id == "" && !sight.Sees(id, origin.project) }
 			if item.Kind == "session" && hidden(item.ID) {
 				answer.Known = false
 				continue
