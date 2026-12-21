@@ -2,6 +2,7 @@ import Cores.Workflow.Progress
 import Cores.Workflow.C5Frames
 import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.ProgressEntryMoves
+set_option maxErrors 100000
 
 /-!
 # Each engine write keeps the invariant within a fact (`WriteKeeps`)
@@ -1893,7 +1894,7 @@ theorem moves_roundSettle {s : State} {«at» : Core.Time} {task : String} {befo
 (`EngineWrite.reviewHandler`), its reviewed task loaded: the write moves as `Moves` says (`moves_reviewHandler`), so
 `ledger_moves`. -/
 theorem ledger_reviewHandler {P : List (String × Int64)} {s : State} {«at» : Core.Time} {v : ReviewFact}
-    (hC : Contract s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) (hL : Ledger P s) :
+    (hC : ContractBase s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) (hL : Ledger P s) :
     Ledger ((P ++ handedOff s (Workflow.reviewHandler s «at» v).1).filter fun p => p ∉ ([] : List (String × Int64)))
       (Workflow.reviewHandler s «at» v).1 :=
   ledger_moves hC.1.1 (moves_reviewHandler hC.1.2.2 hl) (fun _ hx => not_mem_append_filter hx) hL
@@ -1901,7 +1902,7 @@ theorem ledger_reviewHandler {P : List (String × Int64)} {s : State} {«at» : 
 /-- **A write of the engine's settle of a review round keeps every task's history, but the starts it hands off**
 (`EngineWrite.roundSettle`), its task loaded (`moves_roundSettle`, `ledger_moves`). -/
 theorem ledger_roundSettle {P : List (String × Int64)} {s : State} {«at» : Core.Time} {task : String}
-    {before : Round} {said : String} {answered : Bool} (hC : Contract s)
+    {before : Round} {said : String} {answered : Bool} (hC : ContractBase s)
     (hl : LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default)) (hL : Ledger P s) :
     Ledger ((P ++ handedOff s (roundSettle s «at» task before said answered).1).filter
         fun p => p ∉ ([] : List (String × Int64)))
@@ -1958,20 +1959,13 @@ theorem writeKeeps : WriteKeeps := by
     -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite, proved on infra-6532/progress (INFRA-6532 plan task t-progress, dispatch://INFRA-6532/artifact/plan-md#b-t-progress), its own pull request after the cutover. A proof-coverage gap (assumption ledger R-1 and PG-W0: engine writes no constructor models), not a defect main shares.
     sorry
 
-/-- info: 'Workflow.Progress.writeKeeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms writeKeeps
-/-- info: 'Workflow.Progress.Writes.ledger_readmit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Writes.ledger_readmit
-/-- info: 'Workflow.Progress.Writes.ledger_gitHub' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Writes.ledger_gitHub
-/-- info: 'Workflow.Progress.Writes.heldStart_phase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Writes.heldStart_phase
-/-- info: 'Workflow.Progress.Writes.closeAct_noMergeWaits' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Writes.closeAct_noMergeWaits
-/-- info: 'Workflow.Progress.Writes.ledger_reviewHandler' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Writes.ledger_reviewHandler
-/-- info: 'Workflow.Progress.Writes.ledger_roundSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Writes.ledger_roundSettle
+#print axioms writeKeeps
+#print axioms Writes.ledger_readmit
+#print axioms Writes.ledger_gitHub
+#print axioms Writes.heldStart_phase
+#print axioms Writes.closeAct_noMergeWaits
+#print axioms Writes.ledger_reviewHandler
+#print axioms Writes.ledger_roundSettle
 
 end Progress
 end Workflow

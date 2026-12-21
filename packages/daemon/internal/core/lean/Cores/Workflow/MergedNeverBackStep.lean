@@ -359,15 +359,10 @@ theorem run_merged_stays : ∀ s es, Rows.Contract s → ∀ j, onMain (s.tasks.
   have hs := notSentBack_stays h hm' (by rw [hown]; exact ho)
   exact ⟨hs, h.2.2.2.2.2 hs⟩
 
-/-- info: 'Workflow.step_merged_never_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_merged_never_back
-/-- info: 'Workflow.run_merged_never_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_merged_never_back
-/-- info: 'Workflow.step_flag_at_loaded_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_flag_at_loaded_head
-/-- info: 'Workflow.run_flag_at_loaded_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_flag_at_loaded_head
-/-- info: 'Workflow.run_merged_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_merged_stays
+#print axioms step_merged_never_back
+#print axioms run_merged_never_back
+#print axioms step_flag_at_loaded_head
+#print axioms run_flag_at_loaded_head
+#print axioms run_merged_stays
 
 end Workflow

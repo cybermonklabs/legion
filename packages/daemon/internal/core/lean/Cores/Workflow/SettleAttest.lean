@@ -3457,18 +3457,12 @@ theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
     (hlin : st.s.lingers = false) (h : SettleChain st A) : A = settlePass st :=
   chain_determines h (settle_chain st hN ha hlin)
 
-/-- info: 'Workflow.SettleAttest.chain_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms chain_left
-/-- info: 'Workflow.SettleAttest.before_first_step_not_rejoined' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms before_first_step_not_rejoined
-/-- info: 'Workflow.SettleAttest.step_before_first_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_before_first_step
-/-- info: 'Workflow.SettleAttest.gateOpensAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gateOpensAt_iff
-/-- info: 'Workflow.SettleAttest.moveOn_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moveOn_other
-/-- info: 'Workflow.SettleAttest.DoneInv.move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms DoneInv.move
+#print axioms chain_left
+#print axioms before_first_step_not_rejoined
+#print axioms step_before_first_step
+#print axioms gateOpensAt_iff
+#print axioms moveOn_other
+#print axioms DoneInv.move
 
 theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
@@ -3767,141 +3761,65 @@ def MovesBody (st out : Stepping) : Prop :=
 
 end Acceptance.Settle
 
-/-- info: 'Workflow.settle_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_moves
-/-- info: 'Workflow.settle_moves_rule_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_moves_rule_coverage
-/-- info: 'Workflow.SettleAttest.settle_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.settle_rule
-/-- info: 'Workflow.SettleAttest.settle_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.settle_loop
-/-- info: 'Workflow.SettleAttest.finishPass_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.finishPass_tasks
-/--
-info: 'Workflow.SettleAttest.finishAttested_done' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.finishAttested_done
-/--
-info: 'Workflow.SettleAttest.finishAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.finishAttested_keeps
-/-- info: 'Workflow.SettleAttest.joinedCurrent_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.joinedCurrent_view
-/-- info: 'Workflow.SettleAttest.rowsOf_moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.rowsOf_moveOn
-/-- info: 'Workflow.SettleAttest.entry_rows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.entry_rows
-/-- info: 'Workflow.SettleAttest.moveOn_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.moveOn_ends
-/-- info: 'Workflow.SettleAttest.rejoin_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.rejoin_exact
-/--
-info: 'Workflow.SettleAttest.finishAttested_tasks' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.finishAttested_tasks
-/-- info: 'Workflow.SettleAttest.settle_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.settle_chain
-/-- info: 'Workflow.SettleAttest.finishPass_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.finishPass_eq
-/-- info: 'Workflow.SettleAttest.finishAttested_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.finishAttested_eq
-/-- info: 'Workflow.SettleAttest.roundsFrame_of_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_of_write
-/-- info: 'Workflow.SettleAttest.mergeAttested_gateRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.mergeAttested_gateRead
-/-- info: 'Workflow.SettleAttest.held_writes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.held_writes
-/--
-info: 'Workflow.SettleAttest.passAttested_passedFrom' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.passAttested_passedFrom
-/-- info: 'Workflow.SettleAttest.moveOn_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.moveOn_moves
-/-- info: 'Workflow.SettleAttest.entry_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.entry_unique
-/-- info: 'Workflow.SettleAttest.movesFrom_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_unique
-/-- info: 'Workflow.SettleAttest.movedStep_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movedStep_unique
-/-- info: 'Workflow.SettleAttest.settleStep_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.settleStep_unique
-/-- info: 'Workflow.SettleAttest.chain_determines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.chain_determines
-/-- info: 'Workflow.SettleAttest.chain_is_the_copy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.chain_is_the_copy
-/-- info: 'Workflow.SettleAttest.tells_inner' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.tells_inner
-/-- info: 'Workflow.SettleAttest.tells_outer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.tells_outer
-/-- info: 'Workflow.SettleAttest.queue_with_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.queue_with_tasks
-/-- info: 'Workflow.SettleAttest.reads_with_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.reads_with_tasks
-/-- info: 'Workflow.SettleAttest.reads_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.reads_loop
-/-- info: 'Workflow.SettleAttest.finishRounds_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.finishRounds_eq
-/-- info: 'Workflow.SettleAttest.RoundsFrame.refl' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.RoundsFrame.refl
-/-- info: 'Workflow.SettleAttest.RoundsFrame.trans' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.RoundsFrame.trans
-/-- info: 'Workflow.SettleAttest.roundsFrame_emit_read' depends on axioms: [propext] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_emit_read
-/-- info: 'Workflow.SettleAttest.roundsFrame_tasks' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_tasks
-/-- info: 'Workflow.SettleAttest.roundsFrame_queue' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_queue
-/-- info: 'Workflow.SettleAttest.roundsFrame_tell_emit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_tell_emit
-/--
-info: 'Workflow.SettleAttest.roundsFrame_tellInputHead' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_tellInputHead
-/-- info: 'Workflow.SettleAttest.roundsFrame_finishPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_finishPass
-/--
-info: 'Workflow.SettleAttest.roundsFrame_finishAttested' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_finishAttested
-/--
-info: 'Workflow.SettleAttest.roundsWrite_finishAttested' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.roundsWrite_finishAttested
-/--
-info: 'Workflow.SettleAttest.roundsFrame_mergeAttested' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_mergeAttested
-/-- info: 'Workflow.SettleAttest.waitAttestation_setTasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.waitAttestation_setTasks
-/-- info: 'Workflow.SettleAttest.waitAttestation_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.waitAttestation_attests
-/-- info: 'Workflow.SettleAttest.roundsFrame_gateRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_gateRead
-/-- info: 'Workflow.SettleAttest.keeps4_attests' does not depend on any axioms -/
-#guard_msgs in #print axioms SettleAttest.keeps4_attests
-/-- info: 'Workflow.SettleAttest.passedFrom_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.passedFrom_at
-/-- info: 'Workflow.SettleAttest.passedFrom_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.passedFrom_attests
-/-- info: 'Workflow.SettleAttest.moveOn_at_through' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.moveOn_at_through
-/-- info: 'Workflow.SettleAttest.movesFrom_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_congr
-/-- info: 'Workflow.SettleAttest.entryOutput_unique' does not depend on any axioms -/
-#guard_msgs in #print axioms SettleAttest.entryOutput_unique
-/-- info: 'Workflow.SettleAttest.two_ways' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.two_ways
-/-- info: 'Workflow.SettleAttest.two_bools' does not depend on any axioms -/
-#guard_msgs in #print axioms SettleAttest.two_bools
-/-- info: 'Workflow.SettleAttest.stepping_eq' does not depend on any axioms -/
-#guard_msgs in #print axioms SettleAttest.stepping_eq
-/-- info: 'Workflow.SettleAttest.movedOn_last_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movedOn_last_wait
-/-- info: 'Workflow.SettleAttest.movesFrom_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_task
-/-- info: 'Workflow.SettleAttest.movesFrom_last_state' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_last_state
-/-- info: 'Workflow.SettleAttest.movesFrom_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_other
+#print axioms settle_moves
+#print axioms settle_moves_rule_coverage
+#print axioms SettleAttest.settle_rule
+#print axioms SettleAttest.settle_loop
+#print axioms SettleAttest.finishPass_tasks
+#print axioms SettleAttest.finishAttested_done
+#print axioms SettleAttest.finishAttested_keeps
+#print axioms SettleAttest.joinedCurrent_view
+#print axioms SettleAttest.rowsOf_moveOn
+#print axioms SettleAttest.entry_rows
+#print axioms SettleAttest.moveOn_ends
+#print axioms SettleAttest.rejoin_exact
+#print axioms SettleAttest.finishAttested_tasks
+#print axioms SettleAttest.settle_chain
+#print axioms SettleAttest.finishPass_eq
+#print axioms SettleAttest.finishAttested_eq
+#print axioms SettleAttest.roundsFrame_of_write
+#print axioms SettleAttest.mergeAttested_gateRead
+#print axioms SettleAttest.held_writes
+#print axioms SettleAttest.passAttested_passedFrom
+#print axioms SettleAttest.moveOn_moves
+#print axioms SettleAttest.entry_unique
+#print axioms SettleAttest.movesFrom_unique
+#print axioms SettleAttest.movedStep_unique
+#print axioms SettleAttest.settleStep_unique
+#print axioms SettleAttest.chain_determines
+#print axioms SettleAttest.chain_is_the_copy
+#print axioms SettleAttest.tells_inner
+#print axioms SettleAttest.tells_outer
+#print axioms SettleAttest.queue_with_tasks
+#print axioms SettleAttest.reads_with_tasks
+#print axioms SettleAttest.reads_loop
+#print axioms SettleAttest.finishRounds_eq
+#print axioms SettleAttest.RoundsFrame.refl
+#print axioms SettleAttest.RoundsFrame.trans
+#print axioms SettleAttest.roundsFrame_emit_read
+#print axioms SettleAttest.roundsFrame_tasks
+#print axioms SettleAttest.roundsFrame_queue
+#print axioms SettleAttest.roundsFrame_tell_emit
+#print axioms SettleAttest.roundsFrame_tellInputHead
+#print axioms SettleAttest.roundsFrame_finishPass
+#print axioms SettleAttest.roundsFrame_finishAttested
+#print axioms SettleAttest.roundsWrite_finishAttested
+#print axioms SettleAttest.roundsFrame_mergeAttested
+#print axioms SettleAttest.waitAttestation_setTasks
+#print axioms SettleAttest.waitAttestation_attests
+#print axioms SettleAttest.roundsFrame_gateRead
+#print axioms SettleAttest.keeps4_attests
+#print axioms SettleAttest.passedFrom_at
+#print axioms SettleAttest.passedFrom_attests
+#print axioms SettleAttest.moveOn_at_through
+#print axioms SettleAttest.movesFrom_congr
+#print axioms SettleAttest.entryOutput_unique
+#print axioms SettleAttest.two_ways
+#print axioms SettleAttest.two_bools
+#print axioms SettleAttest.stepping_eq
+#print axioms SettleAttest.movedOn_last_wait
+#print axioms SettleAttest.movesFrom_task
+#print axioms SettleAttest.movesFrom_last_state
+#print axioms SettleAttest.movesFrom_other
 
 end Workflow

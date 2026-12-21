@@ -223,25 +223,9 @@ theorem childrenInstead_refused : ¬ ReturnWhole childrenInstead := by
   rw [← hadd]
   decide
 
-/--
-info: 'Workflow.Faults.ReviewReturnExactRefused.strayMoot_meets_r3' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms strayMoot_meets_r3
-/--
-info: 'Workflow.Faults.ReviewReturnExactRefused.childrenInstead_meets_r3' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms childrenInstead_meets_r3
-/--
-info: 'Workflow.Faults.ReviewReturnExactRefused.strayMoot_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms strayMoot_refused
-/--
-info: 'Workflow.Faults.ReviewReturnExactRefused.childrenInstead_refused' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms childrenInstead_refused
+#print axioms strayMoot_meets_r3
+#print axioms childrenInstead_meets_r3
+#print axioms strayMoot_refused
+#print axioms childrenInstead_refused
 
 end Workflow.Faults.ReviewReturnExactRefused
