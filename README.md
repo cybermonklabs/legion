@@ -263,7 +263,7 @@ that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 and otherwise after `go -C packages/envoy build -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2` with `GOWORK=off`
-(the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with the fixes the clustered hub is to run),
+(the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
 as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:

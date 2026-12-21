@@ -1,13 +1,5 @@
 load("//bazel/go:defs.bzl", "go_test")
 
-# The nats-server the module's go.mod pins: the nats-server fork's release, built from source, as
-# the clustered hub runs it.
-# keep
-alias(
-    name = "nats_server",
-    actual = "//bazel/tools:nats_server_2_15_4",
-)
-
 go_test(
     name = "realhub_test",
     # The timed admission cases need more than the medium timeout's five minutes in a slow run.
@@ -17,13 +9,13 @@ go_test(
         "fixture_test.go",
     ],
     args = [
-        "-nats-server=$(rootpath :nats_server)",
+        "-nats-server=$(rootpath //bazel/tools:nats_server_2_15_4)",
         "-envoy-infra=$(rootpath //packages/envoy/infra/cmd/envoy-infra)",
         "-calloutd=$(rootpath //packages/envoy/internal/testnats/cmd/calloutd)",
         "-test.v",
     ],  # keep
     data = [
-        ":nats_server",
+        "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/infra/cmd/envoy-infra",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep

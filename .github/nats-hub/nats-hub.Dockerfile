@@ -1,10 +1,10 @@
-# The clustered hub's NATS server: nats-server built from a release commit of the knives-managed
-# fork sjawhar/nats-server, laid out as the official nats:2.15.4-alpine image: the binary at
-# /usr/local/bin/nats-server, the official image's nats-server.conf and docker-entrypoint.sh
-# (nats-io/nats-docker, 2.15.x/alpine3.25) byte for byte, and its entrypoint, command, ports and
-# NATS_SERVER, so the hub's chart and the tests that start testnats.HubImage run it as they run the
-# official image. The release carries interest-retention fixes on top of v2.15.4
-# (dispatch://INFRA-3663).
+# The nats-hub image, the NATS server built for the clustered hub: nats-server built from a release
+# commit of the knives-managed fork sjawhar/nats-server, laid out as the official
+# nats:2.15.4-alpine image: the binary at /usr/local/bin/nats-server, the official image's
+# nats-server.conf and docker-entrypoint.sh (nats-io/nats-docker, 2.15.x/alpine3.25) byte for
+# byte, and its entrypoint, command, ports and NATS_SERVER, so the hub's chart and the tests that
+# start testnats.HubImage can run it as they run the official image. The release carries
+# interest-retention fixes on top of v2.15.4.
 #
 # Both repositories are fetched by commit and held to it: a commit id names its whole tree, so the
 # check after each fetch is the build's integrity check. NATS_COMMIT is the fork's release cut

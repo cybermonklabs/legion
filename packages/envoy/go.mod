@@ -247,8 +247,8 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 
 // nats-server from the nats-server fork's release release/v2.15/2026-12-21.1 (sjawhar/nats-server
 // 9e6ca93e: v2.15.4 with its interest-retention, file-store, WebSocket and monitoring fixes, bound
-// upstream), the server the clustered hub is to run and testnats.HubImage holds: every in-process
-// server and the build below run it.
+// upstream), the release the nats-hub image (.github/nats-hub/nats-hub.Dockerfile) is built from:
+// every in-process server and the build below run it.
 // packages/daemon/go.mod and infra/go.mod hold the same line for their builds with no workspace;
 // moving it changes all three: Go refuses a workspace whose modules disagree on a replace.
 replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
@@ -256,9 +256,10 @@ replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v
 // The nats-server built at this module's pin, here, with `GOWORK=off go build
 // github.com/nats-io/nats-server/v2`: by scripts/e2e/lib/nats-server.sh's build_nats_server (the e2e
 // scripts and the load test's stack), the natslive tests of infra/gcp and the command
-// packages/claude-envoy/scripts/smoke-session-title.sh prints. The build reads the version the
-// require above names and the checksums of go.sum, and no list of versions from the module proxy
-// (`go install <package>@<version>` loads the newest release's go.mod, and fails while a release is
-// on the proxy and not yet in the checksum database). This directive keeps go mod tidy from
-// dropping a checksum the command's own imports need beyond the server package's.
+// packages/claude-envoy/scripts/smoke-session-title.sh prints. The build reads the module the
+// replace above names for the version the require above names, the checksums of go.sum, and no
+// list of versions from the module proxy (`go install <package>@<version>` loads the newest
+// release's go.mod, and fails while a release is on the proxy and not yet in the checksum
+// database). This directive keeps go mod tidy from dropping a checksum the command's own imports
+// need beyond the server package's.
 tool github.com/nats-io/nats-server/v2
