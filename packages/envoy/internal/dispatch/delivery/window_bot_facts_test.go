@@ -399,63 +399,50 @@ func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
 	requireReads(1)
 }
 
-func TestOffReconcilerRepairsForALivePrintProcess(t *testing.T) {
+func TestOrdinaryRefreshIgnoresARetainedMergeabilityBarrier(t *testing.T) {
 	t.Parallel()
-	for _, livePrint := range []bool{false, true} {
-		name := "all processes off"
-		if livePrint {
-			name = "off holder with a live print evaluator"
-		}
-		t.Run(name, func(t *testing.T) {
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 7, "main")
-			var oldRead, barrier time.Time
-			if err := r.pool.QueryRow(t.Context(), `select clock_timestamp() - interval '1 hour', clock_timestamp()`).Scan(&oldRead, &barrier); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := r.pool.Exec(t.Context(), `
-				insert into pull_request_window_facts (repo, number, head_sha, mergeable_head, mergeable_base_ref, mergeable_read_at)
-				values ('acme/widgets', 7, 'head-7', 'head-7', 'main', $1)`, oldRead); err != nil {
-				t.Fatal(err)
-			}
-			var instance string
-			if err := r.pool.QueryRow(t.Context(), `
-				insert into server_processes (instance, signing_keys)
-				values (gen_random_uuid(), '{key}') returning instance::text`).Scan(&instance); err != nil {
-				t.Fatal(err)
-			}
-			if livePrint {
-				if _, err := r.pool.Exec(t.Context(), `insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`, instance, barrier); err != nil {
-					t.Fatal(err)
-				}
-			}
-			pull := windowTestPull(7, "main")
-			pull["mergeable"] = "MERGEABLE"
-			fake.mu.Lock()
-			fake.direct[7] = pull
-			fake.mu.Unlock()
-			r.WithMergeableReadSince(time.Time{}, processes.LiveWindow)
-			if err := r.Refresh(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			var readAt time.Time
-			var head, base string
-			if err := r.pool.QueryRow(t.Context(), `
-				select mergeable_read_at, mergeable_head, mergeable_base_ref
-				from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&readAt, &head, &base); err != nil {
-				t.Fatal(err)
-			}
-			fake.mu.Lock()
-			reads := fake.directReads
-			fake.mu.Unlock()
-			if livePrint {
-				if reads != 1 || readAt.Before(barrier) || head != "head-7" || base != "main" {
-					t.Fatalf("off holder repaired %d times at %v with pair %s/%s; want one read after live barrier %v", reads, readAt, head, base, barrier)
-				}
-			} else if reads != 0 || !readAt.Equal(oldRead) {
-				t.Fatalf("all-off refresh read %d times and stamped %v, want no read and original %v", reads, readAt, oldRead)
-			}
-		})
+	ctx := t.Context()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	var previous time.Time
+	if err := r.pool.QueryRow(ctx, `select clock_timestamp() - interval '1 hour'`).Scan(&previous); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha, mergeable_head, mergeable_base_ref, mergeable_read_at)
+		values ('acme/widgets', 7, 'head-7', 'head-7', 'main', $1)`, previous); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `with live as (
+		insert into server_processes (instance, signing_keys) values (gen_random_uuid(), '{key}') returning instance
+	) insert into server_process_mergeable_barriers (instance, read_since) select instance, clock_timestamp() from live`); err != nil {
+		t.Fatal(err)
+	}
+	pull := windowTestPull(7, "main")
+	pull["mergeable"] = "MERGEABLE"
+	fake.direct[7] = pull
+	fake.pulls = []map[string]any{pull}
+	if err := r.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	reads := fake.directReads
+	fake.mu.Unlock()
+	var readAt time.Time
+	if err := r.pool.QueryRow(ctx, `select mergeable_read_at from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 7`).Scan(&readAt); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 0 || !readAt.Equal(previous) {
+		t.Fatalf("the refresh followed a rollback-only barrier: direct reads=%d read_at=%s, previous=%s", reads, readAt, previous)
+	}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	lists, direct := fake.listReads, fake.directReads
+	fake.mu.Unlock()
+	if lists != 1 || direct != 0 {
+		t.Fatalf("ordinary pass lists=%d, direct reads=%d; want one shallow list and no barrier read", lists, direct)
 	}
 }
 
