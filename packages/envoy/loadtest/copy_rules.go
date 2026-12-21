@@ -2190,10 +2190,13 @@ var copyRules = map[string]copyTableRule{
 	"merge_bot_staging_left": {
 		Table:        copyRuleGlobal,
 		IssueKeyCol:  "issue_key",
+		PKCols:       []string{"repo", "staging", "number"},
+		TextCols:     []string{"log"},
 		MetaTextCols: []string{"reason"},
 		IDCols:       []string{"head", "test"},
 		RepoCols:     []string{"repo"},
-		Why:          "the pull requests the merge bot left out of each staging, by repo; a replica holds no pull request of its own",
+		Why: "the pull requests the merge bot left out of each staging, by repo; a replica holds no pull request of its own. " +
+			"log is the first stderr line of the failed build a departure names, which can quote a private repository's code",
 	},
 	"merge_bot_staging_prefixes": {
 		Table: copyRuleGlobal,

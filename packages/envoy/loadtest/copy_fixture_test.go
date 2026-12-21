@@ -111,8 +111,9 @@ func populateCopyFixtureTemplate(seedBin, databaseURL string) error {
 }
 
 // addFixtureCheckResults starts an in-process Dispatch API server at HEAD on database, uploads a
-// Verification document to three seeded issues across projects, and records check_results through
-// POST /api/v1/issues/{key}/results, then shuts down the server cleanly.
+// Verification document to three seeded open issues across projects (a closed issue takes no
+// upload), and records check_results through POST /api/v1/issues/{key}/results, then shuts down
+// the server cleanly.
 func addFixtureCheckResults(ctx context.Context, database *store.Store) error {
 	srvCtx, cancel := context.WithCancel(ctx)
 	broker := events.NewBroker()
@@ -142,7 +143,7 @@ func addFixtureCheckResults(ctx context.Context, database *store.Store) error {
 		_ = docSvc.Shutdown(context.Background())
 	}()
 
-	rows, err := database.Pool.Query(ctx, `select distinct on (project_key) key from issues order by project_key, number limit 3`)
+	rows, err := database.Pool.Query(ctx, `select distinct on (project_key) key from issues where closed_at is null order by project_key, number limit 3`)
 	if err != nil {
 		return fmt.Errorf("pick issues for check_results: %w", err)
 	}
