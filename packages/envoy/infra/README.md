@@ -232,7 +232,7 @@ the extraction, and fails on any other digest or when no line names the archive.
 `--cert-identity` pins the signer to this repository's `release-envoy-infra.yaml` read from `main`,
 `--source-ref` to a run started on `main`, and `--deny-self-hosted-runners` to a GitHub-hosted
 runner, so an archive attested by any other workflow, branch or runner in the repository fails;
-`--repo` alone checks only the repository (`docs/kubernetes.md`, "Pin by digest, never by tag",
+`--repo` alone checks only the repository (`docs/kubernetes/pin-by-digest-never-by-tag.md`, "Pin by digest, never by tag",
 explains each flag). `--version` prints the release's version, `<version>`. Put the binary on your
 `PATH`; the commands below call it `envoy-infra`.
 
@@ -5171,12 +5171,13 @@ named bucket first, and changes no bucket that is there, so it can run again:
 
 For each absent bucket, the run sends a create with no writer proof
 (`bus.CreateMissingCopiedBucket`). Where a JetStream cluster answers it with `did_create`, the run
-prints `created <bucket> (<n> copies)`. A cluster's answer without `did_create` means the stream is
-already there. The run reads it again: if it matches, the run exits 0, and if it differs, the run
-exits 1 and names each difference. With no lost create answer, the present line is `<bucket>
+prints `created <bucket> (<n> copies)`. A successful cluster reply without `did_create` includes
+the existing stream's configuration. The run compares that configuration without another request.
+If it matches, the run exits 0; if it differs, it exits 1 and names each difference. With no lost
+create answer, the present line is `<bucket>
 present at <n> copies with its own configuration, made by another client after the read: left as
 it is`. After a lost create answer, the run does not say who made the bucket: its own create may
-have made it. The run reads the bucket again the same way when the create's own lookup finds it,
+have made it. The run reads the configuration separately when the create's own lookup finds it,
 or when the server answers "stream name already in use". A standalone server answers two equal
 creates the same, so there the run prints
 `created <bucket> (<n> copies), unless another client created it at the same moment`.

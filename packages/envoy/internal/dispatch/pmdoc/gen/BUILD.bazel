@@ -68,6 +68,7 @@ exports_files(
 # of a third form (--base-build and --head-test) that cannot run, before it reads the corpus.
 harness_test(
     name = "differential_test",
+    size = "small",
     src = "differential.test.sh",
     data = ["differential.sh"],
     deadline = 600,
@@ -90,6 +91,7 @@ harness_test(
 # the base, or the corpus, the scripts or the proof editor change.
 with_tools_test(
     name = "differential",
+    size = "medium",
     args = [
         "--in",
         "packages/envoy/internal/dispatch/pmdoc",
@@ -181,5 +183,5 @@ pmdoc_base_module_files(
     base = "@pmdoc_base_modules//:base",
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
