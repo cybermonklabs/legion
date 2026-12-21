@@ -928,6 +928,21 @@ type GatewayClassWrite struct {
 	SandboxUID string
 }
 
+type workspaceReadBudgetKey struct{}
+
+// WithWorkspaceReadBudget gives a workspace read its own minimum command budget.
+func WithWorkspaceReadBudget(ctx context.Context, budget time.Duration) context.Context {
+	return context.WithValue(ctx, workspaceReadBudgetKey{}, budget)
+}
+
+// WorkspaceReadBudget is the larger of the read's requested budget and the runtime's default.
+func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.Duration {
+	if budget, ok := ctx.Value(workspaceReadBudgetKey{}).(time.Duration); ok {
+		return max(budget, defaultBudget)
+	}
+	return defaultBudget
+}
+
 // WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
