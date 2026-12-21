@@ -1533,7 +1533,9 @@ export const dispatchToolSpecs = [
         ),
       title: z
         .string({ max: ISSUE_TITLE_MAX })
-        .describe("Concise issue title, at most 1,000 characters."),
+        .describe(
+          "Concise issue title, at most 1,000 characters. It describes the work or the problem. It names a person only when the work is about that person, never to say who asked for it."
+        ),
       parent: z
         .string()
         .describe(
@@ -1713,7 +1715,9 @@ export const dispatchToolSpecs = [
         .optional(),
       title: z
         .string({ min: 1, max: ISSUE_TITLE_MAX })
-        .describe("Replacement title, at most 1,000 characters.")
+        .describe(
+          "Replacement title, at most 1,000 characters. It describes the work or the problem. It names a person only when the work is about that person, never to say who asked for it."
+        )
         .optional(),
       labels: z
         .array(z.string({ min: 1, max: ISSUE_LABEL_MAX }), { max: MAX_ISSUE_LABELS })
