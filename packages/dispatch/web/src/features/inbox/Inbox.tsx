@@ -2925,7 +2925,7 @@ function InboxBody({
           return;
         }
         if (row?.kind === "thread" && mode === "list") {
-          loadWholePage(new URL(row.thread.ref, window.location.href).href);
+          loadWholePage(row.thread.ref);
           return;
         }
         owner?.click();
