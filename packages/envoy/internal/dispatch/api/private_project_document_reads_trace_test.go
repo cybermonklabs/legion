@@ -335,7 +335,16 @@ func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTables
 		t.Fatal("the read of the private document's project was heard naming nothing of it")
 	}
 
-	route := tableRoute(t, "GET /api/v1/comments/{id}")
+	// tableRoute's handlers are bound to an empty server; this one must read the rig's.
+	var route apiRoute
+	for _, served := range rig.served.routes() {
+		if served.Method+" "+served.Pattern == "GET /api/v1/comments/{id}" {
+			route = served
+		}
+	}
+	if route.Handler == nil {
+		t.Fatal("the rig's server mounts no GET /api/v1/comments/{id}")
+	}
 	handler := route.Handler
 	route.Handler = func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(context.WithValue(r.Context(), heardDocumentKey{}, rig.private.document)))
