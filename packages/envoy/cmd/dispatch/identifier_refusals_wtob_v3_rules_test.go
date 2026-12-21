@@ -1805,12 +1805,17 @@ func wtobV3TestWB45(t *testing.T) {
 		wWords  = "40 lowercase hexadecimal digits"
 		bWords  = "40 lowercase hex characters, or 64 for a SHA-256 repository"
 	)
-	refusal := func(field, value, words string) string {
-		text, err := json.Marshal(map[string]string{"code": "STEP_INPUT", "error": fmt.Sprintf("%s %q is not a commit: %s", field, value, words)})
+	// prefixed is a refusal whose error text starts with prefix; refusal is the one each build
+	// writes, under ErrStepInput's "step input: ".
+	prefixed := func(prefix, field, value, words string) string {
+		text, err := json.Marshal(map[string]string{"code": "STEP_INPUT", "error": prefix + fmt.Sprintf("%s %q is not a commit: %s", field, value, words)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return string(text) + "\n"
+	}
+	refusal := func(field, value, words string) string {
+		return prefixed("step input: ", field, value, words)
 	}
 	// pair is one W and B refusal: bLength and bStored, where set, are the Content-Length B sends
 	// and the answer its key stores, in place of its body's.
@@ -1911,6 +1916,16 @@ func wtobV3TestWB45(t *testing.T) {
 		{"B's stored copy in W's words", "stored answer: WB-45 requires B's refusal of start_commit to be B's text", near(func(p *pair) { p.bStored = p.w })},
 		{"the head naming the lone-CR value as B does, W-to-H", "WB-45 requires B's refusal of start_commit to be B's text",
 			build(toHead(loneCR))},
+		{"both refusals without the step input prefix", "WB-45 requires W's refusal of start_commit to be W's text",
+			near(func(p *pair) {
+				p.w, p.b = prefixed("", p.field, p.value, wWords), prefixed("", p.field, p.value, bWords)
+			})},
+		{"W's refusal without the step input prefix", "WB-45 requires W's refusal of start_commit to be W's text",
+			near(func(p *pair) { p.w = prefixed("", p.field, p.value, wWords) })},
+		{"B's refusal without the step input prefix", "WB-45 requires B's refusal of start_commit to be B's text",
+			near(func(p *pair) { p.b = prefixed("", p.field, p.value, bWords) })},
+		{"B's refusal under another prefix", "WB-45 requires B's refusal of start_commit to be B's text",
+			near(func(p *pair) { p.b = prefixed("attestation input: ", p.field, p.value, bWords) })},
 	} {
 		named(tc.name, tc.want, wtobFxAnswers(tc.c.Mode, tc.c, wtobWB45Answer))
 	}
