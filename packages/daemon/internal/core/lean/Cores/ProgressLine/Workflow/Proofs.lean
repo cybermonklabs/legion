@@ -9624,8 +9624,9 @@ theorem late_eq : decide (Late s r) = Case.late s r := by
   show decide (Current s r ∧ CaseRules.LateReview s (task s r) (row s r) (entry s r) r) = _
   rw [Bool.decide_and, current_eq, task_eq, row_eq, entry_eq, ← lateReviewReport_rule]
 
-theorem runsAt_iff (tasks : List Task) (p : Phase) (role : String) :
-    RunsAt tasks p role ↔ runsAt tasks p role = true := by
+/-- `RunsAt` reads the state, as main's `runsAt` does (its `runsStep`, `Step.lean`); CaseRules' `runsAt_rule`. -/
+theorem runsAt_iff (s : State) (p : Phase) (role : String) :
+    RunsAt s p role ↔ _root_.Workflow.runsAt s p role = true := by
   rw [runsAt_rule, decide_eq_true_iff]
 
 end Equal
@@ -9660,7 +9661,7 @@ def EntryDiffers : Prop :=
 
 /-- Rules 8a and 8b (doc.go:452-454): not runsAt(phase(T), r.Role), or r.Entry above entry's. -/
 def StaleEntryAhead : Prop :=
-  EntryDiffers s r ∧ (¬ RunsAt s.tasks (stands s r) r.role ∨ r.entry > (entry s r).entry)
+  EntryDiffers s r ∧ (¬ RunsAt s (stands s r) r.role ∨ r.entry > (entry s r).entry)
 
 /-- Rule 8c's exception (doc.go:455-456): phase(T) ends with a handoff record, entry was not raised by a move back,
 and r.Commit is named and is PullRequest.Head. -/
@@ -9669,7 +9670,7 @@ def Answers : Prop :=
 
 /-- Rule 8c (doc.go:455-458). -/
 def StaleEntryBehind : Prop :=
-  EntryDiffers s r ∧ RunsAt s.tasks (stands s r) r.role ∧ ¬ r.entry > (entry s r).entry ∧ ¬ Answers s r
+  EntryDiffers s r ∧ RunsAt s (stands s r) r.role ∧ ¬ r.entry > (entry s r).entry ∧ ¬ Answers s r
 
 /-- Past rule 8 and the superseded-run refusal. -/
 def Judged : Prop :=
