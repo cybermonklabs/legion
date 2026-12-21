@@ -569,6 +569,12 @@ theorem rows_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st)
 theorem fr_linked (a : Stepping) (linked : List PullRequest) : Fr a { a with s.linked := linked } :=
   ⟨by same_rfl, grows_of_eq rfl rfl⟩
 
+theorem fr_clearRejoinedRound (st : Stepping) (t : Task) (place : Int64) (step : LineStep) :
+    Fr st (clearRejoinedRound st t place step) := by
+  unfold clearRejoinedRound
+  dsimp only [Id.run, pure, bind]
+  split <;> exact ⟨by same_rfl, grows_of_eq rfl rfl⟩
+
 theorem fr_movedAt (a : Stepping) (m : Core.Time) : Fr a { a with s.movedAt := m } :=
   ⟨by same_rfl, grows_of_eq rfl rfl⟩
 
@@ -1312,7 +1318,15 @@ theorem grows_rejoinAttester (st : Stepping) (ti : Nat) : Grows st (rejoinAttest
   dsimp only [Id.run, pure, bind]
   split
   · exact Grows.refl _
-  · exact (grows_mootOwed _ _ _).trans ((grows_putTask _ _ _).trans (grows_emit _ _))
+  · let t := st.s.tasks.getD ti default
+    let t' := { t with «at» := firstAttesting t, state := TaskRunning, wait := WaitJoin,
+                       pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
+    let q := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+    have h1 : Grows st q := grows_mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+    have h2 : Grows q { q with s.tasks := putTask q.s.tasks ti t' } := grows_putTask q ti t'
+    have h3 := (fr_clearRejoinedRound { q with s.tasks := putTask q.s.tasks ti t' } t'
+      (firstAttesting t) (stepAt t (firstAttesting t)).1).2
+    exact h1.trans (h2.trans (h3.trans (grows_emit _ _)))
 
 /-- `rejoinAttester` keeps the invariant: the rejoined task waits for its join at its first attesting step, its owed
 starts withdrawn. -/
@@ -1346,7 +1360,8 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
     exact List.mem_cons_self
   have hmt : (mootOwed st (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks = st.s.tasks :=
     SettleFrame.mootOwed_tasks _ _ _
-  refine emit_keeps (putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_) _
+  refine emit_keeps ((putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_).fr
+    (fr_clearRejoinedRound _ _ _ _)) _
   · rw [hmt, hT]
   · rw [hmt, hT]
   · rw [hmt, hT]
