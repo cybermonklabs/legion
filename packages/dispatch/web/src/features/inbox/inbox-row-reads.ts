@@ -144,7 +144,8 @@ export function startPressRead<T, TKey extends QueryKey>(
  *  issue's and its block's readiness, under that column's own keys - from the ask's own facts, so
  *  they are out before the column has drawn the ask and mounted. The column then joins them, and
  *  keeps the queries and their errors. A decision question comes with its facts in its row, so
- *  its readiness read is the read its result waits on, which its press times for `open`. */
+ *  its readiness read is the read its result waits on: its press times it for `open`, and the
+ *  open names it at its bound while it is out, sent here or already out at the press. */
 function startDecisionDocumentReads(
   client: QueryClient,
   ask: Pick<Ask, "issue_key"> & AskDecisionBlock,
@@ -158,6 +159,9 @@ function startDecisionDocumentReads(
     )
   );
   queryHash = options.queryHash;
+  if (open?.isCurrent() && !open.press.marked) {
+    open.readiness = { hash: queryHash, route: DISPATCH_TIMING_GET_ROUTES.readiness };
+  }
   startPressRead(client, options);
 }
 
