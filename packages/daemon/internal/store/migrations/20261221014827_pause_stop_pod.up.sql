@@ -1,4 +1,4 @@
--- 20261205195710_pause_stop_pod.up.sql — the pod in which a project pause's stop stopped its role,
+-- 20261221014827_pause_stop_pod.up.sql — the pod in which a project pause's stop stopped its role,
 -- and the reason of the last notice a decline row queued for the controller.
 --
 -- project_pause_stops.pod_uid is the uid of the pod in which the stop stopped the role, on a row
@@ -65,7 +65,7 @@
 -- drop index if exists project_pause_stops_stopped_pods;
 -- alter table project_pause_stops drop column if exists pod_uid;
 -- alter table idle_release_declines drop column if exists told_reason;
--- delete from schema_version where version = 20261205195710;
+-- delete from schema_version where version = 20261221014827;
 -- commit;
 alter table project_pause_stops add column pod_uid text;
 
