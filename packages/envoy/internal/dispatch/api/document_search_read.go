@@ -34,6 +34,17 @@ union all
 ` + documentSearchLegacyArm("d.artifact_id", "d.search @@ "+tq)
 }
 
+// documentSearchLegacyRead is whether the reading rule can read any document from its
+// document_search row: false only while the cutover row records the fill done and the cutover made
+// and no rollback's rebuild begun. Then no document_search row is newer than its document's state:
+// the fill built every document whose state was behind, after the cutover the version trigger
+// writes no document_search row, and a swap only raises a state's number. A reader that skips the
+// legacy rows and the reading rule's probe of them on it rests on that, and must change with the
+// fill, the cutover or the rebuild (store.StepDocumentSearchRebuild). A database with no cutover row
+// reads them.
+const documentSearchLegacyRead = `coalesce((select c.cut_at is null or c.filled_at is null or c.rebuild_started_at is not null
+    from document_search_cutover c), true)`
+
 // documentSearchCurrent is document_search_current written out, for a statement a read at a past
 // time binds: the view names artifact_versions inside its own definition, where the shadow of a cut
 // never reaches. It is the relation (artifact_id, number, created_at) of every document by the
