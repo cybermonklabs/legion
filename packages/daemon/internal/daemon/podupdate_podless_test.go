@@ -378,6 +378,57 @@ func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 	}
 }
 
+func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	for _, tc := range []struct {
+		name   string
+		inPod  bool
+		reason string
+	}{
+		{"the sibling records a process", true, "the claim %s records a process in the pod"},
+		{"the sibling is deciding a kept launch", false, "the launch of the %s into the pod is in a decision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := podUpdateRole{role: role, state: supervise.StateQueued, round: podUpdateRound, reasons: podUpdateDrift, unasked: true}
+			sibling := podlessMember(role, supervise.StateSuspended, supervise.SuspendedByDaemon, false)
+			sibling.agent = claim.RoleTester
+			if tc.inPod {
+				sibling.state, sibling.suspendedBy, sibling.inPod = supervise.StateReady, "", true
+			}
+			rig := newPodUpdateRig(t, caller, sibling)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			callerToken := mustClaimToken(t, podUpdateIssue, role)
+			siblingToken := mustClaimToken(t, podUpdateIssue, sibling.agent)
+			label := string(role) + " " + string(siblingToken)
+
+			if tc.inPod {
+				err := rig.s.issuePodKept(rig.snapshot(), podUpdateRound, roundClock{now: podUpdateStart})
+				want := fmt.Sprintf("%s: the claim %s records a process in the pod or its launch waits on it", errReplacementNotDue, label)
+				if err == nil || err.Error() != want {
+					t.Errorf("replacement by issue refusal = %v, want %q", err, want)
+				}
+			} else {
+				rig.s.launchRecord(podUpdateIssue, podUpdateRound, func(at *launchRound) { at.kept[siblingToken] = true })
+				reached, release := rig.holdNextResume(role, podUpdatePod)
+				defer release()
+				rig.sup.post(siblingToken, supervise.RequestResume{Claim: siblingToken, By: supervise.SuspendedByOperator})
+				testwait.Receive(t, "the sibling's kept launch to reach the runtime", reached)
+			}
+
+			if replaced, err := rig.s.roundPodEndsAtLaunch(rig.ctx, callerToken, podUpdatePod); err != nil || replaced {
+				t.Fatalf("the caller's launch replaced the pod = %t, err = %v; want it kept", replaced, err)
+			}
+			lines := slices.DeleteFunc(loggedLines(t, rig.logs.String(), launchKeptLine), func(line map[string]any) bool {
+				return line["claim"] != string(callerToken)
+			})
+			if want := fmt.Sprintf(tc.reason, label); len(lines) != 1 || lines[0]["reason"] != want {
+				t.Errorf("keep logs for caller %s = %+v, want one with sibling reason %q", callerToken, lines, want)
+			}
+		})
+	}
+}
+
 // releasedUnasked is a member the daemon released before the round's ask reached it, as
 // INFRA-4455's tester was from 18:08:41Z: suspended by an idle release, and never asked. The round
 // passes over it while it is suspended (dispatch://INFRA-4109 R1).
