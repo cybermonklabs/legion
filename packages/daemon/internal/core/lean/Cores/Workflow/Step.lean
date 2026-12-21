@@ -641,6 +641,16 @@ def markStuckRound (st : Stepping) (row : Row) (r : Round) (answered : Bool) : S
       ({ st with s.linked := linked.set (r.other - 1) pr }, true)
     else ({ st with s.rows := putRow st.s.rows { row with decision := d } }, true)
 
+/-- Recording a stuck round writes only the selected review decision. -/
+theorem markStuckRound_frame (st : Stepping) (row : Row) (r : Round) (answered : Bool) :
+    { (markStuckRound st row r answered).1 with s.rows := st.s.rows, s.linked := st.s.linked } = st := by
+  cases st
+  simp only [markStuckRound]
+  try dsimp only
+  split
+  · rfl
+  · split <;> rfl
+
 def stuckReviewerTopic (s : State) (t : Task) (place : Int64) : String :=
   let reviewer := reviewerClaimAt s t place
   if reviewer != "" && isIssueKey s.issue then roleTopicPrefix ++ reviewer else ""
