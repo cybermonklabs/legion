@@ -996,7 +996,10 @@ dispatch_build_test(
     data = _CURRENT_DATA,
     deadline = 1800,
     declare = _CURRENT_DECLARE,
-    env = _CURRENT_ENV,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
     tag = "twobuild",
@@ -1023,6 +1026,7 @@ dispatch_build_test(
     },
     data = _TWO_BUILD_DATA,
     deadline = 1800,
+    env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
     env_inherit = ["GITHUB_SHA"],
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
@@ -1065,6 +1069,7 @@ dispatch_build_test(
     data = [":dispatch_test_basebuild_head"],
     deadline = 1800,
     env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
         "ENVOY_TEST_BINARIES": json.encode({
             "binaries": [{
                 "flags": [
@@ -1102,7 +1107,10 @@ dispatch_build_test(
     data = _CURRENT_DATA,
     deadline = 1800,
     declare = _CURRENT_DECLARE,
-    env = _CURRENT_ENV,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
     tag = "twobuild",
