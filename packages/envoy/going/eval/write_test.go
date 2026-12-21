@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -436,7 +437,7 @@ func seededServer(t *testing.T, database *store.Store) http.Handler {
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	signingKey := auth.SingleSigningKey("going-eval-test-key")
-	people := store.NewPgPeopleStore(database.Pool, signingKey, nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, signingKey, nil)
 	app, err := routes.BuildAppContext(routes.AppContextOptions{
 		SigningKey: signingKey,
 		People:     people,
