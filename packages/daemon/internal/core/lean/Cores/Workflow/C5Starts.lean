@@ -996,6 +996,20 @@ theorem pre_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepping}
   | pullRequest _ _ _ _ ih => exact KeepsStarts.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
+/-- The testing decision keeps the frame: each of its writes does. -/
+theorem keepsStarts_testing {a : Stepping} (st : Stepping) (ti : Nat) :
+    TestingFrame.Keeps (KeepsStarts a) st ti where
+  emit _ _ _ h := KeepsStarts.emit h
+  told _ _ h := KeepsStarts.mk h rfl rfl rfl
+  bounds _ _ h := KeepsStarts.mk h rfl rfl rfl
+  evidence q row entry fails _ h := by
+    obtain ⟨E, hE⟩ := TestingFrame.settleTesterEvidence_eq q ti row entry fails
+    rw [hE]
+    exact KeepsStarts.mk h rfl rfl rfl
+  movedAt _ _ h := KeepsStarts.mk h rfl rfl rfl
+  moveOn _ _ _ _ _ _ _ h := KeepsStarts.moveOn h
+  returnWork _ _ _ _ _ _ _ _ _ _ _ h := KeepsStarts.returnWork h
+
 theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     (h : C5Reach.ReachAt s t r st) : KeepsStarts { s, effects := [], «at» := t } st := by
   induction h with
@@ -1003,6 +1017,7 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
   | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
   | settleRound row before at' c n w hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
+  | testing hp => exact TestingFrame.decideTesting_keeps (keepsStarts_testing _ _) (pre_keepsStarts hp) _
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
@@ -1119,7 +1134,13 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventTesting) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact TestingFrame.testingEvent_keeps (KeepsStarts { s, effects := [], «at» := e.«at» }) (KeptBy s) s e.«at»
+      e.testing (KeepsStarts.refl _) (fun st ti _ => keepsStarts_testing st ti)
+      (fun _ h => KeepsStarts.settleAttestations h) (fun _ _ h => KeepsStarts.mk h rfl rfl rfl)
+      (fun _ h => keptBy_of h rfl)
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_same rfl
 
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/
