@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -15,6 +16,7 @@ import (
 type StatusChange struct {
 	// Seq is the event's place in its issue's event log.
 	Seq int64
+	At time.Time
 	// Changed is true for an issue.closed, and for an issue.updated whose payload.changed holds
 	// "status" (statusChanged, the rule the decoder reads the same event by). Every other event is
 	// false: a comment, a message, a document version, a claim, an issue.created, and an
@@ -60,7 +62,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
-	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
+	change := StatusChange{Seq: event.Seq, At: event.CreatedAt, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}

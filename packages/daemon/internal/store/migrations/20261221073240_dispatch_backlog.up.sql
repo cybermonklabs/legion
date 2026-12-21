@@ -1,6 +1,7 @@
 -- Dispatch tells the daemon whether an issue has an ancestor in backlog.
 -- backlog_at fences the stop effect; backlog_stopped records that its claims and pod ended.
 -- The way back removes pending stop effects before an earlier release reads their payload.
+--
 -- begin;
 -- delete from outbox where kind = 'backlog_stop';
 -- alter table issues drop column if exists backlog_stopped, drop column if exists backlog_at,
