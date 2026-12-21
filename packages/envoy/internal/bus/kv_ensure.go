@@ -236,8 +236,6 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
 		err = namedRequest(lookup, ErrBucketMissing)
-	case errors.Is(err, nats.ErrBucketNotFound) && operatorMade:
-		err = StoreNotMade(stream, mode == openOrCreate, err)
 	case errors.Is(err, nats.ErrBucketNotFound):
 		// A create the server leaves unanswered is sent again, where an unanswered update is not
 		// (updateStream, internal/bus/stream.go). A second identical create finds the
