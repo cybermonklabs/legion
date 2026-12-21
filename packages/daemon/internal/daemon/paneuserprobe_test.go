@@ -533,7 +533,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		{name: "an overlay a pane names and the pane user cannot read",
 			cfg:  config.Config{RoleConfigFiles: map[claim.Role][]string{claim.RoleTester: {overlay}}},
 			says: []string{"role_config_files.tester names " + overlay, "permission denied"}},
-		// The deployment docs/kubernetes.md and the running-legion guide write, where three roles
+		// The deployment docs/kubernetes/operator-configuration.md and the running-legion guide write, where three roles
 		// name one overlay: the probe asks about that file once, so the answers it reads are as
 		// many as the paths it asked about, and the boot passes.
 		{name: "one overlay three roles name, which the pane user reads",
