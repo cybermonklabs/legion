@@ -590,6 +590,7 @@ go_test(
         "work_on_main_join_fail_test.go",
         "work_on_main_join_test.go",
         "work_on_main_passed_head_test.go",
+        "work_on_main_report_decides_test.go",
         "worker_claim_test.go",
         "working_copy_at_send_test.go",
         "working_copy_directory_full_stop_test.go",

@@ -212,9 +212,11 @@ func TestARejectionOfATaskWhosePassedHeadTheBaseHoldsReturnsNothing(t *testing.T
 // open, and the base of its branch holds that head: its work is already on main (R7). The review
 // App requests changes on its round. The rejection returns nothing, as it does for a task whose own
 // pull request merged on any plan (#11144, the core's settleRound and rejectedAttestation, which
-// read onMain both ways): the issue stays in reviewing, no move back is counted, and the reviewer
-// is told once that the request decides nothing. The control has no answer of the read of the
-// base: the request sends the work back to implementing and tells nothing.
+// read onMain both ways). The reviewer has completed, so its report alone decides the step, whatever
+// GitHub's round came to (githubDecides; LEGION's rulings of 2026-12-20): its report, with no verdict
+// of fail, passes the step, so the issue moves on to accepting, no move back is counted, and the
+// reviewer is told once that the request decides nothing. The control has no answer of the read of
+// the base: the request sends the work back to implementing and tells nothing.
 //
 // The fault it catches is settleReview's guard reading the own merge alone on a plan that does not
 // attest, which sends work a person merged outside Legion's merge back.
@@ -260,9 +262,9 @@ func TestARejectionOfATaskWhosePassedHeadTheBaseHoldsReturnsNothingOnAPlanThatDo
 				}
 				return
 			}
-			if got != phase.Reviewing || len(moves) != 0 || len(told) != 1 || !strings.Contains(told[0], "pull request at head "+headOne) {
+			if got != phase.Accepting || len(moves) != 0 || len(told) != 1 || !strings.Contains(told[0], "pull request at head "+headOne) {
 				t.Fatalf("with the passed head on the base, after the request for changes the issue is in %s, moves back %v, told %q; "+
-					"want it in reviewing, no move back, the reviewer told once that the request at head %s decides nothing", got, moves, told, headOne)
+					"want it in accepting on the reviewer's report, no move back, the reviewer told once that the request at head %s decides nothing", got, moves, told, headOne)
 			}
 		})
 	}

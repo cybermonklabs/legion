@@ -1801,6 +1801,18 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	// review step's report, which moves the task once each step of the join has reported
 	// (reportJoined).
 	joined := s.walk.joinedPlace(claim.RoleReviewer)
+	// Where the reviewer has completed and GitHub does not decide the step (githubDecides false: the
+	// task's own work, or every input it attests, is on main), the report alone decides it, whatever
+	// GitHub's round came to (LEGION's rulings of 2026-12-20 12:06Z, 18:36Z and 18:41Z).
+	if row.Completed() && s.reviewRoundOpen() && s.hold() == nil && s.walk.Wait == record.StepWaitNone {
+		decides, err := e.githubDecides(ctx, tx, s, pulls.own)
+		if err != nil {
+			return false, err
+		}
+		if !decides {
+			return e.settleByReport(ctx, tx, s, row, pulls, r, joined)
+		}
+	}
 	if joined > 0 && r.invalidated {
 		task, _ := s.plan.TaskOf(s.walk.Task)
 		if slices.Contains(task.JoinReported, joined) {
@@ -1877,6 +1889,93 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, e.tellStuckReview(ctx, tx, s, r, by)
 	}
 	return false, nil
+}
+
+// settleByReport settles the review round of s's task where its reviewer has completed (row, its
+// row) and GitHub does not decide its step (githubDecides false): the report alone decides it, as the
+// workflow core's report decides such a step at its completion (core/workflow/step.go, the review
+// case), whatever GitHub's round, r, came to. A request for changes the round holds is told the
+// reviewer once and decides nothing (tellRequestOnMain). At a join, joined the place of its
+// reviewer's step, the report is that step's report, which the join takes (reportJoined) and settles
+// by the report (settleJoin: byReport, joinedFailures). Elsewhere:
+//   - a fail of work on main stands: it records the keyed defect of each task it fails whose work is
+//     on main and tells the reviewer once (recordJoinedFailures), and the task goes on as after a
+//     pass, its reviewer's run ending failed (the core's recordMergedDefects and goesOnFailed);
+//   - a fail that names work not on main returns that work (TriggerReviewRejected, the core's
+//     returnWork), recording the defects of the tasks it names that are on main; a fail that names
+//     no task of a step attesting several moves nothing;
+//   - any other verdict passes the step (TriggerReviewApproved), at the head its report decides at
+//     (transitionReporting, reportedReviewHead), its reads of the step's inputs kept as passes
+//     (passAttestedByReport).
+func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, r round, joined int) (bool, error) {
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+		return false, err
+	}
+	if r.outcome == roundRejected {
+		if err := e.tellRequestOnMain(ctx, tx, s, row, pulls.own, r.other); err != nil {
+			return false, err
+		}
+	}
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	if joined > 0 {
+		if slices.Contains(task.JoinReported, joined) {
+			return false, e.settleJoin(ctx, tx, s, pulls.own)
+		}
+		return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
+	}
+	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return false, err
+	}
+	step := joinedStep{place: reviewPosition(s), row: row, run: run, byReport: true}
+	if step.passed() {
+		if err := e.passAttestedByReport(ctx, tx, s, task, step); err != nil {
+			return false, err
+		}
+		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
+	}
+	fails, goesOn, err := e.joinedFailures(ctx, tx, s, task, []joinedStep{step})
+	if err != nil || len(fails) == 0 || len(fails[0].named) == 0 {
+		return false, err
+	}
+	if err := e.recordJoinedFailures(ctx, tx, s, task, fails); err != nil {
+		return false, err
+	}
+	if !goesOn {
+		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, "")
+	}
+	// The reviewer's run ends failed by its own report, named before the move that ends it, which
+	// leaves it as it is (nameJoinEnds, nameMoveEnd).
+	if err := e.nameJoinEnds(ctx, s, []joinedStep{step}, 0); err != nil {
+		return false, err
+	}
+	return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
+}
+
+// passAttestedByReport keeps as a pass each read of an input that step, the reviewer's attesting
+// step of task, recorded at its run's entry and task's join attempt: the workflow core keeps a
+// reviewer's pass as a read only where GitHub decides the step (attestationOf), and its report now
+// decides it.
+func (e *Engine) passAttestedByReport(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, step joinedStep) error {
+	inputs := s.plan.AttestedInputs(task.Task, step.place)
+	if len(inputs) == 0 {
+		return nil
+	}
+	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return err
+	}
+	for _, id := range inputs {
+		a, ok := evidenceOf(evidence, id, task.Task, step.place)
+		if !ok || a.Entry != step.run.Entry.Entry || a.Attempt != task.JoinAttempt || a.Verdict != "read" {
+			continue
+		}
+		a.Verdict = "pass"
+		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // tellStuckMergeState tells the architect and the reviewer of the one stuck cause a review
