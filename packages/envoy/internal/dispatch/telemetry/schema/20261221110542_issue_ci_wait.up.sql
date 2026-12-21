@@ -30,7 +30,8 @@ FROM (
     SELECT project, issue_key, repo, number,
         arrayFilter((x, i) -> i = 1 OR x.2 != heads[i - 1].2, heads, arrayEnumerate(heads)) AS moves
     FROM (
-        SELECT c.project AS project, c.issue_key AS issue_key, c.repo AS repo, c.number AS number,
+        SELECT CAST({project:String} AS LowCardinality(String)) AS project, {issue_key:String} AS issue_key,
+            d.repository AS repo, d.number AS number,
             arraySort(x -> (x.1, x.2), groupArray((d.received_at, d.head_sha))) AS heads
         FROM (
             SELECT repository, number, fact_key, head_sha, CAST(min(received_at) AS DateTime64(3, 'UTC')) AS received_at
@@ -41,9 +42,7 @@ FROM (
             )
             GROUP BY repository, number, fact_key, head_sha
         ) AS d
-        INNER JOIN events.pull_request_credits AS c ON c.repo = d.repository AND c.number = d.number
-        WHERE c.project = {project:String} AND c.issue_key = {issue_key:String}
-        GROUP BY project, issue_key, repo, number
+        GROUP BY repo, number
     )
 )
 ARRAY JOIN arrayEnumerate(moves) AS k;

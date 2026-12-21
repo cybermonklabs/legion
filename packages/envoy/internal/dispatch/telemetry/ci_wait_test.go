@@ -15,17 +15,21 @@ import (
 
 // Two pull requests have overlapping jobs, and one has a rerun with no job.
 // The issue has 4 queue minutes, 20 execution minutes, and 2 unsplit minutes.
-// An unrelated head must not contribute. A latest-head-only join loses work.
+// An uncredited head must not contribute, nor may another issue's pull request. The same pull
+// request credited in another project keeps its heads there. A latest-head-only join loses work.
 func TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps(t *testing.T) {
 	store := migratedStore(t)
 	f := newTimelineFixture(t)
 	f.issue("TL-91", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-91", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 91, "to": "TL-91"})
 	f.dispatch("TL-91", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 92, "to": "TL-91"})
+	f.issue("TL-92", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
+	f.dispatch("TL-92", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 93, "to": "TL-92"})
 	const first = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const last = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	const unrelated = "cccccccccccccccccccccccccccccccccccccccc"
 	const secondPull = "dddddddddddddddddddddddddddddddddddddddd"
+	const otherIssue = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 	for _, pr := range []struct{ action, at, sha string }{
 		{"opened", "2026-12-10T09:00:00Z", first},
 		{"synchronize", "2026-12-10T09:10:00Z", last},
@@ -41,17 +45,28 @@ func TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps(t *testing.T) {
 		"pull_request": map[string]any{"number": 92, "state": "open", "head": map[string]any{"sha": secondPull, "ref": "other"}},
 		"repository":   map[string]any{"full_name": "acme/widgets"}, "sender": map[string]any{"login": "octo"},
 	})
+	f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
+		"action": "opened", "number": 93,
+		"pull_request": map[string]any{"number": 93, "state": "open", "head": map[string]any{"sha": otherIssue, "ref": "other-issue"}},
+		"repository":   map[string]any{"full_name": "acme/widgets"}, "sender": map[string]any{"login": "octo"},
+	})
 	f.send(store)
 
 	admin := store.Client(telemetrytest.Admin)
+	const otherProject = `INSERT INTO events.pull_request_credit_events (project,event_id,issued_at,repo,number,to_issue,written_at)
+VALUES ('ZZ',88000,'2026-12-10 09:00:00','acme/widgets',91,'ZZ-91','2026-12-10 09:00:00')`
+	if err := admin.Exec(t.Context(), otherProject); err != nil {
+		t.Fatal(err)
+	}
 	const insert = `INSERT INTO events.ci_jobs (repository,run_id,run_attempt,job_id,action,action_rank,status,conclusion,name,head_sha,created_at,started_at,completed_at,delivery_id,received_at,written_at) VALUES
 ('acme/widgets',1,1,101,'completed',4,'completed','success','one','%s','2026-12-10 09:01:00','2026-12-10 09:03:00','2026-12-10 09:10:00','j1','2026-12-10 09:10:00','2026-12-10 09:10:00'),
 ('acme/widgets',1,1,102,'completed',4,'completed','success','two','%s','2026-12-10 09:02:00','2026-12-10 09:04:00','2026-12-10 09:08:00','j2','2026-12-10 09:08:00','2026-12-10 09:08:00'),
 ('acme/widgets',2,1,201,'completed',4,'completed','success','three','%s','2026-12-10 09:10:00','2026-12-10 09:12:00','2026-12-10 09:20:00','j3','2026-12-10 09:20:00','2026-12-10 09:20:00'),
 ('acme/widgets',1,2,103,'completed',4,'completed','success','rerun','%s','2026-12-10 09:21:00','2026-12-10 09:22:00','2026-12-10 09:25:00','j4','2026-12-10 09:25:00','2026-12-10 09:25:00'),
 ('acme/widgets',3,1,301,'completed',4,'completed','success','unrelated','%s','2026-12-10 09:00:00','2026-12-10 09:01:00','2026-12-10 09:59:00','j5','2026-12-10 09:59:00','2026-12-10 09:59:00'),
-('acme/widgets',6,1,601,'completed',4,'completed','success','other pull','%s','2026-12-10 09:00:00','2026-12-10 09:05:00','2026-12-10 09:15:00','j6','2026-12-10 09:15:00','2026-12-10 09:15:00')`
-	if err := admin.Exec(t.Context(), fmt.Sprintf(insert, first, first, last, first, unrelated, secondPull)); err != nil {
+('acme/widgets',6,1,601,'completed',4,'completed','success','other pull','%s','2026-12-10 09:00:00','2026-12-10 09:05:00','2026-12-10 09:15:00','j6','2026-12-10 09:15:00','2026-12-10 09:15:00'),
+('acme/widgets',7,1,701,'completed',4,'completed','success','other issue','%s','2026-12-10 09:00:00','2026-12-10 09:02:00','2026-12-10 09:40:00','j7','2026-12-10 09:40:00','2026-12-10 09:40:00')`
+	if err := admin.Exec(t.Context(), fmt.Sprintf(insert, first, first, last, first, unrelated, secondPull, otherIssue)); err != nil {
 		t.Fatal(err)
 	}
 	if err := admin.Exec(t.Context(), "INSERT INTO events.ci_jobs SELECT * FROM events.ci_jobs WHERE repository = 'acme/widgets' AND job_id = 101"); err != nil {
@@ -95,6 +110,14 @@ func TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps(t *testing.T) {
 	const heads = "SELECT head_sha, formatDateTime(from_at, '%H:%i'), ifNull(formatDateTime(to_at, '%H:%i'), 'open') FROM events.pull_request_heads(project = 'TL', issue_key = 'TL-91') WHERE number = 91 ORDER BY from_at"
 	if got, want := timelineRows(t, store, heads), first+"\t09:00\t09:10\n"+last+"\t09:10\topen"; got != want {
 		t.Errorf("head spans: got %q, want %q", got, want)
+	}
+	const otherProjectHeads = "SELECT project, issue_key, number, head_sha FROM events.pull_request_heads(project = 'ZZ', issue_key = 'ZZ-91') ORDER BY from_at"
+	if got, want := timelineRows(t, store, otherProjectHeads), "ZZ\tZZ-91\t91\t"+first+"\nZZ\tZZ-91\t91\t"+last; got != want {
+		t.Errorf("the same pull request credited in another project: got %q, want %q", got, want)
+	}
+	const scopes = "SELECT (SELECT count() FROM events.pull_request_heads(project = 'TL', issue_key = 'TL-92')), (SELECT count() FROM events.pull_request_heads(project = 'ZZ', issue_key = 'TL-91')), (SELECT count() FROM events.pull_request_heads(project = 'TL', issue_key = 'ZZ-91')), (SELECT count() FROM events.issue_ci_jobs(project = 'TL', issue_key = 'TL-92'))"
+	if got, want := timelineRows(t, store, scopes), "1\t0\t0\t1"; got != want {
+		t.Errorf("cross-project and cross-issue controls: got %q, want %q", got, want)
 	}
 	const public = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-91')), (SELECT count() FROM events.issue_ci_totals_public(project = 'TL', issue_key = 'TL-91'))"
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0\t0" {
