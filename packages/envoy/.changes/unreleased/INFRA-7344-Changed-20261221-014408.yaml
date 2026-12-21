@@ -1,0 +1,40 @@
+kind: Changed
+body: |-
+  Dispatch decides who receives an event when the write commits. Each write records its event's
+  static recipients as rows of the new table `event_recipients`, in its own transaction: the
+  issue's route, the issue's session claimant, the authors of the issue's primary document and a
+  document's credits, a thread's members, a thread root's and a replied message's author, the
+  session that a follow or a subscription change names, an ask's followers, an answer's parties
+  and the previous claimant. A role is recorded as the role, and its holder is still resolved when
+  the copy is delivered. The write marks the event in `event_recipients_written`.
+
+  The outbox sends a marked event to its owner topics, its delivery intents and then its rows, and
+  reads no route, claim, follow, leave, credit or mention for it; the recipients a write answers
+  come from the same rows. So a route or a claim that changes after a write no longer changes who
+  receives that write's event. An event that a server before this release wrote has no mark: the
+  outbox chooses its recipients as before, and records them as rows. A route that does not parse
+  now writes no route row and holds back none of the event's other copies.
+
+  An agent's answers read (`GET /api/v1/agents/{session_id}/answers` and its `/api/v2` successor)
+  lists an item from its write's commit, before any copy is sent: a routed item from its rows, and
+  a mention or a message to the session from its pending delivery intent. A copy to a role adds no
+  item to any session's answers, and the holder's taken attempt stays an item of the holder's. At
+  a past time the read no longer leaves out `items` and `total`.
+
+  A catch-up pass, at boot and every 5 seconds in each process, writes the rows of what a server
+  before this release published, from a cursor kept in `event_recipients_catch_up`; the first boot
+  of this release runs it over every published event before it serves. A deletion pass of the
+  maintenance sweep deletes the rows that no answers read can list, a day and an hour after their
+  event.
+
+  `artifact_versions.authors` refuses, by a trigger enabled always, every value that the Go readers
+  of a version cannot decode into a list of actors, and migration
+  `20261220225452_artifact_versions_authors_validated` reads every stored version and fails the
+  boot on one that the trigger would refuse.
+
+  Migrations `20261220225447` to `20261220225452` add the three tables, their triggers on `events`,
+  the indexes `delivery_intents_session_target` and `events_person_words_published` (each built
+  concurrently), and the guard. The build before this one reads none of them.
+time: 2026-12-21T01:44:08Z
+custom:
+    Issue: INFRA-7344

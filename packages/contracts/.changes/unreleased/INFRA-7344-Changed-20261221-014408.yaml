@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The OpenAPI document (`schemas/dispatch-openapi.json`) describes
+  `GET /api/v1/agents/{session_id}/answers` as listing a session's items from their write's commit
+  (its static recipients' rows, and the pending delivery intents of its mentions and messages), and
+  as no longer leaving out `items` and `total` at a past time.
+time: 2026-12-21T01:44:08Z
+custom:
+    Issue: INFRA-7344
