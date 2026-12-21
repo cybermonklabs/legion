@@ -4280,7 +4280,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	switch payload.Op {
 	case "start":
 		if issue.WantsBacklogStop() || issue.BacklogAt != nil {
-			return routineWaiting{err: fmt.Errorf("%s is stopped for Dispatch backlog", issue.Key)}
+			// A wait (wait.Errorf), so settle logs it as one and retries the row on its backoff
+			// until the issue returns, rather than logging every attempt as a failure.
+			return routineWaiting{err: wait.Errorf("%s is stopped for Dispatch backlog", issue.Key)}
 		}
 		// An issue the workflow has taken out — closed, parked, iceboxed, sent back to triage —
 		// has had its Sandbox given back by the departure that took it out, so a start that

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -182,8 +183,14 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 		t.Fatal(err)
 	}
 	var waiting routineWaiting
-	if err := rig.runner.execute(ctx, second.row); !errors.As(err, &waiting) {
+	answered := rig.runner.execute(ctx, second.row)
+	if !errors.As(answered, &waiting) {
 		t.Fatal("the still-current ordinary start did not wait for the issue to return from backlog")
+	}
+	// settle retries a wait on its backoff and logs it as a wait; any other error is logged as a
+	// failure at every attempt for as long as the backlog lasts.
+	if !errors.Is(answered, wait.ErrWaiting) {
+		t.Fatalf("the backlog start answered %v, want a wait (wait.ErrWaiting)", answered)
 	}
 	if pending := entryStartRows(t, rig.pool, rig.issue.Key); len(pending) != 2 || pending[1].row.ID != second.row.ID || !reflect.DeepEqual(pending[1].request, second.request) {
 		t.Fatalf("backlog changed the owed start: got rows %+v, want the unchanged entry 2 row %+v", pending, second)
