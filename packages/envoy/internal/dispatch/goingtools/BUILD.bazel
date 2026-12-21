@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "reads.go",
         "tools.go",
+        "writes_fields.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingtools",
     visibility = ["//packages/envoy:__subpackages__"],
