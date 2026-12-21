@@ -4,7 +4,13 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { realClock } from "../__tests__/fake-clock";
-import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  landingFrom,
+  layOutColumn,
+  watchMoves,
+} from "../__tests__/laid-out-rows";
 import { userOnFakeClock } from "../__tests__/user";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
@@ -251,9 +257,9 @@ test("inside NoTooltips a pointer press of copy, as Safari makes it, whose clipb
   });
 });
 
-// The reader pressed the copy button and can scroll it away before the clipboard answers: the
-// focus goes back to it through the page's own record of its scrolls (`landWhole`), which brings it
-// back into view and scrolls nothing where it stands in view.
+// The reader pressed the copy button and can scroll it away before the clipboard answers: in the
+// Inbox's reading column the focus goes back to it through the page's own record of its scrolls
+// (`landWhole`), which brings it back into view and scrolls nothing where it stands in view.
 test.each(COLUMN_PLACES)(
   "inside NoTooltips the focus a refused copy gives back to the copy button drawn %s leaves it in view, scrolling only where it was out of it",
   async (_place, at) => {
@@ -263,6 +269,7 @@ test.each(COLUMN_PLACES)(
     await withCopyFallback(async () => {
       await withClipboard({ writeText }, async () => {
         const view = render(copyBeside(false));
+        view.container.setAttribute("data-inbox-pane-scroller", "");
         const moves = watchMoves();
         try {
           const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
@@ -289,6 +296,47 @@ test.each(COLUMN_PLACES)(
     });
   }
 );
+
+// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so the focus a
+// refused copy gives back goes to the copy button by the engine's own focus: asked with no options,
+// and with no scroll the page writes. happy-dom's focus scrolls nothing, so the button stays below
+// the view.
+test("inside NoTooltips outside the reading column the focus a refused copy gives back to the copy button is the engine's own, writing no scroll", async () => {
+  const user = userEvent.setup();
+  const refused = Promise.withResolvers<void>();
+  const writeText = spyOn({ writeText: () => refused.promise }, "writeText");
+  await withCopyFallback(async () => {
+    await withClipboard({ writeText }, async () => {
+      const view = render(copyBeside(false));
+      const moves = watchMoves();
+      try {
+        const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
+        button.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+        await user.click(button);
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
+        const column = layOutColumn(view.container, BELOW_VIEW_AT);
+        try {
+          const from = moves.focused.length;
+          await act(async () => refused.reject(new Error("denied")));
+          expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
+          expect(button).toHaveFocus();
+          expect(
+            moves.focused
+              .slice(from)
+              .filter(({ target }) => target === button)
+              .map(({ options }) => options)
+          ).toEqual([undefined]);
+          expect(column.landing(button).scrolled).toBe(false);
+        } finally {
+          column.restore();
+        }
+      } finally {
+        moves.restore();
+        view.unmount();
+      }
+    });
+  });
+});
 
 // Where an element above the copy button takes a focus, as the page's main element does on every
 // page, Safari's pointer press of the button focuses that element. Where the clipboard then

@@ -45,6 +45,7 @@ Each concern goes through one module (paths under `web/src/`):
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   A control held while its write is out keeps the press's hand-off live, and one held with nothing to do keeps none.
   A focus move of the page's own that can scroll the Inbox's reading column lands through `landWhole`, which writes that scroll through the column's record (`lib/readers-offset.ts`), so the open's timing never reads it as the reader's.
+  `movePageFocus` (`components/focus-place.ts`) holds that rule for a control drawn both in the column and elsewhere: inside the column it lands through `landWhole`, or focuses a control the reader's press found there with no scroll at all, and elsewhere it moves the focus by the engine's own focus.
 
 - Inbox open timing: each owner tags the text it builds when it builds it, with the identifiers `lib/inbox-open-paint.tsx` gives, and the timing modules only read the page, so the page draws the same whether or not an open is timed.
   `lib/inbox-open-paint.test.tsx` names those modules (`TIMING_FRAME`) and spies at run time on every page write made while one of them is on the stack; no scan of their source refuses a write, and what `lib/` imports is held by Biome's `noRestrictedImports` (Parts).

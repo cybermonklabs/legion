@@ -17,7 +17,7 @@ import {
   useState,
 } from "react";
 
-import { landWhole } from "../../components/focus-place";
+import { movePageFocus } from "../../components/focus-place";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -505,7 +505,7 @@ export function MentionField({
     if (!claimUnacted(owed.acted)) return;
     const box = element.current;
     if (box === null) return;
-    landWhole(box);
+    movePageFocus(box);
     box.setSelectionRange(owed.caret, owed.caret);
   }, [body]);
   // The box's undo history, which looks at the box after the caret a pick owes is put back.

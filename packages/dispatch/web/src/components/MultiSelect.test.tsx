@@ -7,7 +7,13 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
-import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  landingFrom,
+  layOutColumn,
+  watchMoves,
+} from "../__tests__/laid-out-rows";
 import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
@@ -1669,10 +1675,10 @@ test("a single pick's onCreate row offers a text no option holds, and a taken on
   }
 });
 
-// The reader pressed the trigger to open the list and can scroll it away while the list is open: a
-// pick, a created value and a close that left the focus nowhere each put them back on it through
-// the page's own record of its scrolls (`landWhole`), which brings it back into view and scrolls
-// nothing where it stands in view.
+// The reader pressed the trigger to open the list and can scroll it away while the list is open: in
+// the Inbox's reading column a pick, a created value and a close that left the focus nowhere each
+// put them back on it through the page's own record of its scrolls (`landWhole`), which brings it
+// back into view and scrolls nothing where it stands in view.
 test.each(
   (["a pick", "a created value", "a close that left the focus nowhere"] as const).flatMap((way) =>
     COLUMN_PLACES.map(([place, at]) => [way, place, at] as const)
@@ -1682,6 +1688,7 @@ test.each(
   async (way, _place, at) => {
     const user = userEvent.setup();
     const view = render(<SingleHost onCreate={() => true} options={["api", "docs"]} />);
+    view.container.setAttribute("data-inbox-pane-scroller", "");
     const moves = watchMoves();
     try {
       const trigger = screen.getByRole("button", { name: "Epic" });
@@ -1708,6 +1715,52 @@ test.each(
       expect(moves.focused.filter(({ target }) => target === trigger).at(-1)?.options).toEqual({
         preventScroll: true,
       });
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
+  }
+);
+
+// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so each of
+// those puts the reader back on the trigger by the engine's own focus: asked with no options, and
+// with no scroll the page writes. happy-dom's focus scrolls nothing, so the trigger stays below the
+// view.
+test.each(["a pick", "a created value", "a close that left the focus nowhere"] as const)(
+  "outside the reading column %s puts the reader back on a single pick's trigger by the engine's own focus, writing no scroll",
+  async (way) => {
+    const user = userEvent.setup();
+    const view = render(<SingleHost onCreate={() => true} options={["api", "docs"]} />);
+    const moves = watchMoves();
+    try {
+      const trigger = screen.getByRole("button", { name: "Epic" });
+      await user.click(trigger);
+      if (way === "a created value") {
+        await user.click(screen.getByRole("combobox", { name: "Search epics" }));
+        await user.paste("urgent");
+      }
+      const column = layOutColumn(view.container, BELOW_VIEW_AT);
+      try {
+        const from = moves.focused.length;
+        if (way === "a pick") {
+          await user.click(screen.getByRole("option", { name: "docs" }));
+        } else if (way === "a created value") {
+          await user.click(screen.getByRole("option", { name: 'Use "urgent"' }));
+        } else {
+          act(() => screen.getByRole("button", { name: "Elsewhere" }).click());
+        }
+        expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+        expect(trigger).toHaveFocus();
+        expect(
+          moves.focused
+            .slice(from)
+            .filter(({ target }) => target === trigger)
+            .map(({ options }) => options)
+        ).toEqual([undefined]);
+        expect(column.landing(trigger).scrolled).toBe(false);
+      } finally {
+        column.restore();
+      }
     } finally {
       moves.restore();
       view.unmount();

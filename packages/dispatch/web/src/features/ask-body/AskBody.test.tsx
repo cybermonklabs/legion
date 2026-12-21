@@ -18,7 +18,6 @@ import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskWithTrees } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
@@ -494,19 +493,16 @@ test.each(["after the reader acted elsewhere", "with no act of the reader's sinc
   }
 );
 
-// Inside an Inbox scope Ask back instead takes the focus for the reader's own submit through the
-// page's own record of its scrolls (`landWhole`): it brings the control into view where the reader
-// scrolled away from the submit and scrolls nothing where it stands in view, and the engine's own
-// focus scroll would move a reading column nobody wrote.
+// In the Inbox's reading column Ask back instead takes the focus for the reader's own submit
+// through the page's own record of its scrolls (`landWhole`): it brings the control into view where
+// the reader scrolled away from the submit and scrolls nothing where it stands in view, and the
+// engine's own focus scroll would move a reading column nobody wrote.
 test.each(COLUMN_PLACES)(
-  "inside an Inbox scope Ask back instead drawn %s takes the focus for the reader's own submit and stands in view, scrolling only where it was out of it",
+  "inside the reading column Ask back instead drawn %s takes the focus for the reader's own submit and stands in view, scrolling only where it was out of it",
   async (_place, at) => {
     const user = userEvent.setup();
-    const view = draw(
-      <InboxOpenPaintScope threadId="ask-1">
-        <Body ask={openAsk({ options: [] })} />
-      </InboxOpenPaintScope>
-    );
+    const view = draw(<Body ask={openAsk({ options: [] })} />);
+    view.container.setAttribute("data-inbox-pane-scroller", "");
     const moves = watchMoves();
     try {
       const page = within(view.container);
@@ -532,10 +528,10 @@ test.each(COLUMN_PLACES)(
   }
 );
 
-// Outside an Inbox scope no reading column reads the page's record of its scrolls, so each of the
+// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so each of the
 // body's own focus moves is the engine's own focus: asked with no options, and with no scroll the
 // page writes. happy-dom's focus scrolls nothing, so the control stays where it was drawn.
-test("outside an Inbox scope Request changes focuses its reason field by the engine's own focus, writing no scroll", async () => {
+test("outside the reading column Request changes focuses its reason field by the engine's own focus, writing no scroll", async () => {
   const user = userEvent.setup();
   const view = draw(<Body ask={approvalAsk()} />);
   const moves = watchMoves();
@@ -564,7 +560,7 @@ test("outside an Inbox scope Request changes focuses its reason field by the eng
   }
 });
 
-test("outside an Inbox scope Change answer focuses the form's first control by the engine's own focus, writing no scroll", async () => {
+test("outside the reading column Change answer focuses the form's first control by the engine's own focus, writing no scroll", async () => {
   const user = userEvent.setup();
   const view = draw(<Body ask={answeredAsk({ author: ASKER })} />);
   const moves = watchMoves();
@@ -593,7 +589,7 @@ test("outside an Inbox scope Change answer focuses the form's first control by t
   }
 });
 
-test("outside an Inbox scope Ask back instead takes the focus for the reader's own submit by the engine's own focus, writing no scroll", async () => {
+test("outside the reading column Ask back instead takes the focus for the reader's own submit by the engine's own focus, writing no scroll", async () => {
   const user = userEvent.setup();
   const view = draw(<Body ask={openAsk({ options: [] })} />);
   const moves = watchMoves();

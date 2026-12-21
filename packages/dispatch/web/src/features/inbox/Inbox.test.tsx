@@ -23,6 +23,7 @@ import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
+  BELOW_VIEW_AT,
   COLUMN_PLACES,
   type FocusMove,
   landingFrom,
@@ -11466,6 +11467,49 @@ test.each(COLUMN_PLACES)(
     }
   }
 );
+
+// The drawer draws each question's card in its row, outside the Inbox's reading column, where
+// nothing reads the page's record of its scrolls: Enter from the focused row puts the caret in its
+// answer box by the engine's own focus, asked with no options and with no scroll the page writes.
+// happy-dom's focus scrolls nothing, so the box stays below the view.
+test("in the drawer, outside the reading column, Enter puts the caret in the focused row's answer box by the engine's own focus, writing no scroll", async () => {
+  const user = userEvent.setup();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox("/", { pane: false });
+  const moves = watchMoves();
+  try {
+    const card = await screen.findByTestId("ask-ask-a");
+    const row = card.closest<HTMLElement>("[data-inbox-row]");
+    if (row === null) throw new Error("The card drew in no row.");
+    act(() => row.focus({ preventScroll: true }));
+    await afterFrameAndTasks();
+    const column = layOutColumn(row, BELOW_VIEW_AT);
+    try {
+      const from = moves.focused.length;
+      await user.keyboard("{Enter}");
+      const box = within(card).getByLabelText("Your answer");
+      expect(box).toHaveFocus();
+      expect(
+        moves.focused
+          .slice(from)
+          .filter(({ target }) => target === box)
+          .map(({ options }) => options)
+      ).toEqual([undefined]);
+      expect(column.landing(box).scrolled).toBe(false);
+    } finally {
+      column.restore();
+    }
+  } finally {
+    moves.restore();
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
 
 /** Where a question the column holds past its row stood in the list, and where each key goes
  *  from there: the step starts from the place that row held, so `k` never skips the row above

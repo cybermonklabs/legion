@@ -7,7 +7,7 @@ import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
 import { pageFailedText, pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
 import { dangerText, linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
 import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
-import { landWhole } from "./focus-place";
+import { movePageFocus } from "./focus-place";
 import { useTooltips } from "./tooltips";
 
 /** Copies `value` to the clipboard and confirms inline for 1.5 s ("Copied") or reports the
@@ -280,5 +280,5 @@ function returnFocus(trail: FocusTrail): void {
   if (box === null || box.isConnected || from === null || !from.isConnected) return;
   if (last !== box && last !== taken) return;
   const active = document.activeElement;
-  if (active !== from && (focusOnDocument() || active === taken)) landWhole(from);
+  if (active !== from && (focusOnDocument() || active === taken)) movePageFocus(from);
 }

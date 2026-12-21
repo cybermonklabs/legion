@@ -3,7 +3,13 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  landingFrom,
+  layOutColumn,
+  watchMoves,
+} from "../__tests__/laid-out-rows";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { PAGE_CHROME_ATTRIBUTE } from "../features/issue-page/page-structure";
 import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
@@ -252,10 +258,10 @@ test("Escape, Tab and an item that moves no focus each leave the focus on the ch
   }
 });
 
-// The reader pressed the chevron to open the menu and can scroll it away while the menu is open:
-// Tab out of the menu, and an item that moves no focus, put them back on it through the page's own
-// record of its scrolls (`landWhole`), which brings it back into view and scrolls nothing where it
-// stands in view.
+// The reader pressed the chevron to open the menu and can scroll it away while the menu is open: in
+// the Inbox's reading column Tab out of the menu, and an item that moves no focus, put them back on
+// it through the page's own record of its scrolls (`landWhole`), which brings it back into view and
+// scrolls nothing where it stands in view.
 test.each(
   (["Tab", "an item"] as const).flatMap((way) =>
     COLUMN_PLACES.map(([place, at]) => [way, place, at] as const)
@@ -265,6 +271,7 @@ test.each(
   async (way, _place, at) => {
     const user = userEvent.setup();
     const view = render(<SplitButton groups={[[item("rewrite", "Rewrite", "r")]]} />);
+    view.container.setAttribute("data-inbox-pane-scroller", "");
     const moves = watchMoves();
     try {
       const chevron = screen.getByRole("button", { name: "More actions" });
@@ -281,6 +288,42 @@ test.each(
       expect(moves.focused.filter(({ target }) => target === chevron).at(-1)?.options).toEqual({
         preventScroll: true,
       });
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
+  }
+);
+
+// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so each of
+// those puts the reader back on the chevron by the engine's own focus: asked with no options, and
+// with no scroll the page writes. happy-dom's focus scrolls nothing, so the chevron stays below the
+// view.
+test.each(["Tab", "an item"] as const)(
+  "outside the reading column %s puts the reader back on the chevron by the engine's own focus, writing no scroll",
+  async (way) => {
+    const user = userEvent.setup();
+    const view = render(<SplitButton groups={[[item("rewrite", "Rewrite", "r")]]} />);
+    const moves = watchMoves();
+    try {
+      const chevron = screen.getByRole("button", { name: "More actions" });
+      await user.click(chevron);
+      const column = layOutColumn(view.container, BELOW_VIEW_AT);
+      try {
+        const from = moves.focused.length;
+        if (way === "Tab") await user.keyboard("{Tab}");
+        else await user.click(screen.getByRole("menuitem", { name: "Rewrite" }));
+        expect(chevron).toHaveFocus();
+        expect(
+          moves.focused
+            .slice(from)
+            .filter(({ target }) => target === chevron)
+            .map(({ options }) => options)
+        ).toEqual([undefined]);
+        expect(column.landing(chevron).scrolled).toBe(false);
+      } finally {
+        column.restore();
+      }
     } finally {
       moves.restore();
       view.unmount();

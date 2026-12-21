@@ -6,7 +6,13 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
-import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  landingFrom,
+  layOutColumn,
+  watchMoves,
+} from "../__tests__/laid-out-rows";
 import { layOutPanel, stacked } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
@@ -288,9 +294,9 @@ test("a panel tells its host what dismissed it: Escape, Tab past its end, a pres
 });
 
 // The reader pressed the anchor to open the panel and can scroll it away while the panel is open:
-// the focus goes back to it through the page's own record of its scrolls (`landWhole`), which
-// brings it back into view and scrolls nothing where it stands in view. The engine's own focus
-// scroll would read, in the Inbox's reading column, as a scroll nobody on the page wrote.
+// in the Inbox's reading column the focus goes back to it through the page's own record of its
+// scrolls (`landWhole`), which brings it back into view and scrolls nothing where it stands in
+// view. The engine's own focus scroll would read there as a scroll nobody on the page wrote.
 test.each(
   (["Escape", "Tab"] as const).flatMap((way) =>
     COLUMN_PLACES.map(([place, at]) => [way, place, at] as const)
@@ -300,6 +306,7 @@ test.each(
   async (way, _place, at) => {
     const user = userEvent.setup();
     const view = render(<DismissedPanel dismissals={[]} />);
+    view.container.setAttribute("data-inbox-pane-scroller", "");
     const moves = watchMoves();
     try {
       const open = screen.getByRole("button", { name: "Open" });
@@ -316,6 +323,41 @@ test.each(
       expect(moves.focused.filter(({ target }) => target === open).at(-1)?.options).toEqual({
         preventScroll: true,
       });
+    } finally {
+      moves.restore();
+      view.unmount();
+    }
+  }
+);
+
+// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so the focus
+// goes back to the anchor by the engine's own focus: asked with no options, and with no scroll the
+// page writes. happy-dom's focus scrolls nothing, so the anchor stays below the view.
+test.each(["Escape", "Tab"] as const)(
+  "%s out of a panel outside the reading column puts the reader back on its anchor by the engine's own focus, writing no scroll",
+  async (way) => {
+    const user = userEvent.setup();
+    const view = render(<DismissedPanel dismissals={[]} />);
+    const moves = watchMoves();
+    try {
+      const open = screen.getByRole("button", { name: "Open" });
+      await user.click(open);
+      const column = layOutColumn(view.container, BELOW_VIEW_AT);
+      try {
+        const from = moves.focused.length;
+        if (way === "Tab") await user.tab();
+        else await user.keyboard("{Escape}");
+        expect(open).toHaveFocus();
+        expect(
+          moves.focused
+            .slice(from)
+            .filter(({ target }) => target === open)
+            .map(({ options }) => options)
+        ).toEqual([undefined]);
+        expect(column.landing(open).scrolled).toBe(false);
+      } finally {
+        column.restore();
+      }
     } finally {
       moves.restore();
       view.unmount();
