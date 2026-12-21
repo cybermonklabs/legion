@@ -25,6 +25,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -36,6 +37,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -45,6 +48,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -114,6 +119,32 @@ func olderRead(outcome clientOutcome) error {
 	return nil
 }
 
+// olderHeldRead checks that the release before can parse an issue held after its escalation: the
+// issue keyed key, standing held from implementing with the holdReason `escalated`, the one value
+// every contract's schema admits for that field (api's answers.go: a reader below
+// api.OwnerPlanContract reads it as a literal).
+func olderHeldRead(outcome clientOutcome, key string) error {
+	if !outcome.OK {
+		return fmt.Errorf("it %s; the release before's own schema must parse the held issue this daemon serves it", outcome)
+	}
+	var read struct {
+		Issue *struct {
+			Key        string `json:"key"`
+			Phase      string `json:"phase"`
+			HoldReason string `json:"holdReason"`
+			HeldFrom   string `json:"heldFrom"`
+		} `json:"issue"`
+	}
+	if err := json.Unmarshal(outcome.Answer, &read); err != nil {
+		return fmt.Errorf("decode its answer %s: %w", outcome.Answer, err)
+	}
+	if read.Issue == nil || read.Issue.Key != key || read.Issue.Phase != string(phase.Held) ||
+		read.Issue.HoldReason != string(record.HoldEscalated) || read.Issue.HeldFrom != string(phase.Implementing) {
+		return fmt.Errorf("it answered %s, want %s held from implementing with holdReason %s", outcome.Answer, key, record.HoldEscalated)
+	}
+	return nil
+}
+
 func TestOwnerStepsClientLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -126,10 +157,10 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// loader's default always gives a deployment; the package's test config leaves the field 0, so
 	// the run names the default the loader would.
 	proof.cfg.ReviewRoundCap = config.DefaultReviewRoundCap
-	l := newOwnerStepsClientLive(t, proof, 3, config.Project{DefaultSteps: steps})
-	planned, returnRefused, older := l.issues[0].key, l.issues[1].key, l.issues[2].key
-	l.note("Dispatch %s, project %s, issues %s, %s and %s; daemon at %s (contract %d); client of %s",
-		l.dispatch.base, l.cfg.Project, planned, returnRefused, older, l.d.base, api.DaemonAPIVersion(), l.root)
+	l := newOwnerStepsClientLive(t, proof, 4, config.Project{DefaultSteps: steps})
+	planned, returnRefused, older, held := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
+	l.note("Dispatch %s, project %s, issues %s, %s, %s and %s; daemon at %s (contract %d); client of %s",
+		l.dispatch.base, l.cfg.Project, planned, returnRefused, older, held, l.d.base, api.DaemonAPIVersion(), l.root)
 	l.check("older-client-tree", l.olderClient)
 
 	// register_plan with the architect's grant, and its control: the same call naming a version
@@ -225,11 +256,16 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// left it, and within that one turn its client, of that release's tree, reads this daemon's
 	// answers. The daemon serves each client the shape of the contract its request states
 	// (api's shapeAnswer and valueStrips), so its read of the issue must parse in its own schema
-	// (olderRead). What else the case holds that release to follows from its contract alone:
+	// (olderRead), and so must its read of a held issue (olderHeldRead): a fourth issue, its task
+	// held after an escalation, written while no daemon runs, as a hold the workflow writes from its
+	// task (holdEscalated). What else the case holds that release to follows from its contract alone:
 	// planRegister arrived at api.OwnerPlanContract, so its client has it exactly when it speaks
 	// that contract or a later one, and a release below it reads an issue's holdReason with the one
 	// value `escalated`.
 	l.check("older-client-reads", func() {
+		l.on(held)
+		l.givePlan(clientPlan...)
+		l.openGate(phase.Implementing)
 		l.on(older)
 		l.givePlan(clientPlan...)
 		l.openGate(phase.Implementing)
@@ -238,6 +274,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		tester.take()
 		l.restartWith(func() {
 			l.exec("update claims set plugin_contract = $1 where token = $2", l.oldContract, string(tester.token))
+			l.holdEscalated(held)
 		})
 		if got := l.d.claim(tester.token).PluginContract; got != l.oldContract {
 			t.Fatalf("the older tester's claim records plugin contract %d after the restart, want %d", got, l.oldContract)
@@ -273,6 +310,17 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the contract %d client has planRegister: %t, want %t, since the route arrived at contract %d", l.oldContract, has, planRoutes, api.OwnerPlanContract)
 		}
 		l.note("contract %d client state(), shaped by the daemon to the contract the client states: %s", l.oldContract, state)
+		l.waitHeld(held, string(record.HoldEscalated))
+		heldState := l.client(l.oldTree, tester, "state", map[string]any{"issue": held, "project": l.cfg.Project}, nil)
+		if err := olderHeldRead(heldState, held); err != nil {
+			t.Fatalf("the contract %d client's state read of %s, held after its escalation: %v", l.oldContract, held, err)
+		}
+		if err := olderRead(heldState); err == nil {
+			t.Fatalf("control: the check of an issue with no hold passed on the held %s, %s", held, heldState)
+		} else {
+			l.note("control: the no-hold check fails on the held issue: %v", err)
+		}
+		l.note("contract %d client state() of the held %s, shaped by the daemon to the contract the client states: %s", l.oldContract, held, heldState)
 		// The pane's own boot token and session, as it registered before the restart (a new session
 		// on that boot token is refused for that before its contract is read); the daemon that runs
 		// now launched nothing for it (each boot gets a fresh fake runtime).
@@ -284,6 +332,28 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		}
 		l.note("contract %d client register() at its own contract: %s", l.oldContract, registered)
 	})
+}
+
+// holdEscalated holds key's task a after an escalation (record.Store.HoldTask) and writes the issue
+// where its tasks put it, held from implementing for that reason (writesAsSeeded, which refuses any
+// other standing): what the workflow's escalation of a failed claim's hold writes. It runs while no
+// daemon does.
+func (l *ownerStepsClientLive) holdEscalated(key string) {
+	t := l.t
+	t.Helper()
+	if err := store.Transact(context.Background(), l.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := l.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
+		}
+		if err := l.records.HoldTask(ctx, tx, storedTaskID(t, tx, l.records, key, issue.Generation, "a"), record.HoldEscalated); err != nil {
+			return err
+		}
+		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
+		return writesAsSeeded(ctx, tx, l.records, *issue)
+	}); err != nil {
+		t.Fatalf("hold %s's task a after an escalation: %v", key, err)
+	}
 }
 
 // newOwnerStepsClientLive boots the owner's rig of proof over issues issues of one project, which
