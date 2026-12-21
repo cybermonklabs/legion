@@ -64,7 +64,7 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().DurationVar(&f.renew, "renew", driver.DefaultRenew, "how often the driver renews each lease it holds")
 	cmd.Flags().DurationVar(&f.stop, "stop", driver.DefaultStop, "how long without a renewal the driver keeps a session before it gives the lease up")
 	cmd.Flags().StringArrayVar(&f.toolEnv, "tool-env", []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "KEY=VALUE in every tool process's environment; repeatable, and nothing else of this process's environment reaches a tool")
-	cmd.Flags().IntVar(&f.compactAt, "compact-at", driver.CompactAtWindow, "the request size, in estimated tokens, above which the driver compacts before a model call; -1 is 85% of the serving model's context_window, 0 compacts only when a client asks or a reply is cut by the context window")
+	cmd.Flags().IntVar(&f.compactAt, "compact-at", driver.CompactAtWindow, "the request size, in estimated tokens, above which the driver compacts before a model call; -1 is 85% of the first listed model's context_window, 0 compacts only when a client asks or a reply is cut by the context window")
 	cmd.Flags().StringArrayVar(&f.compactionOrder, "compaction-order", nil, "a compaction method to try when the agent definition sets no order; repeatable; default order is shake, remote, snapcompact, handoff, soft")
 	cmd.Flags().IntVar(&f.outputTokens, "output-tokens", driver.DefaultOutputTokens, "the most tokens one model reply may hold")
 	cmd.Flags().Float64Var(&f.costLimit, "cost-limit", 0, "the most a turn's model calls may cost, in US dollars, before the turn ends with cost_limit; 0 sets none")

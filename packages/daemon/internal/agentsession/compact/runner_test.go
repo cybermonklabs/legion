@@ -83,7 +83,7 @@ func TestOrder(t *testing.T) {
 		want       []Name
 	}{
 		{"default", def, nil, "", []Name{"shake", "remote", "snapcompact", "handoff", "soft"}},
-		{"deployment", def, []Name{"soft"}, "", []Name{"soft"}},
+		{"deployment", def, []Name{"soft", "shake", "soft"}, "", []Name{"soft", "shake"}},
 		{"definition", explicit, []Name{"soft"}, "", []Name{"new_window", "shake"}},
 		{"requested", explicit, []Name{"soft"}, "handoff", []Name{"handoff"}},
 	} {

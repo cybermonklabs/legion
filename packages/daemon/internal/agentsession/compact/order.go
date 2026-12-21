@@ -21,12 +21,16 @@ func Order(def agentdef.Definition, deployment []Name, requested string) ([]Name
 	default:
 		order = names(agentdef.DefaultCompaction)
 	}
+	unique := order[:0]
 	for _, name := range order {
 		if !agentdef.ValidCompactionMethod(event.Method(name)) {
 			return nil, fmt.Errorf("unknown compaction method %q", name)
 		}
+		if !slices.Contains(unique, name) {
+			unique = append(unique, name)
+		}
 	}
-	return order, nil
+	return unique, nil
 }
 
 func names(methods []event.Method) []Name {

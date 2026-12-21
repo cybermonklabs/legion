@@ -158,8 +158,24 @@ func TestCompactCountsTheUnansweredInputInBothSizes(t *testing.T) {
 	r.await(sid, "second turn to end", turnEnded(2))
 }
 
-func TestCompactUsesTheFirstRouteThresholdAfterFallback(t *testing.T) {
+func TestCompactHeadroomUsesTheStricterThreshold(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		first, fallback int
+	}{
+		{"first route smaller", 1000, 4000},
+		{"fallback route smaller", 4000, 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testCompactHeadroomAfterFallback(t, tc.first, tc.fallback)
+		})
+	}
+}
+
+func testCompactHeadroomAfterFallback(t *testing.T, first, fallback int) {
+	t.Helper()
 	r := newRig(t, rigOptions{})
 	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1, fake/m2]\ncompaction: [shake]\n---\nYou code.\n")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
@@ -178,7 +194,7 @@ func TestCompactUsesTheFirstRouteThresholdAfterFallback(t *testing.T) {
 		c.CompactAt = CompactAtWindow
 		p := c.Deployment.Providers["fake"]
 		p.Models = map[string]agentdef.ModelEntry{
-			"m1": {ContextWindow: 1000}, "m2": {ContextWindow: 4000},
+			"m1": {ContextWindow: first}, "m2": {ContextWindow: fallback},
 		}
 		c.Deployment.Providers["fake"] = p
 	}, WithCompactionMethods(compactionResult{"shake", compact.Result{
@@ -196,7 +212,7 @@ func TestCompactUsesTheFirstRouteThresholdAfterFallback(t *testing.T) {
 		t.Fatalf("checkpoint turn = %+v; want open turn 2 answered by fallback m2", cp.Turn)
 	}
 	if len(cp.Attempts) != 1 || cp.Attempts[0].Outcome != "chosen" || cp.Attempts[0].Detail != "above headroom" {
-		t.Fatalf("attempts = %+v; 900 tokens must be above headroom for the first route's 850-token threshold", cp.Attempts)
+		t.Fatalf("attempts = %+v; 900 tokens must be above headroom for the stricter 850-token threshold", cp.Attempts)
 	}
 	r.await(sid, "second turn to end", turnEnded(2))
 }

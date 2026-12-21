@@ -68,9 +68,9 @@ func (s *session) compact(e core.Compact) error {
 		caller = agentloop.Call
 	}
 	threshold := s.compactAt()
-	if threshold <= 0 {
-		// Disabling automatic compaction still leaves the model's limit for a requested compaction.
-		threshold = int(float64(route.Entry.ContextWindow) * windowShare)
+	if fit := int(float64(route.Entry.ContextWindow) * windowShare); fit > 0 && (threshold <= 0 || fit < threshold) {
+		// Clear the trigger without losing headroom on a smaller fallback route.
+		threshold = fit
 	}
 	in := compact.Input{
 		Session: s.id, CoversTo: e.CoversTo, Window: window, Source: covered, Readable: readable,
@@ -82,6 +82,14 @@ func (s *session) compact(e core.Compact) error {
 			return estimateCompaction(cp, res, tail, target)
 		},
 	}
+	before := window
+	if len(tail) > 0 {
+		before, err = reqctx.Build(current, s.window, target)
+		if err != nil {
+			return fmt.Errorf("build request before compaction: %w", err)
+		}
+	}
+	tokensBefore := reqctx.EstimateTokens(before, target.API)
 	name, res, attempts, ok := s.d.compaction.Run(s.ctx(), in, order)
 	if err := s.ctx().Err(); err != nil {
 		return err
@@ -100,20 +108,13 @@ func (s *session) compact(e core.Compact) error {
 		return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: methods, Attempts: attempts, Usage: spent,
 			Reason: "no method of the order produced a checkpoint"})
 	}
-	before := window
-	if len(tail) > 0 {
-		before, err = reqctx.Build(current, s.window, target)
-		if err != nil {
-			return fmt.Errorf("build request before compaction: %w", err)
-		}
-	}
 	if res.WindowItems == nil {
 		res.WindowItems = []event.Item{}
 	}
 	cp := event.Checkpoint{
 		Method: event.Method(name), CoversToSeq: e.CoversTo, CoreState: core.EncodeState(st),
 		WindowHead: &head, WindowItems: res.WindowItems, Provider: res.Provider, Frames: len(res.Frames),
-		TokensBefore: reqctx.EstimateTokens(before, target.API), TokensAfter: res.TokensAfter, Usage: &spent, Attempts: attempts, Totals: f.totals,
+		TokensBefore: tokensBefore, TokensAfter: res.TokensAfter, Usage: &spent, Attempts: attempts, Totals: f.totals,
 	}
 	if cp.Totals.ChangedFiles == nil {
 		cp.Totals.ChangedFiles = []string{}

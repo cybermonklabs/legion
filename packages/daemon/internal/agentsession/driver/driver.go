@@ -55,7 +55,7 @@ const (
 	DefaultOutputTokens = 16384
 	// DefaultDepth is the recursion limit of a root session created with none.
 	DefaultDepth = 3
-	// CompactAtWindow, as Config.CompactAt, compacts at windowShare of the serving model's
+	// CompactAtWindow, as Config.CompactAt, compacts at windowShare of the first listed model's
 	// context window.
 	CompactAtWindow = -1
 	windowShare     = 0.85
@@ -98,7 +98,7 @@ type Config struct {
 	ModelTime    time.Duration
 	OutputTokens int
 	// CompactAt is the size of a request, in estimated tokens, above which the driver compacts
-	// before the model call. CompactAtWindow is 85% of the serving model's context window, where
+	// before the model call. CompactAtWindow is 85% of the first listed model's context window, where
 	// the deployment knows it; 0 compacts only on a client's request, or when a reply is cut by
 	// the context window.
 	CompactAt int
