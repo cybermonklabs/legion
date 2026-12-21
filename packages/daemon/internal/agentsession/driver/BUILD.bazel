@@ -9,6 +9,7 @@ go_library(
         "effects.go",
         "extensions.go",
         "facts.go",
+        "hooks.go",
         "incarnation.go",
         "lease.go",
         "model.go",

@@ -8,12 +8,14 @@ go_library(
         "executor.go",
         "http.go",
         "record.go",
+        "runhook.go",
         "watch.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/executor",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/hooks",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/procgroup",
@@ -30,6 +32,7 @@ go_test(
         "identity_test.go",
         "main_test.go",
         "pglog_test.go",
+        "runhook_test.go",
     ],
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
@@ -41,6 +44,7 @@ go_test(
     tags = ["no-sandbox"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/hooks",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/procgroup",

@@ -118,6 +118,8 @@ type HookRan struct {
 	Matcher     string     `json:"matcher"`
 	CallID      string     `json:"call_id,omitempty"`
 	Turn        int        `json:"turn"`
+	TriggerSeq  int64      `json:"trigger_seq,omitempty"`
+	Subject     string     `json:"subject,omitempty"`
 	Placement   Placement  `json:"placement"`
 	Status      string     `json:"status"`
 	Verdict     string     `json:"verdict"`

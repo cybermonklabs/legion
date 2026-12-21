@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/agentsession/gateway/legion.go
++++ b/packages/daemon/internal/agentsession/gateway/legion.go
+@@ -38,6 +38,3 @@
+ func refuseInheritedHooks(meta acp.Meta) error {
+-	if _, present := meta[forbiddenInheritedHooks]; present {
+-		return invalidParams("%s is set only by the driver's parent task", forbiddenInheritedHooks)
+-	}
+ 	return nil
+ }

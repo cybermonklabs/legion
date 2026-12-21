@@ -75,6 +75,8 @@ type Log interface {
 	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)
 	// ResolveExecutor reads executor id's record; ErrNoExecutor for none.
 	ResolveExecutor(ctx context.Context, id string) (Executor, error)
+	// ExecutorWorkdir reads a registry entry's workspace without reading its bearer token.
+	ExecutorWorkdir(ctx context.Context, id string) (string, error)
 	// ExecutorIncarnations reads all registered ids in one statement, omitting missing ids.
 	ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error)
 	// RemoveExecutor deletes the registration of id, if present.
@@ -119,9 +121,10 @@ type SessionSpec struct {
 // Executor is an executor's record: where it serves, and the bearer token it accepts. Only the
 // driver's role may read the token.
 type Executor struct {
-	ID    string
-	URL   string
-	Token string
+	ID      string
+	URL     string
+	Token   string
+	Workdir string
 	// Incarnation identifies the process that registered this record.
 	Incarnation uuid.UUID
 }

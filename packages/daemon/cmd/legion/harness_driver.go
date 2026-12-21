@@ -405,6 +405,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	}()
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
+		LocalWorkdir: ef.workdir,
 	})
 	if err != nil {
 		return err
@@ -566,7 +567,7 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 	if url == "" {
 		url = "http://" + ln.Addr().String()
 	}
-	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Executor{ID: id, URL: url, Token: token})
+	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Executor{ID: id, URL: url, Token: token, Workdir: ef.workdir})
 	if err != nil {
 		_ = ln.Close()
 		return fmt.Errorf("register executor %s: %w", id, err)

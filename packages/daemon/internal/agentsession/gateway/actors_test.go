@@ -87,6 +87,9 @@ func TestCallerActors(t *testing.T) {
 	bob := r.connectActor(addr, "bob-token")
 	carol := r.connectActor(addr, "carol-token")
 	dispatch := r.connectActor(addr, "dispatch-token")
+	if _, err := r.log.RegisterExecutor(r.ctx, sessionlog.Executor{ID: "E1", Workdir: "/w/a"}); err != nil {
+		t.Fatal(err)
+	}
 	create := acp.NewSessionRequest{Cwd: "/w/a", McpServers: []acp.McpServer{}, Meta: requestMeta(t, map[string]any{
 		legionacp.KeyWorkspace:  legionacp.WorkspaceRef{ExecutorID: "E1", Dir: "/w/a"},
 		legionacp.KeyDeliveryID: "root",

@@ -57,7 +57,7 @@ func (b *logBuffer) String() string {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	return newRigWith(t, Options{Agent: "default", Executor: "local", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, nil)
+	return newRigWith(t, Options{Agent: "default", Executor: "local", LocalWorkdir: "/work", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, nil)
 }
 
 // newRigWith is a rig whose gateway has opts and, where wrap is not nil, reaches the log through

@@ -177,6 +177,7 @@ func (s *session) runTool(call core.CallID) error {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
 	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.toolEnv())
+	run.Workdir = s.workspace.Dir
 	runErr := ex.Run(s.ctx(), run)
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),
@@ -184,6 +185,8 @@ func (s *session) runTool(call core.CallID) error {
 		// Started, or refused for a reason the log already shows: its turn's cancel, or the
 		// call's start or result.
 		return s.catchUp()
+	case errors.Is(runErr, executor.ErrWorkspace):
+		return s.refuseTool(plan, runErr.Error())
 	case s.isLost(runErr), s.ctx().Err() != nil:
 		return runErr
 	}

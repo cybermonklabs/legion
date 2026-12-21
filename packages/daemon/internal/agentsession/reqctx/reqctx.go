@@ -72,8 +72,6 @@ type body struct {
 
 var decodes atomic.Int64
 
-var hookItem func(event.HookRan) (event.Item, bool)
-
 // DecodeCount returns the process-wide count of request-window body decodes for regression tests.
 func DecodeCount() int64 { return decodes.Load() }
 
@@ -285,13 +283,11 @@ func Items(w Window, target Target) ([]event.Item, error) {
 				settle()
 			}
 		case event.KindHookRan:
-			if hookItem != nil {
-				if item, ok := hookItem(*b.hook); ok {
-					if len(pending) != 0 {
-						deferred = append(deferred, item)
-					} else {
-						out = append(out, item)
-					}
+			if item, ok := hookItem(ev.Seq, *b.hook); ok {
+				if len(pending) != 0 {
+					deferred = append(deferred, item)
+				} else {
+					out = append(out, item)
 				}
 			}
 		}

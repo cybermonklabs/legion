@@ -361,7 +361,7 @@ func (r *rig) command(call string, a shellArgs) Run {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return Run{Session: r.sid, Call: call, Epoch: r.epoch, Name: "sh", Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+	return Run{Session: r.sid, Call: call, Epoch: r.epoch, Workdir: r.work, Name: "sh", Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
 }
 
 func (r *rig) run(call, command string) {
