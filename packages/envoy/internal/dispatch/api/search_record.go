@@ -252,12 +252,15 @@ type searchTrace struct {
 	textVersion int
 	embedUS     *int64
 	// resultKinds and resultIDs are each result the search answered, its kind and its id in rank
-	// order, the two arrays the record stores; with total they are what the search answered, and
-	// stay empty where it failed. The two are never nil, a failed search's included
+	// order, the two arrays the record stores; with total and broadened they are what the search
+	// answered, and stay empty where it failed. The two are never nil, a failed search's included
 	// (newSearchTrace): pgx sends a nil slice as NULL, which their not-null columns refuse.
+	// broadened is the answer's query.broadened: whether its bm25 read read the query's words
+	// again with no condition, since no item met its conditions (readBM25).
 	resultKinds []string
 	resultIDs   []string
 	total       *int
+	broadened   bool
 	status      string
 	totalUS     int64
 	// httpStatus is the status a route's handler wrote (searchRouteRecord.finish), nil for an
@@ -513,7 +516,7 @@ func (t *searchTrace) noteMeaningTimeout() {
 }
 
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
-// kind and id and the total.
+// kind and id, the total and whether it broadened.
 func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
@@ -521,7 +524,7 @@ func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchRe
 	t.status = searchOutcome(ctx, err)
 	if err == nil {
 		total := response.Total
-		t.total = &total
+		t.total, t.broadened = &total, response.Query.Broadened
 		t.resultKinds, t.resultIDs = make([]string, len(response.Results)), make([]string, len(response.Results))
 		for index, result := range response.Results {
 			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
@@ -599,11 +602,6 @@ func searchKeywordFallbackOutcome(search, bounded context.Context, err error) st
 	}
 }
 
-// searchRecordBroadened is what a record stores in search_records.broadened: false, since a search
-// runs no second, broadened statement (runSearch). The column holds true in the records that older
-// builds stored of searches that ran one.
-const searchRecordBroadened = false
-
 // searchRecordInsert stores one record, its results among its columns, in one statement. The
 // results are two parallel arrays, each result's kind and id in rank order, which keeps the worst
 // row under 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes).
@@ -677,7 +675,7 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 	origin := trace.origin
 	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
 		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
-		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, searchRecordBroadened,
+		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,
 		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut)
 	return err
