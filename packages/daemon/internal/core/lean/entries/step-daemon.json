@@ -55,6 +55,7 @@
       "Cores.Daemon.TableProofs",
       "Cores.Daemon.TableRules",
       "Cores.Daemon.TableTechnicalRead",
+      "Cores.Daemon.TechnicalReadRouteWitness",
       "Cores.Daemon.TableWire",
       "Cores.Daemon.TableWitnesses",
       "Cores.Daemon.WorkflowFrame",
@@ -98,6 +99,11 @@
       "name": "Daemon.technical_read_opens",
       "module": "Cores.Daemon.TableTechnicalRead",
       "test": "TestLean_TechnicalReadTable"
+    },
+    {
+      "name": "Daemon.TechnicalReadRouteWitness.route_omission_plant",
+      "module": "Cores.Daemon.TechnicalReadRouteWitness",
+      "test": "TestLean_TechnicalReadRoute"
     },
     {
       "name": "Codec.decode_encode",

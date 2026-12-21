@@ -397,6 +397,9 @@ MODULES = {
     "Cores.Daemon.TableWitnesses": [
         "Cores.Daemon.TableSpec",
     ],
+    "Cores.Daemon.TechnicalReadRouteWitness": [
+        "Cores.Daemon.Workflow",
+    ],
     "Cores.Daemon.Workflow": [
         "Cores.Daemon.Table",
         "Cores.Workflow.Step",
@@ -2068,6 +2071,7 @@ ENTRIES = {
             "Cores.Daemon.TableTechnicalRead",
             "Cores.Daemon.TableWire",
             "Cores.Daemon.TableWitnesses",
+            "Cores.Daemon.TechnicalReadRouteWitness",
             "Cores.Daemon.WorkflowFrame",
             "Cores.Daemon.WorkflowOnce",
             "Cores.Daemon.WorkflowProofs",

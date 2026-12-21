@@ -16,6 +16,7 @@ The sessions and delivery cores are deleted (LEGION's 2243e32a), so the workflow
 - `TableProofs.lean`: the proofs for `stepTable`, for every `Limits`, each checked to rest only on `propext`, `Classical.choice` and `Quot.sound`.
 - `TableWitnesses.lean`: reachable sequences under the default limits, evaluated by `decide`.
 - `TableTechnicalRead.lean`: work-only guarantees for opening, delivering and retrying a technical read without escalating it.
+- `TechnicalReadRouteWitness.lean`: examples that distinguish missed routing, the wrong kind of retry, the wrong loaded pull request or task site, and use of the old reviewer topic.
 - `Workflow.lean`: the copy of `workflow.go`, the workflow route.
 - `WorkflowProofs.lean`: the routed step's statements (`WorkflowCreated`, `WorkflowKept`, `WorkflowOwnerTold`, `WorkflowAlerted`, `WorkflowOutageHolds`, `WorkflowNoNotice`, `WorkflowForwards`), written from R7, R8 and R14 (`R7Points`, `WorkPointOf`, `PointAt`, `EndedByCore`), and their proofs for `stepWorkflow`.
 - `WorkflowRun.lean`: runs of the routed step, `workflow_deadline_met` and `workflow_deadline_met_int64` over them, and their witnesses at and past the runner allowance and past the `Int64` bound.
@@ -63,6 +64,8 @@ The statements read the kinds, outcomes and withdrawals of `TableRules.lean`, wr
 | `technical_read` | Work only | Workflow defers an undecided notice while it reads GitHub's merge state (`TechnicalReadBound`). | `answered` |
 
 The technical read is not an escalated GitHub wait. It has one work point at 30 minutes, no deadline, no owner check, no alert point and no outage point. If the workflow keeps the episode open at its work point, the composed step asks for delivery again at the event's runner time plus 60 seconds. The entry keeps the original work point.
+
+Technical-read point events identify the issue, task, review place and episode. The loader supplies the pull request held by that issue; it supplies no pull request when another issue holds the key. The database migration chooses the stored site before a technical work-point event exists. The copy checks what happens for the selected site and for a planted wrong site, not the SQL tie-break itself. `TestLegacyTasklessLinkedReviewExpiresAfterStandingTaskResumes` checks those loader and migration decisions against PostgreSQL.
 
 No core opens a `notice` obligation at this head: the workflow core opened one only for a stopped task, and the leaf names no notice bound since LEGION's 7f107042 (`core.go`, `Bound`; `Limits` has no `WorkNotice`). The table still takes an Open of any kind under a bound it names or an `until`, so a notice entry can exist; it ends only by a withdrawal (`table.go:27-30`, `notice_discharge`).
 
