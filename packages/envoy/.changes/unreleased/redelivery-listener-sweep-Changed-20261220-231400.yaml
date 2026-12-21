@@ -34,8 +34,10 @@ body: |-
   the sweeper's clock, a minute or GitHub's wait, doubled per strike up to 64 minutes, the run
   reset after an hour without one; the App budget floor holds there too. The listener counts the
   sweep's GitHub requests in `envoy_webhook_redelivery_github_requests_total` by `call` (`list`,
-  `redeliver`) and `caller` (`webhook_redelivery`, `webhook_redelivery_late`). The summary line
-  drops `would_redeliver`.
+  `redeliver`) and `caller` (`webhook_redelivery`, `webhook_redelivery_late`), and counts each
+  sweep in `envoy_webhook_redelivery_sweeps_total` by `result` (`complete`, `cut_short`,
+  `failed`), all three series from the listener's start, so a sweep that fails every run shows.
+  The summary line drops `would_redeliver`.
 
   An older build ignores `judged`, `seen`, `measured`, `widened_until` and `hold`.
 time: 2026-12-20T23:14:00Z

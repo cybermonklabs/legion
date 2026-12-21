@@ -227,6 +227,9 @@ type Sweeper struct {
 	Logger *slog.Logger
 	// Requests counts every request the sweep sends GitHub (RequestsMetric); nil counts nothing.
 	Requests *metrics.Counter
+	// Sweeps counts each sweep of the running loop by its result (SweepsMetric); nil counts
+	// nothing.
+	Sweeps *metrics.Counter
 	// Clock supplies the sweep's times, the pause between its requests (Pace) and the running
 	// loop's schedule. Nil uses clock.Real().
 	Clock clock.Clock
@@ -278,14 +281,42 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// sweepAndReport is one sweep of the running loop and its log line.
+// SweepsMetric counts the sweeps of the running loop (Run) by result: complete, a sweep that read
+// its whole listing; cut_short, one a cap, a rate limit or a failed page left unfinished, which
+// the next sweep takes up; and failed, one that asked GitHub nothing or stopped at an error. It is
+// the one series that says the sweep is alive: a sweep failing every run, on a NATS refusal or a
+// key GitHub turns down, redelivers nothing and loses every delivery it has not asked for within
+// GitHub's 72 hours.
+const SweepsMetric = "envoy_webhook_redelivery_sweeps_total"
+
+// sweepResults are the values of SweepsMetric's result label, each declared at 0 so a reader sees
+// the series from the listener's start rather than from its first sweep of that result.
+var sweepResults = []string{"complete", "cut_short", "failed"}
+
+// NewSweepsCounter registers SweepsMetric on met, for Sweeper.Sweeps.
+func NewSweepsCounter(met *metrics.Registry) *metrics.Counter {
+	counter := met.NewCounter(SweepsMetric,
+		"Sweeps of the webhook redelivery loop, by result (complete, cut_short, failed)")
+	for _, result := range sweepResults {
+		counter.Declare([2]string{"result", result})
+	}
+	return counter
+}
+
+// sweepAndReport is one sweep of the running loop, its log line and its count (SweepsMetric).
 func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	report, err := s.Sweep(ctx)
 	if err != nil {
+		s.Sweeps.Inc([2]string{"result", "failed"})
 		s.Logger.Warn("webhook redelivery sweep failed", append(append([]any{"error", err}, s.hookAttrs()...),
 			append(report.costAttrs(), report.lateAttrs()...)...)...)
 		return
 	}
+	result := "cut_short"
+	if report.Complete {
+		result = "complete"
+	}
+	s.Sweeps.Inc([2]string{"result", result})
 	attrs := append([]any{
 		"since", report.Since.Format(time.RFC3339),
 		"failed_attempts", report.Listed,

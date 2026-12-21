@@ -68,21 +68,24 @@ var webhookRedeliveryIntervalBuild string
 var listenerWebhookRedeliveryInterval = listenerBuildDuration("webhookRedeliveryIntervalBuild", webhookRedeliveryIntervalBuild, redeliver.Interval)
 
 // webhookRedelivery is the sweep's settings as webhookRedeliverySetting read them. The App's key is
-// held by github alone, which signs with it: no field, line or error carries it. requests is the
-// counter of the sweep's GitHub requests, nil until countOn registers it.
+// held by github alone, which signs with it: no field, line or error carries it. requests and
+// sweeps are the sweep's counters, nil until countOn registers them.
 type webhookRedelivery struct {
 	clientID string
 	hook     string
 	apiBase  string
 	github   *githubapp.Client
 	requests *metrics.Counter
+	sweeps   *metrics.Counter
 }
 
 // countOn registers on met the counter of every request the sweep sends GitHub
-// (redeliver.RequestsMetric), which the sweep counts on from its first request; only a listener
-// that runs the sweep carries it.
+// (redeliver.RequestsMetric), which the sweep counts on from its first request, and the counter of
+// its sweeps by result (redeliver.SweepsMetric), whose series start at 0; only a listener that
+// runs the sweep carries them.
 func (r *webhookRedelivery) countOn(met *metrics.Registry) {
 	r.requests = redeliver.NewRequestsCounter(met)
+	r.sweeps = redeliver.NewSweepsCounter(met)
 }
 
 // webhookRedeliverySetting reads the sweep's settings through getenv: nil when webhookRedeliveryEnv
@@ -184,6 +187,7 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 		Open:     open,
 		Logger:   logger,
 		Requests: settings.requests,
+		Sweeps:   settings.sweeps,
 		Clock:    clock.Real(),
 		Pace:     webhookRedeliveryPace,
 	}

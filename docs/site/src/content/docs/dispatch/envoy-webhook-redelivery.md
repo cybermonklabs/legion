@@ -76,6 +76,8 @@ The listener's NATS user must hold the bucket's KV calls, its create and update 
   A delivery the sweep's cap of 300 requests left over is not counted; the next sweep takes it.
   The line also carries `widened`, `late`, `late_caught` and `max_lateness` (below).
   The listener counts the sweep's GitHub requests in `envoy_webhook_redelivery_github_requests_total`, by `call` (`list` for a page of the listing, `redeliver` for a redelivery request) and `caller` (`webhook_redelivery`, or `webhook_redelivery_late` for a delivery the look-back missed).
+  It counts each sweep in `envoy_webhook_redelivery_sweeps_total` by `result`: `complete` (the sweep read its whole listing), `cut_short` (a cap, a rate limit or a failed page left it unfinished, and the next sweep takes it up) or `failed` (it stopped at an error, such as NATS not connected or a key GitHub turns down).
+  All three series start at 0 when the listener starts, so a `complete` series that stops rising says the sweep is no longer recovering anything, and GitHub drops a delivery nobody asks for within 72 hours.
 
 - A delivery whose GUID the sweep's bucket cannot key is left out of the sweep:
   a GUID outside the characters a NATS key may hold (letters, digits, `-`, `/`, `_`, `=` and `.`), one holding a space or an empty token, or one so long that its index entry's key passes the bucket's bound for a write (`bus.KeyValue.RefusesWrite`).
