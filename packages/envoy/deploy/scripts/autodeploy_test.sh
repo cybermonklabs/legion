@@ -6,7 +6,7 @@ set -euo pipefail
 # case prints a `PASS:` line, and each group ends with a line of its own, once the bound of every
 # database client container its cases ran is checked.
 group_names=(env-spellings-1 env-spellings-2 env-reads env-writer-1 env-writer-2 rollback-1 rollback-2
-  schema-key url-refused-1 url-refused-2 url-accepted)
+  schema-key url-refused-1 url-refused-2 url-accepted latest-selector)
 if (($# == 1)) && [[ "$1" == --groups ]]; then
   printf '%s\n' "${group_names[@]}"
   exit 0
@@ -125,11 +125,13 @@ EOF
   : >"$argv"
 }
 
+# AUTODEPLOY_TEST_COMMITS: the commits jj lists for `ancestors(main@origin, 30)`, newest first.
+# Default: new-image (the one commit the existing cases use).
 cat >"$bin/jj" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   *" git fetch"*) ;;
-  *"ancestors(main@origin, 30)"*) printf 'new-image\n' ;;
+  *"ancestors(main@origin, 30)"*) printf '%s\n' ${AUTODEPLOY_TEST_COMMITS:-new-image} ;;
   *"description.first_line()"*) printf 'test deployment\n' ;;
 esac
 EOF
@@ -148,7 +150,28 @@ held_migration_commits() {
   fi
 }
 case "$1" in
+  buildx)
+    # docker buildx imagetools inspect --raw IMAGE:TAG
+    if [[ -n "${AUTODEPLOY_TEST_MANIFESTS:-}" ]]; then
+      all="$*"
+      tag="${all##*:}"
+      mf="$AUTODEPLOY_TEST_MANIFESTS/$tag"
+      if [[ -f "$mf" ]]; then cat "$mf"; exit 0; fi
+      exit 1
+    fi
+    exit 1
+    ;;
   manifest)
+    # Serve manifests from $AUTODEPLOY_TEST_MANIFESTS/<tag> when that directory is set;
+    # otherwise exit 0 with no output, as the old stub did.
+    if [[ -n "${AUTODEPLOY_TEST_MANIFESTS:-}" ]]; then
+      shift  # manifest
+      shift  # inspect
+      tag="${1##*:}"
+      mf="$AUTODEPLOY_TEST_MANIFESTS/$tag"
+      if [[ -f "$mf" ]]; then cat "$mf"; exit 0; fi
+      exit 1
+    fi
     exit 0
     ;;
   run)
@@ -225,6 +248,16 @@ case "$1" in
     ;;
 esac
 EOF
+# Default manifests: the existing groups use `new-image` as the one commit on main. The deployer
+# reads latest's revision annotation to find which commit to deploy, so the default latest
+# manifest names `new-image`. Groups that need a different fixture set AUTODEPLOY_TEST_MANIFESTS
+# to a directory of their own.
+default_manifests="$root/default-manifests"
+mkdir -p "$default_manifests"
+jq -n --arg sha new-image '{"mediaType":"application/vnd.oci.image.index.v1+json","annotations":{"org.opencontainers.image.revision":$sha}}' > "$default_manifests/latest"
+printf '{"mediaType":"application/vnd.oci.image.index.v1+json"}\n' > "$default_manifests/new-image"
+export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
+
 # curl answers on Dispatch's port alone, AUTODEPLOY_TEST_PORT (default 8766): a check that dials
 # another, a quoted port among them, gets nothing, as from a port no process listens on. /healthz
 # answers 200 with NATS connected, but for new-image with AUTODEPLOY_TEST_CANDIDATE_NATS set, which
@@ -1046,6 +1079,53 @@ if [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
   fail 'deployer persisted the failed image tag after a pull failure'
 fi
 printf 'PASS: %s\n' 'a failed pull changes nothing, and the next --once pass tries the pull again'
+}
+
+group_latest_selector() {
+# The deployer selects the main commit whose image `latest` names (its revision annotation),
+# not the newest commit with any published image.
+manifests="$root/manifests"
+mkdir -p "$manifests"
+export AUTODEPLOY_TEST_MANIFESTS="$manifests"
+export AUTODEPLOY_TEST_COMMITS="newer-image new-image"
+
+# Both commits have published images (distinct manifests).
+printf '{"mediaType":"application/vnd.oci.image.index.v1+json","config":{"digest":"sha256:aaa"}}\n' > "$manifests/newer-image"
+printf '{"mediaType":"application/vnd.oci.image.index.v1+json","config":{"digest":"sha256:bbb"}}\n' > "$manifests/new-image"
+# latest is annotated with the OLDER commit (new-image), not the newer one.
+jq -n --arg sha new-image '{"mediaType":"application/vnd.oci.image.index.v1+json","annotations":{"org.opencontainers.image.revision":$sha}}' > "$manifests/latest"
+
+fresh_env
+output=$(AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once 2>&1) || true
+if [[ "$output" == *"deployed new-image ("* ]]; then
+  printf 'PASS: %s\n' 'deployer selects the commit latest names (new-image), not the newest published (newer-image)'
+else
+  fail "deployer did not deploy new-image; output: $output"
+fi
+# The deployer must not have tried newer-image at all.
+if [[ "$output" == *"newer-image"* ]]; then
+  fail "deployer mentioned newer-image, which it should never consider"
+fi
+printf 'PASS: %s\n' 'deployer did not consider the newer published commit'
+
+# No readable latest: latest file is absent.
+rm -f "$manifests/latest"
+fresh_env
+# log writes to fd 3 (exec 3>&1 in autodeploy.sh), so capture it alongside stdout and stderr.
+output=$(AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once 3>&1 2>&1) || true
+if [[ "$output" == *"deployed newer-image"* || "$output" == *"deployed new-image"* ]]; then
+  fail "deployer deployed an image when latest cannot be read"
+fi
+printf 'PASS: %s\n' 'deployer deploys nothing when latest cannot be read'
+if [[ "$output" == *"could not read latest"* ]]; then
+  printf 'PASS: %s\n' 'deployer logs that it could not read latest'
+else
+  fail "deployer did not log 'could not read latest'; output: $output"
+fi
+
+# Restore defaults.
+export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
+unset AUTODEPLOY_TEST_COMMITS
 }
 
 # Each group runs as the function group_ and its name with each - as _. A group_ function the list

@@ -8,6 +8,29 @@ inside a `run:` body stays beside its command, in the workflow file, or in the s
 runs.
 In the text moved here, "this workflow" refers to `.github/workflows/release.yaml`.
 
+## Why a release is cut only from a tested tree
+
+The `tree_tested` job (`release-tree-tested.yaml`, called by each release workflow) gates the release: a release is cut only from a main commit whose tree a passing CI run tested.
+The merge bot lands a tested group as one squash commit per PR on main, so each group's last member's tree equals the tested tree and the earlier members' do not.
+Without this gate, each push to main could cut a release tag from an untested prefix tree.
+
+The job runs `.github/scripts/release-tree-check.sh`, which queries GitHub for merge-group runs, ci-ok check runs and recent successful push and dispatch CI runs whose `head_commit.tree_id` matches the commit's tree, within a three-day window.
+Its test (`.github/scripts/release-tree-check.test.sh`) drives it from a stub `gh` with no network.
+A tree counts as tested when any of:
+
+- the commit is the head of a merge-group CI run that concluded success, and the commit carries a ci-ok check run that concluded success (the merge queue landed it);
+
+- a CI run whose head's tree equals this commit's tree concluded success and has a passing ci-ok (or ci-ok (dispatch)) check run in its own check suite (a merge-bot staging push on `automation/merge-bot/**`, a train dispatch on `force-march/**` or a bypass dispatch on main tested a tree this commit names).
+
+Off main the check skips its lookup and leaves `tested` empty; production build and publish jobs that read `tested == 'true'` then skip, and off-main candidate builds proceed.
+Each release workflow's build or publish jobs depend on `tree_tested` and skip when the tree is not tested; in `release.yaml`, `publish` depends on `tree_tested` directly (not through `legion_build`, which the image check refuses to gate).
+
+A direct (bypass) push to main triggers each release workflow, but the tree has no passing CI run yet, so the release skips.
+The bypass check (`.github/workflows/main-bypass-check.yaml`) dispatches `ci.yaml` on main's tip.
+Once that run passes, `gh workflow run release.yaml --ref main` checks and releases main's tip: its tree matches the passing run's tree, and the check finds it; a dispatch on an untested tree fails `tree_tested` with an error (unless it is an automated restart from `release-push.sh`, which is let through).
+A bypass push's release also arrives when the next merge-bot group's last commit carries the bypass commit's changes: that commit's tree matches its group's tested tree.
+A bypass push is by definition an override of the normal process, so the manual dispatch is a deliberate step, not an omission.
+
 ## Why the workflow level permissions block is empty, and the stages a release waits for
 
 Every job declares its own permissions; nothing runs under this
@@ -63,7 +86,8 @@ read through its empty outputs. check-release-credentials.sh rule 5 pins it.
 
 Only one run at a time by design, and a pending run GitHub replaces with a newer one loses
 nothing: each build releases every commit in its package's paths since that package's last tag,
-not this run's commit alone, so the next run releases every commit a replaced run would have.
+not this run's commit alone, so the next run that passes the tree check releases every commit a replaced run would have.
+A run whose tree is not tested skips without releasing; the group's last member's tree is tested and that run releases the group's commits.
 
 ## What the version argument lists are, and the Envoy plugin's own
 
@@ -159,9 +183,8 @@ check.
 ## Why the ref job, and not github.ref, decides main
 
 The jobs that release, publish or deploy run only on main, and one bash test decides what main is:
-`[ "$GITHUB_REF" = refs/heads/main ]`. release.yaml runs it as the first step of each build job
-and of publish, before the checkout. Off main every build job fails there, so no publish step
-that waits on a build runs; the worker-image jobs wait on legion_build's success. The other
+`[ "$GITHUB_REF" = refs/heads/main ]`. `release-tree-tested.yaml` runs it as a step of its check job; off main it skips the tree lookup and leaves `tested` empty, so the build and publish jobs that read `tested == 'true'` skip.
+release.yaml's publish also reads it, before the checkout. The other
 workflows run it in a `ref` job,
 whose verdict each such job reads as `needs.ref.outputs.main == 'true'`. An `if:` cannot make
 that test itself. GitHub compares

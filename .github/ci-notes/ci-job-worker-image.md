@@ -84,11 +84,11 @@ The only package with embed patterns or embedded files was `internal/tsbridge`, 
 No package in that closure embedded a `testdata` path.
 This reading covers the carry's production imports and embeds, not every file in the tools module.
 
-The release caller's push paths and `LEGION_VERSION_ARGS` cover the same tools inputs and exclusions.
+`LEGION_VERSION_ARGS` covers the same tools inputs and exclusions as the image check's data.
 `LEGION_VERSION_ARGS` names them so a tools-only fix releases a legion version whose pin can deliver the image.
 Its `:(exclude)` pathspecs exclude tools' test files, testdata and both helper packages.
 `release-push.sh` passes those pathspecs to `release-bump.sh`, which gives them to `git rev-list` and `git log` unchanged.
-`.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data and the release push paths.
+`.github/scripts/check-image-trigger-paths.sh` reads the Dockerfile and context to check the image target's data.
 `.github/scripts/check-legion-release-paths.sh` reads the daemon binary's dependency closure and the module files of the root workspace, so it does not check the carry's source paths.
 
 ## The tar-build image is published before the worker pins it

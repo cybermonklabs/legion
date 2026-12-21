@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps the devbox Dispatch on the newest main commit with a published image.
+# Keeps the devbox Dispatch on the newest main commit whose image is `latest`.
 set -euo pipefail
 
 POLL="${POLL:-300}"
@@ -457,11 +457,27 @@ schema_label() {
 }
 
 newest_published_main() {
-  local sha
+  local sha latest_raw latest_sha
   jj -R "$REPO" git fetch >/dev/null 2>&1
+  # Follow `latest`: release-envoy-listener.yaml annotates it with the commit SHA it promotes,
+  # and moves it only for commits whose tree was tested by a passing CI run. Read the
+  # org.opencontainers.image.revision annotation from the raw index manifest, because
+  # `docker manifest inspect` drops index annotations. Error messages go to fd 3, the deployer's
+  # own stdout (exec 3>&1), so they reach the log without polluting the sha run_once captures.
+  latest_raw=$(timeout 60 docker buildx imagetools inspect --raw "$IMAGE:latest" 2>/dev/null) || true
+  if [[ -z "$latest_raw" ]]; then
+    log "could not read latest image" >&3
+    return 1
+  fi
+  latest_sha=$(printf '%s\n' "$latest_raw" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("annotations",{}).get("org.opencontainers.image.revision",""))')
+  if [[ -z "$latest_sha" ]]; then
+    log "latest image has no readable revision annotation" >&3
+    return 1
+  fi
+  # Verify the revision is on main's history.
   while IFS= read -r sha; do
-    if timeout 60 docker manifest inspect "$IMAGE:$sha" >/dev/null 2>&1; then
-      printf '%s\n' "$sha"
+    if [[ "$sha" == "$latest_sha" ]]; then
+      printf '%s\n' "$latest_sha"
       return 0
     fi
   done < <(jj -R "$REPO" log -r 'ancestors(main@origin, 30)' --no-graph -T 'commit_id ++ "\n"')
