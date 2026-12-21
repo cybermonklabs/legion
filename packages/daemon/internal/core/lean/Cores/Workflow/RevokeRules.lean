@@ -159,7 +159,13 @@ theorem settle_keeps_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) 
   · rcases hp with hp | hp
     · exact absurd hp hw
     · rw [himp] at hp; exact absurd hp (by decide)
-  · rw [hhold.eq_of_not_ordinary (by simp [hw, himp])]
+  · have hnot : ¬ ((st.s.tasks.getD j default).wait = WaitAttestation ∨
+        implements (st.s.tasks.getD j default) = false) := by
+      rintro (h | h)
+      · exact hw h
+      · rw [himp] at h
+        exact absurd h (by decide)
+    rw [hhold.eq_of_not_ordinary hnot]
 
 /-! ## Where the revoke meets the attestation wait
 
