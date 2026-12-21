@@ -1515,6 +1515,79 @@ func TestReplacedRelayRefusesRetiredFirstHandlingAfterReplacementReplies(t *test
 	testReplacedRelayReceipt(t, true, false)
 }
 
+// The host sees only the middle delivery of this Send. The first and last frames
+// went out over NATS but the host never added them to its pending queue.
+func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRelayRigUnownedOnFakeClock(t)
+	sessionID := "ses_middle_receipt_" + id.New()
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const claimKey = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, epoch))
+	blocker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	send := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a")
+	rig.relays.setOwned(true)
+	var buffered relayedFrame
+	var replies [3]string
+	for i := range replies {
+		frames := standIn.receive(t, 2)
+		requireFrames(t, frames, blocker, send.item)
+		if frames[1].msg.Header.Get(relayHeaderFirstHandling) != epoch {
+			t.Fatal("the Send did not offer first handling")
+		}
+		replies[i] = frames[1].msg.Reply
+		if slices.Contains(replies[:i], replies[i]) {
+			t.Fatal("rewind did not issue a distinct transport reply")
+		}
+		if i == 1 {
+			buffered = frames[1]
+		}
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+		expireReceiptWait(t, fake)
+		resume := fake.Now().Add(relayPauseFirst)
+		fake.AwaitArmedAt(t, "the relay to retire the Send on pause", resume)
+		if i < len(replies)-1 {
+			fake.Set(resume)
+			probe := standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{probe}, blocker)
+			// Received rewinds without acknowledging the blocker, so it still leads the next pull.
+			standIn.reply(probe, relayReplyReceived)
+		}
+	}
+	standIn.reply(buffered, relayFirstHandlingPrefix+claimKey)
+	token := buffered.msg.Reply[strings.LastIndexByte(buffered.msg.Reply, '.')+1:]
+	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+	defer cancel()
+	at, event, err := rig.harness.client.DirectSendReceivedAt(lookup, sessionID, send.message, 1, claimKey, token)
+	if err != nil || at.IsZero() || event != send.item.EventID {
+		t.Fatalf("first handling proof missing for the only buffered delivery at sequence %d: event %q, error %v", send.seq, event, err)
+	}
+}
+
+func TestUnrelatedRelayReceiptsCannotEvictAPendingClaim(t *testing.T) {
+	var receipts relayRetiredReceipts
+	pending := relayReceiptPublication{
+		attempt:     bus.DirectSendAttempt{Session: "ses_waiting", Attempt: 1},
+		publication: bus.DirectSendPublication{Sequence: 1},
+	}
+	const token = "pending"
+	receipts.retire(relayReceiptAlias{token: token, run: 1, seq: 1}, pending)
+	for i := 1; i <= bus.SessionConsumerMaxAckPending; i++ {
+		ordinary := relayReceiptPublication{
+			attempt:     bus.DirectSendAttempt{Session: "ses_other", Attempt: 1},
+			publication: bus.DirectSendPublication{Sequence: uint64(i)},
+		}
+		if !receipts.answer(receipts.slot(ordinary)) {
+			t.Fatalf("first reply for unrelated publication %d was already decided", i)
+		}
+	}
+	slot, found := receipts.byToken[token]
+	if !found || !receipts.answer(slot) {
+		t.Fatal("ordinary replies for another session evicted the pending first-handling claim")
+	}
+}
+
 func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 	t.Helper()
 	t.Parallel()

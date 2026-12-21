@@ -66,6 +66,69 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 	awaitAcked(t, rig.owner.consumers, session, seq)
 }
 
+func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *testing.T) {
+	t.Parallel()
+	rig := newRelaySocketRig(t)
+	const alice, bob = "ses_socket_first_alice", "ses_socket_first_bob"
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const claim = relayFirstHandlingPrefix + key
+	store := func(sessionID, message string) (*relaySocketClient, string, relayFrameRead, relayEnrolledSend) {
+		t.Helper()
+		rig.owner.subscribe(t, consumerRegistration(sessionID, epoch))
+		socket, bearer := rig.open(t, sessionID)
+		socket.subscribeOwn(sessionID)
+		send := rig.owner.storeEnrolledSend(t, sessionID, epoch, message)
+		frame := socket.next(5 * time.Second)
+		var item contracts.Envelope
+		if frame.Op != "msg" || frame.Subject != bus.DeliverSubject(sessionID) ||
+			!slices.Equal(frame.Headers[relayHeaderFirstHandling], []string{epoch}) ||
+			json.Unmarshal(frame.data(t), &item) != nil || item.EventID != send.item.EventID {
+			t.Fatalf("the socket did not receive its enrolled Send at sequence %d", send.seq)
+		}
+		return socket, bearer, frame, send
+	}
+	old, bearer, frame, send := store(alice, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a")
+	_, _, other, _ := store(bob, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4b")
+	before := rig.owner.sessionConsumer(t, alice)
+	if err := old.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The new socket has not subscribed, so it cannot have forwarded either reply.
+	socket := rig.openWith(t, alice, bearer)
+	for _, denied := range []struct {
+		subject, word, what string
+	}{
+		{frame.Reply, relayReplyDone, "ordinary reply on an unforwarded subject"},
+		{other.Reply, claim, "another session's exact first claim"},
+	} {
+		socket.pub(denied.subject, denied.word)
+		if got := socket.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+			t.Fatalf("the socket did not deny %s", denied.what)
+		}
+	}
+	socket.pub(frame.Reply, claim)
+	socket.ping()
+	testwait.Receive(t, "the socket to process the outstanding first claim", socket.pongs)
+	select {
+	case got := <-socket.frames:
+		t.Fatalf("the new socket refused its own outstanding first claim: op %q, code %q", got.Op, got.Code)
+	default:
+	}
+	token := frame.Reply[strings.LastIndexByte(frame.Reply, '.')+1:]
+	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+	defer cancel()
+	at, event, err := rig.owner.harness.client.DirectSendReceivedAt(lookup, alice, send.message, 1, key, token)
+	if err != nil || at.IsZero() || event != send.item.EventID {
+		t.Fatalf("the owning relay did not record the first claim from the new socket: event %q, error %v", event, err)
+	}
+	after := rig.owner.sessionConsumer(t, alice)
+	requireSameConsumer(t, "the first claim from a new socket", before, after)
+	if before.AckFloor.Stream != after.AckFloor.Stream || before.NumAckPending != after.NumAckPending {
+		t.Fatal("the first claim from a new socket acknowledged the Send")
+	}
+}
+
 // A pub on a forwarded frame's receipt subject whose body is no reply word the relay reads
 // (received, progress, done, nak) is refused publish_not_granted and published nothing, so a
 // client publishes nothing on the receipt family but receipts a word long. Control, in the same
