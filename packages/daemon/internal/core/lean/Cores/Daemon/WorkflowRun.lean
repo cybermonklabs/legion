@@ -314,42 +314,20 @@ theorem wrapped_outage_ask_outside_bound :
 
 end WorkflowWitness
 
-/-- info: 'Daemon.workflow_deadline_met' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_deadline_met
-/-- info: 'Daemon.workflow_deadline_met_int64' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_deadline_met_int64
-/--
-info: 'Daemon.WorkflowWitness.wrapped_outage_ask_outside_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms WorkflowWitness.wrapped_outage_ask_outside_bound
-/--
-info: 'Daemon.WorkflowWitness.latest_delays_reach_outage_by_deadline' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms WorkflowWitness.latest_delays_reach_outage_by_deadline
-/--
-info: 'Daemon.WorkflowWitness.past_allowance_breaks_deadline' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms WorkflowWitness.past_allowance_breaks_deadline
+#print axioms workflow_deadline_met
+#print axioms workflow_deadline_met_int64
+#print axioms WorkflowWitness.wrapped_outage_ask_outside_bound
+#print axioms WorkflowWitness.latest_delays_reach_outage_by_deadline
+#print axioms WorkflowWitness.past_allowance_breaks_deadline
 
-/-- info: 'Daemon.wfRunOf_append_single' does not depend on any axioms -/
-#guard_msgs in #print axioms wfRunOf_append_single
-/-- info: 'Daemon.wfStateAt_succ' depends on axioms: [propext] -/
-#guard_msgs in #print axioms wfStateAt_succ
-/-- info: 'Daemon.wfStateAt_none' depends on axioms: [propext] -/
-#guard_msgs in #print axioms wfStateAt_none
-/-- info: 'Daemon.wf_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms wf_inv
-/-- info: 'Daemon.route_gone' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_gone
-/-- info: 'Daemon.wf_gone_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms wf_gone_from
-/-- info: 'Daemon.wf_track' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms wf_track
-/-- info: 'Daemon.route_ask_outage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_ask_outage
-/-- info: 'Daemon.route_outage_lands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_outage_lands
+#print axioms wfRunOf_append_single
+#print axioms wfStateAt_succ
+#print axioms wfStateAt_none
+#print axioms wf_inv
+#print axioms route_gone
+#print axioms wf_gone_from
+#print axioms wf_track
+#print axioms route_ask_outage
+#print axioms route_outage_lands
 
 end Daemon

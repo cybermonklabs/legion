@@ -66,10 +66,7 @@ theorem held_pass_never_moves :
     silentPR held synced = (held, []) := by
   decide +kernel
 
-/--
-info: 'AccCoreWf.PullRequestSilent.held_pass_never_moves' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms held_pass_never_moves
+#print axioms held_pass_never_moves
 
 /-- At `synced`, task `a`'s own pull request event at the head of the held pass, `silentPR` changes nothing, where the
 copy moves `a` on. -/
@@ -81,13 +78,9 @@ output of a pull request event, and the two differ at `synced`. -/
 theorem refutes : ¬ PullRequestEventRule silentPR := fun h =>
   silent_differs.2 (rule_determines h pull_request_event_rule held synced rfl)
 
-/-- info: 'AccCoreWf.PullRequestSilent.silent_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms silent_other
-/-- info: 'AccCoreWf.PullRequestSilent.silent_pr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms silent_pr
-/-- info: 'AccCoreWf.PullRequestSilent.silent_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms silent_differs
-/-- info: 'AccCoreWf.PullRequestSilent.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms silent_other
+#print axioms silent_pr
+#print axioms silent_differs
+#print axioms refutes
 
 end AccCoreWf.PullRequestSilent

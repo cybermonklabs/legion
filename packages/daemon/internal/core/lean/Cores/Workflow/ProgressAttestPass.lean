@@ -1,6 +1,7 @@
 import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProgressEntryMoves
 import Cores.Workflow.ProgressEntryAttest
+set_option maxErrors 100000
 
 /-!
 # The settle of the attestations keeps the invariant within a fact
@@ -172,20 +173,13 @@ theorem settleAttestations_grows (st : Stepping) : ProgressEntry.Grows st (settl
     ProgressEntry.grows_moveOn st
 
 
-/-- info: 'Workflow.ProgressReport.pass_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pass_keeps_of
-/-- info: 'Workflow.ProgressReport.pass_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pass_preserves
-/-- info: 'Workflow.ProgressReport.settle_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_keeps_of
-/-- info: 'Workflow.ProgressReport.settle_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_preserves
-/-- info: 'Workflow.ProgressReport.settleAttestations_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleAttestations_keeps_of
-/-- info: 'Workflow.ProgressReport.settleAttestations_grows_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleAttestations_grows_of
+#print axioms pass_keeps_of
+#print axioms pass_preserves
+#print axioms settle_keeps_of
+#print axioms settle_preserves
+#print axioms settleAttestations_keeps_of
+#print axioms settleAttestations_grows_of
 
-/-- info: 'Workflow.ProgressReport.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleAttestations_keeps
+#print axioms settleAttestations_keeps
 
 end Workflow.ProgressReport

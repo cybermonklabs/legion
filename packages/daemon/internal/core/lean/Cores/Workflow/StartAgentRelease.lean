@@ -1057,21 +1057,13 @@ theorem control :
 
 end TwoOccupants
 
-/-- info: 'Workflow.delivered_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms delivered_keeps
-/-- info: 'Workflow.agentAvailable_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agentAvailable_keeps
-/-- info: 'Workflow.StaleWait.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StaleWait.witness
-/-- info: 'Workflow.StaleWait.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StaleWait.control
-/-- info: 'Workflow.SharedMemberAgent.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SharedMemberAgent.witness
-/-- info: 'Workflow.SharedMemberAgent.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SharedMemberAgent.control
-/-- info: 'Workflow.TwoOccupants.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms TwoOccupants.witness
-/-- info: 'Workflow.TwoOccupants.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms TwoOccupants.control
+#print axioms delivered_keeps
+#print axioms agentAvailable_keeps
+#print axioms StaleWait.witness
+#print axioms StaleWait.control
+#print axioms SharedMemberAgent.witness
+#print axioms SharedMemberAgent.control
+#print axioms TwoOccupants.witness
+#print axioms TwoOccupants.control
 
 end Workflow

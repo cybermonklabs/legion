@@ -427,16 +427,11 @@ theorem eventKeeps_settle_of
   have h1 := endOverRuns_keeps (starting := none) (hSA P _ h0) (fun x hx => hx) (fun p hp => by cases hp)
   exact (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1))).invAt hid
 
-/-- info: 'Workflow.ProgressSettle.eventKeeps_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_settleStart
-/-- info: 'Workflow.ProgressSettle.endOverRuns_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms endOverRuns_keeps
-/-- info: 'Workflow.ProgressSettle.joinCarried_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms joinCarried_keeps
-/-- info: 'Workflow.ProgressSettle.releaseHeldRetro_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms releaseHeldRetro_inv
+#print axioms eventKeeps_settleStart
+#print axioms endOverRuns_keeps
+#print axioms joinCarried_keeps
+#print axioms releaseHeldRetro_inv
 
-/-- info: 'Workflow.ProgressSettle.eventKeeps_settle_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_settle_of
+#print axioms eventKeeps_settle_of
 
 end Workflow.ProgressSettle

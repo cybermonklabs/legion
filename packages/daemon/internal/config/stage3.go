@@ -457,6 +457,11 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	return steps, nil
 }
 
+// defaultStepEntry is what an entry of `default_steps` is, as the refusal of one outside the role
+// grammar says it (roleEntryAt): one step, or steps joined by `+` (plan.StepWords), which run
+// together; each step is a role or role:key. checkDefaultSteps then holds the steps to the plan's
+// own rules (plan.Supported), which refuse only a join that holds a step of the type
+// implementation.
 const defaultStepEntry = "an entry is one step or steps joined with +, each a role or role:key, each"
 
 // readSlackChannels is a project's `slack_channels`: Slack channel ids, each named once. An empty
