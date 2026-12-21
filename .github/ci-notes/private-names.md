@@ -22,13 +22,14 @@ The pull request's head is checked out beside them and read as data alone.
 
 ## Why pull_request_target, and these types
 
-`pull_request_target` runs the workflow file of the default branch whatever the pull request changes, with `GITHUB_REF` the default branch (GitHub's changelog of 2025-11-07, "Actions pull_request_target and environment branch protections changes").
-So a pull request that edits this file runs main's copy of it, and the private-names Environment, which admits main alone, admits the run.
+`pull_request_target` runs the workflow file of the default branch whatever the pull request changes and whatever its base branch, with `GITHUB_REF` the default branch and `GITHUB_SHA` that branch's newest commit (GitHub's changelog of 2025-11-07, "Actions pull_request_target and environment branch protections changes").
+So a pull request that edits this file, or that targets a branch other than main, runs main's copy of it, and the private-names Environment, which admits main alone, admits the run.
 
 The types are the ones on which the head or the text can change:
 `opened`, `synchronize`, `reopened`, `ready_for_review` (ci.yaml's four) and `edited` (pr-title.yaml's one).
 A draft is checked too: the run is seconds long.
-`branches: [main]` keeps it to pull requests into main.
+No `branches` filter narrows the bases: a pull request into another branch shows its head and text as publicly as one into main, and a later pull request into main reads its own text, not that one's.
+Rule 9 of .github/scripts/check-workflow-files.sh refuses a base filter on this trigger.
 
 From 2026-12-02 GitHub blocks `pull_request_target` in a public repository unless an Actions event policy allows it (GitHub's changelog of 2026-11-02, "pull_request_target blocked by default December 2").
 A repository policy that targets this file alone and allows that one event lets it run.
@@ -81,15 +82,16 @@ Until the ruleset requires the name, a fork's change gets the public rules alone
 The head's files are checked at each run that starts: at each of the types above, but an `edited` event that names none of the title, the body and the base, which starts no job, since it brings no new head, no text and no new base.
 The pull request's title, body, branch name, commit messages, issue comments, reviews and review comments are checked with the title rule and the four rules at `opened`, `synchronize`, `reopened` and `ready_for_review`, and on `edited` as the edit decides.
 GitHub's `edited` payload names each field the edit changed under `changes`: the title, the body and the base, several at once.
-An edit that changes the title or the body and not the base runs check-pr-text.sh list-only (PR_TEXT_LIST_ONLY=yes, which runs check-private-names.sh with PRIVATE_NAME_RULES=terms): the fourth rule over the same text, and neither the title rule nor the first three rules.
-pr-title.yaml's job runs on that edit too, for every base, applies those rules public-only and posts `pr-title`, so each rule of the text check runs once for the edit.
+An edit that changes the title or the body and not the base runs check-pr-text.sh list-only where the conditions below hold (PR_TEXT_LIST_ONLY=yes, which runs check-private-names.sh with PRIVATE_NAME_RULES=terms): the fourth rule over the same text, and neither the title rule nor the first three rules.
+pr-title.yaml's job runs on every such edit too, for every base, applies those rules public-only and posts `pr-title`, so on a list-only edit each rule of the text check runs once.
 That job runs the copies of pr-title.yaml, check-pr-text.sh, check-private-names.sh and gh-read.sh in the pull request's merge commit, and only when GitHub starts a `pull_request` run for the edit.
 So the step "Choose the rules the text step applies to this edit" (.github/scripts/private-names-text-rules.sh, from trusted/) makes such an edit list-only only where both hold.
-First, the pull request changes none of the four against its merge base with main: each path's git tree entry, its mode and its blob, is the same at the head as at the merge base, which GitHub's compare of main's commit with the head names; a symlink, a changed mode and a deleted file each count as a change, and a symlink is never followed.
-A head behind main that changes none of the four keeps the list-only mode, since its merge commit takes main's copy of each.
+First, the pull request's base is main, the event's default branch, and the pull request changes none of the four against its merge base with main: each path's git tree entry, its mode and its blob, is the same at the head as at the merge base, which GitHub's compare of main's commit with the head names; a symlink, a changed mode and a deleted file each count as a change, and a symlink is never followed.
+For a pull request into another branch, a `legion/<KEY>` join branch say, the merge commit takes its copies from that branch and the head together, and the comparison with main does not establish which copies those are: the branch's can be older than main's, and a head cut from a newer main can bring newer ones, so the comparison vouches for the companion's copies only when the base is main.
+A pull request into main whose head is behind main and changes none of the four keeps the list-only mode, since its merge commit takes main's copy of each.
 Second, GitHub runs its `pull_request` workflows for the edit: the pull request's mergeable state, read then, is MERGEABLE (GitHub makes no merge commit for a conflict, and runs no `pull_request` workflow without one), and the head commit's message holds no skip annotation.
-Otherwise, a read or a fetch that fails included, the step names why (the first changed path, the mergeable state or the annotation), and the text step applies the title rule and the four rules from main's copy: so a pull request that weakens the check still meets main's public rules on its edits, and an edit GitHub gives no `pull_request` run gets its one run of them here.
-An edit that changes the base, with the title or the body or alone, runs the text step whole, the title rule and the four rules, from main's copy, as the other types do: `branches: [main]` starts a run only where the base is now main, so that edit retargets the pull request to main, where a stacked pull request's text first meets the list, and it can merge with no push after that, while the merge group's text check is public-only.
+Otherwise, a read or a fetch that fails included, the step names why (the base, the first changed path, the mergeable state or the annotation), and the text step applies the title rule and the four rules from main's copy: so a pull request that weakens the check still meets main's public rules on its edits, and an edit GitHub gives no `pull_request` run gets its one run of them here.
+An edit that changes the base, with the title or the body or alone, runs the text step whole, the title rule and the four rules, from main's copy, as the other types do: the edit moves the base, and the comparison with main establishes the companion's copies only when the base is main.
 A list-only run with no list fails with exit 2, whatever its event, so it never passes over a list it did not read.
 Each text step prints one `PR_TEXT_RECEIPT` line, which check-pr-text.sh's header spells: its mode, the rules it applied, the pull request, the event's head and the pull request's `updated_at` from the answer it read the text from, with no text and no hash, so a reading of the runs can tell which edits each covered.
 

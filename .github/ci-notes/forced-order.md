@@ -60,6 +60,18 @@ A target's package deadlines are not extra steps outside that 900-second bound: 
 The five forced-order targets, these three and the daemon's `forced_order_daemon_test` and `forced_order_intake_test`, can overlap with each other and with the leg's other tests; none is exclusive.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.
 
+## The LoadLastSeq fault targets
+
+`lastseqfault_test` and `lastseqfault_listener_test` run `forced-order.sh -norace -tests TestLastSeqFault` on `./internal/lastseqfault/` and `./cmd/listener/`: Envoy's writes that expect an empty subject, through nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072).
+Their `long` timeout, and the `external` tag that `requires-network` and `no-sandbox` give them (`test_tags` in `bazel/sh/defs.bzl`), keep them off a pull request's run ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)); Bazel takes no external test's result from its cache, so every merge group runs them, one target per package so the group runs them side by side.
+They also carry `merge-group-placement`, which no route's selection reads.
+They build without the race detector: each fault lands at a point of the trial's sequence, a hold at the second writer's publish or a one-time failure at a hook point, and the record is read at two fixed points, so no outcome rests on timing, and the detector only slows the run.
+Each trial is judged against the outcome declared for it, a control's in its case (`lastseqfault.Case.Expect`) and harm of Envoy's code in `internal/lastseqfault/asks`, so a target is red where an outcome moves, either way, where a declared harm rests on no answered ask or, in a row a service writes, on a hub rule that does not hold that service on a listed patched build, and where any harm is declared once the run's own nats-server is a listed patched build or at or above a release with the fix.
+The cases make a block unreadable by its mode, which root ignores; the legs run their steps as the runner's own user, not root, and `LASTSEQFAULT_REQUIRE=1` makes a skip fail, so a run as root fails rather than passing with nothing run.
+In four-CPU build Jobs at commit 2e811e24, ten uncached runs of each target (`--runs_per_test=10`, four at a time) took 220 to 289 s, 250 s on average, for `lastseqfault_test`, and 213 to 653 s, 395 s on average, for `lastseqfault_listener_test`, each run judging the same outcomes; no run's go test took over 233 s.
+As uid 0 of a user namespace (`unshare -r`), each target failed in under 100 s.
+Each target's 900 s deadline is 3.1 and 1.4 times its slowest run there, and go's 12-minute timeout inside it 3.1 times the slowest go test.
+
 ## The clusters' stores, and the room they need
 
 On the linked server, v2.15.4, a cluster the rig starts keeps its members' JetStream stores under `/dev/shm` (`forcedorder.Start`, `testnats.StartClusterOnMemoryFilesystem`); a lone server, and a cluster on v2.10.29, keep theirs on the disk.

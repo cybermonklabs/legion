@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
-# TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
-# carries the hold points internal/testnats/hooks.go drives. The hooks are no fork: the script's
+# TestForcedOrder… (or <prefix>… with -tests), built with -tags odatrace and -race (unless -norace), against a
+# nats-server whose own code carries the hold points internal/testnats/hooks.go drives. The hooks
+# are no fork: the script's
 # preparation, scripts/forced-order-prepare.sh, which it sources and which also runs alone,
 # copies nats-server's module at that version out of the module cache, applies
 # packages/envoy/internal/testnats/testdata/hooked/v<server>/server.patch to the copy, adds the
@@ -39,8 +40,18 @@
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
+#   -tests <prefix>  the name the selected tests begin with, in place of TestForcedOrder: Test
+#                    and letters, digits or underscores. It selects rows that the forced-order
+#                    targets leave to targets of their own, such as internal/lastseqfault's
+#                    (TestLastSeqFault). Any other value is refused.
+#   -norace          builds without -race: for rows whose outcomes no timing decides, such as
+#                    internal/lastseqfault's, where the race detector only slows the run.
 #
-# It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
+# The tests run with ENVOY_FORCED_ORDER_NATS_VERSION set to the nats-server version the tests link
+# (v<server>): a test binary built on the hooked copy names a directory as nats-server's
+# replacement, so internal/lastseqfault's judge reads the linked version there.
+#
+# It fails, naming the package, when a package it is given declares no test of the prefix, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
 # line is printed as a FAIL line. The -timeout flag takes precedence over GO_TEST_TIMEOUT.
@@ -64,13 +75,15 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
 drops=()
+tests=TestForcedOrder
+race=-race
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -96,6 +109,16 @@ while [ $# -gt 0 ]; do
       GO_TEST_TIMEOUT="$2"
       shift 2
       ;;
+    -tests)
+      [ $# -ge 2 ] || usage
+      [[ "$2" =~ ^Test[A-Za-z0-9_]*$ ]] || die "-tests '$2' is no test-name prefix: give Test followed by letters, digits or underscores"
+      tests="$2"
+      shift 2
+      ;;
+    -norace)
+      race=""
+      shift
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -110,6 +133,7 @@ cd "$module"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 prepare_resolve "$work"
+export ENVOY_FORCED_ORDER_NATS_VERSION="v$server"
 
 # The points this version's hooks report: the "<area>.<event>" string each hook call passes, in
 # the lines the patch adds and in the version's own state writer. -drop takes these names alone,
@@ -148,19 +172,19 @@ done
 
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
 go_cmd=(env "${go_env[@]}" go)
-flags=(${go_flags[@]+"${go_flags[@]}"} -tags odatrace -race)
+flags=(${go_flags[@]+"${go_flags[@]}"} -tags odatrace ${race:+"$race"})
 
-# Every package named must declare a forced-order test: go test -list prints each matching name,
+# Every package named must declare a test of the prefix: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.
-"${go_cmd[@]}" test "${flags[@]}" -list '^TestForcedOrder' "$@" >"$work/list" ||
+"${go_cmd[@]}" test "${flags[@]}" -list "^$tests" "$@" >"$work/list" ||
   { cat "$work/list" >&2; die "go test -list failed"; }
-empty="$(awk '
-  /^TestForcedOrder/ { n++; next }
+empty="$(awk -v prefix="^$tests" '
+  $0 ~ prefix { n++; next }
   /^ok[ \t]/ { if (n == 0) print $2; n = 0; seen++; next }
   /^\?[ \t]/ { print $2; n = 0; seen++; next }
   END { if (seen == 0) print "UNKNOWN: go test -list named no package" }
 ' "$work/list")"
-[ -z "$empty" ] || die "no TestForcedOrder test in: $empty"
+[ -z "$empty" ] || die "no $tests test in: $empty"
 
 # Every package named must also run one. A package whose forced-order tests all skip would end
 # in `ok`: the script prints a FAIL line instead and fails the run.
@@ -171,7 +195,7 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
 fi
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run "^$tests" "$@"
 }
 
 # Follow each package's events independently: another package's output may interrupt a line.
@@ -179,7 +203,7 @@ run_forced_order_tests() {
 {
   run_forced_order_tests "$@" |
     tee --output-error=exit "$events" |
-    jq --unbuffered -nRj '
+    jq --unbuffered -nRj --arg tests "$tests" '
       def start_line: if .open_source == null then "" else "\n" end;
 
       # The output of a package (source "" for an event with no Package) can leave a line open, and
@@ -204,18 +228,18 @@ run_forced_order_tests() {
               | ($event.Output // "") as $output
               | if $package == "" then emit($output; $package)
                 elif ($event.Action == "pass" or $event.Action == "fail")
-                  and ($event.Test // "" | test("^TestForcedOrder[^/]*$")) then
+                  and ($event.Test // "" | test("^" + $tests + "[^/]*$")) then
                   .ran[$package] = true | emit($output; $package)
                 elif $event.Action == "output" and $event.Test == null
                   and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
                   .refused += [$package]
-                  | emit("FAIL\t\($package)\t(forced-order.sh: every TestForcedOrder test of the package skipped, so none ran)\n"; null)
+                  | emit("FAIL\t\($package)\t(forced-order.sh: every \($tests) test of the package skipped, so none ran)\n"; null)
                 else emit($output; $package) end
             end
         end;
         if $line != null then .text
         elif .refused != [] then
-          (start_line + "forced-order.sh: no TestForcedOrder test ran in: \(.refused | join(" "))\n"),
+          (start_line + "forced-order.sh: no \($tests) test ran in: \(.refused | join(" "))\n"),
           ("" | halt_error(1))
         else empty end
       )

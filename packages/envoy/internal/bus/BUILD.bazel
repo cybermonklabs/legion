@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -23,6 +23,7 @@ go_library(
         "credential_wait.go",
         "default_logger.go",
         "denials.go",
+        "hub_build.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",
@@ -183,6 +184,7 @@ go_test(
         "held_test.go",
         "hook_run_superseded_test.go",
         "hook_stall_test.go",
+        "hub_build_test.go",
         "inbox_prefix_test.go",
         "keeper_clock_test.go",
         "keeper_grant_test.go",
@@ -238,7 +240,6 @@ go_test(
         "no_stream_lagging_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
-        "norace_test.go",
         "owner_lookup_test.go",
         "parallel_rule_test.go",
         "prompt_redial_test.go",
@@ -381,6 +382,9 @@ go_test(
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    # TestAGateRefusesAStampedServerReadWithoutItsCommit needs an in-process server whose INFO names
+    # a git_commit; a host go test passes the same stamp as -ldflags (hub_build_test.go's stampFlag).
+    x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": "e2e7cb1"},  # keep
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus/bustest",
@@ -441,19 +445,6 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
-)
-
-# The one test the race build cannot run (//go:build !race), in the plain build.
-# keep
-go_test_part(
-    name = "bus_norace_test",
-    of = "bus_test",
-    args = [
-        "-test.run",
-        anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
-    ],
-    deadline = 480,
-    tags = [],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

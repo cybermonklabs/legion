@@ -80,8 +80,8 @@
 # can change: each checks out the repository, or downloads what another job built, and runs this
 # script and system tools alone, and each reads the list from a GitHub Environment that admits runs
 # from main only (`release` for the release workflows, `private-names` for docs-pages.yaml's site
-# scan and for .github/workflows/private-names.yaml, which checks a pull request with the base
-# branch's copy of this script). A job that runs a pull request's own workflow files holds no
+# scan and for .github/workflows/private-names.yaml, which checks a pull request into any branch
+# with main's copy of this script). A job that runs a pull request's own workflow files holds no
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
 # check runs the rules it spells, on any event, says so in a notice, and fails with exit 2 if it was
 # handed a list anyway. Without it, with the variable unset or empty (no
@@ -104,8 +104,8 @@
 # With no arguments it scans the repository: every file git tracks, a file under an ignored path
 # included, plus every untracked file git does not ignore (git ls-files -z), so a new file is
 # caught before it is added. The repository is the one this script sits in, or the directory
-# PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks the base branch out beside the
-# pull request's head and runs the base's copy of this script over the head that way, so the head's
+# PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks main out beside the pull request's
+# head and runs main's copy of this script over the head that way, so the head's
 # files are read as data and its own copy of this script never runs. With arguments it scans each
 # named directory or file instead, tracked or not (find -print0, which lists a dot directory's
 # files too), and runs no git, so its root need be no repository:
@@ -143,7 +143,7 @@
 # names this command in its warning:
 #   agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]
 # CI runs it with the deployment's list over a pull request's head and its title, body, branch
-# name, commits, issue comments, reviews and review comments, with the base branch's copy of this
+# name, commits, issue comments, reviews and review comments, with main's copy of this
 # script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
 # before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
 # dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's

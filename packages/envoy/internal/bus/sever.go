@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -164,13 +165,31 @@ func (d *severableDialer) marked() bool {
 // (processOpErr), as it closes its socket at Close after its final flush. A close of a socket with
 // no failed write and no mark is a normal close, so every client that marks nothing closes as it
 // always did.
+//
+// It also keeps the INFO its server sent first, as nats.go reads it (first, info), since nats.go
+// keeps no git_commit of it, which a HubGate checks.
 type severableConn struct {
 	net.Conn
 	socket net.Conn
 
+	// first is read only by Read, which nats.go calls from one goroutine at a time; info is
+	// written once, from first, and read by a HubGate.
+	first firstLine
+	info  atomic.Pointer[serverINFO]
+
 	mu          sync.Mutex
 	writeFailed bool
 	marked      bool
+}
+
+func (c *severableConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if !c.first.done && n > 0 {
+		if info := c.first.add(b[:n]); info != nil {
+			c.info.Store(info)
+		}
+	}
+	return n, err
 }
 
 func (c *severableConn) Write(b []byte) (int, error) {
