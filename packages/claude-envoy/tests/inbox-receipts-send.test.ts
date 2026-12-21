@@ -60,6 +60,7 @@ import {
   personSend,
   recordingClient,
   sessionOptions,
+  waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 
@@ -3697,13 +3698,28 @@ async function writtenThenKilled(directory: string): Promise<Line> {
   }
 }
 
+/** What the resumed bridge and the plugin hold of the Send's handovers marked row_seen, for a wait
+ *  that gives up: the bridge's lines of the Send, the plugin's warnings, what Dispatch was asked,
+ *  and whether the turn state waits for the take of a write it recorded with no hold of its line,
+ *  without which the router hands no such line (`handSeenAgain`). */
+function seenAgainState(inbox: Bridge, session: Pane): string {
+  const state = session.state()
+  const take =
+    state.kind === "receipt"
+      ? `take pending ${state.takePending(KEY)}, write recorded ${state.nativeWritten(KEY)}, holds ${Bun.inspect(state.inboxHolds())}`
+      : "the turn state keeps records"
+  return `the bridge got ${Bun.inspect(inbox.sends())}; the plugin warned ${Bun.inspect(session.warnings)}; Dispatch was asked ${Bun.inspect(session.dispatchCalls)}; ${take}`
+}
+
 // The restarted plugin hands the resumed bridge the Send's line once more, under the same ids,
 // marked row_seen and with no content, and once more when the relay brings the Send's frame back
 // while no take has come. A bridge that knows the mark answers it taken from its journal, and the
 // write receipt posts once. A bridge that predates the mark refuses the line, which it reads as
-// malformed, and the receipt stays held. Claude Code is never handed a second copy of the Send,
-// and Dispatch is asked to recover it at most TAKE_WAIT_RECOVERS times by the recovery passes,
-// here the restore's and five heartbeats', and once by the frame.
+// malformed, and the receipt stays held; its frame comes back once the plugin has read that
+// refusal, since a frame that comes back while the restore's line waits for its answer shares that
+// line (`handSeenAgain`). Claude Code is never handed a second copy of the Send, and Dispatch is
+// asked to recover it at most TAKE_WAIT_RECOVERS times by the recovery passes, here the restore's
+// and five heartbeats', and once by the frame.
 for (const resumedBridge of ["knows the mark", "predates the mark"] as const) {
   test(`a Send whose row Claude Code wrote while the bridge that took its line was killed before its take is handed to a resumed bridge that ${resumedBridge} once more, marked row_seen, and Dispatch is asked to recover it a bounded number of times`, async () => {
     const directory = scratch()
@@ -3715,6 +3731,17 @@ for (const resumedBridge of ["knows the mark", "predates the mark"] as const) {
     const second = await pane(directory, new Set([sent.uuid]))
     try {
       for (let heartbeat = 0; heartbeat < 5; heartbeat++) await second.router().recover()
+      if (!knows) {
+        expect(
+          second.dispatchCalls.filter(([call]) => call === "recover").length,
+        ).toBeLessThanOrEqual(TAKE_WAIT_RECOVERS)
+        await waitFor(
+          async () =>
+            second.warnings.some((line) => line.includes(`attempt ${KEY} marked row_seen`)),
+          "the plugin's read of the bridge's refusal of the restore's line",
+          () => seenAgainState(resumed, second),
+        )
+      }
       expect(await second.deliver(2)).toBe("done")
       const recovers = second.dispatchCalls.filter(([call]) => call === "recover")
       expect(recovers.length).toBeLessThanOrEqual(TAKE_WAIT_RECOVERS + 1)
@@ -3728,7 +3755,11 @@ for (const resumedBridge of ["knows the mark", "predates the mark"] as const) {
         take_receipts: true,
         row_seen: true,
       }
-      await until("the bridge's answers", () => resumed.sends().length >= (knows ? 1 : 2))
+      await waitFor(
+        async () => resumed.sends().length >= (knows ? 1 : 2),
+        "the bridge's answers",
+        () => seenAgainState(resumed, second),
+      )
       expect(resumed.sends()).toEqual(knows ? [seen] : [seen, seen])
       if (knows) {
         await until("the write receipt", () =>
