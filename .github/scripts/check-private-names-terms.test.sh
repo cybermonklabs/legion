@@ -611,9 +611,8 @@ rm "$audited_root/docs/$planted-notes.md"
 echo "case: the packed Pi Envoy plugin's NATS fragment passes only as audited"
 # check-private-names.sh lets the NATS client's property pass the host rule in the Pi Envoy
 # bundle once, only while the property's line and the line on each side are the 62 bytes the
-# client compiles to, built here from pieces. The bundle around them carries a release version,
-# as pi_envoy_build stamps it before the bundle is built; the action lays the pi-envoy tarball's
-# whole package/ tree out at packages/pi-envoy and scans that path, as run_tree does.
+# client compiles to, built here from pieces. A version-stamped bundle at that path exercises
+# the same committed rule when the scanner is run directly.
 nats_fragment="$work/nats-fragment"
 printf '      if (%s) {\n        this.%s.push(sv);\n      }\n' "$internal" "$internal" > "$nats_fragment"
 check "the fragment is 62 bytes" "$(is "$(($(wc -c < "$nats_fragment")))" 62)"

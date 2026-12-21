@@ -155,8 +155,8 @@
 # before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
 # dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
 # claude_envoy_names job, and over the whole packed Codex plugin through it, in that job too;
-# over the whole packed Pi plugins in pi_envoy_names and pi_legion_names; and
-# over each release's rendered changelog entries, the file its publish
+# over the whole Pi Legion tarball in pi_legion_names; and
+# over the rendered changelog entries of the packages with a names job, the files each publish
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
 # in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
 # PRIVATE_NAME_TERMS from its own `release` Environment.
@@ -551,8 +551,8 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked+=" list check it: .github/workflows/private-names.yaml over the head and text of a"
   list_unchecked+=" same-repository pull request (not a fork's), docs-pages.yaml's site_names"
   list_unchecked+=" job over the built site, the names jobs of release.yaml and release-envoy-listener.yaml"
-  list_unchecked+=" over each release's changelog entries, release.yaml's pi_envoy_names and"
-  list_unchecked+=" pi_legion_names jobs over the whole packed pi-envoy and pi-legion packages, and"
+  list_unchecked+=" over their packages' changelog entries, release.yaml's pi_legion_names"
+  list_unchecked+=" job over the whole packed pi-legion package, and"
   list_unchecked+=" release.yaml's claude_envoy_names job over the"
   list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
   list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
