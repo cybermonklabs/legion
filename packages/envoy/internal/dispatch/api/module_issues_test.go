@@ -739,3 +739,10 @@ func threadsIssuesTourSteps() []tourStep {
 		},
 	}
 }
+
+var _ = AddDelegationComputationRows(map[string]bool{
+	"POST /api/v1/projects/{key}/delivery-rank": true,
+	"POST /api/v2/projects/{key}/delivery-rank": true,
+	"POST /api/v1/delivery-rank":                true,
+	"POST /api/v2/delivery-rank":                true,
+})

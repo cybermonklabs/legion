@@ -402,7 +402,10 @@ func newHTTPOrigin(t *testing.T, rig *accountsessiontest.Rig) *httpOrigin {
 }
 
 // gitCommand is git in dir with no configuration but its own: dir, a directory of the test's, is
-// its HOME too.
+// its HOME too. It and mustGit are their own runner, not testbaseline.Git, because they run git in
+// an isolated environment (its own HOME, no system or global configuration, a fixed author and
+// committer), and mustGit answers the combined output untrimmed and fails the test through
+// require. testbaseline.Git does none of these.
 func gitCommand(dir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir

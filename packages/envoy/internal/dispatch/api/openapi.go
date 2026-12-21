@@ -1093,6 +1093,10 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 		if p.Read.Writes == ReadWritesNothing && p.Read.AsOf == AsOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
+		delegationRead := p.DelegationRead || facts.Method == http.MethodGet && p.Read.Writes == ReadWritesNothing
+		if !delegationRead || p.Delegation != "" {
+			codes = append(codes, apicode.DelegationOnlyToken)
+		}
 	}
 	if p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)

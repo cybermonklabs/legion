@@ -17,7 +17,8 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPost, "/markdown-round-trips"),
 	// The round trip writes nothing and reads no row: it answers what a document write would
 	// store for the text it is given.
-	WriteClass: scopeNoWrite,
+	WriteClass:     scopeNoWrite,
+	DelegationRead: true,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: markdownRoundTripResponse{}, Request: markdownRoundTripInput{},
 	},

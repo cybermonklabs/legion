@@ -8,6 +8,7 @@ import {
   agentStreamFramesSubject,
 } from "@legion/contracts";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { AGENT_STREAM_BRANCH_ENTRY } from "../src/transcript-messages";
 import { replayAnswer } from "../test/agent-stream-harness";
@@ -20,6 +21,7 @@ useExtensionHarness();
 
 describe("envoy OMP extension", () => {
   test("pages the active OMP branch, announces navigation and quiet clear, and resumes the same chain", async () => {
+    useRowGuard(30_000);
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
@@ -238,6 +240,7 @@ describe("envoy OMP extension", () => {
   test.each(["quiet clear", "reattach"])(
     "an OMP history page does not hold watch/replay or publish after %s",
     async (move) => {
+      useRowGuard(30_000);
       globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
       process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
       // Each case loads its own Envoy module after the harness installs its stand-ins.

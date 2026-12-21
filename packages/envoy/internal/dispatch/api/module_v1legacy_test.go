@@ -1321,3 +1321,19 @@ var _ = AddDueDateChecks([]dueDateCheck{
 		},
 	},
 })
+
+var _ = AddDelegationOperationRows(map[string]bool{
+	"POST /api/v1/issues/{key}/comments":   true,
+	"POST /api/v1/artifacts/{id}/comments": true,
+	"POST /api/v1/comments/{id}/reply":     true,
+	"POST /api/v1/issues/{key}/messages":   true,
+	"POST /api/v1/messages/{id}/reply":     true,
+	"POST /api/v1/comments/{id}/resolve":   true,
+})
+
+var _ = AddDelegationComputationRows(map[string]bool{
+	"POST /api/v1/markdown/round-trip":          true,
+	"POST /api/v1/markdown/file-round-trip":     true,
+	"POST /api/v1/projects/{key}/related":       true,
+	"POST /api/v1/issues/{key}/results/dry-run": true,
+})

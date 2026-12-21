@@ -421,6 +421,10 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if decoded, ok := decodedV2(r); ok && decoded.bodyRead && delegatedRequest(r) {
+			handler(w, r)
+			return
+		}
 		decoded, err := decoder.readBody(r)
 		if err != nil {
 			s.writeV2DecodeError(w, r, err)
@@ -1037,6 +1041,9 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 		return nil
 	}
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
+		if d.route.Delegation != "" && delegatedRequest(r) {
+			return delegationRefusal("this operation accepts JSON text, not an upload or form")
+		}
 		return refusal
 	}
 	data, err := readBounded(r, d.route.BodyLimit)
@@ -1046,6 +1053,13 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if body.Optional && len(data) == 0 {
 		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
 		return nil
+	}
+	if d.route.Delegation != "" && delegatedRequest(r) {
+		if json.Unmarshal(data, &decoded.members) == nil {
+			if err := delegationBodyRefusal(d.route, decoded.members, data); err != nil {
+				return err
+			}
+		}
 	}
 	typ, err := d.armOf(r, data)
 	if err != nil {
@@ -1062,9 +1076,11 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	}
 	logUndeclaredMembers(r, value.Interface(), data)
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		decoded.members = members
+	if decoded.members == nil {
+		var members map[string]json.RawMessage
+		if json.Unmarshal(data, &members) == nil {
+			decoded.members = members
+		}
 	}
 	decoded.raw = data
 	decoded.body = value.Elem().Interface()

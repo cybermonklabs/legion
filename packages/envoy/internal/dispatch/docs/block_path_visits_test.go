@@ -36,12 +36,7 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	if os.Getenv(blockPathProbeEnv) != "" {
 		t.Fatal("a counted child must not start another counted binary")
 	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
-			t.Fatal(storetest.DatabaseURLEnv + " is not set")
-		}
-		t.Skip(storetest.DatabaseURLEnv + " is not set")
-	}
+	storetest.SkipWithoutDatabase(t)
 
 	// Build once and subtract a child that stops just before the call. The counted child
 	// makes the weak load rendering and settlement deterministic before the two paths split.

@@ -38,6 +38,7 @@ var _ = declareRoute(routeDecl{
 	Reread:     (*server).rereadCommentReply,
 	Successor:  successorIs(http.MethodPost, "/comments/{id}/replies"),
 	WriteClass: scopeProject,
+	Delegation: delegationCommentReply,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentReplyInput{},

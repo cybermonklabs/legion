@@ -17,9 +17,11 @@ import (
 var _ = moduleRoutes("dispatch-legion",
 	"DELETE /api/v1/projects/{key}/legion/daemon",
 	"DELETE /api/v2/projects/{key}/legion/daemon",
+	"GET /api/v1/issues/{key}/attestations",
 	"GET /api/v1/projects/{key}/legion/board",
 	"GET /api/v1/projects/{key}/legion/daemon",
 	"GET /api/v1/projects/{key}/legion/observations",
+	"GET /api/v2/issues/{key}/attestations",
 	"GET /api/v2/issues/{key}/step-tasks",
 	"GET /api/v2/issues/{key}/steps",
 	"GET /api/v2/legion/admission-blocks",
@@ -28,8 +30,10 @@ var _ = moduleRoutes("dispatch-legion",
 	"GET /api/v2/projects/{key}/legion/observations",
 	"GET /api/v2/projects/{key}/plans",
 	"POST /api/v2/projects/{key}/legion-outages",
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
 	"PUT /api/v1/projects/{key}/legion/daemon",
+	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v2/issues/{key}/plans/{id}",
 	"PUT /api/v2/issues/{key}/steps/{id}",
 	"PUT /api/v2/issues/{key}/steps/{id}/commit-set",
@@ -49,6 +53,8 @@ var _ = AddReadRowDrives(map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
 	},
 })
+
+var _ = AddReadRowDrives(driveAtBothVersions("/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s*=\s*'attestation'`))
 
 var _ = AddReadRowDriveCopies(map[string]driveCopy{
 	"GET /api/v2/issues/{key}/steps":                 {from: "GET /api/v1/issues/{key}/steps"},
@@ -75,6 +81,9 @@ var _ = AddV2CreateCalls(map[string]v2CreateCall{
 
 var _ = AddGoingMutatingRoutesWithNoTool([]string{
 	"DELETE /api/v1/projects/{key}/legion/daemon",
+	// The Legion daemon's attestation record, which its session alone writes, as it alone writes the
+	// step record below: no agent's command makes it.
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
 	"PUT /api/v1/projects/{key}/legion/daemon",
 })
@@ -125,7 +134,9 @@ var _ = AddTourSteps("steps", stepsTourSteps)
 // to an id no record has. It holds the plans too: the plan of a run, whose write makes the plan
 // whatever id it names, so its {id} names no missing object, and the read of a project's finished
 // issues, one closed with its plan. And it holds the read of an issue's tasks with their needs: a
-// plan of two tasks, b needing a, a run of a, and b unrun.
+// plan of two tasks, b needing a, a run of a, and b unrun. Last, an issue's attestations: the
+// daemon's write of one, which makes it whatever key it names, so only its {key} names a missing
+// object, and the read of an issue's attestations, one written.
 func stepsTourSteps() []tourStep {
 	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
 	return []tourStep{
@@ -203,6 +214,25 @@ func stepsTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, issue)}, As: tourPerson("alice")}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return attestationWriteOf(tour.issue(t))
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"})
+				if written := tour.send(t, route, attestationWriteOf(issue), ""); written.Code != http.StatusOK {
+					t.Fatalf("write an attestation of %s: %d %s", issue.Key, written.Code, written.Body.String())
+				}
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: tourPerson("alice")}
+			},
+			Missing: []tourMissing{issueMissing},
 		},
 	}
 }

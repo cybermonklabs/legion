@@ -228,6 +228,29 @@ func TestShippedLegionYAMLExamplesCommitIssueTrailerReposPassesCheckConfig(t *te
 	}
 }
 
+// The example's commented review_on_github, uncommented, passes the same check with the same
+// stdout, and leaves the project's reviewer approving on GitHub: the word the example ships is
+// the one this release takes.
+func TestShippedLegionYAMLExamplesReviewOnGitHubPassesCheckConfig(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
+	config := checkShippedExample(t, func(example string) string {
+		example = uncommentExample(t, example,
+			"  # WIDGETS:",
+			"  #   review_on_github: approve",
+		)
+		// The example's two forms of the project entry are alternatives, as the memory test says:
+		// the active empty one is commented out so the uncommented one is the project's whole entry.
+		return strings.Replace(example, "\n  WIDGETS: {}", "\n  # WIDGETS: {}", 1)
+	})
+	cfg, err := configpkg.LoadForValidation(config, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Projects["WIDGETS"].CommentReviews {
+		t.Error("the WIDGETS review_on_github uncommented gives comment reviews, want the approving reviews of approve")
+	}
+}
+
 // The example's commented watched_workflows, uncommented, passes the same check, whose stdout is
 // the shipped example's with the one line naming the project's two workflows, each with the
 // events it resolved to: the entry that names none watches schedule runs alone. The list is a

@@ -321,7 +321,8 @@ func TestAPhaseTaskWaitsWhileAClaimOfItsIssueReportsBackgroundWork(t *testing.T)
 	if lines := h.logs.lines("phase task waits rather than adopt the working copy", "background="+string(testToken)); len(lines) != 1 {
 		t.Fatalf("background hold logged %d times, want once", len(lines))
 	}
-	// A second job replaces the activity report without an intervening settled read.
+	// The work stops and starts again: a new stretch of running reports, with a start of its own,
+	// replaces the first without an intervening settled read.
 	since = h.clock.Now()
 	h.observe(runtime.Alive)
 	h.advance(limit - time.Second)

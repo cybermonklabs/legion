@@ -418,3 +418,12 @@ func threadsTourSteps() []tourStep {
 		},
 	}
 }
+
+var _ = AddDelegationOperationRows(map[string]bool{
+	"POST /api/v2/issues/{key}/comments":   true,
+	"POST /api/v2/artifacts/{id}/comments": true,
+	"POST /api/v2/comments/{id}/replies":   true,
+	"POST /api/v2/issues/{key}/messages":   true,
+	"POST /api/v2/messages/{id}/replies":   true,
+	"PUT /api/v2/comments/{id}/state":      true,
+})

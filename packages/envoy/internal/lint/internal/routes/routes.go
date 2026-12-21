@@ -98,6 +98,9 @@ var Unmodelled = map[string]map[string]string{
 		"AbsentFields":        "the members its answer at a past time can leave out",
 		"Freshness":           "its freshness class",
 		"Deadline":            "its deadline class",
+		"Delegation":          "the one text answer operation a delegated token may call on it, and on its successor",
+		"DelegationState":     "the one state of a successor with several that a delegated token may send",
+		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
 	},
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
@@ -114,6 +117,7 @@ var Unmodelled = map[string]map[string]string{
 		"Authorities":             "the scopes one value of a request needs beside OAuthScopes",
 		"CreatesCredential":       "that a box sign-in with approve cannot call it",
 		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
+		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",
 		"Scope":                   "the write class the project check reads",
 		"ProjectOf":               "the path object whose project its write belongs to",
 		"SessionPath":             "the path value that names the session its write belongs to",
