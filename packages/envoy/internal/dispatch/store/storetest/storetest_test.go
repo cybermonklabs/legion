@@ -236,7 +236,7 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 		t.Fatalf("read the template's size: %v", err)
 	}
 
-	name := randomName(t, "dispatch_test_")
+	name := randomName(t, testDatabasePrefix)
 	before := backendWALBytes(t, conn)
 	if _, err := conn.Exec(ctx, cloneStatement(name, template)); err != nil {
 		t.Fatalf("clone the template: %v", err)
@@ -263,4 +263,36 @@ func backendWALBytes(t *testing.T, conn *pgxpool.Conn) int64 {
 		t.Fatalf("read the backend's write-ahead log: %v", err)
 	}
 	return written
+}
+
+// CopyOf copies only a database this package made for a test, on this package's own server as pgx
+// reaches it: a source on another server, one whose URL names this server but whose host and port
+// parameters send pgx to another, or a database of the server that is no test's, such as template1,
+// stops the test before any database is made. TestEveryDatabaseRunsWithoutJIT copies Empty's
+// database.
+func TestCopyOfCopiesOnlyATestsDatabaseOfThisServer(t *testing.T) {
+	t.Parallel()
+	ready(t)
+	elsewhere := shared.server
+	elsewhere.Host = "127.0.0.1:1"
+	redirected := shared.server
+	query := redirected.Query()
+	query.Set("host", "127.0.0.1")
+	query.Set("port", "1")
+	redirected.RawQuery = query.Encode()
+	for _, source := range []struct{ what, url, named string }{
+		{"a test's database on another server", databaseURL(elsewhere, testDatabasePrefix+"0123456789abcdef"), elsewhere.Host},
+		{"a test's database its parameters put on another server", databaseURL(redirected, testDatabasePrefix+"0123456789abcdef"), "127.0.0.1:1"},
+		{"the server's template1", databaseURL(shared.server, emptyTemplate), `"` + emptyTemplate + `"`},
+	} {
+		var made string
+		stopped := fatalOf(t, func(t testing.TB) { made = CopyOf(t, source.url) })
+		if stopped == "" {
+			t.Errorf("CopyOf of %s made a copy, %s; want a stop that names %s", source.what, made, source.named)
+			continue
+		}
+		if !strings.Contains(stopped, source.named) {
+			t.Errorf("CopyOf of %s stopped with %q, want a stop that names %s", source.what, stopped, source.named)
+		}
+	}
 }
