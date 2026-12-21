@@ -6,7 +6,7 @@ The listener bounds its identity check by `identityBudget` (4 s), so an unavaila
 `packages/envoy/internal/ciphertoken` bounds each introspection of a broker token by `introspectTimeout` (5 s), so a broker that cannot be reached produces a 503 `BROKER_UNAVAILABLE`.
 A test that measures an issuer's or a broker's answer, not these bounds, must not mistake a slow local issuer or stub broker for an outage.
 
-- Give `oidc.WithWaitArm(testwait.BoundArm(t))` to `NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewKeys`, `NewIssuerSet` and `CheckClient` when they read the test's own issuer.
+- Give `oidc.WithWaitArm(testwait.BoundArm(t))` to `NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewVerifierSet`, `NewKeys`, `NewIssuerSet` and `CheckClient` when they read the test's own issuer.
   The arm replaces each IO bound with the test's absolute wall-clock give-up (`testwait.GiveUpAt`).
   An armed token client has no competing `Client.Timeout`; its arm stays active through response-body reads and is released on failure or body close.
   A transport that records a form or response wraps the client's inherited transport, not `http.DefaultTransport`, so it keeps that arm.

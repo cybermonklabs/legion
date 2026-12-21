@@ -311,14 +311,16 @@ func signInFlow(boot bootConfig) *oidc.CodeFlow {
 
 // signInFlowOn is signInFlow with each refresh request's and revocation's bound, oidc.TokenTimeout,
 // armed on c (oidc.NewCodeFlowOn). signInFlow uses clock.Real. A test that passes a clocktest.Fake
-// must move it to time out a request the pool holds.
-func signInFlowOn(boot bootConfig, c clock.Clock) *oidc.CodeFlow {
+// must move it to time out a request the pool holds. A test of its own pool's answers passes its
+// wait arm (oidc.WithWaitArm) in options, which then bounds those requests in c's place;
+// signInFlow passes none.
+func signInFlowOn(boot bootConfig, c clock.Clock, options ...oidc.LazyOption) *oidc.CodeFlow {
 	if boot.SignInIssuer == "" {
 		return nil
 	}
 	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
 	return oidc.NewCodeFlowOn(boot.SignInIssuer, boot.SignInClientID, boot.SignInClientSecret, boot.SignInDomain, c,
-		oidcDiscoveryRetry(boot)...)
+		append(oidcDiscoveryRetry(boot), options...)...)
 }
 
 // openPeople is the people store main serves boot with over pool, and the keys session cookies are
