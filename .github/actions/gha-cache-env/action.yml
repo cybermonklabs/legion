@@ -1,0 +1,5 @@
+name: GitHub Actions cache environment
+description: Give the worker image's Buildx command the GitHub Actions cache v2 address and the job's masked token
+runs:
+  using: node24
+  main: main.mjs

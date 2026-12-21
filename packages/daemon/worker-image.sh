@@ -20,6 +20,8 @@
 #                          what worker-image.yaml's build gets outside a release (its two version
 #                          inputs default to it), and with it the build keeps each plugin manifest's
 #                          own version and links no plugin pair into `legion`.
+# The CI leg supplies the Actions cache endpoint and token. Buildx reads them directly from the
+# environment. This target imports layers but never exports them.
 # When this script cannot set a variable, it stops before the command, naming the variable and the
 # reason.
 #
@@ -54,4 +56,11 @@ echo "$name: LEGION_REVISION=$LEGION_REVISION"
 echo "$name: LEGION_CONTRACT_ORDER=$LEGION_CONTRACT_ORDER"
 echo "$name: PI_LEGION_VERSION=$PI_LEGION_VERSION"
 echo "$name: PI_ENVOY_VERSION=$PI_ENVOY_VERSION"
+if [ -n "${ACTIONS_RUNTIME_TOKEN:-}${ACTIONS_RESULTS_URL:-}" ]; then
+  [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ] || fail "ACTIONS_RUNTIME_TOKEN is missing for the worker image cache"
+  [ -n "${ACTIONS_RESULTS_URL:-}" ] || fail "ACTIONS_RESULTS_URL is missing for the worker image cache"
+  [[ ${1:-} == docker && ${2:-} == buildx && ${3:-} == build ]] ||
+    fail "the worker image cache requires docker buildx build"
+  set -- "$1" "$2" "$3" --cache-from type=gha,scope=worker-image,version=2 "${@:4}"
+fi
 exec "$@"

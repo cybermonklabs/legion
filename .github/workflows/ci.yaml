@@ -789,6 +789,7 @@ jobs:
     needs: [gate, targets]
     if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
     runs-on: ubuntu-24.04
+    cache-mode: read
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-x86_64-{0}', matrix.leg)] }}
     strategy:
       fail-fast: false
@@ -951,6 +952,9 @@ jobs:
       - *prepare
       - *service
       - *held-test
+      # Keep the scheduled image build cold so it sees changes in upstream package archives.
+      - if: github.event_name != 'schedule' && steps.restores.outputs.worker-image-cache == 'true'
+        uses: ./.github/actions/gha-cache-env
       - *ordinary
       - *evidence
       - *daily

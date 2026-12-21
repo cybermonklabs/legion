@@ -131,8 +131,8 @@ The legion version tag and the release note run in `release.yaml`'s own `worker_
 The release note needs `contents: write`.
 
 The workflow's block applies to the build job, which declares none: `contents: read` for its
-checkout, `packages: write` for the push, and `attestations: read`, the scope of its kept step's
-read of the tagged image's attestations on a release build
+checkout, `packages: write` for the push, `actions: read` to list existing cache blobs before
+uploading layers, and `attestations: read` for the kept step's read of the tagged image's attestations
 ([its section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
 The `attest` job declares its own block, `id-token: write` for the OIDC token Sigstore issues the
 signing certificate for and `attestations: write` to store the attestation
@@ -341,23 +341,25 @@ Run 37187574912 confirmed the metadata logging even with `provenance: false` and
 
 ## Why only main writes the layer cache
 
-The layer cache is the GitHub Actions cache under the image's own `worker-image` scope.
-The Envoy listener's build (`release-envoy-listener.yaml`, the default scope) therefore never replaces its index.
-Every build reads it, but only a build on main writes it.
-`release.yaml` calls this workflow on main pushes.
-Off main, `cache-to` is empty, which passes no `--cache-to`.
+BuildKit stores the image's layers in the GitHub Actions cache under `worker-image`. The default
+branch's publishing build updates this scope using `mode=max`, which also keeps intermediate
+layers such as the tar build and suite, the Go dependency compile and the toolchain. The exporter
+uses the same scope and content-addressed blobs as its importer; it does not publish a second copy
+of the image or read a registry cache tag. `ignore-error=true` keeps an export failure from failing
+an image publication; a validation build with no matching layers builds them normally.
 
-A branch's build, a dispatch of worker-image.yaml off main, reads the entries main wrote and writes none.
-GitHub never lets a main run restore another branch's entries, so neither can put a layer into the attested release build.
-This keeps trusted and untrusted builds from sharing cache writes (BuildKit advisory GHSA-f2v9-hprr-32q3).
-Entries off main take room too.
-On 2026-10-27 the Actions cache held 10.80 GB of pull-request-scope buildkit entries.
+`ci.yaml` gives the cache service endpoint and a masked token to the Bazel test only in the leg
+that selects `worker_image`. The leg uses `cache-mode: read`, and the test's Buildx command has
+`--cache-from` but no `--cache-to`. An off-main dispatch of `worker-image.yaml` also imports but
+never exports. GitHub lets a branch or merge group read the default branch's cache, but does not
+let the default branch read caches written in other refs.
+The scheduled run does not import this cache. It rebuilds from the live package archives so it can
+catch changes that a warm Debian or PostgreSQL package layer would hide.
 
-`mode=min` exports only the final image's layers, not every intermediate stage's.
-On 2026-10-28 main alone held 10.44 GB, 5.97 GB of it buildkit blobs, mostly this build's `mode=max` export.
-That exceeded the repository's limit, so main evicted its own entries.
-The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `mode=max`.
-`ignore-error=true` keeps a failed cache export from failing the build that pushed the image a release pins, since the cache only saves time.
+The Dockerfile downloads Go modules before it copies source. It compiles external packages in a
+layer keyed by the module files, toolchain and the external import list of the three binaries.
+An edit that leaves that list unchanged reuses the dependency compile. The next layer compiles
+the workspace's own packages; only the final link takes the revision and contract order.
 
 ## The image target beside the build
 

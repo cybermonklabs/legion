@@ -1180,9 +1180,9 @@ fast_only() {
   [ "$(field route)" = pull_request ]
 }
 
-# The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as
-# <restores output>=<the variable its tests declare in env_inherit>.
-VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
+# The tools and service settings ci.yaml supplies only to legs whose tests declare them.
+# Each entry is <restores output>=<variable declared in env_inherit>.
+VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN worker-image-cache=ACTIONS_RESULTS_URL)
 
 cmd_restores() {
   local empty=false whole=false infra=false darwin_vet=false label pair tool variable wanted name tools=()

@@ -1003,6 +1003,8 @@ def classify_run_step(step: dict) -> list[tuple[str, bool]]:
     return found
 
 NON_BUILDING_ACTIONS = {
+    # Exposes the job's cache service environment to Buildx; runs no build.
+    "./.github/actions/gha-cache-env",
     # Its post step runs .github/actions/setup-bazel/remote-cache.sh drain, which reads
     # bazel-remote's log and directory and builds nothing.
     "./.github/actions/remote-cache-drain",

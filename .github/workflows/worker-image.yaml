@@ -85,6 +85,7 @@ on:
 
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-declares-these-permissions
 permissions:
+  actions: read # BuildKit lists existing cache blobs before exporting layers.
   contents: read
   packages: write # ghcr.io push
   attestations: read # the release build's kept step reads the tagged image's attestations
@@ -222,7 +223,7 @@ jobs:
           push: ${{ inputs.publish }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
           cache-from: type=gha,scope=worker-image
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=worker-image,ignore-error=true' || '' }}
           tags: ${{ steps.meta.outputs.tags }}
           # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).
           labels: |
