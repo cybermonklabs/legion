@@ -1616,8 +1616,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
-		names = append(names, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
-			select issue, $3, task, attester, position, entry, attempt, source_head, read_head, verdict, report
+		names = append(names, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, returned)
+			select issue, $3, task, attester, position, entry, attempt, source_head, read_head, verdict, report, returned
 			from task_attestations where issue = $1 and generation = $2`)
 		// A wait for an agent is the workflow core's, and its start obligation is of the generation
 		// that opened it: the carried row keeps no such wait, nor the start it kept, and the new
