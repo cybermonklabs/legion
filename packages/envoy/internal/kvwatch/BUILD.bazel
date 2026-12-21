@@ -39,6 +39,7 @@ go_test(
         "keys_test.go",
         "kvwatch_test.go",
         "main_test.go",
+        "newest_record_branches_test.go",
         "pending_count_test.go",
         "previous_stop_test.go",
         "probe_test.go",
