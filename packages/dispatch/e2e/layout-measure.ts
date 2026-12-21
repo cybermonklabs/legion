@@ -342,12 +342,14 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
   // element on a fixed layer adds nothing to the page's width; the viewport pass below reads it.
   const pageWidth = Math.max(root.scrollWidth, document.body.scrollWidth);
   if (pageWidth > viewport + SLACK) {
-    const past = all.filter(
-      (el) =>
-        shown(el) &&
+    const past = all.filter((el) => {
+      // Visibility and the page overflow edge must come from the same layout read.
+      if (!shown(el)) return false;
+      return (
         el.getBoundingClientRect().right + window.scrollX > viewport + SLACK &&
         holderOf(el) === "page"
-    );
+      );
+    });
     const outermost = outermostOf(past);
     for (const el of outermost) {
       const inside = past.filter((other) => el.contains(other));
@@ -380,6 +382,7 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
   for (const el of all) {
     const style = styleOf(el);
     const scrolls = style.overflowX === "auto" || style.overflowX === "scroll";
+    // Only a box drawn in this layout can account for its measured overflow.
     if (!scrolls || !shown(el) || visuallyHidden(el)) continue;
     if (el.scrollWidth <= el.clientWidth + SLACK) continue;
     scrollers.add(el);
@@ -396,6 +399,7 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     // An element runs past the box when its own box does, or when its content does: a block
     // that does not clip holds text wider than itself, which is how a `pre` overflows.
     const overflowingDescendants = [...el.querySelectorAll("*")].filter((inner) => {
+      // Count only descendants drawn in the same layout as the scroller's edges.
       if (!shown(inner) || clipperOf(inner) !== el) return false;
       const edges = inner.getBoundingClientRect();
       return styleOf(inner).overflowX === "visible"
@@ -438,6 +442,7 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
   const reportedCut = new Set<Element>();
   const cutInside = new Set<Element>();
   for (const el of all) {
+    // Read visibility with the current clipping edges, not in a later layout.
     if (!shown(el) || visuallyHidden(el) || heldByCodeOrPicture(el)) continue;
     const clipper = clipperOf(el);
     if (clipper === null || scrollers.has(clipper) || visuallyHidden(clipper)) continue;
@@ -499,6 +504,7 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
   for (const el of all) {
     const style = styleOf(el);
     if (style.overflowX !== "hidden" && style.overflowX !== "clip") continue;
+    // The box's visibility and its clipped text widths belong to one layout.
     if (cutInside.has(el) || !shown(el) || visuallyHidden(el)) continue;
     if (style.textOverflow === "ellipsis" || el.closest(PICTURE_OR_ICON) !== null) continue;
     if (el.scrollWidth <= el.clientWidth + SLACK) continue;
@@ -514,6 +520,7 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
   // content, which the pass above reads.
   const cutAtViewport = new Set<Element>();
   for (const el of all) {
+    // Read the element's visibility against the viewport of this same layout.
     if (!shown(el) || visuallyHidden(el) || heldByCodeOrPicture(el)) continue;
     const holder = holderOf(el);
     if (typeof holder !== "string") continue;
@@ -565,9 +572,10 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
   // uncounted, so the group is a breach for them too.
   const groups = new Set<string>();
   for (const group of document.querySelectorAll("[data-layout-group]")) {
-    const entries = [...group.children].filter(
-      (child) => shown(child) && !child.hasAttribute("data-layout-more")
-    ).length;
+    const entries = [...group.children].filter((child) => {
+      // Count the entries this layout draws, not entries that could appear later.
+      return shown(child) && !child.hasAttribute("data-layout-more");
+    }).length;
     if (entries > 0) groups.add(group.getAttribute("data-layout-group") ?? "");
     // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
     const declared = group.getAttribute("data-layout-max");
@@ -661,6 +669,7 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
         if (!BLOCK_LEVEL.includes(style.display) || !inFlow(style) || child.matches(OWN_WIDTH)) {
           continue;
         }
+        // Compare only columns drawn in the layout that supplied their available room.
         if (!shown(child) || visuallyHidden(child)) continue;
         const edges = child.getBoundingClientRect();
         if (edges.left < regionLeft - SLACK || edges.right > regionRight + SLACK) {
@@ -690,6 +699,7 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
         readColumns(child);
       }
     };
+    // The region must be drawn in this layout for its width to mean anything.
     if (content !== null && shown(content)) {
       // The region takes all the room its parent leaves beside the siblings that stand beside it:
       // navigation, and each open panel that takes room.
@@ -704,6 +714,7 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
         space = parent.clientWidth - paddingX(styleOf(parent));
         for (const sibling of laidOut(parent)) {
           const style = styleOf(sibling);
+          // Subtract only siblings drawn alongside the region in this same layout.
           if (sibling === content || !inFlow(style) || !shown(sibling)) continue;
           const box = sibling.getBoundingClientRect();
           if (visuallyHidden(sibling) || box.bottom <= own.top || box.top >= own.bottom) continue;

@@ -90,6 +90,7 @@ export function chipNames(within: Locator): Promise<string[]> {
 export function cutInChipsLine(row: Element, shown: typeof shownOf): string[] {
   const line = row.lastElementChild;
   return [...(line?.querySelectorAll("a[href], button") ?? [])].flatMap((control) => {
+    // The chip count has settled; compare visible and full widths in one layout read.
     const reading = shown(control);
     if (reading.shown >= reading.width - 1) return [];
     const name = (control.getAttribute("aria-label") ?? control.textContent ?? "").trim();
