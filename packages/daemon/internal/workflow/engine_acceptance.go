@@ -38,11 +38,11 @@ const endRootWords = "A person closes the root issue. `close_root` refuses it on
 
 // joinMergeWords is what a merge into a join branch, the issue's own, a task's or another issue's,
 // means for the issue's end: its change is on no base of the issue, so the merge ends nothing, and
-// only a later merge of the task's branch onto the default branch takes the change there. It ends
-// the notice of that merge (otherIssueBaseReason), a carried root's task in merging
+// only a later merge that carries the task's branch to the default branch takes the change there.
+// It ends the notice of that merge (otherIssueBaseReason), a carried root's task in merging
 // (writeCarriedPhase) and the retro beside such a merge (retroStackedMergeTask), in place of the
 // words that end a root or a child.
-const joinMergeWords = "This change is on no base of the issue, so do not end the issue for this merge: the change reaches the default branch only by a later merge of the task's branch onto it."
+const joinMergeWords = "This change is on no base of the issue, so do not end the issue for this merge: the change reaches the default branch only by a later merge that carries the task's branch to the default branch."
 
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
 // children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is

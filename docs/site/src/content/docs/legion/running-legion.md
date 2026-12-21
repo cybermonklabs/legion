@@ -262,8 +262,10 @@ webhook or a separate read:
   not reach its task's branch on its own: nothing Legion records merges the join into that branch
   again unless the task's join row runs again (a retry, a repair or a later join). Legion opens no
   production check, records no wait and closes no other task's pull request for this path,
-  including when such a run carries the change on. The notice names the pull request that merged
-  into the join branch. A merge into
+  including when such a run carries the change on. A merge into the join branch made of the pull
+  request's own head is different: the head still holds the change, so a production check waits
+  for a later merge of that head. The notice names the pull request that merged into the join
+  branch. A merge into
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect

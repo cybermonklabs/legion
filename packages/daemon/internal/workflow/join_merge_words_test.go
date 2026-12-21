@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// noEndForJoin opens the sentence a merge into a join branch ends with in place of the words that
-// end the issue (joinMergeWords). It is spelled here so the tests read the same words at a commit
-// before that constant.
-const noEndForJoin = "This change is on no base of the issue, so do not end the issue for this merge"
-
 // A merge into a join branch puts the change on no base of the issue, whose join branch it is or
 // not, so its notice tells the architect not to end the issue for it, and carries neither the
 // words that end a child (endChildWords) nor those that end a root (endRootWords). The join
@@ -56,9 +51,9 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 				t.Fatalf("%s notices = %+v, want one %s notice", child, notices, record.PRMergedIntoBaseNotice)
 			}
 			assertStackedNoticeNames(t, notices[0], merge)
-			ends, noEnd := strings.Contains(notices[0].Reason, endChildWords), strings.Contains(notices[0].Reason, noEndForJoin)
+			ends, noEnd := strings.Contains(notices[0].Reason, endChildWords), strings.Contains(notices[0].Reason, joinMergeWords)
 			if ends == tc.join || noEnd != tc.join {
-				t.Errorf("notice of #43 merged into %s = %q: carries the words that end a child %t, the words not to end the issue %t; want %t, %t",
+				t.Errorf("notice of #43 merged into %s = %q: carries endChildWords %t, joinMergeWords %t; want %t, %t",
 					tc.base, notices[0].Reason, ends, noEnd, !tc.join, tc.join)
 			}
 		})
@@ -83,9 +78,9 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 				"the merge notice":        otherIssueBaseReason(root, &pr, stackedCheckPath{waitFor: pr.Branch}, false),
 				"the carried root's task": carried.String(),
 			} {
-				ends, noEnd := strings.Contains(text, endRootWords), strings.Contains(text, noEndForJoin)
+				ends, noEnd := strings.Contains(text, endRootWords), strings.Contains(text, joinMergeWords)
 				if ends == tc.join || noEnd != tc.join {
-					t.Errorf("%s after #42 merged into %s = %q: carries the words that end a root %t, the words not to end the issue %t; want %t, %t",
+					t.Errorf("%s after #42 merged into %s = %q: carries endRootWords %t, joinMergeWords %t; want %t, %t",
 						what, tc.base, text, ends, noEnd, !tc.join, tc.join)
 				}
 			}
@@ -149,8 +144,8 @@ func TestANonMergingTasksMergeIntoItsJoinBranchSettlesItsReviewRound(t *testing.
 		t.Errorf("the rows that close pull requests after #45 merged into %s = %+v, want none", join, closes)
 	}
 	notices := noticesOf(t, pool, root.Key, record.PRMergedIntoBaseNotice)
-	if len(notices) != 1 || strings.Contains(notices[0].Reason, endRootWords) || !strings.Contains(notices[0].Reason, noEndForJoin) {
-		t.Errorf("%s notices after #45 merged into %s = %+v, want one that tells the architect not to end the issue and carries no words that end a root",
+	if len(notices) != 1 || strings.Contains(notices[0].Reason, endRootWords) || !strings.Contains(notices[0].Reason, joinMergeWords) {
+		t.Errorf("%s notices after #45 merged into %s = %+v, want one that carries joinMergeWords and not endRootWords",
 			root.Key, join, notices)
 	}
 }
