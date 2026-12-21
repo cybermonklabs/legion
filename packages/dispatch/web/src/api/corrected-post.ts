@@ -325,6 +325,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
   "new-issue-settings": "the label and session a new issue from the bar takes",
+  "plan-items": "an issue's recorded work, goal and latest check-in, not copies of posts",
   priorities: "the priorities and the work under them",
   "priorities full": "the priorities and the work under them",
   "priorities history": "one priority's history of its own fields",

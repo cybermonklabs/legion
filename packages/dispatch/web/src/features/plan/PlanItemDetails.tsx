@@ -10,15 +10,17 @@ import {
 
 import { api } from "../../api/client";
 import type { OwnerState, PlanItem, PlanWait, TaskState } from "../../api/plan-items";
-import { CONTROL } from "../../components/control-names";
+import { CONTROL, controlIn } from "../../components/control-names";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
 import { safeExternalHref } from "../../lib/external-href";
 import { pageStateText, textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
+import { PlainText } from "../refs/plain-text";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { TaskRuns } from "../steps/StepRuns";
 import type { StepTaskRows } from "../steps/steps-model";
 import type { JoinedPlanWork, PlanWorkRow } from "./plan-work";
@@ -80,10 +82,22 @@ function AskWait({ id }: { id: string }): ReactNode {
     queryKey: ["ask", id, "plan-wait"],
     queryFn: () => api.getAskV2(id),
   });
-  return ask?.ref ? (
-    <ReferenceLink label={`Ask: ${ask.question}`} reference={ask.ref} />
-  ) : (
-    `Ask ${id}`
+  if (!ask?.ref) return `Ask ${id}`;
+  return (
+    <PlainText
+      markdown={ask.question}
+      source={{
+        document: ask.scope_artifact_id,
+        id: ask.id,
+        issue: ask.issue?.key ?? ask.issue_key ?? undefined,
+        kind: "ask",
+      }}
+      surface="plan-wait-question"
+      taskComments={WHOLE_TEXT}
+      tree={ask.question_tree}
+    >
+      {(text) => <ReferenceLink label={text ? `Ask: ${text}` : `Ask ${id}`} reference={ask.ref} />}
+    </PlainText>
   );
 }
 
@@ -109,16 +123,14 @@ export function WaitValue({ wait }: { wait: PlanWait }): ReactNode {
   }
 }
 
-const RUNS_SCROLLER = `[data-control="${CONTROL.tableShell}"]`;
-
 function RecordedRuns({ emptyLine, runs }: { emptyLine?: string; runs: StepTaskRows }): ReactNode {
   const [open, setOpen] = useState(false);
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (!open || runs.rows.length === 0) return;
+    if (!open || runs.rows.length === 0 || panel.current === null) return;
     // A browser may make an overflowing table box a Tab stop without a tabindex attribute.
-    const box = panel.current?.querySelector<HTMLElement>(RUNS_SCROLLER);
+    const box = controlIn(panel.current, CONTROL.tableShell);
     if (box?.closest('[role="tree"]') != null) box.tabIndex = -1;
   }, [open, runs.rows.length]);
   const scrollRuns = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -129,11 +141,12 @@ function RecordedRuns({ emptyLine, runs }: { emptyLine?: string; runs: StepTaskR
       event.shiftKey ||
       (event.key !== "ArrowLeft" && event.key !== "ArrowRight") ||
       !(event.target instanceof Element) ||
-      !event.target.matches('button[aria-expanded="true"]')
+      !event.target.matches('button[aria-expanded="true"]') ||
+      panel.current === null
     ) {
       return;
     }
-    const box = panel.current?.querySelector<HTMLElement>(RUNS_SCROLLER);
+    const box = controlIn(panel.current, CONTROL.tableShell);
     if (box == null || box.closest('[role="tree"]') === null) return;
     const width = box.clientWidth;
     if (box.scrollWidth <= width) return;
@@ -200,7 +213,12 @@ export function PlanItemDetails({ row }: { row: PlanWorkRow }): ReactNode {
           {item.evidence_url ? (
             <PlanRecordLink label="Evidence" reference={item.evidence_url} />
           ) : null}
-          {item.reason ? <span>{item.reason}</span> : null}
+          {item.reason ? (
+            <span>
+              {/* plan-drop-reason */}
+              {item.reason}
+            </span>
+          ) : null}
           {item.decided_by ? <PlanDropDecisionLink decision={item.decided_by} /> : null}
           {item.requested_by ? (
             <PlanRecordLink

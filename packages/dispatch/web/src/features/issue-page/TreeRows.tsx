@@ -73,7 +73,7 @@ export function TreeRows({
   /** What a key reported when it had nowhere to go, and the key of the row it was pressed on,
    *  which draws it (`NodeRow`'s `report`). */
   report?: { readonly line: string; readonly row: string | undefined };
-  rowExtra?: ((node: TreeNode) => ReactNode) | undefined;
+  rowExtra?: ((id: string) => ReactNode) | undefined;
   rows: readonly DrawnRow[];
   /** The key of the row that is the tree's one tab stop. */
   tabStop: string | undefined;
@@ -149,7 +149,7 @@ export function TreeRows({
             {...(place === undefined ? {} : { document: place.artifact })}
             editable={nodeEditable(place, isClosed, admissions)}
             {...(editing?.row === key ? { editing: editing.artifactId } : {})}
-            extra={rowExtra?.(row.node)}
+            extra={rowExtra?.(row.node.id)}
             expanded={row.expanded}
             focused={focused === key}
             foldable={!(row.level === 1 && row.node.id === zoomRoot)}

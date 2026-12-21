@@ -257,7 +257,12 @@ function ChangedItem({
             )}
           </li>
         )}
-        {from?.reason === to.reason ? null : <li>{to.reason || "Reason cleared"}</li>}
+        {from?.reason === to.reason ? null : (
+          <li>
+            {/* plan-drop-reason */}
+            {to.reason || "Reason cleared"}
+          </li>
+        )}
         {from?.requested_by?.link === to.requested_by?.link &&
         from?.requested_by?.person === to.requested_by?.person ? null : (
           <li>

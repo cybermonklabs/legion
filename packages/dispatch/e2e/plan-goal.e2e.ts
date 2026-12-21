@@ -143,7 +143,7 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
     });
   await updateTaskState(1, "passed");
   const ask = await createAsk(issue.key, {
-    question: "Confirm the rollout window?",
+    question: "Confirm the **rollout window**?",
   });
   const askRef = `dispatch://${issue.key}/ask/${ask.id}`;
   const checkin = (note: string, changes: object[]) =>
@@ -189,10 +189,12 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   await expect(row("t1")).toContainText("Awaiting attestation");
   await expect(row("t2").locator("[data-plan-item-state]")).toHaveText("Waiting");
   await expect(row("t2")).toContainText("Plan Architect");
-  await expect(row("t2").getByRole("link", { name: /Ask:/ })).toHaveAttribute(
-    "href",
-    `/issues/${issue.key}/asks/${ask.id}`
-  );
+  const waitLink = row("t2").getByRole("link", {
+    exact: true,
+    name: "Ask: Confirm the rollout window?",
+  });
+  await expect(waitLink).toHaveText("Ask: Confirm the rollout window?");
+  await expect(waitLink).toHaveAttribute("href", `/issues/${issue.key}/asks/${ask.id}`);
   await expect(row("t3").locator("[data-plan-item-state]")).toHaveText("Done");
   const removedRow = body.getByRole("list", { name: "Items without a plan block" });
   await expect(removedRow).toContainText(planTaskText(4));

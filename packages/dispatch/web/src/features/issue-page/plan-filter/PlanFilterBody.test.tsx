@@ -329,7 +329,7 @@ function renderBody(
     published?: PublishedReferences;
     reads?: PlanReads;
     reveal?: readonly TreeNode[];
-    rowExtra?: (node: TreeNode) => ReactNode;
+    rowExtra?: (id: string) => ReactNode;
     written?: readonly string[];
   } = {}
 ): DrawnBody {
@@ -880,8 +880,8 @@ test("both Plan trees leave their run disclosure and links to the row's keyboard
   setViewport(1440);
   const user = userEvent.setup();
   const view = renderBody(issue([task("t1"), task("t2")]), {
-    rowExtra: (node) =>
-      node.id === D("t1") ? (
+    rowExtra: (id) =>
+      id === D("t1") ? (
         <PlanItemDetails
           row={{
             item: undefined,
@@ -959,8 +959,9 @@ test("both Plan trees leave their run disclosure and links to the row's keyboard
   }
 });
 
-test("a Plan wait uses the project document ask's canonical reference", async () => {
+test("a Plan wait shows a formatted project ask's words and opens its canonical reference", async () => {
   const askId = "cc7711f6-9afb-4a42-9669-65ecd8802554";
+  const question = "Which **release** path?";
   answerRequests(
     http.get(`/api/v2/asks/${askId}`, () =>
       Response.json({
@@ -969,7 +970,7 @@ test("a Plan wait uses the project document ask's canonical reference", async ()
           artifact_id: "f8b2335d-7fd8-45b1-a433-0cbf0e61c6a6",
           id: askId,
           issue_key: null,
-          question: "Which release path?",
+          question,
           state: "open",
         }),
         document: { name: "Release guide", project: "CORE", slug: "release-guide" },
@@ -977,6 +978,7 @@ test("a Plan wait uses the project document ask's canonical reference", async ()
         last_reply: null,
         opened_event_id: 1,
         priority: null,
+        question_tree: displayTree(question),
         ref: `dispatch://CORE/artifact/release-guide/ask/${askId}`,
       })
     )
@@ -1010,21 +1012,21 @@ test("a Plan wait uses the project document ask's canonical reference", async ()
 
 test("only a confirmed owner drop names the person as its decider", () => {
   const view = renderBody(issue([task("t1"), task("t2")]), {
-    rowExtra: (node) => (
+    rowExtra: (id) => (
       <PlanItemDetails
         row={{
           item: {
-            block_id: node.id,
+            block_id: id,
             decided_by: {
-              confirmed: node.id === D("t1"),
+              confirmed: id === D("t1"),
               link: "https://example.com/decision",
               person: "alice",
             },
             issue: KEY,
-            item_id: node.id,
+            item_id: id,
             kind: "owner",
             state: "dropped",
-            title: node.text,
+            title: id,
           },
           runs: undefined,
         }}

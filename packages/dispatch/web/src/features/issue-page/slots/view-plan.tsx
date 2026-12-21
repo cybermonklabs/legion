@@ -210,9 +210,9 @@ export function ViewPlanSlot({
           reveal={reveal}
           root={view.root}
           rootRow={view.rootRow}
-          rowExtra={(node) => {
-            if (!node.id.startsWith(prefix)) return null;
-            const row = joined.byBlock.get(node.id.slice(prefix.length));
+          rowExtra={(id) => {
+            if (!id.startsWith(prefix)) return null;
+            const row = joined.byBlock.get(id.slice(prefix.length));
             return row === undefined ? null : <PlanItemDetails row={row} />;
           }}
         />

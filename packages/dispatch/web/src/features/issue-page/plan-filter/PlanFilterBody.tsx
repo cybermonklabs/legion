@@ -268,8 +268,8 @@ export function PlanFilterBody({
           },
     [leaves]
   );
-  const treeExtra = (node: TreeNode): ReactNode => {
-    const details = rowExtra?.(node);
+  const treeExtra = (id: string): ReactNode => {
+    const details = rowExtra?.(id);
     return details == null ? null : <TreeRowExtra>{details}</TreeRowExtra>;
   };
   const drawnBody = (
@@ -606,7 +606,7 @@ function PlanChart({
   readings: PublishedReferences["readings"];
   /** The node the address names: the task a cycle's row stands for where it is one of its own. */
   reveal: string | undefined;
-  rowExtra?: ((node: TreeNode) => ReactNode) | undefined;
+  rowExtra?: ((id: string) => ReactNode) | undefined;
 }): ReactNode {
   const navigate = useNavigate();
   const setFocusedNode = useSetFocusedNode();
@@ -924,7 +924,7 @@ function PlanChart({
                 rowExtra === undefined
                   ? undefined
                   : place.row.tasks.flatMap((task) => {
-                      const details = inView.has(task.id) ? rowExtra(task) : null;
+                      const details = inView.has(task.id) ? rowExtra(task.id) : null;
                       return details == null
                         ? []
                         : [
@@ -943,7 +943,7 @@ function PlanChart({
           ) : (
             <BarRow
               bar={place.row}
-              extra={rowExtra?.(place.task)}
+              extra={rowExtra?.(place.task.id)}
               end={end}
               focused={focused === place.key}
               key={place.key}

@@ -225,7 +225,7 @@ export function IssueTree({
    *  read one node at a time below 1024 px and which the page opens on what waits on the
    *  reader. A filter's rows are drawn whole at every width. */
   rootRow: boolean;
-  rowExtra?: ((node: TreeNode) => ReactNode) | undefined;
+  rowExtra?: ((id: string) => ReactNode) | undefined;
 }): ReactNode {
   const [opened, setOpened] = useState<OpenedBranches>(NOTHING_OPENED);
   // The row whose body the focus opened: the row that holds the focus, or the one a press on

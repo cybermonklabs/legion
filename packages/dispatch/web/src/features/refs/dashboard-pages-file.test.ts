@@ -15,18 +15,18 @@ test("the committed pages file is the route table's render", async () => {
 
 // What the render holds today, so a change of the route table's reading is a change of this test
 // as well as of the file.
-test("the render names the nine tabs of the issue, both segments of a document and its pages", () => {
+test("the route file keeps the Steps reference and lists its page under the Plan document", () => {
   const file = JSON.parse(renderDashboardPages());
   expect(file.tabs).toEqual([
     { page: "verification", reference: "verification" },
     { page: "plan", reference: "plan" },
-    { page: "steps", reference: "steps" },
     { page: "conversation", reference: "log" },
     { page: "children", reference: "children" },
     { page: "artifacts", reference: "artifacts" },
     { page: "activity", reference: "activity" },
     { page: "decisions", reference: "decisions" },
     { page: "collaborators", reference: "collaborators" },
+    { page: "steps", reference: "steps" },
   ]);
   expect(file.document_segments).toEqual(["artifacts", "artifact"]);
   expect(file.document_pages).toEqual({
@@ -41,7 +41,12 @@ test("the render names the nine tabs of the issue, both segments of a document a
       "/issues/{key}/artifacts/{slug}",
       "/issues/{key}/artifact/{slug}",
     ],
-    plan: ["/issues/{key}/plan", "/issues/{key}/artifacts/{slug}", "/issues/{key}/artifact/{slug}"],
+    plan: [
+      "/issues/{key}/plan",
+      "/issues/{key}/steps",
+      "/issues/{key}/artifacts/{slug}",
+      "/issues/{key}/artifact/{slug}",
+    ],
     issue: ["/issues/{key}/artifacts/{slug}", "/issues/{key}/artifact/{slug}"],
     project: ["/projects/{project}/documents/{slug}"],
     agent: ["/agents/{session}/artifacts/{slug}"],

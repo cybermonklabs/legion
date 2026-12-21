@@ -60,8 +60,9 @@ func TestATabsPageAndReferenceNameItsIssueAndEachDocumentSegmentNamesTheDocument
 
 // The pages the dashboard draws each kind of document on, as the pages file lists them, with the
 // owner and the slug written in: the spec's three pages and its singular Artifacts page; a
-// document of a role on its tab and its Artifacts pages; another document of an issue, of a
-// project and of an agent's conversation on its own; nothing for a document of no owner.
+// document of a role on its tab and its Artifacts pages, with Steps also opening Plan; another
+// document of an issue, of a project and of an agent's conversation on its own; nothing for a
+// document of no owner.
 func TestDocumentPagesAreThePagesTheDashboardDrawsTheDocumentOn(t *testing.T) {
 	for _, test := range []struct {
 		owner DocumentOwner
@@ -72,7 +73,7 @@ func TestDocumentPagesAreThePagesTheDashboardDrawsTheDocumentOn(t *testing.T) {
 		{DocumentOwner{IssueKey: "ACME-1", Slug: "verification-md", Role: "verification"},
 			[]string{"/issues/ACME-1/verification", "/issues/ACME-1/artifacts/verification-md", "/issues/ACME-1/artifact/verification-md"}},
 		{DocumentOwner{IssueKey: "ACME-1", Slug: "plan-md", Role: "plan"},
-			[]string{"/issues/ACME-1/plan", "/issues/ACME-1/artifacts/plan-md", "/issues/ACME-1/artifact/plan-md"}},
+			[]string{"/issues/ACME-1/plan", "/issues/ACME-1/steps", "/issues/ACME-1/artifacts/plan-md", "/issues/ACME-1/artifact/plan-md"}},
 		{DocumentOwner{IssueKey: "ACME-1", Slug: "terms-md"},
 			[]string{"/issues/ACME-1/artifacts/terms-md", "/issues/ACME-1/artifact/terms-md"}},
 		{DocumentOwner{Project: "ACME", Slug: "notes-md"}, []string{"/projects/ACME/documents/notes-md"}},

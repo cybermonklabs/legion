@@ -10984,6 +10984,19 @@ async function namesLineOverView(preset: "plan" | "verification", view: string):
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   names.mockRejectedValueOnce(serverDown());
+  const planReads =
+    preset === "plan"
+      ? [
+          spyOn(api, "getPlanItems").mockResolvedValue({
+            closed: { done: 0, dropped: 0 },
+            goal: null,
+            items: [],
+            latest_check_in: null,
+            legion_managed: false,
+          }),
+          spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+        ]
+      : [];
   try {
     const body = renderAddressedBody(presetPath(KEY, preset), TWO_THREADS, StageSlot);
     const { container } = body.view;
@@ -11015,6 +11028,7 @@ async function namesLineOverView(preset: "plan" | "verification", view: string):
     expect(names.mock.calls.length, "the Retry did not ask the names again").toBe(2);
   } finally {
     names.mockRestore();
+    for (const read of planReads) read.mockRestore();
   }
 }
 

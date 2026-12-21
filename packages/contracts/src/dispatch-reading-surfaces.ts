@@ -126,6 +126,8 @@ export type DispatchReadingSurface =
   | "issue-page-history-handoff-data"
   | "issue-page-history-block"
   | "plan-task-line"
+  | "plan-wait-question"
+  | "plan-drop-reason"
   | "spec-decision-line"
   | "document-page-title"
   | "agent-artifact-page-title"
@@ -723,6 +725,36 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: false,
     surface: "plan-task-line",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/plan/PlanItemDetails.tsx"],
+    proof: [
+      {
+        file: "packages/dispatch/e2e/plan-goal.e2e.ts",
+        test: "Plan follows recorded task states, check-ins, and accepted work in one open view",
+      },
+      {
+        file: "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.test.tsx",
+        test: "a Plan wait shows a formatted project ask's words and opens its canonical reference",
+      },
+    ],
+    reach: "/issues/<ISSUE>/plan, the ask link in an owner's wait or a check-in's wait change",
+    reason: `The wait names the ask by its question in a link to the ask. ${PLAIN_WORDS_REASON}`,
+    record: true,
+    rendered: false,
+    surface: "plan-wait-question",
+  },
+  {
+    files: [
+      "packages/dispatch/web/src/features/plan/PlanItemDetails.tsx",
+      "packages/dispatch/web/src/features/plan/PlanWorkHeader.tsx",
+    ],
+    reach: "/issues/<ISSUE>/plan, a dropped item's reason in the plan or in Check-in history",
+    reason:
+      "The plan item and its check-in snapshot store the drop reason as a literal string, with no text tree or reference source. They show it as plain text; the decision is linked separately.",
+    record: false,
+    rendered: false,
+    surface: "plan-drop-reason",
   },
   // The Spec view's decision cell and its because line: the quote of a decision and the question an
   // answer answers, each one line of words `specDecidedBy` has named before the view draws it.
