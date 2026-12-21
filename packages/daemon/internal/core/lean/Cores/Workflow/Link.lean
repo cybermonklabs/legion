@@ -2,6 +2,7 @@ import Cores.Workflow.Codec
 import Cores.Workflow.Step
 import Cores.Workflow.Fact
 import Cores.Workflow.Faults.Compare
+import Cores.Workflow.ParentStatus
 
 /-!
 # `Workflow.Link`: the exports Go's `internal/core/workflow/leancopy` links
@@ -52,6 +53,23 @@ def readAnswerBytes (_kind : UInt32) (b : ByteArray) : Option ByteArray := do
   guard bs.isEmpty
   let t ← s.tasks.find? (·.id == id)
   pure (encode (Progress.answeredTask s t inputs digest compared))
+
+/-- Reads the five Go arguments and returns the decision's string. Nonzero variants exercise the
+faults through the same comparison as the copy. -/
+@[export cores_workflow_parent_status]
+def parentStatusBytes (kind : UInt32) (b : ByteArray) : Option ByteArray := do
+  let (own, bs) ← Wire.get (α := Bool) b.data.toList
+  let (graph, bs) ← Wire.get (α := Bool) bs
+  let (descendants, bs) ← Wire.get (α := Bool) bs
+  let (checks, bs) ← Wire.get (α := Bool) bs
+  let (done, bs) ← Wire.get (α := Bool) bs
+  guard bs.isEmpty
+  let decide ← match kind with
+    | 0 => some decideParentStatus
+    | 1 => some ParentStatusFaults.doneWithOpenDescendant
+    | 2 => some ParentStatusFaults.doneWithUnknownGraph
+    | _ => none
+  pure (encode (decide own graph descendants checks done).wireName)
 
 /-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
 @[export cores_workflow_roundtrip]

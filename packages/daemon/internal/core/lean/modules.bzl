@@ -1166,6 +1166,7 @@ MODULES = {
         "Cores.Workflow.Codec",
         "Cores.Workflow.Fact",
         "Cores.Workflow.Faults.Compare",
+        "Cores.Workflow.ParentStatus",
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Main9982Rules": [
@@ -1217,6 +1218,7 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
+    "Cores.Workflow.ParentStatus": [],
     "Cores.Workflow.Progress": [
         "Cores.Workflow.Fact",
         "Cores.Workflow.Rows.Inputs",
@@ -1838,6 +1840,7 @@ ENTRIES = {
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",
+            "Cores.Workflow.ParentStatus",
             "Cores.Workflow.Progress",
             "Cores.Workflow.ProgressAttestPass",
             "Cores.Workflow.ProgressAvailable",
@@ -1904,6 +1907,10 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
+    "parent-status": [
+        "Cores.Workflow.Link",
+        "Cores.Workflow.ParentStatus",
+    ],
     "tree": [
         "Cores.Tree",
     ],
