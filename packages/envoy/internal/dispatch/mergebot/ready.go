@@ -19,10 +19,10 @@ const LegionVerificationCheck = "Legion verification"
 // acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
 // Read means the reads succeeded, including a Git-history proof where needed. A check whose
 // answer at this head is a read that failed (read_failed) leaves Read false, and Failing names it
-// as well: whether the bot would take the pull request is not known. AcceptanceRequired
-// means the newest plan has an acceptance:owner step; AcceptancePassed means every such step's
-// newest run passed at this head or at an earlier head with a proved clean-base-merge-only suffix.
-// A passed run without its full end commit proves no head. No plan or no such step requires none.
+// as well: whether the bot would take the pull request is not known. AcceptanceRequired means
+// the newest plan has an acceptance:owner step. AcceptancePassed means every such step passed,
+// or an assignee's acceptance counts in their place on a non-Legion pull request. An accepted
+// commit must be at this head or carry across only merges of the base.
 // Failing names each before_merge check whose pass does not stand at this head, by its block id.
 // A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
@@ -97,9 +97,9 @@ type Readiness struct {
 //     no success (the strict-success output of delivery.windowCheckResults).
 //   - In stage and land mode, its issue's design gate reads open (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults). Every
-//     applicable acceptance:owner step passed at this head or one whose suffix is proved to
-//     contain only merges of the base, whatever tree each records
-//     (LeftOutIssueAcceptanceNotPassed otherwise).
+//     applicable acceptance:owner step passed, or an assignee's acceptance counted in their place
+//     on a non-Legion pull request (LeftOutIssueAcceptanceNotPassed otherwise).
+//     Each accepted commit is the current head or carries across only merges of the base.
 //     No plan or no such step requires none.
 //     The before_merge checks that apply to the pull request pass at this head (LeftOutIssueResultsNotPassed).
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {

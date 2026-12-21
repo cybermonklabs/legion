@@ -46,8 +46,9 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // requested head is not the stored open head. A missing stored pull request is an error.
 // CI checks use the window snapshot rather than a GitHub check-run listing. CIHeads counts the
 // heads a listing read would have selected, including when a later read fails.
-// Acceptance is read from the newest plan and its step records; an earlier acceptance carries
-// only where the conflict worker proves that the suffix contains merges of the base alone.
+// The newest plan's acceptance:owner steps require passed daemon runs. An assignee's acceptance
+// can satisfy them if no daemon step names the pull request. An acceptance at an earlier head
+// carries only across merges of the base.
 // A failed read returns an error, which the bot takes as facts not read.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int, checks mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 	if !resultCommitSHA.MatchString(head) {
@@ -92,7 +93,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		known = row.Open && strings.EqualFold(row.HeadSHA, head)
 		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.HeadRef)
 	}
-	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base)
+	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base, number)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -101,53 +102,79 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	return results, nil
 }
 
-// acceptanceAt answers whether issueKey's plan requires the owner's acceptance and whether it
-// stands at head: each acceptance step passed at head, or at a commit from which head adds only
-// merges of base, whatever tree each records. A worker built before base_merges_only was added
-// sends ForwardMergeOnly alone, so a clean merge of the base still carries through it. Only a run
-// the issue's project's Legion daemon made counts (legionDaemonSessionOf): an acceptance the
-// issue's assignee recorded is a record of its own and satisfies no gate.
-func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string) (bool, bool, error) {
-	steps, err := workflowstore.AcceptanceSteps(ctx, g.s.deps.Store.Pool, issueKey, legionDaemonSessionOf(issueKey))
+func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string, number int) (bool, bool, error) {
+	q := g.s.deps.Store.Pool
+	daemon := legionDaemonSessionOf(issueKey)
+	steps, err := workflowstore.AcceptanceSteps(ctx, q, issueKey, daemon)
 	if err != nil || len(steps) == 0 {
 		return false, false, err
 	}
+	daemonPassed, daemonErr := g.daemonAcceptanceAt(ctx, issueKey, head, repo, base, steps)
+	if daemonPassed {
+		return true, true, nil
+	}
+	step, found, err := workflowstore.AcceptanceForPR(ctx, q, issueKey, repo, number)
+	// AcceptanceForPR selects the right kind for this pull request. A single daemon run does
+	// not replace the plan's full set of required runs.
+	if err != nil || !found || step.MadeByDaemon() {
+		return true, false, errors.Join(daemonErr, err)
+	}
+	commit, accepted := workflowstore.AcceptedCommit(step)
+	if !accepted {
+		return true, false, daemonErr
+	}
+	if commit == head {
+		return true, true, nil
+	}
+	passed, err := g.acceptanceCarries(ctx, issueKey, repo, base, []conflicts.ForwardMergePair{{From: commit, To: head}})
+	if passed {
+		return true, true, nil
+	}
+	return true, false, errors.Join(daemonErr, err)
+}
+
+func (g *GateReader) daemonAcceptanceAt(ctx context.Context, issueKey, head, repo, base string, steps []workflowstore.StepRead) (bool, error) {
 	var pairs []conflicts.ForwardMergePair
 	for _, step := range steps {
-		if step.Result != workflowstore.ResultPassed || !resultCommitSHA.MatchString(step.EndCommit) {
-			return true, false, nil
+		commit, accepted := workflowstore.AcceptedCommit(step.Step)
+		if !accepted {
+			return false, nil
 		}
-		if pair := (conflicts.ForwardMergePair{From: step.EndCommit, To: head}); step.EndCommit != head && !slices.Contains(pairs, pair) {
+		if pair := (conflicts.ForwardMergePair{From: commit, To: head}); commit != head && !slices.Contains(pairs, pair) {
 			pairs = append(pairs, pair)
 		}
 	}
+	return g.acceptanceCarries(ctx, issueKey, repo, base, pairs)
+}
+
+func (g *GateReader) acceptanceCarries(ctx context.Context, issueKey, repo, base string, pairs []conflicts.ForwardMergePair) (bool, error) {
 	if len(pairs) == 0 {
-		return true, true, nil
+		return true, nil
 	}
 	if g.worker == nil || !resultCommitSHA.MatchString(base) {
-		return true, false, fmt.Errorf("read acceptance carry of %s: worker or base head is not known", issueKey)
+		return false, fmt.Errorf("read acceptance carry of %s: worker or base head is not known", issueKey)
 	}
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok {
-		return true, false, fmt.Errorf("read acceptance carry of %s: repository is not known", issueKey)
+		return false, fmt.Errorf("read acceptance carry of %s: repository is not known", issueKey)
 	}
 	token, err := g.contentsToken(ctx, owner, name, repo)
 	if err != nil {
-		return true, false, err
+		return false, err
 	}
 	response, err := g.worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
 	if err != nil {
-		return true, false, err
+		return false, err
 	}
 	for i, answer := range response.Answers {
 		if answer.Pair != pairs[i] || answer.Error != "" || answer.ConflictMerges == nil {
-			return true, false, fmt.Errorf("read acceptance carry of %s: the worker left a pair unread", issueKey)
+			return false, fmt.Errorf("read acceptance carry of %s: the worker left a pair unread", issueKey)
 		}
 		if !answer.BaseMergesOnly && !answer.ForwardMergeOnly {
-			return true, false, nil
+			return false, nil
 		}
 	}
-	return true, true, nil
+	return true, nil
 }
 
 func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string) (string, error) {
