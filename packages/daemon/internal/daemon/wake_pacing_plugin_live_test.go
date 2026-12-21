@@ -40,13 +40,12 @@ import (
 
 const wakePluginOldRootEnv = "LEGION_E2E_OLD_PLUGIN_ROOT"
 const wakePluginOldRevision = "f7705423a455c87742034d80b5b62f0f02a56b96"
-const wakePluginRestored = "wake: restored a held catch-up into the pacing"
-const wakePluginRan = "supervise: wake ran"
 const wakePluginCause = "it ran an older plugin and was started again on the current one"
 
 // The omitted rate, pause's refusal at an explicit rate of 0, eager stale-worker refresh,
-// stale-caller refusal, the stale registration's answer, split relaunch prompt and missing
-// restored-row log each fail at a different runtime boundary.
+// stale-caller refusal, the stale registration's answer, split relaunch prompt, missing
+// restored-row log and a paced first start on the four projects' settings copies each fail at a
+// different runtime boundary.
 func TestWakePacingAndLoadedPluginCutoverLive(t *testing.T) {
 	// Not parallel: each case sets the daemon log's path with t.Setenv, and the rig gives the process back the operator's own environment (fixtureenv.Live).
 	t.Run("no-rate-wave-and-pause", wakePluginNoRate)
@@ -63,6 +62,7 @@ func TestWakePacingAndLoadedPluginCutoverLive(t *testing.T) {
 		wakePluginCutover(t, wakePluginVariant{register: true})
 	})
 	t.Run("held-catch-up-restarts", wakePluginCatchUps)
+	t.Run("first-start-settings-copies", wakePluginFirstStarts)
 }
 
 // wakePluginVariant is one run of wakePluginCutover. register ends the run with a
@@ -266,22 +266,31 @@ func wakePluginUnpaced(r *rig, tokens []claim.Token, mark int) {
 	r.note("%d real wake launches span %s; every wake says paced=false, waited=false, rate=0", len(tokens), last.Sub(first))
 }
 
+// wakePluginOldTree checks the clean old plugin checkout the run names (wakePluginOldRootEnv) and
+// answers its path, its revision and the plugin contract its source declares, which is below this
+// daemon's.
+func wakePluginOldTree(r *rig) (root, revision string, contract int) {
+	r.t.Helper()
+	root = os.Getenv(wakePluginOldRootEnv)
+	if root == "" {
+		r.fails("old-tree-input", "%s must name the clean old plugin checkout", wakePluginOldRootEnv)
+	}
+	revision = wakePluginCommand(r, root, "git", "rev-parse", "HEAD")
+	if revision != wakePluginOldRevision {
+		r.fails("old-source-revision", "%s is %s, want %s", root, revision, wakePluginOldRevision)
+	}
+	wakePluginCommand(r, root, "git", "diff", "--exit-code", "HEAD", "--", "packages", "scripts", "skills", "bun.lock", "package.json")
+	contract, err := strconv.Atoi(wakePluginCommand(r, root, "bash", "scripts/daemon-contract.sh"))
+	if err != nil || contract >= api.DaemonAPIVersion() {
+		r.fails("genuine-older-contract", "old tree contract %d (%v), daemon %d", contract, err, api.DaemonAPIVersion())
+	}
+	return root, revision, contract
+}
+
 func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	controller, background := v.controller, v.background
 	r := wakePluginRig(t, fmt.Sprintf("cutover-%t-background-%t-register-%t", controller, background, v.register))
-	oldRoot := os.Getenv(wakePluginOldRootEnv)
-	if oldRoot == "" {
-		r.fails("old-tree-input", "%s must name the clean old plugin checkout", wakePluginOldRootEnv)
-	}
-	oldRevision := wakePluginCommand(r, oldRoot, "git", "rev-parse", "HEAD")
-	if oldRevision != wakePluginOldRevision {
-		r.fails("old-source-revision", "%s is %s, want %s", oldRoot, oldRevision, wakePluginOldRevision)
-	}
-	wakePluginCommand(r, oldRoot, "git", "diff", "--exit-code", "HEAD", "--", "packages", "scripts", "skills", "bun.lock", "package.json")
-	oldContract, err := strconv.Atoi(wakePluginCommand(r, oldRoot, "bash", "scripts/daemon-contract.sh"))
-	if err != nil || oldContract >= api.DaemonAPIVersion() {
-		r.fails("genuine-older-contract", "old tree contract %d (%v), daemon %d", oldContract, err, api.DaemonAPIVersion())
-	}
+	oldRoot, oldRevision, oldContract := wakePluginOldTree(r)
 	work := t.TempDir()
 	oldHome, oldProfile := filepath.Join(work, "old-home"), "older-plugin"
 	installProofPlugins(t, oldRoot, work, oldHome, oldProfile, r.omp)

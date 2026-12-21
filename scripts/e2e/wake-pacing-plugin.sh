@@ -5,11 +5,16 @@
 #   TMPDIR=/absolute/scratch LEGION_OMP_PATH=/opt/omp/bin/omp \
 #     LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
 #     LEGION_E2E_OLD_PLUGIN_ROOT=/absolute/old-checkout \
+#     LEGION_E2E_WAKE_SETTINGS_DIR=/absolute/private/settings-copies \
 #     bash scripts/e2e/wake-pacing-plugin.sh
 # The clean old checkout must be f7705423a455c87742034d80b5b62f0f02a56b96.
 # RT_SECOND_ROOT is accepted as its default. Install dependencies separately in
 # both trees; sharing node_modules can resolve workspace imports to the wrong tree.
 # LEGION_OMP_PATH may be set to the remote runner's LEGION_TEST_OMP.
+# LEGION_E2E_WAKE_SETTINGS_DIR is a private directory holding SOURCE and the four
+# projects' settings copies, {infra,bet,ossv,linux}-legion.yaml, which the
+# first-start-settings-copies case reads; the full proof and that case refuse to
+# run without it. Never commit the copies: they hold a deployment's private names.
 # WAKE_PACING_PLUGIN_EVIDENCE_DIR, when set, must be under the caller's TMPDIR.
 # Otherwise lib/live-rig.sh keeps a fresh evidence directory there.
 #
@@ -21,9 +26,11 @@
 # plugins unchanged. Before measured startup, the source is enabled and future
 # launches select the current installed profile. No contract metadata is rewritten.
 #
-# Negative control: overlay only this script and wake_pacing_plugin_live_test.go
-# onto the main commit that the tested head last merged, install that tree's
-# dependencies, and run the SAME command with the SAME f770... old checkout.
+# Negative control: overlay only this script and the driver's files
+# (wake_pacing_plugin_live_test.go, wake_pacing_first_start_live_test.go and
+# wake_pacing_first_start_test.go) onto the main commit that the tested head last
+# merged, install that tree's dependencies, and run the SAME command with the SAME
+# f770... old checkout and settings copies.
 # Expect exit 1 at behavioral assertions, not a compile/input error. The old plugin
 # contract is 337, below both daemons'; the run records each daemon's contract.
 # The omitted rate remains the control's valid configured default, 8; no proof is
@@ -61,6 +68,15 @@ case_name=${WAKE_PACING_PLUGIN_CASE:-}
 if [ -n "$case_name" ]; then
   [[ $case_name =~ ^[a-z0-9-]+$ ]] || refuse 'WAKE_PACING_PLUGIN_CASE must be one case name of lower-case letters, digits and -'
   pattern+="/^${case_name}\$"
+fi
+settings_dir=${LEGION_E2E_WAKE_SETTINGS_DIR:-}
+if [ -z "$case_name" ] || [ "$case_name" = first-start-settings-copies ]; then
+  [ -n "$settings_dir" ] || refuse 'LEGION_E2E_WAKE_SETTINGS_DIR must name the private directory of the four settings copies: the full proof and first-start-settings-copies read it'
+fi
+if [ -n "$settings_dir" ]; then
+  [ -d "$settings_dir" ] || refuse 'LEGION_E2E_WAKE_SETTINGS_DIR must name a directory holding SOURCE and {infra,bet,ossv,linux}-legion.yaml'
+  LEGION_E2E_WAKE_SETTINGS_DIR=$(realpath "$settings_dir")
+  export LEGION_E2E_WAKE_SETTINGS_DIR
 fi
 
 live_rig_proof 'wake pacing and loaded plugin' wake-pacing-plugin "$pattern" "$evidence_dir" pass standin

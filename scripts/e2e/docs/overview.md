@@ -54,7 +54,7 @@ What its reader does not see is listed under [the reader's named limits](./lib/s
 Every `legion.yaml` a stage proof writes for a Go daemon explicitly sets `worker_wakes_per_minute: 0`, keeping the daemon's wake pacing off even if the proof adds other settings.
 A proof starts roles and waits on bounded times, which must not be spent queueing for a paced turn.
 The three kind proofs write no such file: the Go live tests they drive write theirs, and each launches through the Sandbox runtime itself, where no wake is paced.
-The `wake-pacing-plugin` proof drives the pacing itself: its Go driver leaves the key out in its ordinary cutovers and sets a rate only in the cases that measure a paced wake (its registration and catch-up cases).
+The `wake-pacing-plugin` proof drives the pacing itself: its Go driver leaves the key out in its ordinary cutovers and sets a rate only in the cases that measure a paced wake (its registration and catch-up cases) and in its first-start case's old start, which stands in for the pre-change daemon; that case's measured first starts take the rate each project's settings copy loads.
 
 Every stage proof marks each process it starts with `LEGION_E2E_RUN=$work` once its transcript runs, and its teardown and its checks that no process remains take only the processes that carry the mark ([`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)'s `marked_processes`):
 a person's shell or `tail -f` working under the run's directory is never signalled or waited on.

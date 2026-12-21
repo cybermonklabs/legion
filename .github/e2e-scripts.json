@@ -1000,7 +1000,7 @@
     },
     {
       "script": "wake-pacing-plugin.sh",
-      "needs": "a clean prior-contract plugin checkout at f7705423a455c87742034d80b5b62f0f02a56b96 (LEGION_E2E_OLD_PLUGIN_ROOT, or RT_SECOND_ROOT), dependencies installed separately in both trees, the pinned real Oh My Pi (LEGION_OMP_PATH), loopback test PostgreSQL (LEGION_TEST_PG_DSN), Go, git, jj, jq, Bun, tar, awk, python3 and an existing TMPDIR; its pre-change control overlays the new driver and entry script onto the main commit that the tested head last merged while retaining the same old plugin source; it runs real workers on scripted model endpoints without credentials, outside an issue pod"
+      "needs": "a clean prior-contract plugin checkout at f7705423a455c87742034d80b5b62f0f02a56b96 (LEGION_E2E_OLD_PLUGIN_ROOT, or RT_SECOND_ROOT), dependencies installed separately in both trees, a private directory of the four projects' settings copies with their SOURCE (LEGION_E2E_WAKE_SETTINGS_DIR, which the full proof and its first-start case read and which never enters the repository), the pinned real Oh My Pi (LEGION_OMP_PATH), loopback test PostgreSQL (LEGION_TEST_PG_DSN), Go, git, jj, jq, Bun, tar, awk, python3 and an existing TMPDIR; its pre-change control overlays the new driver and entry script onto the main commit that the tested head last merged while retaining the same old plugin source and settings copies; it runs real workers on scripted model endpoints without credentials, outside an issue pod"
     },
     {
       "script": "check-states.sh",
