@@ -459,6 +459,9 @@ func (run *repairRun) failed(cause, err error) (SessionConsumerStart, bool, erro
 // start pending. Each goes through the consumer calls every restart makes, so their fault seams
 // (SetInfoFault, SetDeleteSendFault, SetDeleteAnswerFault, SetCreateFault) fire on them.
 func (s *SessionConsumers) repairCalls(sessionID, name string, filters []string, startSeq uint64, passedOver map[string]uint64) consumerRepairCalls {
+	// judged is the last read's verdict that the consumer's next sequence is past the stream's end,
+	// which the create takes in place of a wait of its own (planCreate).
+	var judged *judgedEnd
 	return consumerRepairCalls{
 		read: func(ctx context.Context) (*jetstream.ConsumerInfo, bool, error) {
 			stream := s.joinStreamRead()
@@ -470,7 +473,12 @@ func (s *SessionConsumers) repairCalls(sessionID, name string, filters []string,
 			if err != nil {
 				return nil, false, err
 			}
-			_, past, err := s.pastStreamEnd(ctx, state, ackFloor(info)+1)
+			next := ackFloor(info) + 1
+			read, past, err := s.pastStreamEnd(ctx, sessionID, state, next)
+			judged = nil
+			if err == nil && past {
+				judged = &judgedEnd{seq: next, read: read}
+			}
 			return info, past, err
 		},
 		delete: func(ctx context.Context) error {
@@ -493,7 +501,7 @@ func (s *SessionConsumers) repairCalls(sessionID, name string, filters []string,
 				}
 				seq = state.firstStart()
 			}
-			start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: seq})
+			start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: seq, judged: judged})
 			if err == nil {
 				s.setPendingStart(name, 0)
 			}

@@ -362,7 +362,7 @@ func TestCleanRetiredDeletesNoRetiredConsumerAPullRequestWaitsOn(t *testing.T) {
 		return nil
 	})
 	var result SessionConsumerStart
-	replaced, err := consumers.fresh.names.Replace(ctx, sel, created.StartSeq, consumers.freshCreate(session, filters, &result, nil))
+	replaced, err := consumers.fresh.names.Replace(ctx, sel, created.StartSeq, consumers.freshCreate(session, filters, &result, nil, nil))
 	consumers.SetDeleteSendFault(nil)
 	if err != nil {
 		t.Fatalf("replace the current: %v", err)
@@ -449,7 +449,7 @@ func TestALaunchAtTheConsumerCapDeletesNoRetiredConsumerAPullRequestWaitsOn(t *t
 		return nil
 	})
 	var result SessionConsumerStart
-	_, err = consumers.fresh.names.Replace(ctx, sel, created.StartSeq, consumers.freshCreate(session, filters, &result, nil))
+	_, err = consumers.fresh.names.Replace(ctx, sel, created.StartSeq, consumers.freshCreate(session, filters, &result, nil, nil))
 	consumers.SetDeleteSendFault(nil)
 	if err != nil {
 		t.Fatalf("replace the current: %v", err)
@@ -474,7 +474,7 @@ func TestALaunchAtTheConsumerCapDeletesNoRetiredConsumerAPullRequestWaitsOn(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := consumers.fresh.names.Replace(ctx, sel, created.StartSeq, consumers.freshCreate(session, filters, &result, nil)); err != nil {
+	if _, err := consumers.fresh.names.Replace(ctx, sel, created.StartSeq, consumers.freshCreate(session, filters, &result, nil, nil)); err != nil {
 		t.Fatalf("replace the current at the full cap: %v", err)
 	}
 	if _, err := consumers.info(ctx, predecessor); err != nil {

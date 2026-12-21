@@ -260,7 +260,7 @@ func TestALaunchAtTheConsumerCapDeletesARetiredConsumerOnlyAfterAReadThatFindsNo
 				return nil
 			})
 			var result SessionConsumerStart
-			_, launchErr := consumers.fresh.names.Replace(ctx, sel, 0, consumers.freshCreate(session, filters, &result, nil))
+			_, launchErr := consumers.fresh.names.Replace(ctx, sel, 0, consumers.freshCreate(session, filters, &result, nil, nil))
 			consumers.SetInfoFault(nil)
 			consumers.SetDeleteSendFault(nil)
 			mu.Lock()
@@ -351,7 +351,7 @@ func retiredPredecessor(t *testing.T, ctx context.Context, url, session string) 
 		return nil
 	})
 	var result SessionConsumerStart
-	replaced, err := consumers.fresh.names.Replace(ctx, sel, created.StartSeq, consumers.freshCreate(session, filters, &result, nil))
+	replaced, err := consumers.fresh.names.Replace(ctx, sel, created.StartSeq, consumers.freshCreate(session, filters, &result, nil, nil))
 	consumers.SetDeleteSendFault(nil)
 	if err != nil {
 		t.Fatalf("replace the current: %v", err)

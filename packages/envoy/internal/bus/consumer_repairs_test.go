@@ -92,7 +92,7 @@ func (rig *repairRig) restartCalls(t *testing.T, h *repairHolder) consumerRepair
 			if err != nil {
 				return nil, false, err
 			}
-			_, past, err := s.pastStreamEnd(ctx, state, ackFloor(info)+1)
+			_, past, err := s.pastStreamEnd(ctx, rig.session, state, ackFloor(info)+1)
 			return info, past, err
 		},
 		delete: func(ctx context.Context) error { return s.delete(ctx, name) },

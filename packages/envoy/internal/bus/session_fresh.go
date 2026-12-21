@@ -278,19 +278,27 @@ func freshTarget(sessionID string, subjects []string) ([]string, error) {
 
 // freshCreate is the consumernames.CreateFunc of sessionID's consumers on filters: create's
 // consumer, at the start Names gives, clamped past the stream's end to its first sequence as every
-// create is (pastStreamEnd, firstStart), carrying the session in its metadata. Each create the
-// server confirmed writes what it did to *result, and logs the clamp and a start the resume record
-// lowered (lowered, set by the first-create rule) as create does.
-func (s *SessionConsumers) freshCreate(sessionID string, filters []string, result *SessionConsumerStart, lowered *loweredStart) consumernames.CreateFunc {
+// create is (pastStreamEnd, firstStart), carrying the session in its metadata. A start that
+// *judged holds a restart's verdict on (atFloor) is clamped to the first sequence of that
+// verdict's read with no wait of its own, as create clamps one; judged is nil, or holds a zero
+// seq, where no verdict stands. Each create the server confirmed writes what it did to *result,
+// and logs the clamp and a start the resume record lowered (lowered, set by the first-create rule)
+// as create does.
+func (s *SessionConsumers) freshCreate(sessionID string, filters []string, result *SessionConsumerStart, lowered *loweredStart, judged *judgedEnd) consumernames.CreateFunc {
 	return func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
-		state, err := s.streamState(ctx)
-		if err != nil {
-			return nil, err
-		}
 		startSeq := start.Seq
-		bound, clamped, err := s.pastStreamEnd(ctx, state, startSeq)
-		if err != nil {
-			return nil, err
+		var bound sessionStreamState
+		clamped := true
+		if judged != nil && judged.seq != 0 && judged.seq == startSeq {
+			bound = judged.read
+		} else {
+			state, err := s.streamState(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
+				return nil, err
+			}
 		}
 		if clamped {
 			startSeq = bound.firstStart()
@@ -317,7 +325,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.String("consumer", name),
 				slog.Uint64("asked_start", lowered.asked),
 				slog.Uint64("record_floor", lowered.floor),
-				slog.String("stream_id", state.id))
+				slog.String("stream_id", bound.id))
 		}
 		if clamped {
 			s.logger.Warn("session consumer start past the stream's end, created at the stream's first sequence",
@@ -328,7 +336,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.String("stream_id", bound.id),
 				slog.Uint64("consumer_start", startSeq))
 		}
-		*result = SessionConsumerStart{Created: true, Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1}
+		*result = SessionConsumerStart{Created: true, Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1}
 		return info, nil
 	}
 }
@@ -427,7 +435,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	var result SessionConsumerStart
 	var lowered loweredStart
 	sel, created, err := s.fresh.names.Ensure(ctx, sessionID, consumernames.CreateRequest{
-		Create: s.freshCreate(sessionID, filters, &result, &lowered),
+		Create: s.freshCreate(sessionID, filters, &result, &lowered, nil),
 		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered),
 		Lower:  startSeq,
 	})
@@ -506,8 +514,13 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		return SessionConsumerStart{}, err
 	}
 	var result SessionConsumerStart
-	create := s.freshCreate(sessionID, filters, &result, nil)
+	// judged is the round's keep check's verdict that the consumer's next sequence is past the
+	// stream's end, which the replacement's create then takes (freshCreate); each round clears it,
+	// so a verdict stands only for the round that reached it.
+	var judged judgedEnd
+	create := s.freshCreate(sessionID, filters, &result, nil, &judged)
 	for conflicts := 0; ; {
+		judged = judgedEnd{}
 		stream := s.joinStreamRead()
 		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, create)
 		if err := s.freshAnswer(sessionID, err); err != nil {
@@ -521,9 +534,12 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		}
 		name, info := sel.Record.Current, sel.Info
 		s.noteAfterFence(fence, name, info)
-		start, settled, err := s.atFloor(ctx, sessionID, name, info, filters, stream)
+		start, settled, past, err := s.atFloor(ctx, sessionID, name, info, filters, stream)
 		if err != nil || settled {
 			return start, err
+		}
+		if past != nil {
+			judged = *past
 		}
 		startSeq := ackFloor(info) + 1
 		state, err := s.streamState(ctx)

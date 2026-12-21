@@ -407,6 +407,49 @@ func TestHoldLapseFreesAtOnceAndKeepsTheToken(t *testing.T) {
 	mustTakeHold(t, second.Pool, uuid.New(), opts)
 }
 
+// A take that compares the token (HoldOptions.CompareToken) is a compare-and-set: it takes a lapsed
+// row only while the row still records the take's token, which the taker read from it. It inserts a
+// row that is gone. A lapsed row whose token changed after that read is left as it is, token and
+// all, and the take answers nil, nil, whether it is another holder's take or the row's own holder's;
+// a take of the same row that carries the token the row records takes it.
+func TestAHoldTakeThatComparesTheTokenTakesOnlyARowThatStillRecordsIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	second := storetest.SecondProcess(t, database)
+	ctx := context.Background()
+	// The holds renew on a fake clock the test never moves, so no renewal that Lapse gives up can
+	// land after the lapse and make the row live again.
+	read := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, CompareToken: true, Clock: clocktest.New(tickDue)}
+
+	holder := uuid.New()
+	first := mustTakeHold(t, database.Pool, holder, read)
+	if err := first.SetToken(ctx, database.Pool, "deliver.pending start=7", testwait.PastTheRun); err != nil {
+		t.Fatalf("record the start: %v", err)
+	}
+	if err := first.Lapse(ctx); err != nil {
+		t.Fatalf("lapse: %v", err)
+	}
+	for _, taker := range []struct {
+		name   string
+		holder uuid.UUID
+	}{{"another holder", uuid.New()}, {"the row's own holder", holder}} {
+		if hold, err := duty.TryHold(ctx, second.Pool, holdName, taker.holder, read); err != nil || hold != nil {
+			if hold != nil {
+				_ = hold.Release(ctx)
+			}
+			t.Fatalf("%s's take carrying the token %q, which the row no longer records: took the hold %t, error %v; want no hold and no error",
+				taker.name, read.Token, hold != nil, err)
+		}
+		if _, token, _ := holdRow(t, database.Pool); token != "deliver.pending start=7" {
+			t.Fatalf("token = %q after %s's take that carried another, want the row's %q", token, taker.name, "deliver.pending start=7")
+		}
+	}
+
+	current := read
+	current.Token = "deliver.pending start=7"
+	mustTakeHold(t, second.Pool, uuid.New(), current)
+}
+
 // The test advances the hold's clock to the first renewal after another holder takes the row.
 // The renewal affects no row, logs on the holder's logger, and closes Lost before the old deadline.
 // Deadline moves back to the loss time, and Release leaves the new holder's row alone.
