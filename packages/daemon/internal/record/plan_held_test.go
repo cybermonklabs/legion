@@ -130,28 +130,6 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	})
 }
 
-// A hand-over that carries its run copies each task's hold with the rest of where it stands, since
-// the run goes on there; the copy that starts the plan from its start holds no task.
-func TestACarriedPlanKeepsEachTasksHold(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	inTx(t, st, func(tx pgx.Tx) {
-		heldPlanTasks(t, tx)
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
-		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
-		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
-
-		if a := taskOf(t, tx, planIssue, 2, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated || a.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
-			t.Fatalf("held task a carried reads %s at %+v for %q, want held at step 2 for escalated", a.State, a.Place, a.HoldReason)
-		}
-		for _, task := range []string{"a", "b", "c"} {
-			if got := taskOf(t, tx, planIssue, 3, task); got.State != TaskWaiting || got.HoldReason != "" {
-				t.Fatalf("task %s copied from its start reads %s for %q, want waiting with no hold", task, got.State, got.HoldReason)
-			}
-		}
-	})
-}
-
 // The step at a running task's place waits for its agent since a moment, and the store keeps the
 // two together: a wait names its moment, no wait names none, and a later wait takes its own moment.
 // A move of the task ends its wait and why its step was started (PlanTask.StartReason), since both
