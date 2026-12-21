@@ -913,12 +913,10 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 	return true
 }
 
-// staleClaim protects a new attempt that has not reached ready. An adopted
-// ready process can still use its existing calls while marked work is pending.
+// The active start's floor can be read without a workflow lookup. A pending
+// delivery's floor is enforced by the machine under its standing-work fence.
 func (s *server) staleClaim(_ context.Context, c supervise.Claim) (int, bool) {
-	required := c.PluginContractFloor()
-	replacing := c.Start.MinPluginContract > 0 || c.PluginRelaunchFor > 0
-	return c.PluginContract, replacing && !supervise.SaidReady(c.State) && c.NeedsPluginContract(required)
+	return c.PluginContract, !supervise.SaidReady(c.State) && c.NeedsPluginContract(c.Start.MinPluginContract)
 }
 
 // logStaleRefusal is the one log line every stale-caller refusal writes: never the body,
@@ -937,7 +935,7 @@ func (s *server) refuseIfStaleClaim(w http.ResponseWriter, r *http.Request, c su
 		return false
 	}
 	s.logStaleRefusal(r, "claim", string(c.Token), got)
-	refusal := claim.PluginWorkContract(got, c.PluginContractFloor())
+	refusal := claim.PluginWorkContract(got, c.Start.MinPluginContract)
 	s.writeAnswer(w, r, AnswerRefusal, refusal.Status, refusal)
 	return true
 }
@@ -950,7 +948,7 @@ func (s *server) refuseIfStaleClaimFailure(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	s.logStaleRefusal(r, "claim", string(c.Token), got)
-	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.PluginWorkContract(got, c.PluginContractFloor()).Message)
+	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.PluginWorkContract(got, c.Start.MinPluginContract).Message)
 	return true
 }
 

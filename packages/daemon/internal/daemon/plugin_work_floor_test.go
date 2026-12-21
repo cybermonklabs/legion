@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -183,5 +185,59 @@ func TestMarkedReplacementRegistrationBelowTheFloorFailsOnce(t *testing.T) {
 	if c.FailureCause != supervise.CauseStalePlugin || c.Pending == nil || c.Pending.Task != task ||
 		c.Pending.MinPluginContract != floor || !c.Pending.ConfirmedAt.IsZero() || len(r.rt.launchesOf(old.Token)) != 1 {
 		t.Fatalf("incompatible attempt's failure = %+v; want one replacement and the same work left owed", c)
+	}
+}
+
+func TestMarkedDirectLaunchRejectsRegistrationBeforeItsTaskIsQueued(t *testing.T) {
+	t.Parallel()
+	floor := api.DaemonAPIVersion()
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.Runtime.Kubernetes.Plugins = &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
+		cfg.WorkerWakesPerMinute = 0
+	})
+	issue := r.issue(1)
+	token := r.token(issue, claim.RoleImplementer)
+	const task = "the direct launch must not lose its marked work"
+	beforeTask, giveTask := make(chan struct{}, 1), make(chan struct{})
+	r.o.beforeStartTask = func(ctx context.Context, _ record.OutboxRow, start record.SuperviseRequest) {
+		if start.Task != task {
+			return
+		}
+		beforeTask <- struct{}{}
+		select {
+		case <-giveTask:
+		case <-ctx.Done():
+		}
+	}
+	releaseTask := sync.OnceFunc(func() { close(giveTask) })
+	defer releaseTask()
+	r.seed(r.root(issue, phase.Implementing))
+	r.boot()
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue, record.SuperviseRequest{
+		Op: "start", Tree: issue, Role: claim.RoleImplementer, Generation: 1, Task: task, MinPluginContract: floor,
+	}, time.Now().Add(-time.Minute)))
+	testwait.Receive(t, "the direct launch before its task reached the machine", beforeTask)
+	c, found, err := r.st.ClaimOfProject(t.Context(), r.project, token)
+	if err != nil || !found || c.Pending != nil || c.Locator == nil || c.Start.MinPluginContract != floor {
+		t.Fatalf("located direct launch before queueing = %+v, found %t, error %v; want only its persisted launch requirement %d", c, found, err, floor)
+	}
+	launch := lastLaunch(t, r.rt.Runtime, token)
+	r.dialShim(launch.BootToken)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: launch.BootToken, SessionID: "ses_floor_direct", OmpSessionFile: "/sessions/ses_floor_direct.jsonl",
+		AgentID: "plugin-floor-direct-test", PluginContract: floor - 1,
+	}, false)
+	if status != http.StatusConflict || !strings.Contains(string(body), fmt.Sprintf("requires contract %d", floor)) {
+		t.Fatalf("the direct launch registered below the floor: %d %s", status, body)
+	}
+	releaseTask()
+	testwait.Eventually(t, "the failed launch retaining the task its outbox row still owed", func() bool {
+		c := r.claim(token)
+		return c.State == supervise.StateFailed && c.Pending != nil && c.Pending.Task == task
+	})
+	c = r.claim(token)
+	if c.FailureCause != supervise.CauseStalePlugin || c.Pending.MinPluginContract != floor ||
+		!c.Pending.ConfirmedAt.IsZero() || len(r.rt.launchesOf(token)) != 1 {
+		t.Fatalf("direct launch's failure = %+v: want one attempt and marked task still owed", c)
 	}
 }

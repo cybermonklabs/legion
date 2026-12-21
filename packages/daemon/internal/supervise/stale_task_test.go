@@ -25,7 +25,7 @@ const (
 	staleHoldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
 	// staleDroppedLine is the line a stale-plugin relaunch's wake writes where its claim started a
 	// turn while it waited (runWake, refreshOverturned).
-	staleDroppedLine = "supervise: this stale-plugin relaunch is dropped, since its claim speaks this daemon's contract or is in a turn"
+	staleDroppedLine = "supervise: this plugin refresh is dropped"
 )
 
 // stale makes the daemon of h speak the next plugin contract, onto which it can relaunch, so the

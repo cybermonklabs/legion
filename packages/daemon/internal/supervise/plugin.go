@@ -384,7 +384,19 @@ func (m *Machine) refreshOverturned() bool {
 // checkLaunchPluginContract refuses an incompatible launch exactly once. An adopted
 // process instead uses gatePluginTask, which leaves it running while the work waits.
 func (m *Machine) checkLaunchPluginContract(ctx context.Context) error {
-	floor := m.claim.PluginContractFloor()
+	floor := m.claim.Start.MinPluginContract
+	// The queued task can leave its step while the replacement starts.
+	// A direct launch's own requirement is independent of that delivery.
+	if p := m.claim.Pending; !m.claim.NeedsPluginContract(floor) && p != nil &&
+		m.claim.NeedsPluginContract(p.MinPluginContract) {
+		holds, err := m.pendingWorkHolds(ctx)
+		if err != nil {
+			return err
+		}
+		if holds {
+			floor = max(floor, p.MinPluginContract)
+		}
+	}
 	if !m.claim.NeedsPluginContract(floor) {
 		if m.claim.PluginContract == m.deps.PluginContract {
 			return m.endCurrentPluginRound(ctx)

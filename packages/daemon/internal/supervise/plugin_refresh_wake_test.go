@@ -107,11 +107,16 @@ func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWa
 
 func (h *harness) queueRefreshWork() {
 	h.t.Helper()
-	// The task was queued while the shim was disconnected; the following
-	// refresh reaches it before the old process has received it.
-	h.conns.Remove(h.token)
-	h.must(RequestDeliver{Claim: h.token, Task: "work left before refresh"})
-	h.conns.Register(h.token, h.conn)
+	h.queueRefreshTask(RequestDeliver{Claim: h.token, Task: "work left before refresh"})
+}
+
+func (h *harness) queueRefreshTask(d RequestDeliver) {
+	h.t.Helper()
+	h.m.deps.PluginRelaunchable = true
+	d.MinPluginContract = h.m.deps.PluginContract
+	if err := h.insideDecision(h.m, func() error { return h.m.queue(h.ctx, d) }); err != nil {
+		h.t.Fatalf("queue the refresh's marked work before the sweep: %v", err)
+	}
 }
 
 func TestARefreshWhoseWorkIsNoLongerOwedKeepsTheProcess(t *testing.T) {
@@ -122,8 +127,7 @@ func TestARefreshWhoseWorkIsNoLongerOwedKeepsTheProcess(t *testing.T) {
 	stands := true
 	h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands, nil }
 	h.m.deps.PluginContract = refreshContract
-	h.conns.Remove(h.token)
-	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "work the step", Phase: phase.Implementing, Generation: 7})
+	h.queueRefreshTask(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "work the step", Phase: phase.Implementing, Generation: 7})
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 
@@ -694,6 +698,7 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndItsTaskRelaunch
 	h.m.deps.PluginContract = refreshContract
 	h.m.deps.PluginRelaunchable = true
 	kept := h.locator()
+	h.queueRefreshTask(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
@@ -701,7 +706,6 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndItsTaskRelaunch
 	// The claim takes a task and starts a turn inside the wait. The task waits for the process
 	// the relaunch would start, as every task delivered over a waiting launch does (sendPending),
 	// so the turn is one of the worker's own.
-	h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 

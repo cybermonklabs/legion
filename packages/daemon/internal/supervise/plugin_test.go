@@ -1,23 +1,18 @@
 package supervise
 
-// A claim whose recorded plugin contract differs from the daemon's — a post of the daemon's pass
-// reaching it out of a turn, or registering again still stale after its first relaunch — is
-// relaunched onto the current plugin the way one holding a moved address is (repoint): these
-// tests pin that it is relaunched at once through the launch path a death uses, charged nothing
-// the first time, charged as any launch failure the next time the relaunch was already made for
-// this daemon's contract and still did not land on it, ignored while a claim is still launching
-// (its own registration decides it), and that a current registration clears the mark the relaunch
-// left. Which claims the pass posts, and the relaunch a task raises, are the state table's
-// (TestAStaleClaimInEveryStateAndEvent).
+// A task's minimum contract governs replacement. Ordinary work remains on its
+// adopted process, and a marked attempt that registers below its floor fails once.
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -258,23 +253,14 @@ func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	}
 }
 
-// A registration whose plugin still differs from the daemon's is relaunched at once, uncharged the
-// first time (the claim's last relaunch was made for no contract, or an earlier one), and charged
-// as any launch failure the next time it is still the daemon's own contract the claim's last
-// relaunch was made for — a plugin or an image the relaunch put the process on is itself behind
-// this daemon — until the launch budget ends it in failed. Every one is answered with the refusal
-// naming both contracts.
-func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *testing.T) {
+// A direct launch that registered below its work's floor has already tried.
+// The real refusal and failure do not start a replacement loop.
+func TestMarkedRegistrationFailsWithoutRelaunching(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.launch()
 	h.m.deps.PluginContract = 24
 	h.m.deps.PluginRelaunchable = true
-	h.m.deps.Limits.LaunchFailures = 2
-	// Each relaunch replaces a process that still runs, which the fake waits out as the tmux runtime
-	// does (fake.Runtime.RefuseRunningPrevious): a relaunch that did not stop it first would charge a
-	// launch failure of its own on top of the one the second registration is charged.
-	h.rt.RefuseRunningPrevious = true
+	h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: 24}})
 
 	register := func() error {
 		return h.handle(RequestRegister{
@@ -285,38 +271,60 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 	wantStale := func(err error) {
 		t.Helper()
 		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(1, 24) {
+		if !errors.As(err, &refusal) || refusal != claim.PluginWorkContract(1, 24) {
 			t.Fatalf("register = %v, want the stale-plugin refusal naming 1 and 24", err)
 		}
 	}
 
 	wantStale(register())
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{})
-	if claim := h.claim(); claim.PluginRelaunchFor != 24 {
-		t.Fatalf("PluginRelaunchFor after the first stale registration = %d, want 24", claim.PluginRelaunchFor)
-	}
-
-	wantStale(register())
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{LaunchFailures: 1})
-
-	wantStale(register())
 	h.wantState(StateFailed)
+	h.wantCalls("Spawn", 1)
+	h.wantCalls("Resume", 0)
+	h.wantBudgets(Budgets{})
+	if got := h.claim().FailureCause; got != CauseStalePlugin {
+		t.Fatalf("incompatible registration recorded %s, want %s", got, CauseStalePlugin)
+	}
 }
 
-// A stale registration's refusal goes out to a caller that waits for an answer settled early, and
-// the relaunch stops the process that registered only once that caller has written the refusal
-// out (answerEarly, Machine.HandleAnswering), so the agent in that process is sent why it is
-// replaced before it is stopped. The wait's own bound runs on the machine's clock, which this
-// harness does not move, so here only the write lets the stop go. That the stop does not come
-// first is read over 300 ms of real time, long past the few milliseconds after its answer at which
-// a relaunch that did not wait for the write asks for it on an in-memory store and the fake
-// runtime.
-func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t *testing.T) {
+func TestLaunchRegistrationChecksThatMarkedPendingWorkStillStands(t *testing.T) {
+	t.Parallel()
+	for _, stands := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending step stands=%t", stands), func(t *testing.T) {
+			h := newHarness(t)
+			h.launch()
+			h.connect()
+			h.must(RequestDeliver{Claim: h.token, ID: "outbox:task", Task: "marked step",
+				Phase: phase.Implementing, Generation: 7, MinPluginContract: h.deps.PluginContract})
+			h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands, nil }
+			err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+				SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1})
+			h.wantCalls("Resume", 0)
+			if stands {
+				want := claim.PluginWorkContract(h.deps.PluginContract-1, h.deps.PluginContract)
+				if !errors.Is(err, want) || h.claim().FailureCause != CauseStalePlugin {
+					t.Fatalf("registration of an attempt owing marked work = %v; claim %+v", err, h.claim())
+				}
+				h.wantState(StateFailed)
+				if got := h.pending(); got.ID != "outbox:task" || !got.ConfirmedAt.IsZero() {
+					t.Fatalf("the failed registration lost its work: %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("registration was refused by work that stopped being owed before it registered: %v", err)
+			}
+			h.ready()
+			h.wantState(StateReady)
+			h.wantPrompts(0)
+		})
+	}
+}
+
+// The incompatible registration's 409 must be written before its process stops.
+func TestMarkedRegistrationRefusalIsWrittenBeforeItsProcessStops(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.launch()
+	h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: 24}})
 	h.m.deps.PluginContract = 24
 	h.m.deps.PluginRelaunchable = true
 	registered := h.locator()
@@ -328,7 +336,7 @@ func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t
 		CapabilityHash: []byte("capability"), PluginContract: 1,
 	})
 
-	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.StalePluginContract(1, 24)) {
+	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.PluginWorkContract(1, 24)) {
 		t.Fatalf("the early answer = %v, want the stale-plugin refusal naming 1 and 24", refusal)
 	}
 	if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(stops) > 0 }) {
@@ -338,18 +346,18 @@ func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t
 	if loc := testwait.Receive(t, "the stop once the refusal is written", stops); loc != registered {
 		t.Fatalf("the relaunch stopped %+v, want the process that registered, %+v", loc, registered)
 	}
-	if err := testwait.Receive(t, "the decision's end", done); !errors.Is(err, claim.StalePluginContract(1, 24)) {
+	if err := testwait.Receive(t, "the decision's end", done); !errors.Is(err, claim.PluginWorkContract(1, 24)) {
 		t.Fatalf("the decision answered %v, want the stale-plugin refusal", err)
 	}
-	h.wantState(StateLaunching)
+	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{})
 }
 
 // A registration whose plugin declares no contract at all is the same refusal, worded for it.
-func TestAStaleRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
+func TestMarkedRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.launch()
+	h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: 24}})
 	h.m.deps.PluginContract = 24
 	h.m.deps.PluginRelaunchable = true
 
@@ -358,7 +366,7 @@ func TestAStaleRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
 		CapabilityHash: []byte("capability"), PluginContract: 0,
 	})
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(0, 24) {
+	if !errors.As(err, &refusal) || refusal != claim.PluginWorkContract(0, 24) {
 		t.Fatalf("register with no declared contract = %v, want the refusal naming 0 and 24", err)
 	}
 }
