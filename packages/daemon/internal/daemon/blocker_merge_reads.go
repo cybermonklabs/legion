@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -118,14 +117,11 @@ func readLocalBlockerGeneration(read *record.BlockerMerge, local *record.Issue) 
 	if !record.OnNextChange(*local) || len(local.CloseWait) == 0 {
 		return nil
 	}
-	var wait struct {
-		NextChange *record.WaitChange `json:"nextChange"`
-	}
-	if err := json.Unmarshal(local.CloseWait, &wait); err != nil {
+	change, err := record.DecodeWaitChange(local.CloseWait, local.Generation)
+	if err != nil {
 		return fmt.Errorf("read start of %s generation %d: %w", local.Key, local.Generation, err)
 	}
-	change := wait.NextChange
-	if change == nil || change.Generation != local.Generation || change.Since.IsZero() {
+	if change == nil || change.Since.IsZero() {
 		return nil
 	}
 	for i := range read.Generations {

@@ -2293,7 +2293,13 @@ export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
  * its phase, generation, tree, admission slot, what it waits on from a person, one role's claim,
  * and the role of its running step at `step` or held from it. */
 const LEGION_STATE_FIELDS = [
-  "phase", "tree", "slot", "waitingOn", "claim", "stepRole", "generation",
+  "phase",
+  "tree",
+  "slot",
+  "waitingOn",
+  "claim",
+  "stepRole",
+  "generation",
 ] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`). */
