@@ -467,6 +467,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and run in the write phase after the artifact's insert. An issue created without
 	// a spec gets an empty primary document.
 	key := fmt.Sprintf("%s-%d", input.Project, number)
+	if outage != nil {
+		// The first outage comment needs its issue's owner lock. Even before the row exists,
+		// a reparent can lock this key, so take it before any graph head.
+		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -735,10 +743,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	var outageComment *model.Event
 	if outage != nil {
-		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, outageCommentID, actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
