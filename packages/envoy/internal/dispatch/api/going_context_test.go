@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,19 @@ func TestContextGrantsNoRead(t *testing.T) {
 	hidden := createdIssue(t, "create a second issue in VAULT", createIssueRequest(t, f.handler, map[string]any{
 		"project": "VAULT", "title": privateTitle, "spec": "Selection source.", "force": true,
 	}))
+	assertPublicRun := func(t *testing.T, reply *httptest.ResponseRecorder, id, state string) {
+		t.Helper()
+		fields := decodeBody[map[string]json.RawMessage](t, reply)
+		if got := string(fields["id"]); got != fmt.Sprintf("%q", id) {
+			t.Errorf("public run ID = %s, want %q", got, id)
+		}
+		if got := string(fields["state"]); got != fmt.Sprintf("%q", state) {
+			t.Errorf("public run state = %s, want %q", got, state)
+		}
+		if _, ok := fields["context"]; ok {
+			t.Errorf("%s public run response exposed saved context", state)
+		}
+	}
 	start := func(login string, context map[string]any) goingrun.Run {
 		t.Helper()
 		r := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/going-runs", map[string]any{
@@ -28,7 +42,12 @@ func TestContextGrantsNoRead(t *testing.T) {
 		if r.Code != http.StatusCreated {
 			t.Fatalf("queue run: %d %s", r.Code, r.Body)
 		}
-		return decodeBody[goingrun.Run](t, r)
+		run := decodeBody[goingrun.Run](t, r)
+		if run.ID == "" {
+			t.Fatal("queue run returned no ID")
+		}
+		assertPublicRun(t, r, run.ID, "queued")
+		return run
 	}
 	// Both model inputs must originate from the same server-owned read. Capture its
 	// serialized result without giving the test an alternate path to the stored hints.
@@ -57,14 +76,84 @@ func TestContextGrantsNoRead(t *testing.T) {
 	if got := modelInput(start("alice", context)); !strings.Contains(got, marker) || !strings.Contains(got, privateTitle) {
 		t.Fatalf("positive control: the signed-in private project owner lost access: %s", got)
 	}
-	for _, run := range []goingrun.Run{run, start("bob", context), start("bob", map[string]any{"path": context["path"], "selection": context["selection"]})} {
+	for i, run := range []goingrun.Run{run, start("bob", context), start("bob", map[string]any{"path": context["path"], "selection": context["selection"]})} {
 		got := modelInput(run)
 		if strings.Contains(got, "VAULT") || strings.Contains(got, marker) || strings.Contains(got, privateTitle) {
 			t.Errorf("restricted owner reached model input: %s", got)
 		}
-		if run.Context != nil && len(run.Context.Issues) > 0 && !strings.Contains(got, "OPEN-1") {
+		if i < 2 && !strings.Contains(got, "OPEN-1") {
 			t.Errorf("still readable selected issue was lost: %s", got)
 		}
+	}
+	for _, tc := range []struct {
+		method, suffix, state string
+		body                  any
+	}{
+		{http.MethodGet, "", "queued", nil},
+		{http.MethodPut, "/state", "stopped", map[string]string{"state": "stopped"}},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			reply := dispatchRequest(t, f.handler, tc.method, commandBarRuns+"/"+run.ID+tc.suffix, tc.body, "bob")
+			if reply.Code != http.StatusOK {
+				t.Fatalf("read run after access loss: %d %s", reply.Code, reply.Body)
+			}
+			assertPublicRun(t, reply, run.ID, tc.state)
+		})
+	}
+}
+
+func TestContextKeepsOnlyTheDocumentDrawnOnARoleTab(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "The issue's spec.\n")
+	owner := "/api/v1/issues/" + issue.Key
+	notes := uploadDocument(t, handler, owner, "notes.md", "Not a role document.\n").Artifact
+	for _, tab := range []string{"plan", "verification"} {
+		t.Run(tab, func(t *testing.T) {
+			path := "/issues/" + issue.Key + "/" + tab
+			read := func(slug string) resolvedGoingContext {
+				t.Helper()
+				r := dispatchRequest(t, handler, http.MethodPost, commandBarRuns, map[string]any{
+					"words": "What does this require?",
+					"context": map[string]any{
+						"path": path, "project": "CORE", "issue": issue.Key, "document": slug,
+						"selection": map[string]string{"text": "The selected text."},
+					},
+				}, "alice")
+				if r.Code != http.StatusCreated {
+					t.Fatalf("queue run: %d %s", r.Code, r.Body)
+				}
+				run := decodeBody[goingrun.Run](t, r)
+				resolved, err := served.goingRunContext(t.Context(), run.ID, time.Now().Add(time.Minute))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if resolved.Scope == nil || resolved.Scope.Issue != issue.Key {
+					t.Fatalf("readable issue lost: %+v", resolved)
+				}
+				return resolved
+			}
+			reject := func() {
+				t.Helper()
+				got := read(notes.Slug)
+				if got.Scope.Path != "" || got.Scope.Document != "" || got.Scope.Selection != nil || got.DocumentTitle != "" {
+					t.Errorf("unrelated document reached model input on %s tab: %+v, title %q", tab, got.Scope, got.DocumentTitle)
+				}
+			}
+			reject() // The issue does not yet have a document for this role.
+			doc := uploadDocument(t, handler, owner, tab+".md", "The selected text.\n").Artifact
+			if doc.Slug == tab {
+				t.Fatalf("fixture must distinguish slug from tab: %q", tab)
+			}
+			got := read(doc.Slug)
+			if got.Scope.Path != path || got.Scope.Document != doc.Slug ||
+				got.Scope.Selection == nil || got.Scope.Selection.Text != "The selected text." ||
+				got.DocumentTitle != doc.Name {
+				t.Errorf("role path, exact document or selection was lost: %+v, title %q", got.Scope, got.DocumentTitle)
+			}
+			reject() // Merely readable is not enough even once the role exists.
+		})
 	}
 }
 

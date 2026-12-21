@@ -1,5 +1,4 @@
 {
-  "additionalProperties": false,
   "properties": {
     "document": {
       "type": "string"
@@ -26,8 +25,5 @@
       "type": "string"
     }
   },
-  "required": [
-    "path"
-  ],
   "type": "object"
 }

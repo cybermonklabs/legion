@@ -3,4 +3,5 @@ body: |-
   Command-bar runs accept a page's project, issue, document, selected text and block,
   selected issues and visible agent session. Before using that context, Dispatch reads
   the records with the run owner's current permissions.
+  Create, read and stop responses do not return saved page context.
 time: 2026-12-21T15:22:09Z

@@ -1,6 +1,8 @@
 import type { GoingPageContext } from "@legion/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 
+import { issueQuery } from "../../api/queries";
 import { usePageAddress } from "../../lib/page-address";
 import {
   borderDefault,
@@ -46,11 +48,15 @@ export interface BarScope {
 export function useBarRequestContext(preserveOpeningSelection = false): () => GoingPageContext {
   const address = usePageAddress();
   const newPage = useIssuePageChoice()[0] === "outline";
+  const client = useQueryClient();
   const [opened, setOpened] = useState(() =>
     preserveOpeningSelection ? capturePageSelection(address) : undefined
   );
   if (opened && !samePage(opened.address, address)) setOpened(undefined);
-  return () => pageContext(address, newPage, opened ?? capturePageSelection(address));
+  return () =>
+    pageContext(address, newPage, opened ?? capturePageSelection(address), (key) =>
+      client.getQueryData(issueQuery(key).queryKey)
+    );
 }
 
 /**

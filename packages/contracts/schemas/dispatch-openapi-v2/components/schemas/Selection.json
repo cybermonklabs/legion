@@ -1,5 +1,4 @@
 {
-  "additionalProperties": false,
   "properties": {
     "block": {
       "type": "string"
@@ -8,8 +7,5 @@
       "type": "string"
     }
   },
-  "required": [
-    "text"
-  ],
   "type": "object"
 }

@@ -17,8 +17,10 @@ import {
 } from "@legion/contracts";
 import { cutText } from "@legion/contracts/text-cut";
 
+import type { IssueDetails } from "../../api/types";
 import type { PageAddress } from "../../lib/page-address";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
+import { issueDocuments } from "../issue/issue-documents";
 import {
   parseAgentLivePath,
   parseIssuePath,
@@ -100,7 +102,8 @@ export function capturePageSelection(address: PageAddress): CapturedSelection | 
 export function pageContext(
   address: PageAddress,
   newPage: boolean,
-  captured?: CapturedSelection
+  captured?: CapturedSelection,
+  readIssue?: (key: string) => IssueDetails | undefined
 ): GoingPageContext {
   const { pathname: path, search } = address;
   if (unknownToShell(path, newPage)) return { path };
@@ -108,14 +111,16 @@ export function pageContext(
   const projectPage = parseProjectPath(path, search);
   const project = routeProjectOf(path);
   const session = parseAgentLivePath(path, search)?.left;
-  const document =
-    projectPage?.kind === "document"
-      ? projectPage.slug
-      : issue?.kind === "artifact"
-        ? issue.slug
-        : issue?.kind === "spec"
-          ? "spec"
-          : undefined;
+  let document: string | undefined;
+  if (projectPage?.kind === "document") {
+    document = projectPage.slug;
+  } else if (issue?.kind === "artifact") {
+    document = issue.slug;
+  } else if (issue?.kind === "spec") {
+    document = "spec";
+  } else if (issue?.kind === "plan" || issue?.kind === "verification") {
+    document = issueDocuments(issue, readIssue?.(issue.key)).drawn[issue.kind]?.slug;
+  }
   const currentDocument =
     (projectPage?.kind !== "document" ||
       (projectPage.item === undefined && projectPage.version === undefined)) &&

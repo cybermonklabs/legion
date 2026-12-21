@@ -87,12 +87,7 @@ func goingScopeSegment(value string) bool {
 
 // Only allow a contextual path to carry details of the record it actually names.
 // Query, fragment and third-party URL text never become model input.
-func goingScopePath(raw string, scope goingrun.Context) (path string, document bool) {
-	p, err := url.PathUnescape(raw)
-	if err != nil {
-		return "", false
-	}
-	p = strings.TrimSuffix(p, "/")
+func goingScopePath(p string, scope goingrun.Context) (path string, document bool) {
 	switch p {
 	case "/inbox", "/agents", "/agents/workspace", "/projects":
 		return p, false
@@ -109,7 +104,7 @@ func goingScopePath(raw string, scope goingrun.Context) (path string, document b
 					return p, true
 				}
 			case "/verification", "/plan":
-				if scope.Document == strings.TrimPrefix(suffix, "/") {
+				if scope.Document != "" { // The role was checked before the document joined the scope.
 					return p, true
 				}
 			case "", "/activity", "/children", "/artifacts", "/conversation", "/collaborators", "/decisions", "/steps", "/dashboard", "/threads":
@@ -160,7 +155,7 @@ func (s *server) goingRunContext(ctx context.Context, id string, budgetEnds time
 	if !caller.actor.Credential.Holds(model.ScopePerson) {
 		return resolvedGoingContext{}, errRunNeedsPersonCredential()
 	}
-	run, err := goingrun.Read(ctx, s.deps.Store.Pool, id, caller.actor.ID)
+	hints, err := goingrun.ReadContext(ctx, s.deps.Store.Pool, id, caller.actor.ID)
 	if err != nil {
 		return resolvedGoingContext{}, err
 	}
@@ -172,7 +167,7 @@ func (s *server) goingRunContext(ctx context.Context, id string, budgetEnds time
 	}
 	// Resolve again even if a caller passed a context from an earlier tool read.
 	ctx = context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: actor})
-	return s.resolveGoingContext(ctx, actor, run.Context)
+	return s.resolveGoingContext(ctx, actor, hints)
 }
 
 func (s *server) resolveGoingContext(ctx context.Context, actor model.Actor, hints *goingrun.Context) (resolvedGoingContext, error) {
@@ -184,6 +179,12 @@ func (s *server) resolveGoingContext(ctx context.Context, actor model.Actor, hin
 	if err != nil {
 		return resolvedGoingContext{}, err
 	}
+	path, err := url.PathUnescape(hints.Path)
+	if err != nil {
+		path = ""
+	}
+	path = strings.TrimSuffix(path, "/")
+	roleIssue, rolePredicate := goingRoleTab(path)
 	var scope goingrun.Context
 	if hints.Project != "" && viewerReads(viewer, hints.Project) {
 		_, found, err := projectVisibility(ctx, s.deps.Store.Pool, hints.Project)
@@ -240,7 +241,20 @@ func (s *server) resolveGoingContext(ctx context.Context, actor model.Actor, hin
 			scope.Issue, resolved.IssueTitle = hints.Issue, answers[issueAt].Name
 		}
 		if documentAt >= 0 && (hints.Issue == "" || scope.Issue != "") && !answers[documentAt].Gone && answers[documentAt].DeletedAt == nil {
-			scope.Document, resolved.DocumentTitle = hints.Document, answers[documentAt].Name
+			matches := true
+			if rolePredicate != "" {
+				matches = false
+				if scope.Issue != "" && roleIssue == scope.Issue {
+					if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (
+						select 1 from artifacts a where a.issue_key = $1 and a.slug = $2 and `+rolePredicate+`
+					)`, scope.Issue, hints.Document).Scan(&matches); err != nil {
+						return resolvedGoingContext{}, err
+					}
+				}
+			}
+			if matches {
+				scope.Document, resolved.DocumentTitle = hints.Document, answers[documentAt].Name
+			}
 		}
 		for i, answer := range answers[selectedAt:] {
 			if !answer.Gone {
@@ -248,7 +262,7 @@ func (s *server) resolveGoingContext(ctx context.Context, actor model.Actor, hin
 				resolved.IssueTitles = append(resolved.IssueTitles, answer.Name)
 			}
 		}
-		_, documentPath := goingScopePath(hints.Path, scope)
+		_, documentPath := goingScopePath(path, scope)
 		if hints.Selection != nil && documentPath && (hints.Selection.Block == "" ||
 			(blockAt >= 0 && !answers[blockAt].Gone && answers[blockAt].DeletedAt == nil)) {
 			scope.Selection = hints.Selection
@@ -258,7 +272,7 @@ func (s *server) resolveGoingContext(ctx context.Context, actor model.Actor, hin
 		// The live page is singular here; a different, even readable session is not this page's context.
 		candidate := scope
 		candidate.Session = hints.Session
-		if p, _ := goingScopePath(hints.Path, candidate); strings.HasPrefix(p, "/agents/") && strings.HasSuffix(p, "/live") {
+		if p, _ := goingScopePath(path, candidate); strings.HasPrefix(p, "/agents/") && strings.HasSuffix(p, "/live") {
 			var visible bool
 			party := []string{"session:" + hints.Session}
 			if err := s.deps.Store.Pool.QueryRow(ctx, `select `+access.PartyClause("$1::text[]", "$2"),
@@ -276,7 +290,23 @@ func (s *server) resolveGoingContext(ctx context.Context, actor model.Actor, hin
 			}
 		}
 	}
-	scope.Path, _ = goingScopePath(hints.Path, scope)
+	scope.Path, _ = goingScopePath(path, scope)
 	resolved.Scope = nonemptyGoingScope(scope)
 	return resolved, nil
+}
+
+func goingRoleTab(path string) (issue, predicate string) {
+	underIssue, ok := strings.CutPrefix(path, "/issues/")
+	if !ok {
+		return "", ""
+	}
+	key, tab, _ := strings.Cut(underIssue, "/")
+	switch tab {
+	case "plan":
+		return key, aliasedPlanRole
+	case "verification":
+		return key, aliasedVerificationRole
+	default:
+		return "", ""
+	}
 }
