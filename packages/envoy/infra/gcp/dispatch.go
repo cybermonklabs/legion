@@ -362,8 +362,8 @@ type DispatchArgs struct {
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
 	// NativeRemovalStep renders DISPATCH_NATIVE_REMOVAL_STEP: on when true, off otherwise, in every
-	// mode that runs Dispatch. A Dispatch build that reads the setting refuses to start without it,
-	// so the component renders it before such a build can reach a stack.
+	// mode that runs Dispatch. The variable is never absent, so that a later Dispatch build that
+	// refuses to start without the setting can reach a stack that already renders it.
 	NativeRemovalStep bool `pulumi:"nativeRemovalStep,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:

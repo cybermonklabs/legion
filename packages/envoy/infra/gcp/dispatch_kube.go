@@ -977,8 +977,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}
-	// DISPATCH_NATIVE_REMOVAL_STEP renders in every mode, on or off but never absent, since a
-	// Dispatch build that reads it refuses to start without it.
+	// DISPATCH_NATIVE_REMOVAL_STEP renders in every mode, on or off but never absent, so that a later
+	// Dispatch build that refuses to start without it can reach a stack that already renders it.
 	nativeRemovalStep := "off"
 	if s.nativeRemovalStep {
 		nativeRemovalStep = "on"
