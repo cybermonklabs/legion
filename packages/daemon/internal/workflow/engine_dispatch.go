@@ -249,9 +249,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if echoUnderClose(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	// A status out of the workflow that a writer other than a person wrote on an issue whose merged
-	// work's close waits is set back, and the close judged (closeWaitDoor): only its checks or a
-	// person end that wait.
 	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
 		return intake.Result{}, err
 	}
@@ -371,18 +368,8 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 	return nil
 }
 
-// closeWaitDoor takes a status out of the workflow (record.OutOfWorkflow) that a writer other than
-// a person (otherThanPerson) wrote on issue while the close of its merged work waits: in verifying
-// or on a next change, or, for a done, on a child whose current generation's work merged
-// (closesByChecks). Such an issue ends only by its checks or by a person (D16 door 7, guarantee 7b;
-// Close.Doors.decide in the Lean model, whose faults ArchitectsPark, OutsideSessionPerson and
-// ControllerPark are the doors this closes). So whatever claim of the tree a session holds, or none,
-// and for the controller's set_status too, the observation is recorded with the status kept
-// (keepStatus), the daemon writes its own status back over the write and the close is judged
-// (setBackAndJudge). A person's move, the operator's set_status among them, and the daemon's own
-// write are the workflow's to act on.
 func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !record.OutOfWorkflow(fact.Status) || !otherThanPerson(fact) {
+	if !record.OutOfWorkflow(fact.Status) || !sessionOrControllerStatusWrite(fact) {
 		return false, nil
 	}
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
@@ -401,11 +388,7 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact)
 }
 
-// otherThanPerson says whether fact's status was written by a writer other than a person: a session
-// (intake.DispatchIssue.ActorSession), or the controller through set_status, the daemon's own write
-// made for it (intake.OwnStatusWrite). A Dispatch user's own event, the operator's set_status, which
-// names a person, and the daemon's own writes are not.
-func otherThanPerson(fact intake.DispatchIssue) bool {
+func sessionOrControllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.ActorSession != "" || fact.DaemonActor && fact.Requester == claim.RoleController
 }
 

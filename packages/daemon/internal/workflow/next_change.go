@@ -174,7 +174,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil, err
 	}
 	stored := e.waitOf(started, view, old, now)
-	stored.Entered, stored.EnteredGeneration = now, started.Generation
+	stored.Entered, stored.EnteredGeneration = view.facts.Entered, view.facts.EnteredGeneration
 	if err := putStoredWait(&started, stored); err != nil {
 		return nil, err
 	}
@@ -532,14 +532,7 @@ const (
 	changeOpenedPR         changeCause = "opened_pr"
 )
 
-// changeUnresolved is why a reason the issue's open change carries is not resolved (D7, B08),
-// changeResolved where each is: only a counted read of the issue's own generation decides
-// (record.CloseWait.Unread: a counted read exists, answered, is of the issue's generation, began
-// after the entry stamped in it, the change's start among them, and holds the newest merge for
-// each check). A read of another generation, one begun before the change started among them, is
-// of the run the change replaced (changeReadOfOtherRun), so even a change whose every reason was
-// withdrawn still waits for a read of its own; with no counted read otherwise it answers
-// changeUnread. A check's reason is resolved by that check passing in that read or no longer being
+// A check's reason is resolved by that check passing in the counted read or no longer being
 // listed in it (waitsInRead: a check with no result or an unknown answer has not passed, so it
 // resolves nothing), unless a version no person approved removed or reworded the check where the
 // daemon can see it (awaitsApproval: such a version changes no check, R22 and R37).
@@ -672,7 +665,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		return err
 	}
 	stored := e.waitOf(ended, after, old, now)
-	stored.Entered, stored.EnteredGeneration = now, ended.Generation
+	stored.Entered, stored.EnteredGeneration = after.facts.Entered, after.facts.EnteredGeneration
 	stored.Ended = &record.WaitChangeEnd{Generation: issue.NextChange, At: now}
 	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
 	if err := putStoredWait(&ended, stored); err != nil {

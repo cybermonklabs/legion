@@ -280,18 +280,10 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		stored.Unread = &item
 	}
 	if wait.Unapproved && view.answer != nil {
-		item := record.WaitUnapproved{Checks: record.UnapprovedChecks(view.answer.Approval), Since: now}
-		if was := prior.Unapproved; was != nil && slices.Equal(was.Checks, item.Checks) {
-			item.Since = was.Since
-		}
-		stored.Unapproved = &item
+		stored.Unapproved = waitCheckList(record.UnapprovedChecks(view.answer.Approval), prior.Unapproved, now)
 	}
 	if len(wait.Unlisted) > 0 {
-		item := record.WaitUnapproved{Checks: wait.Unlisted, Since: now}
-		if was := prior.Unlisted; was != nil && slices.Equal(was.Checks, item.Checks) {
-			item.Since = was.Since
-		}
-		stored.Unlisted = &item
+		stored.Unlisted = waitCheckList(wait.Unlisted, prior.Unlisted, now)
 	}
 	if keeps {
 		stored.Checks = slices.Clone(stored.Failed.Checks)
@@ -307,6 +299,13 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		}
 	}
 	return stored
+}
+
+func waitCheckList(ids []string, previous *record.WaitUnapproved, now time.Time) *record.WaitUnapproved {
+	if previous != nil && slices.Equal(previous.Checks, ids) {
+		now = previous.Since
+	}
+	return &record.WaitUnapproved{Checks: ids, Since: now}
 }
 
 // failedRead is the terms only a read gives that old keeps across failed reads of this entry
@@ -370,10 +369,6 @@ const (
 // readFailedCause is the cause of a stored read that failed, with what the read said of why.
 func readFailedCause(failure string) string { return "the read failed: " + failure }
 
-// unreadCause is why the newest read does not count: none since the entry, a failed one, no entry
-// stamped in the issue's generation, a read of another generation, one in flight across the entry,
-// an answer that is none (empty, undecodable or null), or a check without a basis that counts for
-// the recorded merge. It includes Dispatch's diagnostics where available.
 func unreadCause(issue record.Issue, view closeView) string {
 	read, facts := view.facts.Read, view.facts
 	switch {
@@ -558,8 +553,6 @@ func (e *Engine) storeEnteredWait(ctx context.Context, tx pgx.Tx, s *TaskScope, 
 	return issue, view, err
 }
 
-// enteredAt is issue's stored wait with its entry stamped at now in issue's generation (CL-18/20):
-// what an entry into verifying and the start and end of a next change each read the close from.
 func enteredAt(issue record.Issue, now time.Time) (record.StoredWait, error) {
 	stored, err := storedWaitOf(issue)
 	stored.Entered, stored.EnteredGeneration = now, issue.Generation
@@ -578,7 +571,7 @@ func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.Wa
 		return err
 	}
 	stored := e.waitOf(*issue, view, old, now)
-	stored.Entered, stored.EnteredGeneration, stored.Ended = now, issue.Generation, ended
+	stored.Entered, stored.EnteredGeneration, stored.Ended = view.facts.Entered, view.facts.EnteredGeneration, ended
 	if err := putStoredWait(issue, stored); err != nil {
 		return err
 	}
@@ -743,10 +736,6 @@ func (e *Engine) keepFailedRead(ctx context.Context, tx pgx.Tx, issue *record.Is
 	return e.WriteIssue(ctx, tx, *issue)
 }
 
-// readCounted says whether read counts for the wait stored of an issue at generation, as
-// record.CloseWaitOf counts it (record.CloseFacts.ReadCounts): it answered, it is of that
-// generation, it began after the wait's entry, which was stamped in that generation, and its
-// answer is one.
 func readCounted(read *record.CheckRead, stored record.StoredWait, generation uint64) bool {
 	return record.CloseFacts{Entered: stored.Entered, EnteredGeneration: stored.EnteredGeneration, Generation: generation, Read: read}.ReadCounts()
 }
@@ -1937,26 +1926,6 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, &row, nil), "the door of a done or close_root") != nil, nil
 }
 
-// setBackAndJudge sets back fact, a status out of the workflow that a writer other than a person
-// wrote on issue, whose merged work's close waits (closeWaitDoor), tells the writer's architect
-// that the status was set back, and judges the issue's close, which its checks decide. The notice
-// is told on the writing architect's own issue (record.Store.ArchitectIssueOfSession), whose
-// notices reach it: the issue's own notices reach its own architect while it holds its role, which
-// is not the writer where an architect above the issue wrote the status. A session that holds no
-// architect claim of the tree, and the controller, are named to the architect that the issue's
-// notices reach.
-//
-// A child held with its task stopped (record.HoldTaskStopped) before its merge stands in no phase
-// its merge moved: it does not await its merge (awaitsMerge), and its checks close an issue in
-// verifying alone. Its owning architect's done says that its work is done (architectOwns), so the
-// child first stands in verifying at its merge (stoppedMergeVerifies), where its checks decide its
-// close as for any merged child; where that move cannot be made, the notice says why the child
-// stays held instead. Any other writer's done on such a child is only set back, and its notice says
-// that the child stays held and that only the done of the architect that owns it stands it in
-// verifying, since nothing reads the checks of a held child and it has no close-wait.md. The done
-// on a child held from merging, whose merge moves it (closeMerged), is only set back, and so is
-// every status but done.
-//
 // The set-back is the daemon's status re-asserted over the write (record.ReassertStatusWrite), at
 // the status the issue holds once its move is judged: the move's own where the move was made, and
 // its status before the write otherwise. It is queued after the move, so where the move was made the
