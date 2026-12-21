@@ -139,7 +139,8 @@ func (state *startupState) prepareServer() {
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	// LEGION-781, INFRA-555: the announcer publishes server.started once each time every live
 	// server process comes to serve one build (startup.Announcer), and /healthz reports the latest
-	// announcement's commit as fleet_commit. serve starts it once this process is registered. A
+	// announcement's commit as fleet_commit. serve starts it once this process is registered, and
+	// a step-on process only once its readiness gate has also opened (startAnnouncer). A
 	// process without NATS announces into the database and leaves the publish to a process whose
 	// bus answers. It announces only the commit it registers under, with the relation kinds this
 	// build writes as tuples, the list graph_edges' tuple arm renders.

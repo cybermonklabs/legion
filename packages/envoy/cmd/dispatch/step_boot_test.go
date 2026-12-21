@@ -153,8 +153,9 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 // announcer's pass makes the delivery rank cutover (api.DeliveryRankCutover), an ALTER of
 // project_rank_orders. The server is a stamped build serving as the only live process, so its
 // announcer's first pass finds the fleet agreeing on its own build and makes the cutover at once.
-// The announcer's start line follows the gate's line, once, and where the test login may create
-// an event trigger, the ALTER is recorded no earlier than the gate's line.
+// The announcer's start line and the cutover's own line follow the gate's line, the start once,
+// and where the test login may create an event trigger, the ALTER is recorded no earlier than the
+// gate's line.
 func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -167,10 +168,14 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: binary, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
 	waitReadyz(t, p)
 	started := `msg="` + announcerStartLine + `"`
-	p.WaitForOutput(t, started)
+	const made = `msg="dispatch: made the delivery rank cutover: one board order across projects"`
+	p.WaitForOutput(t, started, made)
 	out := p.Output.String()
-	if gate, start := strings.Index(out, gateOpenedLine), strings.Index(out, started); gate < 0 || start < gate {
-		t.Errorf("the announcer started at byte %d of the log and the readiness gate opened at byte %d; want the start after the gate", start, gate)
+	gate := strings.Index(out, gateOpenedLine)
+	for _, line := range []string{started, made} {
+		if at := strings.Index(out, line); gate < 0 || at < gate {
+			t.Errorf("%s is at byte %d of the log and the readiness gate opened at byte %d; want it after the gate", line, at, gate)
+		}
 	}
 	if n := strings.Count(out, started); n != 1 {
 		t.Errorf("the announcer started %d times, want once", n)
