@@ -16,10 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type object = map[string]any
@@ -646,7 +648,7 @@ func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option
 	_, text := githubtest.Key(f.t)
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
 	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t))}
+		githubapp.WithRequestDeadline(clock.DeadlineAt(testwait.GiveUpAt(f.t)))}
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append(defaults, options...)...)
 	if err != nil {
 		f.t.Fatalf("new client: %v", err)

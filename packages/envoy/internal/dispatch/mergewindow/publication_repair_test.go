@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -207,7 +207,7 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			h := x.h
 			h.Approve(2, x.q)
 			old := h.Evaluator
-			old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+			old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
 			arrived, release := make(chan bool, 1), make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
 			defer unblock()

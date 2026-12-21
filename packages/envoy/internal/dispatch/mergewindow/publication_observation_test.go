@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -224,7 +224,7 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	older := time.Now().UTC().Add(-time.Hour)
 	old := h.Evaluator
 	old.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{older}}),
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		githubapp.WithRequestDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -371,7 +371,7 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	// A process replacement resets both caches: an evaluator token minted by the
 	// first client has no installation provenance in a separately constructed client.
 	old := replica(h.Evaluator)
-	old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+	old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
 	h.Settle(2, x.q, "ci-ok")
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -882,7 +882,7 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 			if row == "client timeout" {
 				old.GitHub = h.GitHubClient(githubapp.WithRequestTimeout(500 * time.Millisecond))
 			} else {
-				old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+				old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
 			}
 			arrived, release := make(chan struct{}), make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
@@ -949,7 +949,7 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 	x := newPair(t)
 	h := x.h
-	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()

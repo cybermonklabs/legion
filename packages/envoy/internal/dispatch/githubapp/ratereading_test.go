@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -463,7 +464,7 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 // A token can expire and be removed by another mint while its last request is still in flight.
 // The refusal belongs to the installation that sent the request even after that cache cleanup.
 // GitHub holds the request while the row mints anew, however long that takes.
-// githubtest.RequestDeadlineAtTheGiveUp ends the held call at the test's deadline.
+// The caller sets the request deadline to the shared wait's give-up (testwait.GiveUpAt).
 // RequestTimeout would end the held request as GitHub's failure.
 func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	limits := &holdingLimits{}
@@ -484,7 +485,7 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	}})
 	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base, WithLimits(limits),
-		WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		WithRequestDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
@@ -96,7 +97,7 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if held != nil {
 		// The mint waits for the last of the mints awaited, or for its request to end. A row that
 		// holds mints builds its client with each call's end at the shared wait's give-up
-		// (githubtest.RequestDeadlineAtTheGiveUp), so that give-up ends a held mint, and not the
+		// (testwait.GiveUpAt), so that give-up ends a held mint, and not the
 		// client's RequestTimeout: a client that sends fewer mints than awaited is held until the
 		// test's wait for their answers gives up, which names it.
 		select {
@@ -853,11 +854,11 @@ func TestATokenMintedBeforeARefreshStaysUnderItsInstallationsLimit(t *testing.T)
 // Two callers that find no token for an installation at once both mint, and each token is under
 // the installation's limit: the second mint to land does not drop the first's scope. GitHub holds
 // the first mint until the second arrives, however late a loaded machine starts the second, so
-// A's calls end at the shared wait's give-up (githubtest.RequestDeadlineAtTheGiveUp), not at
+// A's calls end at the shared wait's give-up (testwait.GiveUpAt), not at
 // RequestTimeout, which would end the held mint as GitHub's failure.
 func TestTwoConcurrentFirstMintsForOneInstallationAreBothUnderItsLimit(t *testing.T) {
 	fake := startLimitGitHub(t)
-	_, a, b := twoProcesses(t, fake, WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+	_, a, b := twoProcesses(t, fake, WithRequestDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
 	ctx := context.Background()
 	fake.holdMints(2)
 	tokens := make([]string, 2)

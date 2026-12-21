@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -28,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,7 +84,7 @@ func (r *rig) worker(name string, db cancel.DB) *cancel.Worker {
 	r.t.Cleanup(transport.CloseIdleConnections)
 	client, err := githubapp.NewCancelClient(&auth.AppConfig{ID: testAppID, ClientID: testClientID, PEM: r.pem}, r.gh.server.URL,
 		githubapp.WithHTTPClient(&http.Client{Transport: namedTransport{name: name, base: transport}}),
-		githubapp.WithLimits(r.limits), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(r.t)))
+		githubapp.WithLimits(r.limits), githubapp.WithRequestDeadline(clock.DeadlineAt(testwait.GiveUpAt(r.t))))
 	if err != nil {
 		r.t.Fatalf("new cancel client: %v", err)
 	}

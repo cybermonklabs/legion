@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -267,7 +268,7 @@ var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
 // wait of zero, and no deadline of a pass or a refresh passes until the row moves the fake. Its
 // GitHub client is built through newAppClient, on a spec that counts each request the fake answers
 // (windowTestGitHub.requests), with the window's rate limits and each call's end at the test's
-// give-up (githubtest.RequestDeadlineAtTheGiveUp), the deadline newHoldingClient adds: a row's
+// give-up (testwait.GiveUpAt), the deadline newHoldingClient adds: a row's
 // fake may hold a call while the row takes its next step (beforeQuery, beforeQueue, beforeDirect,
 // beforeREST), which on a loaded machine can come more than 20 s after the hold, and at the
 // client's own bound (githubapp.RequestTimeout) the held call would end by itself, which the
@@ -526,7 +527,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	client := newAppClient(t, githubtest.Spec{
 		Handle: fake.mux.ServeHTTP,
 		Record: func(*http.Request) { state.requests.Add(1) },
-	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r, state
