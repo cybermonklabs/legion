@@ -13,6 +13,14 @@ import type { Server } from "bun"
 // (CLAUDE_CONFIG_DIR, then ENVOY_CONFIG_FILE, then XDG_CONFIG_HOME). A fixture that sets only the
 // plain token would still send the pane's real one, and a file pointer that does not resolve fails
 // the client outright.
+//
+// Then the broker settings a pod carries or a session can: DISPATCH_TOKEN_BROKER with its read
+// trade (DISPATCH_TOKEN_BROKER_READ, DISPATCH_TOKEN_BROKER_AS_OF), the dispatch command's broker
+// token files (DISPATCH_BROKER_TOKEN_FILE, DISPATCH_BROKER_DPOP_KEY_FILE), which dispatchSettings
+// checks before every other credential, and the variables cipher-client reads, less the home
+// directories every process keeps. Left set, a client a test points at its own Dispatch trades at
+// the pod's real broker under the test's session, or turns Dispatch off beside the token files,
+// and the fixture's bearer is never sent.
 const paneVariables = [
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
@@ -22,6 +30,12 @@ const paneVariables = [
   "CLAUDE_CONFIG_DIR",
   "ENVOY_CONFIG_FILE",
   "XDG_CONFIG_HOME",
+  "DISPATCH_TOKEN_BROKER",
+  "DISPATCH_TOKEN_BROKER_READ",
+  "DISPATCH_TOKEN_BROKER_AS_OF",
+  "DISPATCH_BROKER_TOKEN_FILE",
+  "DISPATCH_BROKER_DPOP_KEY_FILE",
+  ...BROKER_VARIABLES.filter((name) => name !== "HOME" && name !== "XDG_STATE_HOME"),
 ] as const
 
 // What sends a pane's Dispatch calls through a trade at the secrets broker the pane names, the

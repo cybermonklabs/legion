@@ -1958,6 +1958,11 @@ test("shutdown unregisters while Dispatch holds an accept and starts no queued w
     )
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
     expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
+    // The accepted send's reply goes out when its accept settles, after the close: the row waits
+    // for it, so no Dispatch call of this session runs after the row has given the process its
+    // own settings back.
+    await waitFor(async () => replies.length === 1, "the accepted send's moved reply")
+    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
   } finally {
     accept.resolve()
     await shutdown
