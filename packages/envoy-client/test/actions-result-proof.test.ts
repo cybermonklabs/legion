@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
 import {
   audienceEnvironment,
@@ -277,7 +278,7 @@ describe("Actions result proof contract", () => {
   });
 
   test("the candidate's start failure names the stage, and a part and its reason, never child text", () => {
-    const secret = "child-log-secret-4f1c";
+    const secret = fixtureSecret("childlog");
     const lines: string[] = [];
     const report = (failure: unknown) =>
       reportCandidateStartFailure("Dispatch stack", failure, (line) => lines.push(line));
