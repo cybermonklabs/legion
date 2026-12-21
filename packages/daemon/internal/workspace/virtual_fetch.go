@@ -264,17 +264,15 @@ func fetchCommit(ctx context.Context, run Runner, f *virtualFetch, dir, commit s
 // fetchIssueRefs is step issue-refs of a virtual provision: every branch of the issue's family on
 // GitHub, the issue's branch and its tasks' branches (issuePodRefspecs' wildcard, with the
 // exclusions that keep LEGION-10's from LEGION-1's), with no tree, into the clone whose directory
-// is dir, each remote-tracking ref of the family GitHub no longer has taken away (--prune), and
-// then imported into jj, as an issue pod's checkout fetches them (fetchIssuePod). The release's
-// read takes every origin ref's ancestry as pushed, so a task branch the clone lacks lists work
-// GitHub holds as unpushed, and a ref of a branch GitHub deleted hides work it no longer holds.
+// is dir, each remote-tracking ref of the family GitHub no longer has taken away (--prune), as an
+// issue pod's checkout fetches them (fetchIssuePod). It runs before jj imports the clone's refs
+// and before the workspace is registered, so neither reads a ref of a branch GitHub deleted. The
+// release's read takes every origin ref's ancestry as pushed, so a task branch the clone lacks
+// lists work GitHub holds as unpushed, and a ref of a branch GitHub deleted hides work it no
+// longer holds.
 func fetchIssueRefs(ctx context.Context, run Runner, f *virtualFetch, dir string) error {
 	family := issuePodRefspecs(f.defaults[0], f.bookmark)[1:]
-	if err := f.transfer(ctx, run, filepath.Join(dir, ".git"), dir, slices.Concat([]string{"--prune", "--filter=tree:0", f.url}, family)...); err != nil {
-		return err
-	}
-	_, err := runCheckedOnClone(ctx, run, dir, "git", "import")
-	return err
+	return f.transfer(ctx, run, filepath.Join(dir, ".git"), dir, slices.Concat([]string{"--prune", "--filter=tree:0", f.url}, family)...)
 }
 
 // completeHistory is step commit-history of a virtual provision: every commit behind the shallow

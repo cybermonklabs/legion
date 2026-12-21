@@ -115,6 +115,7 @@ go_test(
         "virtual_halfbuilt_test.go",
         "virtual_kept_test.go",
         "virtual_refs_test.go",
+        "virtual_retry_test.go",
         "virtual_test.go",
         "virtual_treeless_test.go",
         "work_test.go",

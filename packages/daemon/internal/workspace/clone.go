@@ -615,8 +615,9 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	// A virtual provision that stopped before its commit-history step (virtual.go) left its clone
 	// with a shallow boundary, and the release's read of a checkout on it would then fail on every
 	// commit of work it finds (historyWhole). That clone's fetch here makes its history whole, with
-	// no blob, as the virtual provision's own fetches take none. A clone no virtual provision made
-	// takes the fetch it always has.
+	// no blob, as the virtual provision's own fetches take none. A role's own filtered fetch at a
+	// depth leaves a clone that answers the same, and its fetch here completes it the same way; a
+	// clone with whole history and no partial-clone remote takes the fetch it always has.
 	if half, err := halfBuiltVirtualClone(ctx, run, gitDir, cloneDir); err != nil {
 		return 0, 0, nil, err
 	} else if half {
@@ -652,9 +653,9 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	return after - before, movedRemoteRefs(refsBefore, refsAfter), defaults, nil
 }
 
-// halfBuiltVirtualClone is whether the clone whose git directory is gitDir is a virtual
-// provision's (remote.origin.promisor, which provisionVirtual sets and no other fill does) with a
-// shallow boundary still in it.
+// halfBuiltVirtualClone is whether the clone whose git directory is gitDir is a partial clone
+// (remote.origin.promisor, which provisionVirtual sets, as a role's own filtered fetch does too)
+// with a shallow boundary still in it.
 func halfBuiltVirtualClone(ctx context.Context, run Runner, gitDir, cloneDir string) (bool, error) {
 	if shallow, err := pathExists(filepath.Join(gitDir, "shallow")); err != nil || !shallow {
 		return false, err

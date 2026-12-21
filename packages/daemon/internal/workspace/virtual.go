@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -33,13 +34,13 @@ import (
 //   - shallow-history: the default branches' heads and the issue branch's own commits
 //     (shallowHistory);
 //   - fork-point: F (forkPoint), fetched at depth one;
-//   - jj-init: the clone's Jujutsu repository (initIssueJJ), or, for a clone a kept volume holds,
-//     jj-import and jj-track;
+//   - issue-refs: the issue's family of branches, with no tree and pruned (fetchIssueRefs), and
+//     the default branches' local heads and origin/HEAD, before jj imports a ref;
+//   - jj-init: the clone's Jujutsu repository (initIssueJJ), or, for a clone a kept volume or an
+//     interrupted attempt left, jj-import and jj-track;
 //   - vws-mount: F's tree at the workspace (vwsclient.Client.Mount), with request.Listing;
 //   - workspace-registration: `jj workspace add --working-copy vws` (addWorkspace), with no
 //     sparse patterns, no git worktree entry and no worktree lock;
-//   - issue-refs: the issue's family of branches, with no tree, pruned and imported
-//     (fetchIssueRefs);
 //   - commit-history: the commits behind the depth-one fetches, with no tree (completeHistory);
 //   - configuration: Provision's, but for the worktree lock and a file monitor, which a virtual
 //     workspace runs none of.
@@ -48,8 +49,10 @@ import (
 // one fork point, and a mount vwsd refuses each give the pod a checkout instead: it logs `virtual
 // workspace unavailable (<reason>); checking out`, runs Provision at the issue volume's workspace
 // (Location), makes the virtual workspace's path a symlink to that checkout, and logs
-// `virtual-miss reason=<reason>`, so the pod counts as a miss. A clone this provision made is
-// taken away first, so the checkout's own fill makes the clone a checkout needs. request.Source
+// `virtual-miss reason=<reason>`, so the pod counts as a miss. A directory an earlier attempt of
+// the same pod left at the virtual path is taken away first where it is the issue's own and no
+// mount (clearVirtualPath). A clone this provision made is taken away first, so the checkout's own
+// fill makes the clone a checkout needs. request.Source
 // must be the issue pod's with a cache, which answers independence queries and serves vwsd: a
 // repository cache (ForIssuePod), or a git cache (ForIssuePodFromGitCache), which answers them
 // from the default branch's commits (gitCacheHeads) and fills the checkout instead.
@@ -86,7 +89,7 @@ func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	} else if held, err := pathExists(filepath.Join(checkout.Dir, ".jj")); err != nil {
 		return Workspace{}, err
 	} else if held {
-		return checkOutInstead(ctx, run, request, workspace.Dir, "the issue volume holds the issue's checkout "+checkout.Dir)
+		return checkOutInstead(ctx, run, request, workspace.Dir, workspace.Clone, "the issue volume holds the issue's checkout "+checkout.Dir)
 	}
 	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
 		return Workspace{}, err
@@ -117,16 +120,16 @@ func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	status, err := vws.Status(ctx)
 	switch {
 	case err != nil:
-		return checkOutInstead(ctx, run, request, workspace.Dir, err.Error())
+		return checkOutInstead(ctx, run, request, workspace.Dir, workspace.Clone, err.Error())
 	case status.GetState() != vwsv1.StatusResult_READY:
-		return checkOutInstead(ctx, run, request, workspace.Dir, cmp.Or(status.GetReason(), "vwsd is "+status.GetState().String()))
+		return checkOutInstead(ctx, run, request, workspace.Dir, workspace.Clone, cmp.Or(status.GetReason(), "vwsd is "+status.GetState().String()))
 	}
 	miss, err := provisionVirtual(ctx, run, request, vws, workspace, steps)
 	if err != nil {
 		return Workspace{}, err
 	}
 	if miss != "" {
-		return checkOutInstead(ctx, run, request, workspace.Dir, miss)
+		return checkOutInstead(ctx, run, request, workspace.Dir, workspace.Clone, miss)
 	}
 	return workspace, nil
 }
@@ -203,14 +206,24 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		return "", err
 	}
 
+	// The issue's family of branches, each ref GitHub deleted taken away, and the local heads and
+	// origin/HEAD of the default branches are set before jj imports a ref of the clone and before
+	// the workspace is registered, on a clone a kept volume or an interrupted attempt left as on a
+	// fresh one, as an issue pod's checkout sets them (fetchIssuePod): what jj imports and the
+	// workspace starts at is then what GitHub holds now.
+	steps.Begin("issue-refs")
+	if err := fetchIssueRefs(ctx, run, fetch, dir); err != nil {
+		return "", err
+	}
+	gitDir := filepath.Join(dir, ".git")
+	if err := setIssueHeads(ctx, run, gitDir, fetch.defaults); err != nil {
+		return "", err
+	}
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+fetch.defaults[0]); err != nil {
+		return "", err
+	}
+
 	if fresh {
-		gitDir := filepath.Join(dir, ".git")
-		if err := setIssueHeads(ctx, run, gitDir, fetch.defaults); err != nil {
-			return "", err
-		}
-		if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+fetch.defaults[0]); err != nil {
-			return "", err
-		}
 		bound := programbound.Of(&CloneBound)
 		jj := cloneSteps{clock: issue.clock, deadline: issue.clock.Now().Add(bound), bound: bound, dir: filepath.Dir(dir), credential: opened}
 		if err := initIssueJJ(ctx, run, jj, steps, dir, fetch.defaults); err != nil {
@@ -319,11 +332,6 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		}
 	}
 
-	steps.Begin("issue-refs")
-	if err := fetchIssueRefs(ctx, run, fetch, workspace.Clone); err != nil {
-		return "", err
-	}
-
 	steps.Begin("commit-history")
 	if err := completeHistory(ctx, run, fetch, workspace.Clone); err != nil {
 		return "", err
@@ -371,8 +379,17 @@ func virtualClone(ctx context.Context, run Runner, clone string, log func(string
 
 // checkOutInstead uses the checkout at the issue volume's workspace (Provision), and
 // the virtual workspace's path, virtual, a symlink to it, each logged with reason on one line.
-func checkOutInstead(ctx context.Context, run Runner, request Request, virtual, reason string) (Workspace, error) {
+// clone is the issue's shared clone. The path is readied before the checkout is made
+// (clearVirtualPath), so a path the checkout cannot take leaves no checkout behind it.
+func checkOutInstead(ctx context.Context, run Runner, request Request, virtual, clone, reason string) (Workspace, error) {
 	reason = strings.Join(strings.Fields(reason), " ")
+	checkout, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if err := clearVirtualPath(virtual, clone, checkout.Dir); err != nil {
+		return Workspace{}, err
+	}
 	request.Log("virtual workspace unavailable (" + reason + "); checking out")
 	working, err := Provision(ctx, run, request)
 	if err != nil {
@@ -388,4 +405,59 @@ func checkOutInstead(ctx context.Context, run Runner, request Request, virtual, 
 	}
 	request.Log("virtual-miss reason=" + reason)
 	return working, nil
+}
+
+// clearVirtualPath readies virtual, the issue's own virtual workspace path, for the link to its
+// checkout. Nothing there, or the link already, is left as it is. A directory is what an earlier
+// virtual provision of the same pod left, which failed after vwsd mounted it: where it is no mount
+// any more and holds nothing or the issue's own workspace of clone (its .jj naming the shared
+// clone), it is taken away, as no role runs in a workspace before its init succeeds and a role's
+// writes through vwsd's mount land in vwsd's upper layer, not in the directory beneath it. A
+// directory that is still a mount, or one that cannot be read, is vwsd's to take away, and is
+// refused before any checkout is made: the next attempt, once vwsd answers, finds its mount and
+// goes virtual. Anything else at the path is refused and left as it is.
+func clearVirtualPath(virtual, clone, checkout string) error {
+	info, err := os.Lstat(virtual)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the virtual workspace %s before checking out instead: %w", virtual, err)
+	case info.Mode()&os.ModeSymlink != 0:
+		if target, err := os.Readlink(virtual); err != nil || target != checkout {
+			return fmt.Errorf("virtual workspace %s links to %s, not its checkout %s", virtual, target, checkout)
+		}
+		return nil
+	case !info.IsDir():
+		return fmt.Errorf("virtual workspace %s is a %s, not the directory an earlier virtual provision leaves", virtual, info.Mode().Type())
+	}
+	parent, err := os.Lstat(filepath.Dir(virtual))
+	if err != nil {
+		return err
+	}
+	if deviceOf(info) != deviceOf(parent) {
+		return fmt.Errorf("virtual workspace %s is still a mount of vwsd's, which only vwsd takes away: checking out waits for vwsd", virtual)
+	}
+	entries, err := os.ReadDir(virtual)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		if _, err := guardWorkspace(virtual, clone, true); err != nil {
+			return fmt.Errorf("virtual workspace %s is no workspace of the issue's clone %s, so it is not taken away: %w", virtual, clone, err)
+		}
+	}
+	if err := rolefile.RemoveTree(virtual); err != nil {
+		return fmt.Errorf("take away the earlier attempt's virtual workspace %s: %w", virtual, err)
+	}
+	return nil
+}
+
+// deviceOf is the device a file is on, which differs from its parent's where the file is the root
+// of a mount (vwsd's FUSE mount among them); -1 where the platform does not say.
+func deviceOf(info fs.FileInfo) int64 {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return int64(stat.Dev)
+	}
+	return -1
 }

@@ -7,7 +7,7 @@ The block's keys are in `deploy/kubernetes/daemon/legion.yaml.example`; a change
 
 The loader refuses the block beside `microvm.keep_volume: true`. A virtual pod's edits that jj has not snapshotted are in vwsd's upper layer on `vws-disk`, which goes with the pod, so a kept volume would not keep them, while the daemon tells the issue's next pod it finds the work the last one left.
 The refusal lifts once vwsd adopts a workspace's upper layer again on a kept disk and Legion keeps `vws-disk` with the issue's Sandbox under `keep_volume`.
-The loader also refuses a `state_dir` at `/vws` or under it, where every workspace would be read as a virtual one.
+The loader also refuses a `state_dir` whose workspaces it would lay out under `/vws/workspaces`, where every workspace is read as a virtual one: `/vws` itself, or a `state_dir` under `/vws/workspaces`. Another `state_dir` under `/vws`, such as `/vws/legion`, loads.
 
 ## The pod
 
@@ -76,7 +76,9 @@ An issue volume that holds the issue's checkout, a sidecar that is not ready, an
 A checkout on the volume may hold edits no jj command has snapshotted, which its own working copy alone holds, so the pod keeps it rather than forget its jj workspace.
 `workspace-init` logs `virtual workspace unavailable (<reason>); checking out`, checks the issue out at `/legion/workspaces/<owner>/<repo>/<issue>`, makes the virtual workspace's path a symbolic link to that checkout, and logs `virtual-miss reason=<reason>`.
 A clone an earlier virtual provision left with a shallow boundary, one that stopped before `commit-history`, is made whole by the checkout's fetch, with no blob.
+Before it makes the checkout, it readies the virtual path: a directory an earlier attempt of the same pod left there, one that is no mount and holds nothing or the issue's own workspace of the clone, is taken away; one that is still vwsd's mount, or cannot be read, is refused before any checkout is made, so the next attempt, once vwsd answers, goes virtual; anything else at the path is refused and left as it is.
 The roles then work in the checkout through the link.
+A retry on a clone an earlier attempt left takes the refs a first provision takes: the default branches' local heads and `origin/HEAD` are set again, and the issue's family of branches is fetched and pruned before jj imports a ref or the workspace is registered.
 
 The workspace guards refuse every symbolic link in the workspace layout (`workspace.GuardJJ`).
 So the launcher's read of unpushed work and its git lock sweep follow exactly that one link: a virtual workspace that is a link to the checkout of the same repository and issue on the issue volume is guarded and swept as that checkout (`fallbackCheckout`, `internal/launcher/virtual.go`).
