@@ -26,7 +26,11 @@ export function answersDelta(
   present: readonly AnswersSent[],
   current: CarriedAnswers,
   replaces: string,
-  cutoff: number | undefined
+  coverage: {
+    readonly cutoff: number | null | undefined;
+    readonly rawItems: readonly SessionAnswer[];
+    readonly removalsOnly: boolean;
+  }
 ):
   | {
       readonly blocks: AnswersSent["blocks"];
@@ -86,31 +90,41 @@ export function answersDelta(
   if (!foundList) return undefined;
 
   const items: SessionAnswer[] = [];
-  for (const item of snapshot.items) {
-    const word = sessionAnswersWords([item])[0];
-    if (word === undefined || known.get(identity(item))?.word !== word) items.push(item);
+  if (!coverage.removalsOnly) {
+    for (const item of snapshot.items) {
+      const word = sessionAnswersWords([item])[0];
+      if (word === undefined || known.get(identity(item))?.word !== word) items.push(item);
+    }
   }
-  const alreadyShown = snapshot.items.length - items.length;
   const options = {
     ...snapshot.options,
-    total: Math.max(0, (snapshot.options.total ?? snapshot.items.length) - alreadyShown),
+    total: coverage.removalsOnly
+      ? 0
+      : Math.max(
+          0,
+          (snapshot.options.total ?? snapshot.items.length) - snapshot.items.length + items.length
+        ),
   };
   const rendered = renderSessionAnswers(items, options);
   const currentIds = identitiesFromWords(current.words);
+  const returnedIds =
+    coverage.rawItems === snapshot.items ? currentIds : new Set(coverage.rawItems.map(identity));
+  const { cutoff } = coverage;
   const since = current.since === undefined ? Number.NaN : Date.parse(current.since);
   const invalidated: string[] = [];
   const removed: string[] = [];
   for (const [id, item] of known) {
     if (
-      !currentIds.has(id) &&
+      !returnedIds.has(id) &&
       // Dispatch can cut between items sharing the boundary timestamp.
-      (cutoff === undefined || item.at > cutoff) &&
+      (cutoff === undefined || (cutoff !== null && item.at > cutoff)) &&
       (Number.isNaN(since) || Number.isNaN(item.at) || item.at >= since)
     ) {
       removed.push(item.label);
       invalidated.push(id);
     }
   }
+  if (coverage.removalsOnly && removed.length === 0) return null;
   const shown = new Set(rendered.shown.map(identity));
   const changed: string[] = [];
   for (const item of items) {

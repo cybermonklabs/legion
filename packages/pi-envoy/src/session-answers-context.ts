@@ -207,6 +207,8 @@ export interface AnswersSent {
   readonly snapshot?: SessionAnswersSnapshot;
   /** Versions the notice invalidates. Absence from a cut read alone does not invalidate an item. */
   readonly invalidated?: readonly string[];
+  /** Raw read cutoff in milliseconds; null when a cut read has no usable boundary. */
+  readonly readCutoff?: number | null;
   /** Set on every record a copy that applies the take rule writes, and absent on an older copy's,
    *  which reads the record as any other and rebuilds its bytes. A request in which an older copy
    *  placed answers messages rebuilds only these (`ownRecords`). */
@@ -343,6 +345,14 @@ export function isAnswersSent(data: unknown): data is AnswersSent {
   if (first === undefined || !isSessionAnswersText(first)) return false;
   if ("words" in data && data.words !== undefined && !isTexts(data.words)) return false;
   if ("invalidated" in data && data.invalidated !== undefined && !isTexts(data.invalidated)) {
+    return false;
+  }
+  if (
+    "readCutoff" in data &&
+    data.readCutoff !== undefined &&
+    data.readCutoff !== null &&
+    (typeof data.readCutoff !== "number" || !Number.isFinite(data.readCutoff))
+  ) {
     return false;
   }
   if (!("snapshot" in data) || data.snapshot === undefined) return true;
@@ -958,6 +968,24 @@ function addedBlocks(
     : undefined;
 }
 
+function cutBoundary(source: SessionAnswersSnapshot): number | null {
+  const at = Date.parse(source.items.at(-1)?.at ?? "");
+  return Number.isNaN(at) ? null : at;
+}
+
+function extendsReadCoverage(
+  present: readonly AnswersSent[],
+  cutoff: number | null | undefined
+): boolean {
+  if (cutoff === null) return false;
+  const last = present.findLast((sent) => isList(sent.blocks[0]));
+  if (last?.readCutoff !== undefined) {
+    return cutoff === undefined || last.readCutoff === null || cutoff < last.readCutoff;
+  }
+  // A record written before raw cutoffs did not preserve where a cut ended.
+  return last?.snapshot !== undefined && wasReadCut(last.snapshot);
+}
+
 /**
  * `messages` for a main-loop request with `carried`, the read it is decided with, under the one
  * rule this copy's own reads and an older copy's list (`placedLegacy`) both follow. Every answers
@@ -1025,13 +1053,22 @@ function withAnswersSent(
     !visible.some((sent) => isList(sent.blocks[0]) && sent.blocks[1] === SESSION_ANSWERS_REPLACES);
   // Stop and take filtering can hide the oldest item Dispatch returned, not move the read's cut.
   const source = read?.snapshot;
-  const cutoff =
-    source !== undefined && wasReadCut(source)
-      ? Date.parse(source.items.at(-1)?.at ?? "")
-      : undefined;
+  const cutoff = source !== undefined && wasReadCut(source) ? cutBoundary(source) : undefined;
+  const rendersUpdate =
+    (full !== undefined || missingBase) && eligible?.text !== undefined && isList(eligible.text);
+  // A wider read can prove a removal even if the model's eligible words did not change.
+  const removalsOnly =
+    !rendersUpdate &&
+    full === undefined &&
+    (eligible?.text === undefined || isList(eligible.text)) &&
+    extendsReadCoverage(present, cutoff);
   const delta =
-    (full !== undefined || missingBase) && eligible?.text !== undefined && isList(eligible.text)
-      ? answersDelta(visible, eligible, SESSION_ANSWERS_REPLACES, cutoff)
+    (rendersUpdate || removalsOnly) && eligible !== undefined && source !== undefined
+      ? answersDelta(visible, eligible, SESSION_ANSWERS_REPLACES, {
+          cutoff,
+          rawItems: source.items,
+          removalsOnly,
+        })
       : undefined;
   const added = delta === null ? undefined : (delta?.blocks ?? full);
   tellFailure(carried, request, added !== undefined);
@@ -1046,6 +1083,7 @@ function withAnswersSent(
           ...(words === undefined ? {} : { words }),
           ...(snapshot === undefined ? {} : { snapshot }),
           ...(delta === undefined || delta === null ? {} : { invalidated: delta.invalidated }),
+          ...(cutoff === undefined ? {} : { readCutoff: cutoff }),
           taken_rule: true,
         };
   if (record !== undefined) request.record(record);

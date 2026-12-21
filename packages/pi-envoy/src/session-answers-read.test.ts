@@ -330,6 +330,47 @@ test.each(["take", "Stop"])(
   }
 );
 
+test.each(["wider cut", "complete read"])(
+  "a %s reports a newly covered removal even when eligible words stay the same",
+  async (coverage) => {
+    const removed = writtenBefore(3, "m-removed", "This answer was retracted.");
+    const held = writtenBefore(2, "m-held", "Wait for this Send.", { ...ITEM, targeted: true });
+    const newer = writtenBefore(1, "m-new", "Check the docs.");
+    let items = [removed];
+    let total = 1;
+    const read = dispatchReading(
+      (session) =>
+        Response.json({
+          session_id: session,
+          since: new Date(NOW - 72 * 3_600_000).toISOString(),
+          total,
+          items,
+        }),
+      () => NOW
+    );
+    const session = {};
+    const request = requestOf(read, noBranch, session);
+    const initial = [skill, ask];
+    expect(JSON.stringify(await withSessionAnswers(initial, request))).toContain(removed.text);
+
+    items = coverage === "wider cut" ? [newer, held] : [held];
+    total = items.length + 1;
+    const turn = [...initial, readCall, readResult];
+    const firstCut = await withSessionAnswers(turn, request);
+    expect(firstCut?.at(-1)).not.toBe(readResult);
+    expect(JSON.stringify(firstCut?.at(-1))).not.toContain("Direct message m-removed");
+
+    items =
+      coverage === "wider cut" ? [newer, writtenBefore(4, "m-older-held", held.text, held)] : [];
+    total = coverage === "wider cut" ? 3 : 0;
+    const next = await withSessionAnswers([...turn, grepCall, grepResult], request);
+    const update = JSON.stringify(next?.at(-1));
+    expect(update).not.toContain(newer.text);
+    expect(update).not.toContain(held.text);
+    expect(update).toContain("Items no longer in the latest read: Direct message m-removed");
+  }
+);
+
 test("a second oversized item appends an update counting both items without printing their words", async () => {
   const first = writtenBefore(2, "m-first", "w".repeat(9_000));
   let items = [first];
